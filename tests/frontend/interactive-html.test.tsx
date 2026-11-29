@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HtmlFence } from '../../apps/desktop/src/components/HtmlFence'
-import { MarkdownText } from '../../apps/desktop/src/components/MarkdownText'
+import { MarkdownText, unclosedTrailingFenceStartLine } from '../../apps/desktop/src/components/MarkdownText'
 import { InteractiveChatProvider } from '../../apps/desktop/src/components/InteractiveChatContext'
 import { INTERACTIVE_PREVIEW_POLICY, interactivePreviewUrl } from '../../packages/core/src/interactive-preview'
 
@@ -161,6 +161,56 @@ describe('interactive HTML', () => {
     act(() => render('elsewhere'))
     act(() => render('returning'))
     expect(container.querySelector('textarea')!.value).toBe('First answer')
+  })
+
+  it('holds an unclosed streaming html fence behind a steady skeleton instead of remounting iframes', () => {
+    vi.useFakeTimers()
+    try {
+      const render = (text: string, streaming = true) => root.render(
+        <InteractiveChatProvider sessionKey="stream-html" onSendFeedback={async () => {}}>
+          <MarkdownText text={text} streaming={streaming} />
+        </InteractiveChatProvider>,
+      )
+
+      act(() => render('Preview:\n\n```html\n<style>body{background:#141518}</style>\n<div>First'))
+      expect(container.querySelector('iframe')).toBeNull()
+      const skeleton = container.querySelector('[role="status"]')!
+      expect(skeleton).not.toBeNull()
+      expect(skeleton.textContent).toContain('Rendering HTML preview')
+
+      act(() => {
+        vi.advanceTimersByTime(150)
+        render('Preview:\n\n```html\n<style>body{background:#141518}</style>\n<div>First</div>\n<div>Second')
+      })
+      expect(container.querySelector('iframe')).toBeNull()
+      expect(container.querySelector('[role="status"]')).toBe(skeleton)
+
+      act(() => {
+        vi.advanceTimersByTime(150)
+        render('Preview:\n\n```html\n<style>body{background:#141518}</style>\n<div>First</div>\n<div>Second</div>\n```\n\nDone.')
+      })
+      const firstFrame = container.querySelector('iframe')!
+      expect(firstFrame).not.toBeNull()
+      expect(container.querySelector('[role="status"]')).toBeNull()
+
+      // A second unclosed html fence below keeps the first iframe mounted and shows a skeleton for the second.
+      act(() => {
+        vi.advanceTimersByTime(150)
+        render('Preview:\n\n```html\n<style>body{background:#141518}</style>\n<div>First</div>\n<div>Second</div>\n```\n\nSecond:\n\n```html\n<div>Streaming second')
+      })
+      expect(container.querySelectorAll('iframe')).toHaveLength(1)
+      expect(container.querySelector('iframe')).toBe(firstFrame)
+      expect(container.querySelector('[role="status"]')?.textContent).toContain('Rendering HTML preview')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tracks unclosed trailing fences accurately across closed and open blocks', () => {
+    expect(unclosedTrailingFenceStartLine('Plain text')).toBeNull()
+    expect(unclosedTrailingFenceStartLine('```html\n<div>ok</div>\n```')).toBeNull()
+    expect(unclosedTrailingFenceStartLine('Intro\n\n```html\n<div>partial')).toBe(3)
+    expect(unclosedTrailingFenceStartLine('```html\n<div>a</div>\n```\n\n```html\n<div>b')).toBe(5)
   })
 })
 

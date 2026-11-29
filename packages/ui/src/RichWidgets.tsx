@@ -628,11 +628,11 @@ export const RichWidget = memo(function RichWidget({ widget, onAction, actionsDi
   }
 })
 
-export function StreamingWidgetSkeleton() {
+export function StreamingWidgetSkeleton({ label = 'Rendering component…' }: { label?: string } = {}) {
   return (
-    <div {...stylex.props(styles.skeleton)} role="status" aria-label="Rendering visual component">
+    <div {...stylex.props(styles.skeleton)} role="status" aria-label={label}>
       <span {...stylex.props(styles.skeletonLabel)}>
-        <Sparkle size={12} aria-hidden="true" /> Rendering component…
+        <Sparkle size={12} aria-hidden="true" /> {label}
       </span>
       <div {...stylex.props(styles.skeletonBar)} style={{ width: '62%' }} />
       <div {...stylex.props(styles.skeletonBar)} style={{ width: '88%' }} />

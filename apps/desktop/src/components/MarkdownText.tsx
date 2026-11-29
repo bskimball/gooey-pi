@@ -24,7 +24,7 @@ interface MarkdownTextProps {
 
 export const MarkdownScopeContext = createContext<'default' | 'specialist' | 'specialist-assistant'>('default')
 
-const MarkdownRenderContext = createContext<{ streaming: boolean; variant: NonNullable<MarkdownTextProps['variant']>; specialist: boolean; assistant: boolean }>({ streaming: false, variant: 'body', specialist: false, assistant: false })
+const MarkdownRenderContext = createContext<{ streaming: boolean; unclosedFenceStartLine: number | null; variant: NonNullable<MarkdownTextProps['variant']>; specialist: boolean; assistant: boolean }>({ streaming: false, unclosedFenceStartLine: null, variant: 'body', specialist: false, assistant: false })
 
 async function openMarkdownLink(event: MouseEvent<HTMLAnchorElement>, href: string): Promise<string | null> {
   event.preventDefault()
@@ -155,7 +155,16 @@ function MarkdownPre({ node, children, ...props }: ComponentProps<'pre'> & Extra
     if (widget) return <RichWidget widget={widget} onAction={chat?.onSendFeedback} actionsDisabled={chat?.disabled} />
     if (rendering.streaming) return <StreamingWidgetSkeleton />
   }
-  if (source !== undefined) return <HtmlFence source={source} sourceXstyle={sourceXstyle} xstyle={[node?.data && 'proseFirst' in node.data && node.data.proseFirst === true && markdownStyles.firstBlock, node?.data && 'proseLast' in node.data && node.data.proseLast === true && markdownStyles.lastBlock]} />
+  if (source !== undefined) {
+    const startLine = node?.position?.start?.line
+    const isUnclosedStreamingFence =
+      rendering.streaming &&
+      rendering.unclosedFenceStartLine !== null &&
+      (startLine === rendering.unclosedFenceStartLine ||
+        (startLine === undefined && Boolean(node?.data && 'proseLast' in node.data && node.data.proseLast === true)))
+    if (isUnclosedStreamingFence) return <StreamingWidgetSkeleton label="Rendering HTML preview…" />
+    return <HtmlFence source={source} sourceXstyle={sourceXstyle} xstyle={[node?.data && 'proseFirst' in node.data && node.data.proseFirst === true && markdownStyles.firstBlock, node?.data && 'proseLast' in node.data && node.data.proseLast === true && markdownStyles.lastBlock]} />
+  }
   return <MarkdownBlock {...props} node={node} as="pre">{isValidElement<{ block?: boolean }>(children) ? cloneElement(children, { block: true }) : children}</MarkdownBlock>
 }
 
@@ -189,6 +198,37 @@ const INCOMPLETE_BLOCK_MARKER_LINE =
   /[ \t]*(?:(?:[-=*+_][ \t]*)+|(?:\d+[.)]|#{1,6}|(?:>[ \t]*)+)[ \t]*|`{3}[ \t]*[^\n`]*|`{1,2}[ \t]*|~{3}[ \t]*[^\n~]*|~{1,2}[ \t]*)[ \t]*\r?\n?$/
 const INCOMPLETE_TRAILING_BLOCK_LINE = new RegExp(`(?:\\r?\\n${INCOMPLETE_BLOCK_MARKER_LINE.source})+$`)
 const INCOMPLETE_INITIAL_BLOCK_LINE = new RegExp(`^${INCOMPLETE_BLOCK_MARKER_LINE.source}`)
+
+const OPEN_FENCE_LINE = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(`{3,}|~{3,})(.*)$/
+const CLOSE_FENCE_LINE = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t]*$/
+
+/**
+ * Returns the 1-based start line of an unclosed fenced code block at the end of `text`,
+ * or `null` when every fence is closed. Used to avoid mounting/reloading live HTML
+ * preview iframes while a fence is still streaming in.
+ */
+export function unclosedTrailingFenceStartLine(text: string): number | null {
+  if (!text.includes('```') && !text.includes('~~~')) return null
+  const lines = text.split(/\r?\n/)
+  let open: { char: string; len: number; startLine: number } | null = null
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!open) {
+      const match = OPEN_FENCE_LINE.exec(line)
+      if (!match) continue
+      const marker = match[1]
+      const info = match[2]
+      if (marker[0] === '`' && info.includes('`')) continue
+      open = { char: marker[0], len: marker.length, startLine: i + 1 }
+    } else {
+      const match = CLOSE_FENCE_LINE.exec(line)
+      if (match && match[1][0] === open.char && match[1].length >= open.len) {
+        open = null
+      }
+    }
+  }
+  return open?.startLine ?? null
+}
 
 /**
  * Holds back an incomplete trailing block-syntax line (such as a bare `-` Setext
@@ -233,7 +273,6 @@ export function advanceStreamingParse(
 /** Render model-authored Markdown without enabling raw HTML or remote images. */
 export const MarkdownText = memo(function MarkdownText({ text, streaming = false, variant = 'body' }: MarkdownTextProps) {
   const scope = useContext(MarkdownScopeContext)
-  const rendering = useMemo(() => ({ streaming, variant, specialist: scope !== 'default', assistant: scope === 'specialist-assistant' }), [streaming, variant, scope])
   const parseStateRef = useRef<StreamingParseState>({ boundary: text.length, lastParseAt: Date.now() })
   const [, setParseRevision] = useState(0)
 
@@ -269,6 +308,11 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
   const boundary = streaming ? Math.min(parseStateRef.current.boundary, text.length) : text.length
   const committedText = boundary === text.length ? text : text.slice(0, boundary)
   const parsedText = streaming ? stabilizeStreamingMarkdown(committedText) : committedText
+  const unclosedFenceStartLine = streaming ? unclosedTrailingFenceStartLine(parsedText) : null
+  const rendering = useMemo(
+    () => ({ streaming, unclosedFenceStartLine, variant, specialist: scope !== 'default', assistant: scope === 'specialist-assistant' }),
+    [streaming, unclosedFenceStartLine, variant, scope],
+  )
   // Keep the committed Markdown subtree intact between parses. Rendering the
   // unparsed suffix as a sibling block makes punctuation and partial words
   // jump onto separate lines while tokens are still arriving.

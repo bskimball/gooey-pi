@@ -16,6 +16,28 @@ const cardStyles = stylex.create({
   feedback: { display: 'flex', flexDirection: 'column', gap: 8, padding: 8 },
   textarea: { display: 'block', width: '100%', minHeight: 64, boxSizing: 'border-box', color: 'inherit', backgroundColor: 'transparent', border: '1px solid var(--border)', borderRadius: 6, padding: 8, resize: 'vertical' },
   submit: { alignSelf: 'flex-start' },
+  frameShell: {
+    width: '100%',
+    height: 320,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: 'var(--border)',
+    borderRadius: 'var(--radius-md)',
+    backgroundColor: 'var(--surface-subtle)',
+    overflow: 'hidden',
+  },
+  frameInShell: {
+    height: '100%',
+    borderWidth: 0,
+    borderRadius: 0,
+    transition: {
+      default: 'opacity 140ms ease-out',
+      '@media (prefers-reduced-motion: reduce)': 'none',
+    },
+  },
+  frameLoading: {
+    opacity: 0,
+  },
   enlarged: { height: 640 },
 })
 
@@ -52,6 +74,7 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
   const [expanded, setExpanded] = useState(true)
   const [revision, setRevision] = useState(0)
   const [enlarged, setEnlarged] = useState(false)
+  const [frameLoaded, setFrameLoaded] = useState(() => typeof window === 'undefined')
   const desktopPreview = typeof window !== 'undefined' && Boolean(window.apex)
   const draftKey = chat ? `interactive-html-feedback:${JSON.stringify([chat.sessionKey, source])}` : null
   const [initialDraft] = useState(() => readDraft(draftKey))
@@ -62,6 +85,12 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
   const userEdited = useRef(Boolean(draft))
   const sendingRef = useRef(false)
   const feedbackEnabled = desktopPreview && Boolean(chat && !chat.disabled)
+  const frameVisible = expanded && !showSource
+  useEffect(() => {
+    if (!frameVisible || frameLoaded) return
+    const timer = window.setTimeout(() => setFrameLoaded(true), 350)
+    return () => window.clearTimeout(timer)
+  }, [frameVisible, frameLoaded, revision])
   useEffect(() => {
     if (!feedbackEnabled) return
     const receive = (event: MessageEvent<unknown>) => {
@@ -101,21 +130,22 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
   }
   return <figure className={`html-preview ${stylex.props(transcriptStyles.htmlPreview, xstyle).className ?? ''}`}>
     <div {...stylex.props(cardStyles.controls)}>
-      <ApexButton onClick={() => setExpanded((open) => !open)} aria-expanded={expanded}>{expanded ? 'Collapse' : 'Expand'}</ApexButton>
-      <ApexButton onClick={() => setShowSource((open) => !open)}>{showSource ? 'Preview' : 'Source'}</ApexButton>
+      <ApexButton onClick={() => setExpanded((open) => { if (!open) setFrameLoaded(false); return !open })} aria-expanded={expanded}>{expanded ? 'Collapse' : 'Expand'}</ApexButton>
+      <ApexButton onClick={() => setShowSource((open) => { if (open) setFrameLoaded(false); return !open })}>{showSource ? 'Preview' : 'Source'}</ApexButton>
       <ApexButton onClick={() => setEnlarged((value) => !value)} aria-pressed={enlarged}>{enlarged ? 'Fit in chat' : 'Enlarge'}</ApexButton>
-      <ApexButton onClick={() => setRevision((value) => value + 1)}>Reset preview</ApexButton>
+      <ApexButton onClick={() => { setFrameLoaded(false); setRevision((value) => value + 1) }}>Reset preview</ApexButton>
     </div>
-    {expanded && !showSource ? <iframe
+    {frameVisible ? <div {...stylex.props(cardStyles.frameShell, enlarged && cardStyles.enlarged)}><iframe
       ref={frameRef}
       key={revision}
-      className={`html-preview__frame ${stylex.props(transcriptStyles.htmlPreviewFrame, enlarged && cardStyles.enlarged).className ?? ''}`}
+      className={`html-preview__frame ${stylex.props(transcriptStyles.htmlPreviewFrame, cardStyles.frameInShell, !frameLoaded && cardStyles.frameLoading).className ?? ''}`}
       sandbox={desktopPreview ? 'allow-scripts' : ''}
       referrerPolicy="no-referrer"
       src={desktopPreview ? interactivePreviewUrl(source) : undefined}
       srcDoc={desktopPreview ? undefined : htmlPreviewDocument(source)}
+      onLoad={() => setFrameLoaded(true)}
       title="Interactive HTML preview"
-    /> : null}
+    /></div> : null}
     {expanded && showSource ? <pre className={`html-preview__source ${stylex.props(transcriptStyles.htmlPreviewSource, sourceXstyle).className ?? ''}`} dir="ltr"><code {...stylex.props(markdownStyles.code, markdownStyles.blockCode)}>{source}</code></pre> : null}
     {chat ? <div {...stylex.props(cardStyles.feedback)}>
       <TextArea

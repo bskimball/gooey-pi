@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
 import { LiveElapsed, WorkTimeline } from '../../apps/desktop/src/components/transcript/timeline'
 import { cleanGoal, cleanOutcome } from '../../apps/desktop/src/components/transcript/subagent-lane'
+import { splitDeliveryFooter } from '../../apps/desktop/src/components/transcript/delivery-card'
 import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -1052,6 +1053,92 @@ describe('transcript rendering', () => {
       await act(async () => root.unmount())
       container.remove()
     }
+  })
+
+  it('collapses trailing Verified and Delivery sections into a toggleable card on settled replies', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const replyText = [
+      'Updated the retry backoff. Want me to apply it to sync too?',
+      '',
+      '**Verified:** `npm run typecheck` and `vitest` passed (14/14).',
+      '',
+      '**Delivery:** Local workspace only; not committed or pushed.',
+    ].join('\n')
+    try {
+      await act(async () => root.render(createElement(Transcript, {
+        messages: [{ id: 'a-live', role: 'assistant', streaming: true, parts: [{ type: 'text', text: replyText }] }],
+        git,
+        active: true,
+        onOpenChanges: noop,
+        onSuggestion: noop,
+      })))
+      expect(container.querySelector('.delivery-card')).toBeNull()
+
+      await act(async () => root.render(createElement(Transcript, {
+        messages: [{ id: 'a-settled', role: 'assistant', streaming: false, parts: [{ type: 'text', text: replyText }] }],
+        git,
+        active: false,
+        onOpenChanges: noop,
+        onSuggestion: noop,
+      })))
+      expect(container.querySelector('.prose')?.textContent).toContain('Want me to apply it to sync too?')
+      expect(container.querySelector('.prose')?.textContent).not.toContain('Local workspace only')
+
+      const card = container.querySelector('.delivery-card')!
+      expect(card).not.toBeNull()
+      const summary = card.querySelector<HTMLButtonElement>('.delivery-card__summary')!
+      expect(summary.getAttribute('aria-expanded')).toBe('false')
+      expect(summary.textContent).toContain('Verified')
+      expect(summary.textContent).toContain('Local')
+      expect(card.querySelector('.delivery-card__body')).toBeNull()
+
+      await act(async () => summary.click())
+      expect(summary.getAttribute('aria-expanded')).toBe('true')
+      const body = card.querySelector('.delivery-card__body')!
+      expect(body).not.toBeNull()
+      expect(body.textContent).toContain('npm run typecheck')
+      expect(body.textContent).toContain('Local workspace only; not committed or pushed.')
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('ignores Verified and Delivery inside code fences or mid-message prose', () => {
+    const fenced = [
+      'Example output:',
+      '```markdown',
+      '**Verified:** npm test passed',
+      '**Delivery:** Local only',
+      '```',
+    ].join('\n')
+    expect(splitDeliveryFooter(fenced)).toEqual({ body: fenced, footer: null })
+
+    const midMessage = [
+      '**Verified:** npm test passed.',
+      '**Delivery:** Local only.',
+      '',
+      'Should I also update the README?',
+    ].join('\n')
+    expect(splitDeliveryFooter(midMessage)).toEqual({ body: midMessage, footer: null })
+
+    const withRuleAndBullets = [
+      'Done refactoring.',
+      '',
+      '---',
+      '',
+      '- **Verified:** `npm test` passed',
+      '- **Delivery:** Committed and pushed to `main`',
+    ].join('\n')
+    expect(splitDeliveryFooter(withRuleAndBullets)).toEqual({
+      body: 'Done refactoring.',
+      footer: {
+        verified: '`npm test` passed',
+        delivery: 'Committed and pushed to `main`',
+      },
+    })
   })
 
 })

@@ -24,6 +24,7 @@ import { isSubagentTool, pairSubagentCalls } from './subagent-lane'
 import { WorkingDot } from '../SidebarAttention'
 import { activeWorkLabel, classifyTool, formatWorkedDuration, liveWorkStatus, LiveElapsed, WorkTimeline } from './timeline'
 import { TurnReceipt, workCounts } from './turn-receipt'
+import { DeliveryReceiptCard, splitDeliveryFooter, type DeliveryFooter } from './delivery-card'
 import { WorkGroup } from './work-group'
 import { ContextExcerpt } from '../ContextExcerpt'
 import { splitTaskContext, useTaskWorkflowContext } from '@/lib/task-context'
@@ -149,6 +150,20 @@ function LiveWorkStatus({ parts, showReasoning, showTools }: { parts: MessagePar
   </div>
 }
 
+function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePart[]; footer: DeliveryFooter | null } {
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index]
+    if (part.type === 'text' && !part.text.trim()) continue
+    if (part.type !== 'text') return { parts, footer: null }
+    const { body, footer } = splitDeliveryFooter(part.text)
+    if (!footer) return { parts, footer: null }
+    const nextParts = [...parts]
+    nextParts[index] = { ...part, text: body }
+    return { parts: nextParts, footer }
+  }
+  return { parts, footer: null }
+}
+
 export const AssistantMessage = memo(
   function AssistantMessage({ message, live = Boolean(message.streaming), harness = 'pi', shortName = HARNESS_SHORT_NAMES[harness], showReasoning, showTools, git, onOpenChanges }: { message: TranscriptMessage; /** The session's running turn, even before `streaming` is set; the same article settles in place. */ live?: boolean; harness?: HarnessId; shortName?: string; showReasoning: boolean; showTools: boolean; git?: GitStatus; onOpenChanges?(): void }) {
     const counts = workCounts(message.parts)
@@ -158,16 +173,18 @@ export const AssistantMessage = memo(
     const showReceipt = !live && (counts.agents + counts.tools > 0 || hasVisibleActivity || Boolean(git?.files.length))
     const copyableText = messageText(message)
     const running = live && hasVisibleActivity
+    const { parts: displayParts, footer: deliveryFooter } = live ? { parts: message.parts, footer: null } : extractTrailingDeliveryFooter(message.parts)
     return (
       <article className={`message message--assistant${live ? ' message--streaming' : ''} ${stylex.props(transcriptStyles.message, transcriptStyles.messageAssistant).className ?? ""}`}>
         <div className={`message__content ${stylex.props(transcriptStyles.messageContent).className ?? ""}`}>
           {message.errorMessage ? <div className={`activity-line activity-line--result is-error ${stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineResult, transcriptStyles.activityLineResultIsError).className ?? ""}`} role="alert">{message.errorMessage}</div> : null}
           <section {...liveFrame(running, `work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`)} aria-label={running ? 'Agent work activity' : undefined}>
             <div {...liveFrame(running, `work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`)}>
-              {renderNarrativeWithActivity(message.parts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`)}
+              {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`)}
               {running ? <LiveWorkStatus parts={message.parts} showReasoning={showReasoning} showTools={showTools} /> : null}
             </div>
           </section>
+          {deliveryFooter ? <DeliveryReceiptCard footer={deliveryFooter} /> : null}
           {live && !hasVisibleActivity ? (
             <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} aria-live="polite">{shortName} is working</div>
           ) : null}
