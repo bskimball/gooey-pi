@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles } from './session-controls.stylex'
 import { styles as webview } from './webview.stylex'
 import { Badge } from '@astryxdesign/core/Badge'
-import { ApexButton, CaretDown, Check, ClockCounterClockwise, formatRelative } from 'apex-ui'
+import { ApexButton, CaretDown, Check, CircleNotch, ClockCounterClockwise, formatRelative } from 'apex-ui'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useMachine } from '@xstate/react'
@@ -153,7 +153,10 @@ export function SessionPicker({ status, busy, sessionName, onNotice }: SessionPi
           >
           <div className={`apex-session-picker__header ${stylex.props(webview.pickerHeader).className}`}>
             <span className={`sidebar-menu__label ${stylex.props(sidebarStyles.sidebarMenuLabel).className ?? ""}`}>Sessions</span>
-            {items.length > 0 ? <Badge label={String(items.length)} className="apex-session-picker__count" xstyle={webview.pickerCount} /> : null}
+            <span {...stylex.props(webview.pickerHeaderMeta)}>
+              {loading && items.length > 0 ? <CircleNotch size={12} aria-hidden="true" {...stylex.props(webview.pickerSpinner)} /> : null}
+              {items.length > 0 ? <Badge label={String(items.length)} className="apex-session-picker__count" xstyle={webview.pickerCount} /> : null}
+            </span>
           </div>
           <div
             ref={listRef}
@@ -163,8 +166,15 @@ export function SessionPicker({ status, busy, sessionName, onNotice }: SessionPi
             aria-busy={loading}
             className={`apex-session-picker__list scroll-area ${stylex.props(baseStyles.scrollArea, webview.pickerList).className}`}
           >
-            {loading && items.length === 0 ? <p className="sidebar__empty" role="status">Loading sessions…</p> : null}
-            {!loading && items.length === 0 ? <p className="sidebar__empty">No saved sessions yet</p> : null}
+            {loading && items.length === 0 ? (
+              <div className={`sidebar__empty ${stylex.props(webview.pickerState).className}`} role="status">
+                <CircleNotch size={14} aria-hidden="true" {...stylex.props(webview.pickerSpinner)} />
+                <span>Loading sessions…</span>
+              </div>
+            ) : null}
+            {!loading && items.length === 0 ? (
+              <p className={`sidebar__empty ${stylex.props(webview.pickerState).className}`}>No saved sessions yet</p>
+            ) : null}
             {items.map((session) => {
               const isActive = currentPath !== null && session.path === currentPath
               const title = session.title.trim() || session.preview.trim() || 'Untitled session'

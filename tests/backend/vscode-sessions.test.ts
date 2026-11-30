@@ -744,6 +744,49 @@ describe('VS Code saved sessions', () => {
     expect(session.state).toMatchObject({ status: 'exited', connection: 'standalone', error: 'Pi stopped (exit code 1).' })
     expect(hostConnection(connectionActor.getSnapshot()).status).toBe('exited')
   })
+
+  it('switches to a saved local session when Pi is ready and returns connectionActor to ready', async () => {
+    const { cwd, root, paths } = await fixture(2)
+    const target = paths[1]!
+    const connectionActor = connectionIn({ type: 'LOCAL_STARTED' })
+    const workspaceFolders = vscode.workspace.workspaceFolders
+    Object.assign(vscode.workspace, { workspaceFolders: [{ uri: { fsPath: cwd } }] })
+    vi.spyOn(runtimeOwners, 'readRuntimeOwners').mockResolvedValue([])
+    const command = vi.fn(async (type: string) => {
+      if (type === 'get_state') return { isStreaming: false, isCompacting: false }
+      if (type === 'switch_session') return { cancelled: false }
+      return {}
+    })
+    const post = vi.fn()
+    const refreshAll = vi.fn().mockResolvedValue(undefined)
+    const session = Object.create(ApexSession.prototype)
+    Object.assign(session, {
+      rpc: { command, dispose: vi.fn() },
+      connectionActor,
+      sessionRoot: root,
+      post,
+      ops: [],
+      pendingOps: [],
+      latestToolUpdate: new Map(),
+      uiQueue: [],
+      currentPath: paths[0],
+      owner: { set: vi.fn(), reserve: vi.fn(() => vi.fn()) },
+      state: { status: 'ready', isStreaming: false, queued: [] },
+      attachDesktop: vi.fn().mockResolvedValue(false),
+      refreshAll,
+    })
+    try {
+      await session.switchSession(target)
+      expect(command).toHaveBeenCalledWith('get_state')
+      expect(command).toHaveBeenCalledWith('switch_session', { sessionPath: target })
+      expect(canAct(connectionActor.getSnapshot())).toBe(true)
+      expect(refreshAll).toHaveBeenCalledOnce()
+      expect(post).toHaveBeenCalledWith({ type: 'sessions:current', path: target })
+    } finally {
+      Object.assign(vscode.workspace, { workspaceFolders })
+      connectionActor.stop()
+    }
+  })
 })
 
 describe('VS Code editor integration', () => {

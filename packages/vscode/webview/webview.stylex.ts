@@ -1,5 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
 
+const spin = stylex.keyframes({
+  to: { transform: 'rotate(360deg)' },
+})
+
 export const styles = stylex.create({
   shell: { paddingTop: 0 },
   conversation: { minWidth: 0 },
@@ -65,8 +69,19 @@ export const styles = stylex.create({
     borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--color-border-emphasized)', borderRadius: 'var(--radius-lg)', backgroundColor: 'var(--color-background-popover)', boxShadow: 'var(--shadow-popover)',
   },
   pickerHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 2, paddingRight: 4, paddingBottom: 3, paddingLeft: 4 },
+  pickerHeaderMeta: { display: 'inline-flex', alignItems: 'center', gap: 6 },
   pickerCount: { paddingBlock: 0, paddingInline: 4, color: 'var(--text-tertiary)', fontSize: 'var(--fs-micro)', fontWeight: 600, fontVariantNumeric: 'tabular-nums' },
   pickerList: { display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 'min(360px, calc(100vh - 84px))', overflowY: 'auto' },
+  pickerState: {
+    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+    margin: 0, paddingBlock: 16, paddingInline: 12,
+    color: 'var(--text-tertiary)', fontSize: 'var(--fs-ui)', lineHeight: 1.4, textAlign: 'center',
+  },
+  pickerSpinner: {
+    flex: '0 0 auto', color: 'var(--text-tertiary)',
+    animationName: { default: spin, '@media (prefers-reduced-motion: reduce)': 'none' },
+    animationDuration: '900ms', animationTimingFunction: 'linear', animationIterationCount: 'infinite',
+  },
   sessionRow: {
     height: 'auto', minHeight: 52, paddingTop: 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 7,
     ':focus-visible': { outlineWidth: 2, outlineStyle: 'solid', outlineColor: 'var(--focus)', outlineOffset: -2 },

@@ -1,12 +1,38 @@
-import type { Dirent } from 'node:fs'
+import type { Dirent, Stats } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { canonicalSessionPath } from 'apex-core/session-paths'
 import { createPiSessionMetadataReader, isPiSessionPath, piSessionBucketDir, piSessionRoot, readPiTranscript, resolvePiSessionCandidate } from 'apex-core/sessions/pi'
+import type { SessionMetadata } from 'apex-core/sessions/metadata'
 import type { TranscriptMessage } from 'apex-core/types/api'
 import type { SessionSummary, TranscriptOp } from './protocol'
 
 export const sessionBucket = piSessionBucketDir
+
+const SESSION_LIMIT = 50
+/** Extra mtime-ordered candidates inspected beyond SESSION_LIMIT so slight mtime vs. record-timestamp skew still sorts accurately. */
+const CANDIDATE_WINDOW = SESSION_LIMIT + 30
+const IO_CONCURRENCY = 16
+
+/** Shared incremental metadata reader so unchanged session files are served from cache and appended files only parse new bytes. */
+const sharedMetadataReader = createPiSessionMetadataReader()
+
+export function readSessionMetadata(path: string, knownStat?: Stats): Promise<SessionMetadata> {
+  return sharedMetadataReader(canonicalSessionPath(path), knownStat)
+}
+
+async function mapConcurrent<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = Array.from<R>({ length: items.length })
+  let next = 0
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await fn(items[index]!)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 
 /**
  * VS Code reports Windows drive letters lowercase (`c:\…`) while Pi and Apex record them uppercase,
@@ -22,7 +48,6 @@ export function isWorkspaceProject(projectPath: string, cwd: string): boolean {
 
 export async function listSessions(cwd: string, root = piSessionRoot()): Promise<SessionSummary[]> {
   const directory = sessionBucket(workspacePath(cwd), root)
-  const readMetadata = createPiSessionMetadataReader()
   let entries: Dirent[]
   try {
     entries = await readdir(directory, { withFileTypes: true })
@@ -30,26 +55,51 @@ export async function listSessions(cwd: string, root = piSessionRoot()): Promise
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw error
   }
+  const files = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
+    .map((entry) => ({ name: entry.name, path: canonicalSessionPath(join(directory, entry.name)) }))
+  if (files.length === 0) return []
+
+  const statted = (
+    await mapConcurrent(files, IO_CONCURRENCY, async (file) => {
+      try {
+        return { ...file, fileStat: await stat(file.path) }
+      } catch {
+        return null
+      }
+    })
+  ).filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+
+  // Newest-modified first; tie-break by filename descending (Pi filenames start with ISO timestamps).
+  statted.sort((a, b) => b.fileStat.mtimeMs - a.fileStat.mtimeMs || b.name.localeCompare(a.name))
+
   const summaries: SessionSummary[] = []
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
-    const path = canonicalSessionPath(join(directory, entry.name))
-    try {
-      const metadata = await readMetadata(path, await stat(path))
-      if (!metadata.projectPath || !isWorkspaceProject(metadata.projectPath, cwd)) continue
-      summaries.push({
-        path,
-        id: metadata.id,
-        title: metadata.title,
-        preview: metadata.firstUserPreview ?? metadata.preview ?? '',
-        updatedAt: metadata.updatedAt,
-        messageCount: metadata.messageCount ?? 0,
-      })
-    } catch {
-      /* A concurrently removed or incomplete file is not a catalog entry. */
+  for (let offset = 0; offset < statted.length && summaries.length < CANDIDATE_WINDOW; offset += IO_CONCURRENCY) {
+    const batch = statted.slice(offset, offset + IO_CONCURRENCY)
+    const batchSummaries = await Promise.all(
+      batch.map(async ({ path, fileStat }): Promise<SessionSummary | null> => {
+        try {
+          const metadata = await sharedMetadataReader(path, fileStat)
+          if (!metadata.projectPath || !isWorkspaceProject(metadata.projectPath, cwd)) return null
+          return {
+            path,
+            id: metadata.id,
+            title: metadata.title,
+            preview: metadata.firstUserPreview ?? metadata.preview ?? '',
+            updatedAt: metadata.updatedAt,
+            messageCount: metadata.messageCount ?? 0,
+          }
+        } catch {
+          /* A concurrently removed or incomplete file is not a catalog entry. */
+          return null
+        }
+      }),
+    )
+    for (const summary of batchSummaries) {
+      if (summary) summaries.push(summary)
     }
   }
-  return summaries.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.path.localeCompare(b.path)).slice(0, 50)
+  return summaries.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.path.localeCompare(b.path)).slice(0, SESSION_LIMIT)
 }
 
 /** Saved rows are already reduced; live events cannot represent their identity or timestamps. */

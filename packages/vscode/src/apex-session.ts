@@ -4,7 +4,6 @@ import { basename, dirname, join } from 'node:path'
 import { canonicalSessionPath } from 'apex-core/session-paths'
 import { DEFAULT_MESSAGE_ENTER_ACTION } from 'apex-core/types/api'
 import { isPathWithin, requireExistingPath } from 'apex-core/validation'
-import { createPiSessionMetadataReader } from 'apex-core/sessions/pi'
 import * as vscode from 'vscode'
 import { createActor, type ActorRefFrom } from 'xstate'
 import { apexSessionTurnMachine, isRunActive } from './apexSessionMachine'
@@ -17,7 +16,7 @@ import { editorPromptContext, scopedEditorRequest } from './editor'
 import { PiRpc, resolvePi } from './pi-rpc'
 import type { HostMessage, HostState, PromptImage, QueuedPrompt, RuntimeCommand, ThinkingLevel, TranscriptOp, WebviewMessage } from './protocol'
 import { assertSessionFree, sessionOwnerLabels, VsCodeRuntimeOwner } from './runtime-owner'
-import { isWorkspaceProject, listSessions, readSessionTranscript, sessionBucket, sessionTranscriptOps, workspacePath } from './session-catalog'
+import { isWorkspaceProject, listSessions, readSessionMetadata, readSessionTranscript, sessionBucket, sessionTranscriptOps, workspacePath } from './session-catalog'
 
 type Json = Record<string, unknown>
 
@@ -76,6 +75,7 @@ export class ApexSession implements vscode.Disposable {
   private seq = 0
   private currentPath: string | null = null
   private readonly owner = new VsCodeRuntimeOwner(() => this.cwd, () => this.rpc?.pid)
+  private readonly sessionRoot?: string
   private state: HostState = {
     status: 'starting',
     homeDir: homedir(),
@@ -403,12 +403,12 @@ export class ApexSession implements vscode.Disposable {
     vscode.window.setStatusBarMessage('$(sync~spin) Apex: opening session…', new Promise<void>((resolve) => { finishProgress = resolve }))
     try {
       const target = canonicalSessionPath(path)
-      if (!target.endsWith('.jsonl') || dirname(target) !== canonicalSessionPath(sessionBucket(this.cwd))) throw new Error('Session is not in the current workspace catalog.')
+      if (!target.endsWith('.jsonl') || dirname(target) !== canonicalSessionPath(sessionBucket(this.cwd, this.sessionRoot))) throw new Error('Session is not in the current workspace catalog.')
       await assertSessionFree(target)
-      const metadata = await createPiSessionMetadataReader()(target)
+      const metadata = await readSessionMetadata(target)
       if (!metadata.projectPath || !isWorkspaceProject(metadata.projectPath, this.cwd)) throw new Error('Session belongs to a different workspace.')
       const ops = await sessionTranscriptOps(target)
-      if (this.rpc !== rpc || this.state.isStreaming || !this.localReady) throw new Error('Cannot switch sessions while Pi is starting, busy, or not running.')
+      if (this.rpc !== rpc || this.state.isStreaming || !this.connectionActor.getSnapshot().matches('switching')) throw new Error('Cannot switch sessions while Pi is starting, busy, or not running.')
       const runtimeState = await rpc.command<Json>('get_state')
       if (runtimeState.isStreaming === true || runtimeState.isCompacting === true) throw new Error('Cannot switch sessions while Pi is busy.')
       finishReservation = this.owner.reserve(target)
@@ -443,7 +443,7 @@ export class ApexSession implements vscode.Disposable {
 
   private async attachDesktop(path: string): Promise<boolean> {
     const generation = this.launchGeneration
-    const metadata = await createPiSessionMetadataReader()(path)
+    const metadata = await readSessionMetadata(path)
     if (this.shutdown || generation !== this.launchGeneration) throw new Error('Editor session changed during Desktop attachment.')
     if (!metadata.projectPath || !isWorkspaceProject(metadata.projectPath, this.cwd)) throw new Error('Session belongs to a different workspace. Open its VS Code folder first.')
     if (this.attached?.path === path && this.attached.isConnected) { this.attached.replay(); return true }
