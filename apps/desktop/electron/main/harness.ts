@@ -1,5 +1,5 @@
 import { join, posix } from 'node:path'
-import { WINDOWS_ENTRYPOINTS } from 'apex-core/pi-harness'
+import { managedPiBinDirs } from 'apex-core/pi-harness'
 
 import type { HarnessId } from '../../src/types/api'
 
@@ -20,8 +20,8 @@ export interface HarnessDescriptor {
   bundledResourceDirs: readonly (readonly string[])[]
   /** Harness-specific locations beyond the shared package-manager and system directories. */
   candidateDirs: (platform: NodeJS.Platform, home: string, env: NodeJS.ProcessEnv) => string[]
-  /** Official npm `.cmd` shim on Windows and the package entrypoint below `<shim dir>\node_modules`. */
-  windowsNpmShim?: { shim: string; entrypoints: readonly (readonly string[])[] }
+  /** Windows command shim handled by the shared Pi launcher resolver. */
+  windowsShim?: string
   agentDir: (home: string) => string
   sessionRoot: (home: string) => string
 }
@@ -34,8 +34,12 @@ export const HARNESSES = {
     executableName: (platform) => (platform === 'win32' ? 'pi.exe' : 'pi'),
     binaryEnvVar: 'PI_BINARY',
     bundledResourceDirs: [],
-    candidateDirs: (platform, home, env) => (platform === 'win32' ? [] : [posix.join(env.XDG_DATA_HOME ?? posix.join(home, '.local', 'share'), 'pi-node', 'current', 'bin')]),
-    windowsNpmShim: { shim: 'pi.cmd', entrypoints: WINDOWS_ENTRYPOINTS },
+    candidateDirs: (platform, home, env) => {
+      const dirs = managedPiBinDirs(platform, home, env)
+      if (platform !== 'win32') dirs.push(posix.join(env.XDG_DATA_HOME ?? posix.join(home, '.local', 'share'), 'pi-node', 'current', 'bin'))
+      return dirs
+    },
+    windowsShim: 'pi.cmd',
     agentDir: (home) => join(home, '.pi', 'agent'),
     sessionRoot: (home) => join(home, '.pi', 'agent', 'sessions'),
   },

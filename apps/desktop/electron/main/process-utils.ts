@@ -1,11 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { accessSync, closeSync, constants as fsConstants, openSync, readdirSync, readSync } from 'node:fs'
+import { constants as fsConstants, readdirSync } from 'node:fs'
 import { access, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, posix, win32 } from 'node:path'
 import type { ProcessFailureReason, ProcessOutcome } from '../../src/types/api'
 import { HARNESSES, type HarnessDescriptor } from './harness'
 import { createAdmissionQueue } from 'apex-core/lib/async'
+import { officialWindowsPiInvocation, readWindowsPiShim, windowsPathDirs } from 'apex-core/pi-harness'
 
 export interface ProcessResult {
   code: number
@@ -282,72 +283,18 @@ interface PrepareExecutableSpawnOptions {
   readShim?: (file: string) => string
 }
 
-function readNpmShim(file: string): string {
-  const fd = openSync(file, 'r')
-  try {
-    const buffer = Buffer.alloc(16 * 1024 + 1)
-    const length = readSync(fd, buffer, 0, buffer.length, 0)
-    if (length > 16 * 1024) throw new Error('npm command shim exceeds the 16 KiB limit')
-    return buffer.toString('utf8', 0, length)
-  } finally {
-    closeSync(fd)
-  }
-}
-
-function canAccessPath(candidate: string, mode: number): boolean {
-  try {
-    accessSync(candidate, mode)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Resolves official Windows npm shims declared on harness descriptors without
- * running cmd.exe. npm puts the package entry point below the shim directory,
- * so Apex can invoke that fixed JavaScript file with a validated Node
- * executable and keep shell=false.
- */
+/** Invoke official Windows shims without evaluating batch commands. */
 export function prepareExecutableSpawn(file: string, args: readonly string[], env: NodeJS.ProcessEnv = safeChildEnvironment(), options: PrepareExecutableSpawnOptions = {}): ExecutableSpawnInvocation {
   const platform = options.platform ?? process.platform
   const childEnvironment = executableChildEnvironment(file, env, platform)
-  const descriptor = platform === 'win32' ? Object.values(HARNESSES).find((harness) => harness.windowsNpmShim?.shim === win32.basename(file).toLowerCase()) : undefined
-  if (!descriptor?.windowsNpmShim) {
-    return { file, args: [...args], env: childEnvironment }
-  }
-
-  const canAccess = options.canAccess ?? canAccessPath
-  const shim = (options.readShim ?? readNpmShim)(file)
-  // Match only npm's quoted Node invocation and its fixed package target.
-  // Never interpret any of the surrounding batch commands.
-  const targets = [...shim.matchAll(/"%_prog%"[ \t]+"%dp0%\\node_modules\\([^"\r\n]+)"[ \t]+%\*[ \t]*(?:\r?$)/gmu)]
-  const segments = targets.length === 1 ? descriptor.windowsNpmShim.entrypoints.find((entry) => entry.join('\\') === targets[0]?.[1]) : undefined
-  if (!segments) throw new Error(`The ${descriptor.agentName} npm command shim does not point to an official ${descriptor.agentName} installation`)
-  const entrypoint = win32.join(win32.dirname(file), 'node_modules', ...segments)
-  if (!canAccess(entrypoint, fsConstants.F_OK)) throw new Error(`The ${descriptor.agentName} npm command shim does not point to an official ${descriptor.agentName} installation`)
+  if (platform !== 'win32' || win32.basename(file).toLowerCase() !== HARNESSES.pi.windowsShim) return { file, args: [...args], env: childEnvironment }
+  const shim = (options.readShim ?? readWindowsPiShim)(file)
   const homeValue = options.home ?? childEnvironment.USERPROFILE
   const home = homeValue && win32.isAbsolute(homeValue) ? homeValue : homedir()
-  const pathDirectories = [childEnvironment.Path, childEnvironment.PATH].flatMap((value) => (value ?? '').split(';')).filter((directory) => Boolean(directory && win32.isAbsolute(directory)))
-  const nodeDirectories = [
-    win32.dirname(file),
-    ...versionManagerRuntimeDirs(childEnvironment, platform, home),
-    ...pathDirectories,
-    childEnvironment.ProgramFiles ? win32.join(childEnvironment.ProgramFiles, 'nodejs') : '',
-    childEnvironment.LOCALAPPDATA ? win32.join(childEnvironment.LOCALAPPDATA, 'Programs', 'nodejs') : '',
-  ]
-  const seen = new Set<string>()
-  const node = nodeDirectories
-    .filter((directory) => {
-      const key = directory.toLowerCase()
-      if (!directory || seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .map((directory) => win32.join(directory, 'node.exe'))
-    .find((candidate) => canAccess(candidate, fsConstants.X_OK))
-  if (!node) throw new Error(`Node.js was not found for the ${descriptor.agentName} npm command shim`)
-  return { file: node, args: [entrypoint, ...args], env: childEnvironment }
+  const fallback = [...versionManagerRuntimeDirs(childEnvironment, platform, home), ...windowsPathDirs(childEnvironment)]
+  const invocation = officialWindowsPiInvocation(file, shim, env, fallback, options.canAccess)
+  if (!invocation) throw new Error('The Pi command shim does not point to an official Pi installation')
+  return { file: invocation.file, args: [...invocation.args, ...args], env: childEnvironment }
 }
 
 /**
@@ -457,7 +404,7 @@ function sharedHarnessCandidateDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Pla
 export function harnessExecutableCandidates(descriptor: HarnessDescriptor, env: NodeJS.ProcessEnv = process.env, platform = process.platform, configuredPath?: string, home = homedir()): string[] {
   const pathApi = platform === 'win32' ? win32 : posix
   const executable = descriptor.executableName(platform)
-  const executableNames = platform === 'win32' && descriptor.windowsNpmShim ? [executable, descriptor.windowsNpmShim.shim] : [executable]
+  const executableNames = platform === 'win32' && descriptor.windowsShim ? [executable, descriptor.windowsShim] : [executable]
   const candidates: string[] = []
   if (configuredPath && isAbsolutePathForPlatform(configuredPath, platform)) candidates.push(configuredPath)
   const configured = env[descriptor.binaryEnvVar]
@@ -465,8 +412,8 @@ export function harnessExecutableCandidates(descriptor: HarnessDescriptor, env: 
   if (typeof process.resourcesPath === 'string') {
     for (const segments of descriptor.bundledResourceDirs) candidates.push(pathApi.join(process.resourcesPath, ...segments, executable))
   }
-  const pathValues = platform === 'win32' ? [env.Path, env.PATH] : [env.PATH]
-  for (const directory of pathValues.flatMap((value) => (value ?? '').split(platform === 'win32' ? ';' : delimiter))) {
+  const pathDirs = platform === 'win32' ? windowsPathDirs(env) : (env.PATH ?? '').split(delimiter)
+  for (const directory of pathDirs) {
     if (directory && isAbsolutePathForPlatform(directory, platform)) {
       for (const name of executableNames) candidates.push(pathApi.join(directory, name))
     }

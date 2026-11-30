@@ -1,0 +1,457 @@
+import * as stylex from '@stylexjs/stylex'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import type {
+  ApexModelDescriptor,
+  ApexProviderDescriptor,
+  ApexThinkingLevel,
+  HarnessId,
+  RuntimeInfo,
+} from '@/types/api'
+import {
+  fusionModelIdentity,
+  PI_BEHAVIOR_MODE_OPTIONS,
+  PI_HYDRA_TIER_OPTIONS,
+  type PiBehaviorMode,
+  type PiFusionModelChoice,
+  type PiFusionPair,
+  type PiHydraTier,
+} from '@/lib/harness'
+import { Lightning, SlidersHorizontal, Warning } from './icons'
+
+export interface ActiveConfigOverviewProps {
+  harness: HarnessId
+  conversationOnly: boolean
+  mode: PiBehaviorMode
+  hydraTier: PiHydraTier
+  fusionPair: PiFusionPair | null
+  model: string
+  effort: ApexThinkingLevel
+  modelsByProvider: ReadonlyMap<string, ApexModelDescriptor[]>
+  providers: ApexProviderDescriptor[]
+  executingModel?: RuntimeInfo['executingModel']
+  fast?: boolean
+  onOpenSettings(): void
+}
+
+const THINKING_LABELS: Record<ApexThinkingLevel, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Standard',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+}
+
+const styles = stylex.create({
+  root: {
+    position: 'relative',
+    display: 'inline-flex',
+    alignItems: 'center',
+    minWidth: 0,
+    maxWidth: 'calc(100% - 68px)',
+    flex: '0 1 auto',
+  },
+  trigger: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    minWidth: 0,
+    maxWidth: '100%',
+    height: 26,
+    overflow: 'hidden',
+    paddingBlock: 0,
+    paddingInline: 7,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: {
+      default: 'transparent',
+      ':hover': 'var(--border)',
+    },
+    borderRadius: 'var(--radius-sm)',
+    color: {
+      default: 'var(--text-tertiary)',
+      ':hover': 'var(--text-secondary)',
+    },
+    backgroundColor: {
+      default: 'transparent',
+      ':hover': 'var(--surface-hover)',
+    },
+    fontSize: 'var(--fs-meta)',
+    lineHeight: 1.2,
+    cursor: 'pointer',
+    transition: 'color var(--fast), background-color var(--fast), border-color var(--fast)',
+  },
+  triggerOpen: {
+    borderColor: 'var(--border)',
+    color: 'var(--text)',
+    backgroundColor: 'var(--surface-hover)',
+  },
+  mode: {
+    flex: '0 0 auto',
+    color: 'var(--text-secondary)',
+    fontWeight: 540,
+    whiteSpace: 'nowrap',
+  },
+  sep: {
+    flex: '0 0 auto',
+    opacity: 0.55,
+  },
+  model: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  popover: {
+    position: 'absolute',
+    zIndex: 60,
+    left: 0,
+    bottom: 'calc(100% + 8px)',
+    width: 'min(300px, calc(100vw - 32px))',
+    paddingBlock: 10,
+    paddingInline: 12,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: 'var(--border)',
+    borderRadius: 'var(--radius-lg)',
+    backgroundColor: 'var(--surface-raised)',
+    boxShadow: 'var(--shadow-popover)',
+    display: 'grid',
+    gap: 9,
+  },
+  header: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  heading: {
+    color: 'var(--text-tertiary)',
+    fontSize: 'var(--fs-micro)',
+    fontWeight: 600,
+    letterSpacing: '0.02em',
+    textTransform: 'uppercase',
+  },
+  configure: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 22,
+    paddingBlock: 0,
+    paddingInline: 6,
+    borderRadius: 'var(--radius-xs)',
+    color: {
+      default: 'var(--text-secondary)',
+      ':hover': 'var(--text)',
+    },
+    backgroundColor: {
+      default: 'transparent',
+      ':hover': 'var(--surface-hover)',
+    },
+    fontSize: 'var(--fs-micro)',
+    fontWeight: 540,
+    cursor: 'pointer',
+    transition: 'color var(--fast), background-color var(--fast)',
+  },
+  rows: {
+    display: 'grid',
+    gap: 8,
+  },
+  row: {
+    display: 'grid',
+    gap: 2,
+    minWidth: 0,
+  },
+  rowDivider: {
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopStyle: 'solid',
+    borderTopColor: 'var(--border-subtle)',
+  },
+  labelRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  label: {
+    color: 'var(--text-tertiary)',
+    fontSize: 'var(--fs-micro)',
+    fontWeight: 540,
+  },
+  value: {
+    color: 'var(--text)',
+    fontSize: 'var(--fs-ui)',
+    fontWeight: 540,
+    lineHeight: 1.35,
+    overflowWrap: 'anywhere',
+  },
+  meta: {
+    color: 'var(--text-tertiary)',
+    fontSize: 'var(--fs-micro)',
+    lineHeight: 1.35,
+  },
+  pill: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 3,
+    paddingBlock: 1,
+    paddingInline: 6,
+    borderRadius: 999,
+    backgroundColor: 'var(--apex-soft)',
+    color: 'var(--apex)',
+    fontSize: 'var(--fs-micro)',
+    fontWeight: 560,
+  },
+  fallbackRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 5,
+    color: 'var(--warning)',
+    fontSize: 'var(--fs-meta)',
+    fontWeight: 540,
+  },
+  fastRow: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    color: 'var(--apex)',
+    fontSize: 'var(--fs-meta)',
+    fontWeight: 540,
+  },
+})
+
+function resolveModel(
+  key: string,
+  modelsByProvider: ReadonlyMap<string, ApexModelDescriptor[]>,
+  providers: ApexProviderDescriptor[],
+): { label: string; providerLabel?: string } {
+  if (!key) return { label: 'No model selected' }
+  for (const [providerId, list] of modelsByProvider) {
+    const found = list.find((candidate) => candidate.key === key)
+    if (found) {
+      const providerLabel = providers.find((provider) => provider.id === providerId)?.name ?? providerId
+      return { label: found.name, providerLabel }
+    }
+  }
+  const slash = key.indexOf('/')
+  if (slash > 0) {
+    const providerId = key.slice(0, slash)
+    const providerLabel = providers.find((provider) => provider.id === providerId)?.name ?? providerId
+    return { label: key.slice(slash + 1), providerLabel }
+  }
+  return { label: key }
+}
+
+function resolveFusionChoice(
+  choice: PiFusionModelChoice,
+  modelsByProvider: ReadonlyMap<string, ApexModelDescriptor[]>,
+  providers: ApexProviderDescriptor[],
+): { label: string; providerLabel: string; thinkingLabel: string } {
+  const model = modelsByProvider.get(choice.provider)?.find((candidate) => candidate.id === choice.modelId)
+  const providerLabel = providers.find((provider) => provider.id === choice.provider)?.name ?? choice.provider
+  return {
+    label: model?.name ?? choice.modelId ?? fusionModelIdentity(choice),
+    providerLabel,
+    thinkingLabel: THINKING_LABELS[choice.thinking],
+  }
+}
+
+export function ActiveConfigOverview({
+  harness,
+  conversationOnly,
+  mode,
+  hydraTier,
+  fusionPair,
+  model,
+  effort,
+  modelsByProvider,
+  providers,
+  executingModel,
+  fast,
+  onOpenSettings,
+}: ActiveConfigOverviewProps) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverId = useId()
+  const prefersReducedMotion = useReducedMotion()
+  const skipMotion =
+    Boolean(prefersReducedMotion)
+    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
+    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
+
+  const showMode = harness === 'pi' && !conversationOnly
+  const modeOption = useMemo(
+    () => PI_BEHAVIOR_MODE_OPTIONS.find((option) => option.value === mode),
+    [mode],
+  )
+  const hydraOption = useMemo(
+    () => (hydraTier !== 'off' ? PI_HYDRA_TIER_OPTIONS.find((option) => option.value === hydraTier) : undefined),
+    [hydraTier],
+  )
+  const activeModel = useMemo(
+    () => resolveModel(model, modelsByProvider, providers),
+    [model, modelsByProvider, providers],
+  )
+  const leadModel = useMemo(
+    () => (fusionPair ? resolveFusionChoice(fusionPair.lead, modelsByProvider, providers) : null),
+    [fusionPair, modelsByProvider, providers],
+  )
+  const sidekickModel = useMemo(
+    () => (fusionPair ? resolveFusionChoice(fusionPair.sidekick, modelsByProvider, providers) : null),
+    [fusionPair, modelsByProvider, providers],
+  )
+
+  const showHydraTier = showMode && (mode === 'hydra' || (mode === 'utopia' && hydraTier !== 'off'))
+  const hydraTierShort = hydraTier === 'off' ? undefined : hydraTier.charAt(0).toUpperCase() + hydraTier.slice(1)
+  const modeSummary = showMode
+    ? (showHydraTier && hydraTierShort ? `${modeOption?.label ?? mode} · ${hydraTierShort}` : (modeOption?.label ?? mode))
+    : undefined
+
+  const modelSummary = showMode && mode === 'fusion'
+    ? (leadModel && sidekickModel ? `${leadModel.label} + ${sidekickModel.label}` : 'Pair not reported')
+    : activeModel.label
+
+  const tooltipText = modeSummary ? `${modeSummary} — ${modelSummary}` : modelSummary
+
+  if (!showMode && !model) return null
+
+  return (
+    <div ref={rootRef} className={`active-config-overview ${stylex.props(styles.root).className ?? ''}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`active-config-overview__trigger ${stylex.props(styles.trigger, open && styles.triggerOpen).className ?? ''}`}
+        aria-label="Active mode and models"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        title={tooltipText}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {modeSummary ? <span {...stylex.props(styles.mode)}>{modeSummary}</span> : null}
+        {modeSummary ? <span {...stylex.props(styles.sep)} aria-hidden="true">·</span> : null}
+        <span {...stylex.props(styles.model)}>{modelSummary}</span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            id={popoverId}
+            role="dialog"
+            aria-label="Active mode and models"
+            className={`active-config-overview__popover ${stylex.props(styles.popover).className ?? ''}`}
+            style={{ transformOrigin: 'bottom left' }}
+            initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: 4 }}
+            animate={{ opacity: 1, scale: 1, y: 0, transition: skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }}
+            exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: 3, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
+          >
+            <div {...stylex.props(styles.header)}>
+              <span {...stylex.props(styles.heading)}>Active setup</span>
+              <button
+                type="button"
+                {...stylex.props(styles.configure)}
+                onClick={() => {
+                  setOpen(false)
+                  onOpenSettings()
+                }}
+              >
+                <SlidersHorizontal size={12} aria-hidden="true" />
+                <span>Configure</span>
+              </button>
+            </div>
+            <div {...stylex.props(styles.rows)}>
+              {showMode ? (
+                <div {...stylex.props(styles.row)}>
+                  <div {...stylex.props(styles.labelRow)}>
+                    <span {...stylex.props(styles.label)}>Mode</span>
+                    {showHydraTier && hydraTierShort ? (
+                      <span {...stylex.props(styles.pill)}>Hydra: {hydraTierShort}</span>
+                    ) : null}
+                  </div>
+                  <span {...stylex.props(styles.value)}>{modeOption?.label ?? mode}</span>
+                  {modeOption?.detail ? <span {...stylex.props(styles.meta)}>{modeOption.detail}</span> : null}
+                  {showHydraTier && hydraOption?.detail ? <span {...stylex.props(styles.meta)}>{hydraOption.detail}</span> : null}
+                </div>
+              ) : null}
+
+              {showMode && mode === 'fusion' ? (
+                <div {...stylex.props(styles.row, styles.rowDivider)}>
+                  {leadModel && sidekickModel ? (
+                    <>
+                      <div {...stylex.props(styles.row)}>
+                        <span {...stylex.props(styles.label)}>Lead model</span>
+                        <span {...stylex.props(styles.value)}>{leadModel.label}</span>
+                        <span {...stylex.props(styles.meta)}>{leadModel.providerLabel} · Thinking: {leadModel.thinkingLabel}</span>
+                      </div>
+                      <div {...stylex.props(styles.row, styles.rowDivider)}>
+                        <span {...stylex.props(styles.label)}>Sidekick model</span>
+                        <span {...stylex.props(styles.value)}>{sidekickModel.label}</span>
+                        <span {...stylex.props(styles.meta)}>{sidekickModel.providerLabel} · Thinking: {sidekickModel.thinkingLabel}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span {...stylex.props(styles.label)}>Models</span>
+                      <span {...stylex.props(styles.meta)}>Fusion pair not reported yet.</span>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div {...stylex.props(styles.row, showMode && styles.rowDivider)}>
+                  <span {...stylex.props(styles.label)}>Model</span>
+                  <span {...stylex.props(styles.value)}>{activeModel.label}</span>
+                  <span {...stylex.props(styles.meta)}>
+                    {activeModel.providerLabel ? `${activeModel.providerLabel} · ` : ''}Thinking: {THINKING_LABELS[effort]}
+                  </span>
+                </div>
+              )}
+
+              {executingModel?.isFallback ? (
+                <div {...stylex.props(styles.row, styles.rowDivider)}>
+                  <span {...stylex.props(styles.label)}>Fallback active</span>
+                  <span {...stylex.props(styles.fallbackRow)}>
+                    <Warning size={12} aria-hidden="true" />
+                    <span>Running on {executingModel.label}</span>
+                  </span>
+                </div>
+              ) : null}
+
+              {fast ? (
+                <div {...stylex.props(styles.row, styles.rowDivider)}>
+                  <span {...stylex.props(styles.label)}>Service tier</span>
+                  <span {...stylex.props(styles.fastRow)}>
+                    <Lightning size={12} aria-hidden="true" />
+                    <span>Fast</span>
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </div>
+  )
+}

@@ -294,10 +294,24 @@ describe('Pi discovery candidates', () => {
     expect(candidates.every((candidate) => isAbsolutePathForPlatform(candidate, 'darwin'))).toBe(true)
   })
 
-  it('discovers only the official Pi npm command shim alongside native Windows executables', () => {
+  it('finds managed Pi without inheriting the installer PATH', () => {
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      const windows = platform === 'win32'
+      const home = windows ? 'C:\\Users\\Ada' : '/home/ada'
+      const agent = windows ? 'D:\\Pi Agent' : '/custom/pi agent'
+      const managed = windows ? `${home}\\.pi\\agent\\bin\\pi.cmd` : `${home}/.pi/agent/bin/pi`
+      const custom = windows ? `${agent}\\bin\\pi.cmd` : `${agent}/bin/pi`
+      expect(harnessExecutableCandidates(HARNESSES.pi, {}, platform, undefined, home)).toContain(managed)
+      expect(harnessExecutableCandidates(HARNESSES.pi, { PI_CODING_AGENT_DIR: agent }, platform, undefined, home)).toContain(custom)
+      expect(harnessExecutableCandidates(HARNESSES.pi, { APEX_E2E_HIDE_WINDOWS: '1' }, platform, undefined, home)).not.toContain(managed)
+    }
+  })
+
+  it('discovers only official Pi command shims alongside native Windows executables', () => {
     const candidates = harnessExecutableCandidates(HARNESSES.pi, {
-      Path: 'C:\\Windows', APPDATA: 'C:\\Users\\Ada\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
+      Path: 'C:\\Windows;"D:\\Pi; Tools"', APPDATA: 'C:\\Users\\Ada\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
     }, 'win32', undefined, 'C:\\Users\\Ada')
+    expect(candidates).toContain('D:\\Pi; Tools\\pi.cmd')
     expect(candidates).toContain('C:\\Users\\Ada\\AppData\\Roaming\\npm\\pi.exe')
     expect(candidates).toContain('C:\\Users\\Ada\\AppData\\Roaming\\npm\\pi.cmd')
     expect(candidates.some((candidate) => candidate.endsWith('omp.cmd') || candidate.endsWith('prime-agent.cmd'))).toBe(false)
@@ -326,6 +340,45 @@ describe('Pi discovery candidates', () => {
     expect(invocation.env.Path).toContain('C:\\Users\\Ada\\AppData\\Roaming\\npm')
   })
 
+  const managedInvocation = '"%node%" "%~dp0pi-launcher.js" %*'
+  const standaloneSetup = 'IF EXIST "%LOCALAPPDATA%\\pi-node\\current\\node.exe" SET "node=%LOCALAPPDATA%\\pi-node\\current\\node.exe"'
+  const managedDirectory = 'C:\\Pi Agent\\bin'
+  const managedShim = `${managedDirectory}\\pi.cmd`
+  const launcher = `${managedDirectory}\\pi-launcher.js`
+  const marker = 'C:\\Pi Agent\\install\\managed-install.json'
+  const local = 'C:\\Users\\Ada\\AppData\\Local'
+  const systemNode = 'C:\\Program Files\\nodejs\\node.exe'
+  const standaloneNode = `${local}\\pi-node\\current\\node.exe`
+
+  it.each([
+    { setup: '', standaloneInstalled: true, expected: systemNode },
+    { setup: standaloneSetup, standaloneInstalled: true, expected: standaloneNode },
+    { setup: standaloneSetup, standaloneInstalled: false, expected: systemNode },
+  ])('starts the managed launcher using the installer-selected Node ($setup / $standaloneInstalled)', ({ setup, standaloneInstalled, expected }) => {
+    const files = new Set([launcher, marker, systemNode, ...(standaloneInstalled ? [standaloneNode] : [])])
+    const args = ['--mode', 'rpc', '--append-system-prompt', 'a & b']
+    const invocation = prepareExecutableSpawn(managedShim, args, { PROGRAMFILES: 'C:\\Program Files', LOCALAPPDATA: local }, {
+      platform: 'win32', canAccess: (path) => files.has(path), readShim: () => ['@ECHO off', 'SETLOCAL', 'SET "node=node"', setup, managedInvocation, 'EXIT /B %ERRORLEVEL%'].join('\r\n'),
+    })
+    expect(invocation.file).toBe(expected)
+    expect(invocation.args).toEqual([launcher, ...args])
+  })
+
+  it('prefers the Node on the managed shim’s original PATH over Apex discovery fallbacks', () => {
+    const pathNode = 'C:\\Tools\\Node\\node.exe'
+    const files = new Set([launcher, marker, pathNode, 'C:\\nvm\\current\\node.exe'])
+    const invocation = prepareExecutableSpawn(managedShim, ['--version'], { Path: '"C:\\Tools\\Node"', NVM_SYMLINK: 'C:\\nvm\\current' }, {
+      platform: 'win32', canAccess: (path) => files.has(path), readShim: () => managedInvocation,
+    })
+    expect(invocation.file).toBe(pathNode)
+  })
+
+  it.each([marker, launcher])('rejects incomplete managed installations missing %s', (missing) => {
+    expect(() => prepareExecutableSpawn(managedShim, [], {}, {
+      platform: 'win32', readShim: () => managedInvocation, canAccess: (path) => path !== missing,
+    })).toThrow(/official Pi installation/)
+  })
+
   it('rejects missing official Pi entrypoints without enabling arbitrary Windows shims', () => {
     expect(prepareExecutableSpawn('C:\\Tools\\omp.cmd', ['--version'], {}, { platform: 'win32' })).toMatchObject({
       file: 'C:\\Tools\\omp.cmd',
@@ -338,7 +391,10 @@ describe('Pi discovery candidates', () => {
     })).toThrow(/official Pi installation/)
   })
 
-  it.each(['@echo off', '"%_prog%" "%dp0%\\node_modules\\evil\\cli.js" %*', '"%_prog%" "%dp0%\\node_modules\\@mariozechner\\pi-coding-agent\\dist\\cli.js" %* & evil'])('rejects unrecognized shim targets: %s', (shim) => {
+  it.each([
+    '@echo off', '"%_prog%" "%dp0%\\node_modules\\evil\\cli.js" %*', '"%_prog%" "%dp0%\\node_modules\\@mariozechner\\pi-coding-agent\\dist\\cli.js" %* & evil',
+    '"%node%" "%~dp0other.js" %*', `${managedInvocation} & evil`, `${managedInvocation}\r\n"%_prog%" "%dp0%\\node_modules\\@mariozechner\\pi-coding-agent\\dist\\cli.js" %*`,
+  ])('rejects unrecognized shim targets: %s', (shim) => {
     expect(() => prepareExecutableSpawn('C:\\Tools\\pi.cmd', [], {}, {
       platform: 'win32', canAccess: () => true, readShim: () => shim,
     })).toThrow(/official Pi installation/)

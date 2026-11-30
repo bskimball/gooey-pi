@@ -66,6 +66,7 @@ import type {
 	TerminalPromptContext,
 	VoiceTranscriptionProvider,
 } from "@/types/api";
+import { ActiveConfigOverview } from "./ActiveConfigOverview";
 import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPicker";
 import { ComposerQueue } from "./ComposerQueue";
 import { ContextUsageRing } from "./ContextUsageRing";
@@ -1174,6 +1175,23 @@ export const Composer = memo(function Composer({
 							}}
 						/>
 						<IconButton ref={settingsTriggerRef} label="Chat settings" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => { setMenu(null); setSettingsOpen(true); }}><Gear size={16} /></IconButton>
+						<ActiveConfigOverview
+							harness={harness}
+							conversationOnly={conversationOnly}
+							mode={modeController.mode}
+							hydraTier={modeController.hydraTier}
+							fusionPair={modeController.pair}
+							model={model}
+							effort={effort}
+							modelsByProvider={modelsByProvider}
+							providers={providers}
+							executingModel={executingModel ?? undefined}
+							fast={fast}
+							onOpenSettings={() => {
+								setMenu(null);
+								setSettingsOpen(true);
+							}}
+						/>
 						<ExecutingModelChip executingModel={executingModel ?? undefined} />
 						{harness === "pi" && !conversationOnly ? <PiModeStatus controller={modeController} /> : null}
 					</div>

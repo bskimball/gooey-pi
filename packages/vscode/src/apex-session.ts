@@ -193,7 +193,7 @@ export class ApexSession implements vscode.Disposable {
       launchToken = environment.APEX_BROWSER_TOKEN
       this.browserToken = launchToken
       rpc = new PiRpc(
-        resolvePi(config.get('piPath', '')),
+        resolvePi(config.get('piPath', ''), this.cwd),
         ['--mode', 'rpc', '--extension', this.browser.extensionPath, '--extension', join(this.distDirectory, 'extensions', 'apex-browser-agent.ts'), '--extension', join(this.distDirectory, 'extensions', 'editor-extension.ts')],
         this.cwd,
         (record) => {

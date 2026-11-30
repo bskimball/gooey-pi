@@ -2,7 +2,7 @@
   "name": "apex-vscode",
   "displayName": "Apex",
   "description": "The Apex workspace for Pi, inside VS Code.",
-  "version": "0.1.11",
+  "version": "0.1.14",
   "publisher": "bdkinc",
   "license": "MIT",
   "private": true,
@@ -125,7 +125,7 @@
         "apex.piPath": {
           "type": "string",
           "default": "",
-          "description": "Absolute path to the pi executable (pi.cmd on Windows). Leave empty to auto-detect the global npm install."
+          "description": "Absolute path to the Pi executable (pi.cmd on Windows). Leave empty to detect Pi on PATH or in its managed install directory."
         },
         "apex.messageEnterAction": {
           "type": "string",

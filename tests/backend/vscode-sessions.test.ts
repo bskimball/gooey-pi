@@ -1,12 +1,12 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { RPC_READ_FRAME_LIMIT_BYTES } from 'apex-core/jsonl-limits'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { diagnosticPrompt, selectionPrompt, SELECTION_CHAR_LIMIT } from '../../packages/vscode/src/editor-prompts'
 import { gitStatusFromRepository, GIT_ENTRY_LIMIT, type GitRepository } from '../../packages/vscode/src/git-status'
-import { PiRpc } from '../../packages/vscode/src/pi-rpc'
+import { PiRpc, resolvePi } from '../../packages/vscode/src/pi-rpc'
 import { sessionPathFromUri } from '../../packages/vscode/src/extension'
 import { assertSessionFree, VsCodeRuntimeOwner } from '../../packages/vscode/src/runtime-owner'
 import * as runtimeOwners from 'apex-core/sessions/runtime-owners'
@@ -441,6 +441,78 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     } finally {
       await session.rpc?.dispose()
       configuration.mockRestore()
+    }
+  })
+})
+
+describe('VS Code Pi discovery', () => {
+  it.skipIf(process.platform !== 'win32')('resolves an explicit JS override and a local npm shim with a quoted Node PATH', async () => {
+    const { root } = await fixture()
+    const tools = join(root, 'portable; node')
+    await symlink(dirname(process.execPath), tools, 'junction')
+    const bin = join(root, 'node_modules', '.bin')
+    const cli = join(root, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'cli.js')
+    await mkdir(bin, { recursive: true })
+    await mkdir(dirname(cli), { recursive: true })
+    await writeFile(cli, 'process.exit(0)')
+    const shim = join(bin, 'pi.cmd')
+    await writeFile(shim, '"%_prog%" "%dp0%\\..\\@earendil-works\\pi-coding-agent\\dist\\cli.js" %*\r\n')
+    vi.stubEnv('PATH', `"${tools}"`)
+    try {
+      for (const override of [cli, shim]) expect(resolvePi(override)).toEqual({ file: join(tools, 'node.exe'), args: [cli] })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps relative PATH entries rooted at the Pi session cwd ahead of managed Pi', async () => {
+    const { root, cwd } = await fixture()
+    const tools = join(cwd, 'tools')
+    await mkdir(tools, { recursive: true })
+    await mkdir(join(root, 'bin'))
+    for (const dir of [tools, join(root, 'bin')]) await writeFile(join(dir, 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    vi.stubEnv('PI_CODING_AGENT_DIR', root)
+    vi.stubEnv('PATH', 'tools')
+    try {
+      expect(resolvePi('', cwd)).toEqual({ file: join(tools, 'pi'), args: [] })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('starts a managed launcher with no Pi on PATH, automatically or by absolute override', async () => {
+    const agent = await mkdtemp(join(tmpdir(), 'apex-managed-pi-'))
+    directories.push(agent)
+    const bin = join(agent, 'bin')
+    await mkdir(bin)
+    const windows = process.platform === 'win32'
+    const shim = join(bin, windows ? 'pi.cmd' : 'pi')
+    if (windows) {
+      await mkdir(join(agent, 'install'))
+      await writeFile(join(agent, 'install', 'managed-install.json'), '{}')
+      await writeFile(shim, '@ECHO off\r\nSET "node=node"\r\n"%node%" "%~dp0pi-launcher.js" %*\r\n')
+    }
+    await writeFile(windows ? join(bin, 'pi-launcher.js') : shim, `#!/usr/bin/env node\nrequire('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id } = JSON.parse(line); console.log(JSON.stringify({ type: 'response', id, success: true, data: process.argv.slice(2) }))
+    })\n`, { mode: 0o755 })
+    const tools = join(agent, 'tools')
+    await mkdir(tools)
+    if (!windows) await symlink(process.execPath, join(tools, 'node'))
+    vi.stubEnv('PI_CODING_AGENT_DIR', agent)
+    vi.stubEnv('PATH', tools)
+    if (windows) vi.stubEnv('NVM_SYMLINK', dirname(process.execPath))
+    try {
+      const invocation = resolvePi('')
+      expect(invocation).toEqual(resolvePi(shim))
+      expect(windows ? invocation.args[0] : invocation.file).toBe(windows ? join(bin, 'pi-launcher.js') : shim)
+      const rpc = new PiRpc(invocation, ['--mode', 'rpc'], agent, () => {}, () => {})
+      try {
+        await expect(rpc.command('get_state')).resolves.toEqual(['--mode', 'rpc'])
+      } finally {
+        await rpc.dispose()
+      }
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 })

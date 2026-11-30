@@ -209,6 +209,7 @@ export function App() {
                 hidden={specialistsOpen}
                 messages={messages}
                 git={git}
+                cwd={state?.cwd}
                 harness="pi"
                 loading={!state}
                 active={busy}

@@ -34,7 +34,7 @@ body[class*='vscode-'] {
   --surface-subtle: color-mix(in srgb, var(--vscode-foreground, #ccc) 4%, var(--canvas));
   --surface-hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-foreground, #ccc) 7%, var(--canvas)));
   --surface-selected: var(--vscode-list-inactiveSelectionBackground, color-mix(in srgb, var(--vscode-foreground, #ccc) 10%, var(--canvas)));
-  --surface-user: color-mix(in srgb, var(--vscode-foreground, #ccc) 8%, var(--canvas));
+  --surface-user: color-mix(in srgb, var(--surface-hover) 70%, var(--surface-selected));
   --surface-raised: var(--vscode-input-background, var(--surface));
   --text: var(--vscode-foreground, #cccccc);
   --text-primary: var(--text);
@@ -57,5 +57,10 @@ body[class*='vscode-'] {
   --danger: var(--vscode-editorError-foreground, #f87171);
   --danger-soft: color-mix(in srgb, var(--danger) 15%, var(--canvas));
   --shadow-popover: 0 12px 32px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --surface-user: color-mix(in srgb, var(--surface-hover) 82%, var(--surface-selected));
 }
 }
