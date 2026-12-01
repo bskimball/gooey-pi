@@ -46,6 +46,19 @@
 	box-shadow: var(--shadow-elevation-low);
 }
 
+/* Restore Astryx input wrapper focus styles when app StyleX atomic classes
+   in @layer stylex shadow @layer astryx-base. */
+.astryx-text-input:focus-within,
+.astryx-text-area:focus-within {
+	border-color: var(--color-accent);
+	box-shadow: inset 0 0 0 2px var(--color-accent-muted);
+}
+.astryx-text-input:has(:focus-visible),
+.astryx-text-area:has(:focus-visible) {
+	outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+	outline-offset: var(--focus-outline-offset);
+}
+
 /* StyleX hides message actions until hover; the reveal must sit after the `stylex` layer to win. */
 .message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; }
 

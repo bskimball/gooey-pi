@@ -17,6 +17,7 @@ import {
   type PiFusionPair,
   type PiHydraTier,
 } from '@/lib/harness'
+import { ModelPicker } from './ModelPicker'
 import { Lightning, SlidersHorizontal, Warning } from './icons'
 
 export interface ActiveConfigOverviewProps {
@@ -31,6 +32,10 @@ export interface ActiveConfigOverviewProps {
   providers: ApexProviderDescriptor[]
   executingModel?: RuntimeInfo['executingModel']
   fast?: boolean
+  reasoningLevels?: ApexThinkingLevel[]
+  onModelChange?(key: string): void
+  onEffortChange?(effort: ApexThinkingLevel): void
+  disabled?: boolean
   onOpenSettings(): void
 }
 
@@ -205,6 +210,29 @@ const styles = stylex.create({
     fontSize: 'var(--fs-micro)',
     fontWeight: 560,
   },
+  effortField: { marginTop: 8 },
+  effortTrack: {
+    display: 'flex',
+    alignItems: 'center',
+    position: 'relative',
+    touchAction: 'pan-y',
+    userSelect: 'none',
+  },
+  detent: {
+    position: 'relative',
+    flex: 1,
+    minWidth: 0,
+    height: 30,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 'var(--radius-sm)',
+    backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
+    cursor: { default: 'pointer', ':disabled': 'default' },
+    opacity: { default: 1, ':disabled': 0.55 },
+  },
+  rail: { position: 'absolute', insetInline: 0, height: 2, backgroundColor: 'var(--border)' },
+  tick: { position: 'relative', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--text-tertiary)' },
+  thumb: { position: 'absolute', width: 12, height: 12, borderRadius: '50%', backgroundColor: 'var(--apex)', boxShadow: '0 0 0 3px var(--surface-raised)', pointerEvents: 'none' },
   fallbackRow: {
     display: 'flex',
     alignItems: 'center',
@@ -222,6 +250,75 @@ const styles = stylex.create({
     fontWeight: 540,
   },
 })
+
+const EFFORT_HINTS: Record<ApexThinkingLevel, string> = {
+  off: 'No reasoning', minimal: 'Fastest replies', low: 'Faster replies', medium: 'Balanced',
+  high: 'Deeper reasoning', xhigh: 'More thorough', max: 'Most thorough',
+}
+
+function EffortDetents({ levels, effort, onChange, disabled, instant }: {
+  levels: ApexThinkingLevel[]; effort: ApexThinkingLevel; onChange(value: ApexThinkingLevel): void;
+  disabled?: boolean; instant: boolean
+}) {
+  const id = useId()
+  const track = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ pointer: number; index: number } | null>(null)
+  const scrub = (x: number) => {
+    const bounds = track.current?.getBoundingClientRect()
+    if (!drag.current || !bounds?.width || disabled) return
+    const index = Math.max(0, Math.min(levels.length - 1, Math.floor((x - bounds.left) / bounds.width * levels.length)))
+    if (index !== drag.current.index) {
+      drag.current.index = index
+      onChange(levels[index])
+      track.current?.querySelectorAll('button')[index]?.focus({ preventScroll: true })
+    }
+  }
+  return (
+    <div {...stylex.props(styles.row, styles.effortField)}>
+      <div {...stylex.props(styles.labelRow)}>
+        <span {...stylex.props(styles.label)}>Reasoning effort</span>
+        <strong {...stylex.props(styles.value)}>{THINKING_LABELS[effort]}</strong>
+      </div>
+      <div ref={track} role="radiogroup" aria-label="Reasoning effort" aria-describedby={id} {...stylex.props(styles.effortTrack)}
+        onPointerDown={(event) => {
+          if (disabled || event.button !== 0 || drag.current) return
+          drag.current = { pointer: event.pointerId, index: levels.indexOf(effort) }
+          event.currentTarget.setPointerCapture(event.pointerId)
+          scrub(event.clientX)
+        }}
+        onPointerMove={(event) => { if (drag.current?.pointer === event.pointerId) scrub(event.clientX) }}
+        onLostPointerCapture={() => { drag.current = null }}
+      >
+        <span aria-hidden="true" {...stylex.props(styles.rail)} />
+        {levels.map((level, index) => (
+          <button key={level} type="button" role="radio" aria-label={THINKING_LABELS[level]} title={THINKING_LABELS[level]}
+            aria-checked={level === effort} tabIndex={index === Math.max(0, levels.indexOf(effort)) ? 0 : -1}
+            disabled={disabled} {...stylex.props(styles.detent)}
+            onClick={() => { if (effort !== level) onChange(level) }}
+            onKeyDown={(event) => {
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? levels.length - 1
+                : event.key === 'ArrowLeft' ? (index + levels.length - 1) % levels.length
+                : event.key === 'ArrowRight' ? (index + 1) % levels.length : undefined
+              if (next === undefined) return
+              event.preventDefault()
+              if (levels[next] !== effort) onChange(levels[next])
+              track.current?.querySelectorAll('button')[next]?.focus()
+            }}
+          >
+            <span {...stylex.props(styles.tick)} />
+            {level === effort && <motion.div {...stylex.props(styles.thumb)} layoutId={instant ? undefined : `${id}-thumb`}
+              transition={{ type: 'spring', stiffness: 540, damping: 42 }} />}
+          </button>
+        ))}
+      </div>
+      <div {...stylex.props(styles.labelRow, styles.meta)}>
+        <span aria-hidden="true">{THINKING_LABELS[levels[0]]}</span>
+        <span id={id}>{EFFORT_HINTS[effort]}</span>
+        <span aria-hidden="true">{THINKING_LABELS[levels[levels.length - 1]]}</span>
+      </div>
+    </div>
+  )
+}
 
 function resolveModel(
   key: string,
@@ -271,10 +368,12 @@ export function ActiveConfigOverview({
   providers,
   executingModel,
   fast,
+  reasoningLevels, onModelChange, onEffortChange, disabled,
   onOpenSettings,
 }: ActiveConfigOverviewProps) {
   const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
+  // React capture includes ModelPicker’s portaled Astryx layer, unlike DOM.contains().
+  const insidePress = useRef<PointerEvent | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverId = useId()
   const prefersReducedMotion = useReducedMotion()
@@ -286,20 +385,21 @@ export function ActiveConfigOverview({
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false)
+      if (event !== insidePress.current) setOpen(false)
+      insidePress.current = null
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
         setOpen(false)
         triggerRef.current?.focus()
       }
     }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 
@@ -333,19 +433,20 @@ export function ActiveConfigOverview({
 
   const modelSummary = showMode && mode === 'fusion'
     ? (leadModel && sidekickModel ? `${leadModel.label} + ${sidekickModel.label}` : 'Pair not reported')
-    : activeModel.label
+    : `${activeModel.label} · ${THINKING_LABELS[effort]}`
 
   const tooltipText = modeSummary ? `${modeSummary} — ${modelSummary}` : modelSummary
 
   if (!showMode && !model) return null
 
   return (
-    <div ref={rootRef} className={`active-config-overview ${stylex.props(styles.root).className ?? ''}`}>
+    <div onPointerDownCapture={(event) => { insidePress.current = event.nativeEvent }} className={`active-config-overview ${stylex.props(styles.root).className ?? ''}`}>
       <button
         ref={triggerRef}
         type="button"
         className={`active-config-overview__trigger ${stylex.props(styles.trigger, open && styles.triggerOpen).className ?? ''}`}
         aria-label="Active mode and models"
+        aria-description={tooltipText}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
@@ -422,10 +523,15 @@ export function ActiveConfigOverview({
               ) : (
                 <div {...stylex.props(styles.row, showMode && styles.rowDivider)}>
                   <span {...stylex.props(styles.label)}>Model</span>
-                  <span {...stylex.props(styles.value)}>{activeModel.label}</span>
-                  <span {...stylex.props(styles.meta)}>
-                    {activeModel.providerLabel ? `${activeModel.providerLabel} · ` : ''}Thinking: {THINKING_LABELS[effort]}
-                  </span>
+                  {onModelChange ? <ModelPicker value={model} modelsByProvider={modelsByProvider} providers={providers}
+                    disabled={disabled} onChange={onModelChange} /> : <span {...stylex.props(styles.value)}>{activeModel.label}</span>}
+                  {onEffortChange && reasoningLevels && reasoningLevels.length > 1 ? (
+                    <EffortDetents levels={reasoningLevels} effort={effort} onChange={onEffortChange} disabled={disabled} instant={skipMotion} />
+                  ) : (
+                    <span {...stylex.props(styles.meta)}>
+                      {activeModel.providerLabel ? `${activeModel.providerLabel} · ` : ''}Thinking: {THINKING_LABELS[effort]}
+                    </span>
+                  )}
                 </div>
               )}
 

@@ -90,6 +90,7 @@ import {
 } from "./process-utils";
 import { ProjectService } from "./projects";
 import { PiModelCatalogService } from "./providers-pi";
+import { QuotaMonitorService } from "./quota";
 import { RepositoryUseGate } from "./repository-use-gate";
 import { AgentScheduleBridge } from "./schedules/agent-bridge";
 import { ScheduledRunExecutor } from "./schedules/executor";
@@ -131,6 +132,7 @@ let activityCoordinator: ActivityCoordinatorService | null = null;
 let terminals: TerminalService | null = null;
 let downloads: BrowserDownloadGuard | null = null;
 let updateService: UpdateService | null = null;
+let quotaService: QuotaMonitorService | null = null;
 let store: JsonStateStore | null = null;
 let automation: AutomationService | null = null;
 let agentScheduleBridges: AgentScheduleBridge[] = [];
@@ -1333,6 +1335,8 @@ async function bootstrap(): Promise<void> {
 		enabled: app.isPackaged,
 	});
 	updateService = updates;
+	const quota = new QuotaMonitorService({ historyPath: join(userDataPath, "quota-history.json") });
+	quotaService = quota;
 	const refreshHarnesses = async () => {
 		const harnesses = await discovery.refresh();
 		const currentSettings = await reconcileActiveHarness(stateStore, harnesses);
@@ -1363,6 +1367,7 @@ async function bootstrap(): Promise<void> {
 			catalog: piCatalog,
 			settings,
 			updates,
+			quota,
 			cuaDriver,
 			schedules,
 			browser: browserService,
@@ -1427,6 +1432,7 @@ async function bootstrap(): Promise<void> {
 		return;
 	}
 	updates.start();
+	quota.start();
 }
 
 /**
@@ -1592,6 +1598,7 @@ app.on("before-quit", (event) => {
 	const ipcShutdown = registration?.dispose();
 	backgroundMode?.dispose();
 	updateService?.dispose();
+	quotaService?.dispose();
 	piAgents?.beginShutdown();
 	beginProcessShutdown();
 	beginPluginDiscoveryShutdown();

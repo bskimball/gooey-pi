@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TOAST_DURATION_MS, useToast } from '../../apps/desktop/src/hooks/useToast'
+import { TOAST_ACTION_DURATION_MS, TOAST_DURATION_MS, useToast, type ToastInput } from '../../apps/desktop/src/hooks/useToast'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -26,11 +26,11 @@ afterEach(async () => {
 
 describe('useToast', () => {
   it('clears each notification after 2.5 seconds and restarts for a replacement', async () => {
-    let setToast!: (toast: string | null) => void
+    let setToast!: (toast: ToastInput) => void
     function ToastProbe() {
       const state = useToast()
       setToast = state.setToast
-      return <>{state.toast}</>
+      return <>{state.toast?.message ?? ''}</>
     }
 
     await act(async () => { root.render(<ToastProbe />) })
@@ -46,5 +46,24 @@ describe('useToast', () => {
 
     await act(async () => { vi.advanceTimersByTime(TOAST_DURATION_MS) })
     expect(container.textContent).toBe('')
+  })
+
+  it('keeps actionable toasts visible for the extended action duration', async () => {
+    let setToast!: (toast: ToastInput) => void
+    function ToastProbe() {
+      const state = useToast()
+      setToast = state.setToast
+      return <>{state.toast?.message ?? ''}:{state.toast?.action?.label ?? ''}</>
+    }
+
+    await act(async () => { root.render(<ToastProbe />) })
+    await act(async () => { setToast({ message: 'Session archived.', action: { label: 'Undo', onAction: () => undefined } }) })
+    expect(container.textContent).toBe('Session archived.:Undo')
+
+    await act(async () => { vi.advanceTimersByTime(TOAST_DURATION_MS + 100) })
+    expect(container.textContent).toBe('Session archived.:Undo')
+
+    await act(async () => { vi.advanceTimersByTime(TOAST_ACTION_DURATION_MS) })
+    expect(container.textContent).toBe(':')
   })
 })

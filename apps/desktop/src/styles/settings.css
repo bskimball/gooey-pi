@@ -18,8 +18,8 @@
 .settings-row strong { font-size: var(--fs-ui); font-weight: 550; }
 .settings-row small { overflow-wrap: anywhere; margin-top: 3px; color: var(--text-secondary); font-size: var(--fs-meta); line-height: 1.5; }
 .settings-row > button { flex-shrink: 0; }
-.field input, .field textarea, .field select { height: 32px; min-width: 180px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); outline: 0; background: var(--surface-raised); font-size: var(--fs-ui); }
-.field input:focus-visible, .field textarea:focus-visible, .field select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.field:not(.astryx-field) input, .field:not(.astryx-field) textarea, .field:not(.astryx-field) select { height: 32px; min-width: 180px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); outline: 0; background: var(--surface-raised); font-size: var(--fs-ui); }
+.field:not(.astryx-field) input:focus-visible, .field:not(.astryx-field) textarea:focus-visible, .field:not(.astryx-field) select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .voice-bridge-notice > span { display: flex; min-width: 0; flex-direction: column; }
 .voice-bridge-notice strong { color: var(--text); font-size: var(--fs-ui); }
 .voice-bridge-notice small { margin-top: 2px; color: var(--text-secondary); font-size: var(--fs-micro); line-height: 1.4; }

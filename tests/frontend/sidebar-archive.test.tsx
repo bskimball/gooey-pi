@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sidebar, type SidebarProps } from '../../apps/desktop/src/components/Sidebar'
+import { AppToast } from '../../apps/desktop/src/components/AppToast'
 import { sessionAttentionSignature } from '../../apps/desktop/src/app/session-attention'
 import type { ProjectRecord, SessionRecord } from '../../apps/desktop/src/types/api'
 
@@ -249,9 +250,11 @@ describe('sidebar project working set', () => {
     expect(container.querySelector('.session-row-wrap .session-row__trail')?.childElementCount).toBe(0)
     await renderSidebar({ activeProjectId: project.id, sessions: [{ ...session, status: 'waiting' }] })
     expect(container.querySelector('.session-row-wrap .session-row .sr-only')?.textContent).toBe('Waiting for input: ')
-    expect(container.querySelector('.session-row-wrap .session-row__dot')).not.toBeNull()
+    expect(container.querySelector('.session-row-wrap .session-row__waiting')).not.toBeNull()
+    expect(container.querySelector('.session-row-wrap .session-row__dot')).toBeNull()
     await renderSidebar({ activeProjectId: project.id, sessions: [{ ...session, status: 'complete', unread: true }] })
     expect(container.querySelector('.session-row-wrap .session-row__dot')).not.toBeNull()
+    expect(container.querySelector('.session-row-wrap .session-row__waiting')).toBeNull()
     await renderSidebar({ activeProjectId: project.id, sessions: [{ ...session, status: 'failed' }] })
     expect(container.querySelector('.session-row-wrap .session-row .sr-only')?.textContent).toBe('Failed: ')
     expect(container.querySelector('.session-row-wrap .status-mark--failed')).not.toBeNull()
@@ -570,5 +573,53 @@ describe('sidebar session notifications', () => {
     const row = container.querySelector('.session-row-wrap')
     expect(row?.classList.contains('session-row-wrap--failed')).toBe(true)
     expect(row?.querySelector('.session-row .sr-only')?.textContent).toBe('Failed: ')
+  })
+
+  it('renames a session inline from the session menu and cancels on Escape', async () => {
+    const onRenameSession = vi.fn(async () => undefined)
+    await renderSidebar({ activeProjectId: project.id, onRenameSession })
+    await press(container.querySelector('[aria-label="Expand Project"]')!)
+    await press(container.querySelector('[aria-label="Session options for Session"]')!)
+
+    const renameMenuItem = Array.from(container.querySelectorAll('.session-row__menu button')).find((btn) => btn.textContent?.includes('Rename'))!
+    await press(renameMenuItem)
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Rename session"]')!
+    expect(input).not.toBeNull()
+    expect(input.value).toBe('Session')
+
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(container.querySelector('input[aria-label="Rename session"]')).toBeNull()
+    expect(onRenameSession).not.toHaveBeenCalled()
+
+    await press(container.querySelector('[aria-label="Session options for Session"]')!)
+    const renameAgain = Array.from(container.querySelectorAll('.session-row__menu button')).find((btn) => btn.textContent?.includes('Rename'))!
+    await press(renameAgain)
+    const editInput = container.querySelector<HTMLInputElement>('input[aria-label="Rename session"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(editInput, 'Renamed thread')
+      editInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editInput.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onRenameSession).toHaveBeenCalledWith(session, 'Renamed thread')
+    expect(container.querySelector('input[aria-label="Rename session"]')).toBeNull()
+  })
+
+  it('renders an Undo action on AppToast and triggers restore + dismiss on click', async () => {
+    const onAction = vi.fn()
+    const onDismiss = vi.fn()
+    await act(async () => {
+      root.render(<AppToast message="Session archived." action={{ label: 'Undo', onAction }} onDismiss={onDismiss} />)
+    })
+    const undo = container.querySelector<HTMLButtonElement>('.toast__action')!
+    expect(undo.textContent).toBe('Undo')
+    await press(undo)
+    expect(onAction).toHaveBeenCalledOnce()
+    expect(onDismiss).toHaveBeenCalledOnce()
   })
 })

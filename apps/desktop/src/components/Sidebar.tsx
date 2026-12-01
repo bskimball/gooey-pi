@@ -19,14 +19,16 @@ import {
   Folder,
   FolderPlus,
   FunnelSimple,
+  Gauge,
   MagnifyingGlass,
   NotePencil,
   Package,
   PushPin,
   SidebarLeft,
   Trash,
+  X,
 } from './icons'
-import { memo, useEffect, useId, useMemo, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useIsPresent, type Variants } from 'motion/react'
 import { PROJECT_SORT_MODES, type HarnessId, type ProjectRecord, type ProjectSortMode, type RuntimeOwnerView, type SessionRecord, type SideConversation, type WorkspaceView } from '@/types/api'
 import { formatRelative } from '@/lib/data'
@@ -37,7 +39,6 @@ import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { isSessionRunning, isSessionWaiting, sessionAttentionSignature, signatureCleared } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
-import { TextInput } from '@astryxdesign/core/TextInput'
 import { ApexButton, EmptyState, IconButton, Modal, useFocusTrap } from './ui'
 import { prefersInstantMotion, useInstantMotion } from './ContentMotion'
 import { ProjectSessionList, SidebarPresenceRow, SidebarSelectionMark, SIDEBAR_SELECTION_TRANSITION } from './SidebarMotion'
@@ -46,6 +47,8 @@ import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { SidebarSubagents, sidebarSubagentRows } from './SidebarSubagents'
 
 const sidebarLayoutStyles = stylex.create({
+  destinations: { gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', '::before': { width: 'calc((100% - 8px) / 5)' } },
+  quotaSelected: { '--i': '4' },
   windowsOverlayTitlebar: { columnGap: 2 },
   dockedFrame: {
     height: '100%',
@@ -56,6 +59,51 @@ const sidebarLayoutStyles = stylex.create({
   },
   overlayFrame: {
     display: 'contents',
+  },
+  inlineRenameForm: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    paddingTop: 2,
+    paddingBottom: 2,
+    paddingLeft: 8,
+    paddingRight: 4,
+  },
+  inlineRenameInput: {
+    flex: '1 1 auto',
+    minWidth: 0,
+    height: 24,
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingLeft: 6,
+    paddingRight: 6,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: 'var(--apex)',
+    borderRadius: 'var(--radius-sm)',
+    backgroundColor: 'var(--surface-raised)',
+    color: 'var(--text)',
+    fontSize: 'var(--fs-ui)',
+    fontFamily: 'inherit',
+    outline: 'none',
+  },
+  inlineRenameAction: {
+    flexShrink: 0,
+    width: 22,
+    height: 22,
+    display: 'inline-grid',
+    placeItems: 'center',
+    borderRadius: 'var(--radius-sm)',
+    borderWidth: 0,
+    backgroundColor: {
+      default: 'transparent',
+      ':hover': 'var(--surface-hover)',
+    },
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    padding: 0,
   },
 })
 
@@ -251,19 +299,39 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
   const [sessionMenu, setSessionMenu] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<SessionRecord | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const renameActionRef = useRef(false)
   const [archiveTarget, setArchiveTarget] = useState<SessionRecord | null>(null)
   const [removeTarget, setRemoveTarget] = useState<ProjectRecord | null>(null)
   const { activeSessions, sessionsByProject } = useMemo(() => indexSidebarSessions(projects, sessions), [projects, sessions])
   const isRunning = (session: SessionRecord) => isSessionRunning(session, liveBySession[session.filePath])
   const needsAttention = (session: SessionRecord) => sessionNeedsAttention(session, clearedAttention)
   const attentionSessions = useMemo(
-    () => activeSessions.filter((session) => !isRunning(session) && (isSessionWaiting(session) || sessionNeedsAttention(session, clearedAttention))),
+    () => activeSessions.filter((session) => !isRunning(session) && (isSessionWaiting(session) || Boolean(liveBySession[session.filePath]?.pendingQuestion) || sessionNeedsAttention(session, clearedAttention))),
     [activeSessions, clearedAttention, liveBySession],
   )
   const runningSessions = useMemo(
     () => activeSessions.filter((session) => isRunning(session)),
     [activeSessions, liveBySession],
   )
+  useEffect(() => {
+    if (!renameTarget) return
+    const frame = window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [renameTarget?.id])
+  const commitInlineRename = () => {
+    if (!renameTarget) return
+    const target = renameTarget
+    const trimmed = renameValue.trim()
+    setRenameTarget(null)
+    if (trimmed && trimmed !== target.title) void onRenameSession(target, trimmed)
+  }
+  const cancelInlineRename = () => {
+    setRenameTarget(null)
+  }
   const openSession = (session: SessionRecord, projectId?: string) => {
     setSessionMenu(null)
     setQuery('')
@@ -373,11 +441,12 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
           <input id="session-search" value={query} onChange={(event) => { setQuery(event.target.value); setSearchLimits({}) }} onKeyDown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') } }} placeholder="Search projects and sessions" aria-label="Search projects and sessions" />
           {query ? <IconButton size="small" label="Clear search" onClick={() => setQuery('')}>×</IconButton> : null}
         </div>
-        <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations).className ?? ""}`}>
+        <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, sidebarLayoutStyles.destinations, activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
           <button type="button" title={t('nav.projects')} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
           <button type="button" title={t('nav.activity')} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}><Stack size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span></button>
           <button type="button" title={t('nav.scheduled')} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
           <button type="button" title={t('nav.capabilities')} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
+          <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
         </div>
       </nav>
 
@@ -458,35 +527,90 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                       <CaretDown size={11} />
                                     </button>
                                   ) : null}
-                                  <button type="button" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={() => openSession(session, project.id)} onContextMenu={(event) => { event.preventDefault(); setSessionMenu(session.id) }}>
-                                    <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[session.status]}: </span>
-                                    <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath])}</span></span>
-                                    <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} />
-                                  </button>
-                                  <button type="button"
-                                    className={`icon-button icon-button--small session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowArchive, (archiveTarget?.id === session.id) && sidebarStyles.sessionRowArchiveIsConfirming).className ?? ""}`}
-                                    aria-label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
-                                    title={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
-                                    data-archive-confirming={archiveTarget?.id === session.id}
-                                    onClick={() => {
-                                      setSessionMenu(null)
-                                      if (archiveTarget?.id !== session.id) { setArchiveTarget(session); return }
-                                      setArchiveTarget(null)
-                                      void onArchiveSession(session)
-                                    }}
-                                  >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</button>
-                                  <button type="button" className={`icon-button icon-button--small session-row__more ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowMore).className ?? ""}`} aria-expanded={menuOpen} aria-label={`Session options for ${session.title}`} title={`Session options for ${session.title}`} onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}><DotsThree size={13}/></button>
-                                  <AnimatePresence initial={false}>{menuOpen ? <motion.div key="session-menu" className={`session-row__menu ${stylex.props(sidebarStyles.sessionRowMenu).className ?? ""}`} aria-label="Session options" style={{ transformOrigin: 'top right' }} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -2 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }} transition={skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] }}>
-                                    <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
-                                    <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
-                                    {onContinueInVsCode && !runtimeOwners?.has(session.filePath) ? <button
-                                      type="button"
-                                      disabled={isRunning(session) || isSessionWaiting(session)}
-                                      title={isRunning(session) || isSessionWaiting(session) ? 'Stop the current run before continuing in VS Code.' : 'Move this session to VS Code. You can close Desktop afterward.'}
-                                      onClick={() => { setSessionMenu(null); onContinueInVsCode(session) }}
-                                    ><Code size={12}/> Continue in VS Code</button> : null}
-                                    {activeSessionId === session.id && onOpenSideConversation ? sideConversations?.map((side, index) => <button key={side.sessionFile} type="button" disabled={taskActionPending} onClick={() => { setSessionMenu(null); onOpenSideConversation(side.sessionFile) }}><ChatCircleDots size={12} /> Open side conversation {index + 1}</button>) : null}
-                                  </motion.div> : null}</AnimatePresence>
+                                  {renameTarget?.id === session.id ? (
+                                    <form
+                                      className={`session-row__rename ${stylex.props(sidebarLayoutStyles.inlineRenameForm).className ?? ""}`}
+                                      onSubmit={(event) => {
+                                        event.preventDefault()
+                                        commitInlineRename()
+                                      }}
+                                    >
+                                      <input
+                                        ref={renameInputRef}
+                                        type="text"
+                                        aria-label="Rename session"
+                                        className={`session-row__rename-input ${stylex.props(sidebarLayoutStyles.inlineRenameInput).className ?? ""}`}
+                                        value={renameValue}
+                                        maxLength={200}
+                                        onChange={(event) => setRenameValue(event.currentTarget.value.slice(0, 200))}
+                                        onKeyDown={(event) => {
+                                          if (event.key === 'Escape') {
+                                            event.preventDefault()
+                                            cancelInlineRename()
+                                          }
+                                        }}
+                                        onBlur={() => {
+                                          if (renameActionRef.current) {
+                                            renameActionRef.current = false
+                                            return
+                                          }
+                                          commitInlineRename()
+                                        }}
+                                      />
+                                      <button
+                                        type="submit"
+                                        aria-label="Save session name"
+                                        title="Save session name"
+                                        disabled={!renameValue.trim()}
+                                        className={stylex.props(sidebarLayoutStyles.inlineRenameAction).className ?? ''}
+                                        onMouseDown={() => { renameActionRef.current = true }}
+                                      >
+                                        <Check size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label="Cancel rename"
+                                        title="Cancel rename"
+                                        className={stylex.props(sidebarLayoutStyles.inlineRenameAction).className ?? ''}
+                                        onMouseDown={() => { renameActionRef.current = true }}
+                                        onClick={cancelInlineRename}
+                                      >
+                                        <X size={12} />
+                                      </button>
+                                    </form>
+                                  ) : (
+                                    <>
+                                      <button type="button" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={() => openSession(session, project.id)} onContextMenu={(event) => { event.preventDefault(); setSessionMenu(session.id) }}>
+                                        <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[session.status]}: </span>
+                                        <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath])}</span></span>
+                                        <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} />
+                                      </button>
+                                      <button type="button"
+                                        className={`icon-button icon-button--small session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowArchive, (archiveTarget?.id === session.id) && sidebarStyles.sessionRowArchiveIsConfirming).className ?? ""}`}
+                                        aria-label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
+                                        title={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
+                                        data-archive-confirming={archiveTarget?.id === session.id}
+                                        onClick={() => {
+                                          setSessionMenu(null)
+                                          if (archiveTarget?.id !== session.id) { setArchiveTarget(session); return }
+                                          setArchiveTarget(null)
+                                          void onArchiveSession(session)
+                                        }}
+                                      >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</button>
+                                      <button type="button" className={`icon-button icon-button--small session-row__more ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowMore).className ?? ""}`} aria-expanded={menuOpen} aria-label={`Session options for ${session.title}`} title={`Session options for ${session.title}`} onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}><DotsThree size={13}/></button>
+                                      <AnimatePresence initial={false}>{menuOpen ? <motion.div key="session-menu" className={`session-row__menu ${stylex.props(sidebarStyles.sessionRowMenu).className ?? ""}`} aria-label="Session options" style={{ transformOrigin: 'top right' }} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -2 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }} transition={skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] }}>
+                                        <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
+                                        <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
+                                        {onContinueInVsCode && !runtimeOwners?.has(session.filePath) ? <button
+                                          type="button"
+                                          disabled={isRunning(session) || isSessionWaiting(session)}
+                                          title={isRunning(session) || isSessionWaiting(session) ? 'Stop the current run before continuing in VS Code.' : 'Move this session to VS Code. You can close Desktop afterward.'}
+                                          onClick={() => { setSessionMenu(null); onContinueInVsCode(session) }}
+                                        ><Code size={12}/> Continue in VS Code</button> : null}
+                                        {activeSessionId === session.id && onOpenSideConversation ? sideConversations?.map((side, index) => <button key={side.sessionFile} type="button" disabled={taskActionPending} onClick={() => { setSessionMenu(null); onOpenSideConversation(side.sessionFile) }}><ChatCircleDots size={12} /> Open side conversation {index + 1}</button>) : null}
+                                      </motion.div> : null}</AnimatePresence>
+                                    </>
+                                  )}
                                 </div>
                                 {roster?.length && onOpenSpecialist ? <SidebarSubagents session={session} specialists={roster} selected={isSelected} collapsed={subagentsCollapsed} openSpecialistId={isSelected ? openSpecialistId : null} onOpen={onOpenSpecialist} /> : null}
                               </SidebarPresenceRow>
@@ -506,7 +630,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
       </motion.div>
 
       <AnimatePresence initial={false}>
-        {renameTarget ? <Modal key="rename-session" title="Rename session" onClose={() => setRenameTarget(null)} footer={<><ApexButton variant="quiet" onClick={() => setRenameTarget(null)}>Cancel</ApexButton><ApexButton variant="primary" disabled={!renameValue.trim()} onClick={() => { const target = renameTarget; const title = renameValue.trim(); setRenameTarget(null); void onRenameSession(target, title) }}>Rename</ApexButton></>}><TextInput label="Session name" hasAutoFocus value={renameValue} containerClassName="field" onChange={(nextValue) => setRenameValue(nextValue.slice(0, 200))} onKeyDown={(event) => { if (event.key === 'Enter' && renameValue.trim()) { event.preventDefault(); const target = renameTarget; const title = renameValue.trim(); setRenameTarget(null); void onRenameSession(target, title) } }} /></Modal> : null}
         {removeTarget ? <Modal key="remove-project" title="Remove project" onClose={() => setRemoveTarget(null)} footer={<><ApexButton variant="quiet" onClick={() => setRemoveTarget(null)}>Cancel</ApexButton><ApexButton variant="danger" onClick={() => { const target = removeTarget; setRemoveTarget(null); onRemoveProject(target) }}>Remove</ApexButton></>}><p>Remove “{removeTarget.name}” from {HARNESS_PRODUCT_NAMES[activeHarness]}? The folder and saved sessions will not be deleted.</p></Modal> : null}
       </AnimatePresence>
       </motion.aside>

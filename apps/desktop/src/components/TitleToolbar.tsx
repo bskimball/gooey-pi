@@ -42,7 +42,7 @@ const styles = stylex.create({
 })
 
 const viewTitles: Record<Exclude<WorkspaceView, 'session'>, MessageKey> = {
-  projects: 'nav.projects', activity: 'nav.activity', scheduled: 'nav.scheduled', plugins: 'nav.capabilities', settings: 'nav.settings',
+  projects: 'nav.projects', activity: 'nav.activity', scheduled: 'nav.scheduled', quota: 'nav.quota', plugins: 'nav.capabilities', settings: 'nav.settings',
 }
 
 interface TitleToolbarProps {

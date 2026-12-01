@@ -3,8 +3,8 @@
 .modal__body > p:first-child { margin-top: 0; }
 .modal__body > p:last-child { margin-bottom: 0; }
 .field > span { color: var(--text); font-size: var(--fs-meta); font-weight: 550; }
-.field input, .field textarea, .field select { width: 100%; min-width: 0; }
-.field textarea { height: auto; padding: 8px; resize: vertical; }
+.field:not(.astryx-field) input, .field:not(.astryx-field) textarea, .field:not(.astryx-field) select { width: 100%; min-width: 0; }
+.field:not(.astryx-field) textarea { height: auto; padding: 8px; resize: vertical; }
 .extension-question__field { margin-top: 0; }
 .command-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; font-size: var(--fs-body); }
 .command-search > button { padding: 0; background: transparent; }

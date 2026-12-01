@@ -1,0 +1,149 @@
+import { Badge } from '@astryxdesign/core/Badge'
+import * as stylex from '@stylexjs/stylex'
+import { motion } from 'motion/react'
+import type { ProviderQuotaCard, QuotaWindow } from '@/types/api'
+import { s } from '../quota.stylex'
+import { clamp, compact, countdown, delta, money, paceColor, paceLabel, pct, providerColor } from './format'
+
+export function Facts({ items }: { items: string[][] }) {
+  return (
+    <dl {...stylex.props(s.facts)}>
+      {items.map(([label, value]) => (
+        <div key={label}>
+          <dt {...stylex.props(s.label)}>{label}</dt>
+          <dd {...stylex.props(s.value)}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+function Track({ window, color, weekly = false, instant }: { window: QuotaWindow; color: string; weekly?: boolean; instant: boolean }) {
+  const target = weekly && window.expectedPercent !== null ? clamp(window.expectedPercent) : null
+  return (
+    <div>
+      <div {...stylex.props(s.header)}>
+        <span {...stylex.props(s.label)}>{window.label}</span>
+        <strong {...stylex.props(s.value)}>{pct(window.usedPercent)} used</strong>
+      </div>
+      <div {...stylex.props(s.track, !weekly && s.smallTrack, target !== null && s.weeklyTarget)}>
+        <motion.div
+          {...stylex.props(s.fill)}
+          style={{ backgroundColor: color }}
+          initial={false}
+          animate={{ scaleX: clamp(window.usedPercent) / 100 }}
+          transition={{ duration: instant ? 0 : 0.16, ease: 'easeOut' }}
+        />
+        {target !== null && (
+          <>
+            <span {...stylex.props(s.tick)} style={{ left: `${target}%` }} />
+            <span {...stylex.props(s.target)} style={{ left: `${target}%`, transform: `translateX(-${target}%)` }}>
+              Target {pct(window.expectedPercent)}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; now: number; instant: boolean }) {
+  const { weeklyWindow: weekly, localUsage: usage } = card
+  const official = card.trackingMode === 'official_quota'
+  const pace = card.limitReached ? 'exhausted' : (weekly?.paceStatus ?? 'unknown')
+  const auth = card.probeState === 'auth_expired'
+  const stale = card.probeState === 'cached' || auth
+  const color = providerColor(card.id)
+  return (
+    <article {...stylex.props(s.card)} aria-label={card.name}>
+      <header>
+        <div {...stylex.props(s.header)}>
+          <h3 {...stylex.props(s.cardTitle)}>{card.name}</h3>
+          {card.planLabel && <Badge label={card.planLabel} />}
+        </div>
+        <div {...stylex.props(s.subtitle)}>
+          {official ? (
+            <>
+              <span>Official quota</span>
+              <span {...stylex.props(s.badge)} style={{ color: auth ? 'var(--warning)' : paceColor[pace] }}>
+                <span {...stylex.props(s.dot)} style={{ backgroundColor: 'currentColor' }} />
+                {auth ? 'Re-auth needed' : paceLabel[pace]}
+              </span>
+            </>
+          ) : (
+            <Badge label="Local activity · ToS-safe" />
+          )}
+        </div>
+      </header>
+      {(card.statusNote || stale || card.probeState === 'unavailable') && (
+        <div {...stylex.props(s.muted, official && s.note)}>
+          {card.statusNote ?? (auth ? 'Re-authenticate to update this quota.' : stale ? 'Showing cached usage.' : 'Official quota is unavailable.')}{' '}
+          {stale &&
+            (card.observedAtMs !== null ? <time dateTime={new Date(card.observedAtMs).toISOString()}>Observed {new Date(card.observedAtMs).toLocaleString()}.</time> : 'No observation available.')}
+        </div>
+      )}
+      {official ? (
+        <>
+          {weekly ? (
+            <>
+              <Track window={weekly} color={color} weekly instant={instant} />
+              <Facts
+                items={[
+                  ['Left', pct(weekly.remainingPercent)],
+                  ['Vs. pace', delta(weekly.deltaPercent)],
+                  ['Projected end', pct(weekly.projectedEndPercent)],
+                  ['Reset in', countdown(weekly.resetAtMs, now)],
+                ]}
+              />
+            </>
+          ) : (
+            <p {...stylex.props(s.muted)}>No weekly window reported.</p>
+          )}
+          {[...(card.shortWindow ? [card.shortWindow] : []), ...card.extraWindows].map((window, i) => (
+            <div key={`${window.kind}:${window.label}:${i}`}>
+              <Track window={window} color={color} instant={instant} />
+              {window.resetAtMs !== null && <p {...stylex.props(s.muted)}>Reset in {countdown(window.resetAtMs, now)}</p>}
+            </div>
+          ))}
+          {card.modelGates
+            .filter((gate) => !gate.available)
+            .map((gate) => (
+              <p key={gate.modelId} {...stylex.props(s.muted)}>
+                {gate.modelId} unavailable{gate.availableAtMs !== null && ` until ${new Date(gate.availableAtMs).toLocaleString()}`}
+              </p>
+            ))}
+          <footer {...stylex.props(s.muted, s.footer)}>
+            Local · 7 days: {usage.messages.toLocaleString()} messages · {compact.format(usage.totalTokens)} tokens
+          </footer>
+        </>
+      ) : (
+        <>
+          <Facts
+            items={[
+              ['7-day messages', usage.messages.toLocaleString()],
+              ['Total tokens', compact.format(usage.totalTokens)],
+              ['Input', compact.format(usage.inputTokens)],
+              ['Output', compact.format(usage.outputTokens)],
+              ['Est. cost', money(usage.estimatedCostUsd)],
+            ]}
+          />
+          <div {...stylex.props(s.footer)}>
+            <p {...stylex.props(s.label)}>Top models this week</p>
+            {usage.topModels.length ? (
+              <ul {...stylex.props(s.models)}>
+                {usage.topModels.map((model) => (
+                  <li key={model.model} {...stylex.props(s.header, s.muted)}>
+                    <span>{model.model}</span>
+                    <span>{compact.format(model.totalTokens)} tokens</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p {...stylex.props(s.muted)}>No model calls recorded.</p>
+            )}
+          </div>
+        </>
+      )}
+    </article>
+  )
+}

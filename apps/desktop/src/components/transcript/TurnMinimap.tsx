@@ -1,0 +1,203 @@
+import * as stylex from '@stylexjs/stylex'
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { splitAnnotationBlock } from '@/lib/browser-annotations'
+import { splitCapabilityRouting } from '@/lib/capability-mentions'
+import { boundText } from '@/lib/render-bounds'
+import { splitSessionRouting } from '@/lib/session-mentions'
+import { splitTaskContext } from '@/lib/task-context'
+import { splitTerminalContextBlock } from '@/lib/terminal-context'
+import type { TranscriptMessage } from '@/types/api'
+import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
+import { firstPromptAt, prompts } from './turn-navigator'
+import { styles } from './turn-minimap.stylex'
+
+interface Turn {
+  id: string
+  index: number
+  preview: string
+  visible: boolean
+}
+
+// History is immutable; don't reparse settled prompts on each streaming update.
+const previews = new WeakMap<TranscriptMessage, string>()
+function promptPreview(message: TranscriptMessage) {
+  const cached = previews.get(message)
+  if (cached !== undefined) return cached
+  const text = (Array.isArray(message.parts) ? message.parts : [])
+    .flatMap((part) => {
+      if (!part || part.type !== 'text') return []
+      const terminal = splitTerminalContextBlock(splitTaskContext(part.text).text)
+      const capability = splitCapabilityRouting(splitAnnotationBlock(terminal.text).text)
+      return splitSessionRouting(capability.text).text
+    })
+    .join(' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+  const preview = boundText(text, 109, '…') || 'Attached context'
+  previews.set(message, preview)
+  return preview
+}
+
+interface Props {
+  messages: TranscriptMessage[]
+  hiddenCount: number
+  scrollRef: RefObject<HTMLDivElement | null>
+  onRevealOlder(id: string): void
+}
+
+export function TurnMinimap({ messages, hiddenCount, scrollRef, onRevealOlder }: Props) {
+  const turns = useMemo(() => {
+    const result: Turn[] = []
+    messages.forEach((message, i) => {
+      if (message.role === 'user' && message.kind !== 'steer-read-marker') {
+        result.push({ id: message.id, index: result.length, preview: promptPreview(message), visible: i >= hiddenCount })
+      }
+    })
+    return result
+  }, [messages, hiddenCount])
+  return turns.length < 2 ? null : <TickRail turns={turns} scrollRef={scrollRef} onRevealOlder={onRevealOlder} firstMessageId={messages[hiddenCount]?.id} />
+}
+
+function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Props, 'scrollRef' | 'onRevealOlder'> & { turns: Turn[]; firstMessageId?: string }) {
+  const instant = useInstantMotion()
+  const railRef = useRef<HTMLDivElement>(null)
+  const tooltipId = useId()
+  const [current, setCurrent] = useState(0)
+  const [hovered, setHovered] = useState<number | null>(null)
+  const [focused, setFocused] = useState<number | null>(null)
+  const [previewTop, setPreviewTop] = useState<number | null>(null)
+  const selected = hovered ?? focused
+  const preview = selected === null ? undefined : turns[selected]
+  const firstVisible = turns.findIndex((turn) => turn.visible)
+  const hiddenTurns = firstVisible === -1 ? turns.length : firstVisible
+  const startsWithPrompt = turns[firstVisible]?.id === firstMessageId
+  const [pendingId, setPendingId] = useState<string | null>(null)
+  const pending = pendingId === null ? undefined : turns.find((turn) => turn.id === pendingId && turn.visible)
+  const pendingIndex = pending && pending.index - hiddenTurns
+
+  useEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const top = scroller.getBoundingClientRect().top
+      const i = firstPromptAt(prompts(scroller), (y) => y >= top + 40) - 1
+      setCurrent(Math.max(0, hiddenTurns + Math.max(startsWithPrompt ? 0 : -1, i)))
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+    resize?.observe(scroller)
+    const inner = scroller.querySelector('.transcript__inner')
+    if (inner) resize?.observe(inner)
+    scroller.addEventListener('scroll', schedule, { passive: true })
+    schedule()
+    return () => {
+      resize?.disconnect()
+      scroller.removeEventListener('scroll', schedule)
+      cancelAnimationFrame(frame)
+    }
+  }, [scrollRef, hiddenTurns, startsWithPrompt, turns.length, firstMessageId])
+
+  useEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller || pendingIndex === undefined) return
+    const frame = requestAnimationFrame(() => {
+      prompts(scroller)[pendingIndex]?.scrollIntoView({ block: 'start', behavior: instant || prefersInstantMotion() ? 'auto' : 'smooth' })
+      setPendingId(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingIndex, pendingId, scrollRef, instant])
+
+  useLayoutEffect(() => {
+    const rail = railRef.current
+    const button = rail?.children[current]
+    if (!rail || !(button instanceof HTMLElement) || rail.contains(document.activeElement) || rail.matches(':hover')) return
+    // Move only the rail; scrollIntoView here would also scroll the conversation pane.
+    if (button.offsetTop < rail.scrollTop) rail.scrollTop = button.offsetTop
+    else if (button.offsetTop + button.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = button.offsetTop + button.offsetHeight - rail.clientHeight
+  }, [current])
+
+  function positionPreview() {
+    const rail = railRef.current
+    const button = selected === null ? undefined : rail?.children[selected]
+    if (rail && button instanceof HTMLElement) {
+      const top = button.offsetTop - rail.scrollTop + button.offsetHeight / 2
+      setPreviewTop(top < 0 || top > rail.clientHeight ? null : top)
+    }
+  }
+  useLayoutEffect(positionPreview, [selected])
+
+  return (
+    <nav aria-label="Conversation turns" className={`turn-minimap ${stylex.props(styles.nav).className}`}>
+      <div
+        {...stylex.props(styles.rail)}
+        ref={railRef}
+        onScroll={() => {
+          setHovered(null)
+          positionPreview()
+        }}
+        onMouseLeave={() => setHovered(null)}
+      >
+        {turns.map((turn) => (
+          <button
+            key={turn.id}
+            type="button"
+            {...stylex.props(styles.button)}
+            aria-label={`Turn ${turn.index + 1} of ${turns.length}: ${turn.preview}`}
+            aria-current={current === turn.index ? 'true' : undefined}
+            aria-describedby={selected === turn.index && previewTop !== null ? tooltipId : undefined}
+            onMouseEnter={() => setHovered(turn.index)}
+            onFocus={() => {
+              setHovered(null)
+              setFocused(turn.index)
+            }}
+            onBlur={() => setFocused(null)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setHovered(null)
+                setFocused(null)
+              }
+            }}
+            onClick={() => {
+              if (!turn.visible) {
+                setPendingId(turn.id)
+                onRevealOlder(turn.id)
+                return
+              }
+              setPendingId(null)
+              const scroller = scrollRef.current
+              if (scroller) prompts(scroller)[turn.index - hiddenTurns]?.scrollIntoView({ block: 'start', behavior: instant || prefersInstantMotion() ? 'auto' : 'smooth' })
+            }}
+          >
+            <span {...stylex.props(styles.tick, selected === turn.index && styles.highlighted, current === turn.index && styles.current, instant && styles.instant)} />
+          </button>
+        ))}
+      </div>
+      <div {...stylex.props(styles.anchor)} style={{ top: previewTop ?? 0 }} hidden={previewTop === null}>
+        <AnimatePresence initial={false}>
+          {preview && (
+            <motion.div
+              id={tooltipId}
+              role="tooltip"
+              {...stylex.props(styles.preview)}
+              initial={instant ? false : { opacity: 0, x: 3 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={instant ? undefined : { opacity: 0 }}
+              transition={{ duration: instant ? 0 : 0.12, ease: 'easeOut' }}
+            >
+              <span {...stylex.props(styles.count)}>
+                {preview.index + 1} / {turns.length}
+              </span>
+              <span {...stylex.props(styles.snippet)}>{preview.preview}</span>
+              {!preview.visible && <span {...stylex.props(styles.older)}>Older turn</span>}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </nav>
+  )
+}

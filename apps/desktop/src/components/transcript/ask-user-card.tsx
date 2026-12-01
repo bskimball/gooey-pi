@@ -1,5 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles } from 'apex-ui/styles/ask-user.stylex'
+import { styles as questionStyles } from 'apex-ui/styles/overlays.stylex'
+import { FOCUS_EXTENSION_UI_EVENT, SKIPPED_ANSWER } from 'apex-ui/ExtensionUiModal'
 import { motion } from 'motion/react'
 import { memo } from 'react'
 import type { MessagePart } from '@/types/api'
@@ -12,6 +14,7 @@ type ToolResult = Extract<MessagePart, { type: 'toolResult' }>
 
 export interface AskUserItem {
   question: string
+  options?: string[]
   answer?: string
   freeform?: boolean
   context?: string
@@ -38,11 +41,18 @@ function parseRecord(value: unknown): Record<string, unknown> | undefined {
   }
 }
 
-function questionsFrom(args: unknown): string[] | undefined {
+function questionsFrom(args: unknown): AskUserItem[] | undefined {
   const questions = parseRecord(args)?.questions
   if (!Array.isArray(questions) || !questions.length) return undefined
-  const titles = questions.map((item) => (isRecord(item) ? text(item.question) : undefined))
-  return titles.every((title): title is string => Boolean(title)) ? titles : undefined
+  const items: AskUserItem[] = []
+  for (const item of questions) {
+    if (!isRecord(item)) return undefined
+    const question = text(item.question)
+    if (!question) return undefined
+    const options = Array.isArray(item.options) ? item.options.map(text).filter((option) => option !== undefined) : []
+    items.push(options.length ? { question, options } : { question })
+  }
+  return items
 }
 
 function answersFromDetails(details: unknown): Array<Omit<AskUserItem, 'question'>> | undefined {
@@ -69,12 +79,11 @@ function answersFromText(resultText: string, count: number): Array<Omit<AskUserI
 
 /** Reads an ask-style tool call and its result as questions and answers; undefined when the call carries no questions. */
 export function askUserExchange(call: ToolCall, result?: ToolResult): AskUserExchange | undefined {
-  const questions = questionsFrom(call.args)
-  if (!questions) return undefined
-  const items = questions.map((question) => ({ question }))
+  const items = questionsFrom(call.args)
+  if (!items) return undefined
   if (!result || result.streaming) return { state: 'waiting', items }
   if (result.isError) return { state: 'failed', items, response: text(result.text) }
-  const answers = answersFromDetails(result.details) ?? answersFromText(result.text, questions.length)
+  const answers = answersFromDetails(result.details) ?? answersFromText(result.text, items.length)
   if (answers?.some((entry) => entry.answer)) return { state: 'answered', items: items.map((item, index) => ({ ...item, ...answers[index] })) }
   if (parseRecord(result.details)?.cancelled === true) return { state: 'dismissed', items }
   return { state: 'answered', items, response: text(result.text) }
@@ -105,15 +114,30 @@ export const AskUserCard = memo(function AskUserCard({ exchange, animateArrival 
           {...stylex.props(styles.icon, state === 'waiting' && styles.waiting, state === 'answered' && styles.answered, state === 'failed' && styles.failed)}
         />
         {title}
+        {state === 'waiting' && (
+          <button type="button" {...stylex.props(styles.jump)} onClick={() => window.dispatchEvent(new CustomEvent(FOCUS_EXTENSION_UI_EVENT))}>
+            Answer below
+          </button>
+        )}
       </header>
       <div {...stylex.props(styles.body)}>
         <ol {...stylex.props(styles.list, items.length > 1 && styles.numbered)}>
           {items.map((item, index) => (
             <li key={index} {...stylex.props(styles.item)}>
               <p {...stylex.props(styles.question, state === 'answered' && styles.answeredQuestion)}>{item.question}</p>
+              {state === 'waiting' && item.options?.length ? (
+                <div {...stylex.props(styles.preview)}>
+                  {item.options.map((option, i) => (
+                    <div key={i} {...stylex.props(styles.previewRow)}>
+                      <span aria-hidden="true" {...stylex.props(questionStyles.extensionQuestionOptionIndex)}>{i + 1}</span>
+                      <span>{option}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               {item.answer ? (
-                <p {...stylex.props(styles.answer)}>
-                  {item.freeform && <PencilSimple size={12} role="img" aria-label="Written answer" {...stylex.props(styles.answerIcon)} />}
+                <p {...stylex.props(styles.answer, item.freeform && item.answer === SKIPPED_ANSWER && questionStyles.skippedBadge)}>
+                  {item.freeform && item.answer !== SKIPPED_ANSWER && <PencilSimple size={12} role="img" aria-label="Written answer" {...stylex.props(styles.answerIcon)} />}
                   {boundText(item.answer, 2_000, '…')}
                 </p>
               ) : state === 'answered' && !response ? (

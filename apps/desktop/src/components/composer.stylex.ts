@@ -148,6 +148,7 @@ export const styles = stylex.create({
     color: { default: 'var(--text-tertiary)', ':hover': 'var(--text)' },
     backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
   },
+  recallHint: { margin: '0 7px 6px', color: 'var(--text-secondary)', fontSize: 'var(--fs-meta)', lineHeight: 1.35 },
   attachmentError: { margin: '-1px 7px 6px', color: 'var(--danger)', fontSize: 'var(--fs-meta)', lineHeight: 1.35 },
   terminalAttachment: {
     width: 'auto',

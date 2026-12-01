@@ -372,6 +372,20 @@ export const Composer = memo(function Composer({
 	const mountedRef = useRef(true);
 	const draftKeyRef = useRef(draftKey);
 	const restoredDraftRef = useRef(false);
+	const lastSentRef = useRef<{ text: string; sentAt: number; draftKey: string } | null>(null);
+	const recallRevision = useRef(0);
+	const [showRecallHint, setShowRecallHint] = useState(false);
+	const clearRecall = () => {
+		recallRevision.current++;
+		lastSentRef.current = null;
+		setShowRecallHint(false);
+	};
+	useEffect(() => { clearRecall(); }, [draftKey, taskWorkflow?.sessionFile]);
+	useEffect(() => {
+		if (!showRecallHint) return;
+		const timer = setTimeout(() => setShowRecallHint(false), 4000);
+		return () => clearTimeout(timer);
+	}, [showRecallHint]);
 	const enabledSkills = useMemo(
 		() => skills.filter((skill) => skill.enabled),
 		[skills],
@@ -381,6 +395,7 @@ export const Composer = memo(function Composer({
 	useEffect(() => {
 		if (!insertDraft || insertDraft.id === insertedDraftId.current) return;
 		insertedDraftId.current = insertDraft.id;
+		clearRecall();
 		const current = textareaRef.current?.value ?? "";
 		const next = !current ? insertDraft.text : "prepend" in insertDraft
 			? `${insertDraft.text}\n\n${current}`
@@ -444,6 +459,7 @@ export const Composer = memo(function Composer({
 	}, [terminalSelection?.text]);
 
 	const replaceRange = (start: number, end: number, text: string) => {
+		clearRecall();
 		const textarea = textareaRef.current;
 		if (textarea) {
 			textarea.setRangeText(text, start, end, "end");
@@ -461,9 +477,15 @@ export const Composer = memo(function Composer({
 		replaceRange(start, textarea?.selectionEnd ?? start, text);
 	};
 	const setDraft = (text: string) => {
+		clearRecall();
 		setValue(text);
 		setCaret(text.length);
-		requestAnimationFrame(() => textareaRef.current?.focus());
+		requestAnimationFrame(() => {
+			const textarea = textareaRef.current;
+			if (textarea?.value !== text) return;
+			textarea.focus();
+			textarea.setSelectionRange(text.length, text.length);
+		});
 	};
 	referenceFilesRef.current = (paths) => {
 		const mentions = paths.map((path) =>
@@ -721,6 +743,8 @@ export const Composer = memo(function Composer({
 			return;
 		}
 		submittingRef.current = true;
+		clearRecall();
+		const submittedRevision = recallRevision.current;
 		const submittedValue = draftValue;
 		const submittedComposerImages = currentImages;
 		setValue("");
@@ -729,6 +753,9 @@ export const Composer = memo(function Composer({
 		setMenu(null);
 		try {
 			await onSend(promptWithContext, submittedImages, intent);
+			if (mountedRef.current && submittedValue.trim() && submittedRevision === recallRevision.current) {
+				lastSentRef.current = { text: submittedValue, sentAt: Date.now(), draftKey: draftKeyRef.current ?? "" };
+			}
 			if (sharedSelection && !commandDraft) consumeSharedSelection();
 			if (draftKeyRef.current && mountedRef.current && !textareaRef.current?.value)
 				clearComposerDraft(draftKeyRef.current, true);
@@ -740,7 +767,7 @@ export const Composer = memo(function Composer({
 				restoreComposerDraft(draftKeyRef.current, { text: submittedValue, model, effort, fast }, true);
 			}
 			if (mountedRef.current) {
-				setValue((current) => current.trim() ? `${submittedValue}\n\n${current}` : submittedValue);
+				setValue((current) => submittedValue && current ? `${submittedValue}\n\n${current}` : submittedValue || current);
 				const restoration = imageAttachments.restoreWithinLimits(submittedComposerImages);
 				const detail = cleanRequestErrorDetail(error);
 				const prefix = detail ? `Message was not sent (${detail.replace(/[.]+$/, "")}).` : "Message was not sent.";
@@ -767,6 +794,7 @@ export const Composer = memo(function Composer({
 		const next = value.trimEnd()
 			? `${value.trimEnd()} ${transcript}`
 			: transcript;
+		clearRecall();
 		setValue(next);
 		if (send) await submit(messageEnterAction, next);
 		else requestAnimationFrame(() => textareaRef.current?.focus());
@@ -992,6 +1020,7 @@ export const Composer = memo(function Composer({
 								: undefined
 						}
 						onChange={(event) => {
+							clearRecall();
 							setValue(event.target.value);
 							setCaret(event.target.selectionStart ?? event.target.value.length);
 						}}
@@ -1012,6 +1041,15 @@ export const Composer = memo(function Composer({
 							void imageAttachments.ingest(files);
 						}}
 						onKeyDown={(event) => {
+							const last = lastSentRef.current;
+							if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing &&
+								event.key.toLowerCase() === "z" && value === "" && last &&
+								last.draftKey === (draftKey ?? "") && Date.now() - last.sentAt <= 30_000) {
+								event.preventDefault();
+								setDraft(last.text);
+								setShowRecallHint(true);
+								return;
+							}
 							if (event.key === "Backspace") forgetAcceptedMention();
 							if (
 								menu &&
@@ -1131,6 +1169,7 @@ export const Composer = memo(function Composer({
 						</motion.div>
 					) : null}
 				</AnimatePresence>
+				{showRecallHint && <p role="status" {...stylex.props(styles.recallHint)}>Restored last sent prompt.</p>}
 				<p
 					id={imageStatusId}
 					className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}
@@ -1185,6 +1224,10 @@ export const Composer = memo(function Composer({
 							effort={effort}
 							modelsByProvider={modelsByProvider}
 							providers={providers}
+							reasoningLevels={reasoningLevels}
+							onModelChange={onModelChange}
+							onEffortChange={onEffortChange}
+							disabled={busy || admitting}
 							executingModel={executingModel ?? undefined}
 							fast={fast}
 							onOpenSettings={() => {

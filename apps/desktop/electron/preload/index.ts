@@ -10,6 +10,7 @@ import type {
 	ApexApi,
 	CoordinatorAttachment,
 	CoordinatorHistory,
+	QuotaOverview,
 	ScheduleChangeEvent,
 	SessionChangeEvent,
 	SpecialistRosterChange,
@@ -86,6 +87,11 @@ const api: ApexApi = {
 			if (!(file instanceof File)) throw new TypeError("file must be a File");
 			return webUtils.getPathForFile(file);
 		},
+	},
+	quota: {
+		getOverview: () => invoke("quota:get-overview"),
+		refresh: () => invoke("quota:refresh"),
+		onChanged: (callback) => subscribe<QuotaOverview>("quota:changed", callback),
 	},
 	updates: {
 		getState: () => invoke("updates:get-state"),

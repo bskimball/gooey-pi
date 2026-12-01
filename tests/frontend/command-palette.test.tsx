@@ -95,6 +95,7 @@ const expectedOrder = [
   'Open Activity',
   'Open Scheduled',
   'Open Capabilities',
+  'Open Quota',
   'Show changes',
   'Show overview',
   'Show agents',

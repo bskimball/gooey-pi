@@ -1,12 +1,13 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import type { ProjectRecord, SessionRecord, WorkspaceView } from '@/types/api'
-import { isSessionRunning } from '@/app/session-attention'
+import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useId } from 'react'
 import { useInstantMotion } from './ContentMotion'
+import { Clock } from './icons'
 import { SidebarPresenceRow, SidebarSelectionMark } from './SidebarMotion'
 import { StatusMark } from './activity/StatusMark'
 
@@ -17,6 +18,12 @@ const dotStyles = stylex.create({
     height: '6px',
     borderRadius: '50%',
     backgroundColor: 'var(--apex)',
+  },
+  waitingClock: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: 'var(--warning)',
   },
 })
 
@@ -33,15 +40,34 @@ export function WorkingDot() {
   )
 }
 
+/** Distinct amber clock icon for sessions paused waiting on user input. */
+export function WaitingClockBadge() {
+  const skipMotion = useInstantMotion()
+  return (
+    <motion.span
+      className={`session-row__waiting ${stylex.props(dotStyles.waitingClock).className ?? ''}`}
+      title="Waiting for your answer"
+      aria-hidden="true"
+      animate={skipMotion ? undefined : { opacity: [1, 0.55, 1] }}
+      transition={skipMotion ? undefined : { duration: 2, ease: 'easeInOut', repeat: Infinity }}
+    >
+      <Clock size={13} weight="bold" aria-hidden="true" />
+    </motion.span>
+  )
+}
+
 /**
- * Trailing status for a session row: a pulsing dot while running, a crossed crest for a failure that still needs review,
- * and an amber dot for anything waiting on the user. The wrapper always takes its slot so titles never shift.
+ * Trailing status for a session row: a pulsing dot while running, an amber clock badge while waiting
+ * on a question/approval, a crossed crest for a failure that still needs review, and an amber dot for
+ * unread completed sessions. The wrapper always takes its slot so titles never shift.
  */
 export function SessionStatusGlyph({ session, attention, live }: { session: SessionRecord; attention: boolean; live?: SessionLive }) {
+  const waiting = isSessionWaiting(session) || Boolean(live?.pendingQuestion)
   const mark = isSessionRunning(session, live) ? <WorkingDot />
-    : session.status === 'failed' && attention ? <StatusMark state="failed" size={14} />
-      : attention || session.status === 'waiting' ? <span className={`session-row__dot ${stylex.props(sidebarStyles.sessionRowDot).className ?? ""}`} />
-        : null
+    : waiting ? <WaitingClockBadge />
+      : session.status === 'failed' && attention ? <StatusMark state="failed" size={14} />
+        : attention ? <span className={`session-row__dot ${stylex.props(sidebarStyles.sessionRowDot).className ?? ""}`} />
+          : null
   return <span className={`session-row__trail ${stylex.props(sidebarStyles.sessionRowTrail).className ?? ""}`} aria-hidden="true">{mark}</span>
 }
 

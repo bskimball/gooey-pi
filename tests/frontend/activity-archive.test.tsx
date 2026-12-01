@@ -234,7 +234,14 @@ describe('archived activity cleanup', () => {
     expect(archive).toHaveBeenCalledWith(activeSession.filePath, true)
     expect(clearSessionAttention).toHaveBeenCalledWith(activeSession)
     expect(sessions[0]).toMatchObject({ id: activeSession.id, archived: true, unread: false })
-    expect(setToast).toHaveBeenCalledWith('Session archived.')
+    expect(setToast).toHaveBeenCalledWith({
+      message: 'Session archived.',
+      action: expect.objectContaining({ label: 'Undo', onAction: expect.any(Function) }),
+    })
+    const toastArg = setToast.mock.calls[0]?.[0] as { action: { onAction(): void } }
+    toastArg.action.onAction()
+    await Promise.resolve()
+    expect(archive).toHaveBeenCalledWith(activeSession.filePath, false)
   })
 
   it('recreates the browser host when archiving the open session', async () => {

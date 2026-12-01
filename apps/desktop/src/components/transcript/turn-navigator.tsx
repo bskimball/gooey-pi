@@ -23,12 +23,12 @@ interface CurrentTurn {
   text: string
 }
 
-function prompts(scroller: HTMLElement) {
+export function prompts(scroller: HTMLElement) {
   return scroller.querySelectorAll<HTMLElement>('.message--user')
 }
 
 // Prompts appear in vertical order. Only measure the rows needed to locate the viewport.
-function firstPromptAt(list: NodeListOf<HTMLElement>, reached: (top: number) => boolean): number {
+export function firstPromptAt(list: NodeListOf<HTMLElement>, reached: (top: number) => boolean): number {
   let start = 0
   let end = list.length
   while (start < end) {

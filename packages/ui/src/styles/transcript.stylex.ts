@@ -754,6 +754,27 @@ export const styles = stylex.create({
     "animationFillMode": "both",
     "animationPlayState": "running",
   },
+  activityEditDiffToggle: {
+    display: 'inline-flex', width: 'fit-content', padding: '2px', gap: '1px',
+    backgroundColor: 'var(--surface-hover)', borderRadius: 'var(--radius-sm)',
+  },
+  activityEditDiffMode: {
+    minHeight: '24px', paddingInline: '8px', borderRadius: 'var(--radius-xs)',
+    fontSize: 'var(--fs-meta)', color: { default: 'var(--text-secondary)', ':hover': 'var(--text)' },
+    outline: { default: null, ':focus-visible': '2px solid var(--focus)' }, outlineOffset: '-2px',
+  },
+  activityEditDiffModeSelected: {
+    color: 'var(--text)', backgroundColor: 'var(--surface-raised)', boxShadow: 'inset 0 0 0 1px var(--border)',
+  },
+  activityEditDiffGrid: {
+    display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+    width: 'max-content', minWidth: '100%',
+  },
+  activityEditDiffDivider: { borderInlineStart: '1px solid var(--border)' },
+  activityEditDiffEmpty: { backgroundColor: 'var(--surface-subtle)' },
+  activityEditDiffWord: { borderRadius: '2px', paddingInline: '1px', color: 'inherit' },
+  activityEditDiffWordAdd: { backgroundColor: 'color-mix(in srgb, var(--diff-add-line) 26%, var(--diff-add))' },
+  activityEditDiffWordRemove: { backgroundColor: 'color-mix(in srgb, var(--diff-remove-line) 26%, var(--diff-remove))' },
   "activityEditDiffLines": {
     "marginTop": 0,
     "marginRight": 0,
@@ -805,7 +826,7 @@ export const styles = stylex.create({
     "backgroundClip": "border-box",
     "color": "var(--danger)",
   },
-  "activityEditDiffLineIsGap": { "color": "var(--text-tertiary)", "opacity": 0.7 },
+  "activityEditDiffLineIsGap": { "color": "var(--text-tertiary)", "opacity": 0.7, gridColumn: '1 / -1' },
   "activityEditDiffMore": {
     "width": "100%",
     "minHeight": "26px",

@@ -22,6 +22,7 @@ import { SubagentContext } from './transcript/subagent-lane'
 import { useInstantMotion } from './ContentMotion'
 import { TranscriptHeader } from './TranscriptHeader'
 import { TurnNavigator } from './transcript/turn-navigator'
+import { TurnMinimap } from './transcript/TurnMinimap'
 import { formatWorkedDuration } from './transcript/timeline'
 import { WorkspaceImageContext } from './WorkspaceImage'
 import { BrowserReferenceContext } from './transcript/BrowserReferenceCards'
@@ -234,6 +235,11 @@ export const Transcript = memo(function Transcript({ messages, git, cwd, onRevea
         ) : null}
       </AnimatePresence>
     </div>
+    {!hidden && !loading ? <TurnMinimap messages={groupedMessages} hiddenCount={hiddenCount} scrollRef={scrollRef} onRevealOlder={(id) => {
+      const target = groupedMessages.findIndex((message) => message.id === id)
+      // Batch the scroller's existing 250-message increments, only as far back as this prompt.
+      if (target >= 0) for (let start = hiddenCount; start > target; start -= 250) showEarlier()
+    }} /> : null}
     {!hidden && !loading && !sessionActions && !externalScrollRef ? <TurnNavigator scrollRef={scrollRef} active={active} /> : null}
     {!hidden && showPinnedChanges && git.files.length ? <div className={`transcript-changes-pin ${stylex.props(workbenchStyles.transcriptChangesPin, transcriptStyles.transcriptChangesPin).className ?? ""}`}><ChangesCard git={git} onOpenChanges={onOpenChanges} /></div> : null}
   </SubagentContext.Provider></WorkspaceImageContext.Provider></BrowserReferenceContext.Provider>

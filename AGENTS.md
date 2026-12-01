@@ -11,7 +11,15 @@ npm run check                # oxlint + oxfmt check
 npm test                     # vitest unit/integration suite
 npm run test:e2e:hermetic    # Playwright Electron e2e (needs built app)
 npm run release:verify:package # preflight + vendor check + typecheck + check + coverage + bundle size
+npm run package:win:local-qa   # local QA Windows installer (unsigned; outputs to release/win/x64/)
+npm run package:mac:local-qa   # local QA macOS installer
+npm run package:linux:local-qa # local QA Linux package
+npm run package:win            # signed public Windows release (requires CI Authenticode env vars)
+npm run package:mac            # signed public macOS release
+npm run package:linux          # signed public Linux release
 ```
+
+Always invoke release and packaging scripts through `npm run` rather than calling `node scripts/release/...` directly; on Windows `scripts/release/lib.mjs` relies on `npm_execpath` (set by `npm run`) to select the active npm CLI instead of falling back to Node's bundled npm.
 
 On headless Linux, wrap GUI/e2e commands with `xvfb-run -a`. Authoritative CI/release gates live in [`docs/validation.md`](docs/validation.md).
 

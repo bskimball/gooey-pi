@@ -19,6 +19,7 @@ import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
 import type { useProviderCatalog } from '@/hooks/useProviderCatalog'
 import type { useWorkspaceRuntime } from '@/hooks/useWorkspaceRuntime'
+import type { ToastInput } from '@/hooks/useToast'
 import { resolveRuntimeIdForSession } from '@/hooks/useSessionLive'
 
 export interface WorkspaceActionsDeps {
@@ -42,7 +43,7 @@ export interface WorkspaceActionsDeps {
   setGitSnapshot: Dispatch<SetStateAction<{ cwd: string | undefined; status: GitStatus }>>
   setView: Dispatch<SetStateAction<WorkspaceView>>
   setPaletteOpen: Dispatch<SetStateAction<boolean>>
-  setToast: Dispatch<SetStateAction<string | null>>
+  setToast(toast: ToastInput): void
   setSubmitting: Dispatch<SetStateAction<boolean>>
   refreshSchedules(): Promise<void>
   resetBrowserView(): void
@@ -191,7 +192,17 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         resetBrowserView()
         newSession()
       }
-      setToast(archived ? 'Session archived.' : 'Session restored.')
+      if (archived) {
+        setToast({
+          message: 'Session archived.',
+          action: {
+            label: 'Undo',
+            onAction: () => { void setSessionArchived(session, false) },
+          },
+        })
+      } else {
+        setToast('Session restored.')
+      }
     } catch (error) { reportError(error) }
   }
   const addProject = async () => {

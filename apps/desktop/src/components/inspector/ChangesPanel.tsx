@@ -7,7 +7,9 @@ import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { ArrowLineDown, ArrowsClockwise, ArrowUUpLeft, CircleNotch, File, FileCode, GitBranch, Sparkle } from '../icons'
 import { AnimatePresence } from 'motion/react'
-import { memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { buildSplitDiffRows, parseUnifiedDiffWithLineNumbers, type EnrichedDiffLine } from '@/lib/word-diff'
+import { DiffModeToggle, DiffWords, type DiffMode } from '../transcript/edit-diff'
 import { useMachine } from '@xstate/react'
 import { errorMessage } from '@/lib/errors'
 import type { GitStatus } from '@/types/api'
@@ -41,13 +43,61 @@ function FilePathLabel({ path }: { path: string }) {
   return <span className={`changes-file-path ${stylex.props(inspectorStyles.changesFilePath).className ?? ""}`} title={path}>{dir ? <i>{dir}</i> : null}<b>{name}</b></span>
 }
 
-const DiffView = memo(function DiffView({ text, path, scope }: { text: string; path?: string; scope: string }) {
-  if (!text) return <div className={`diff-placeholder ${stylex.props(inspectorStyles.diffPlaceholder).className ?? ""}`}><FileCode size={22} /><span>Select a changed file to inspect its diff.</span></div>
+const diffPrefix = { add: '+', remove: '-', context: ' ', gap: '' } as const
+
+function displayDiff(text: string) {
   const { lines, truncated } = boundLines(text, MAX_RENDERED_DIFF_CHARACTERS, MAX_RENDERED_DIFF_LINES)
-  return <ContextExcerpt key={`${path}:${scope}`} source={`Live ${scope} diff`} path={path} text={text}><pre className={`diff-view ${stylex.props(inspectorStyles.diffView).className ?? ""}`}>{lines.map((line, index) => <span key={index} data-context-line={index + 1} data-context-line-kind="diff display lines" className={[line.startsWith('+') && !line.startsWith('+++') ? 'diff-line diff-line--add' : line.startsWith('-') && !line.startsWith('---') ? 'diff-line diff-line--remove' : line.startsWith('@@') ? 'diff-line diff-line--hunk' : 'diff-line', stylex.props(inspectorStyles.diffLine, line.startsWith('+') && !line.startsWith('+++') && inspectorStyles.diffLineAdd, (line.startsWith('+') && !line.startsWith('+++') ? false : line.startsWith('-') && !line.startsWith('---')) && inspectorStyles.diffLineRemove, (line.startsWith('+') && !line.startsWith('+++') ? false : line.startsWith('-') && !line.startsWith('---') ? false : line.startsWith('@@')) && inspectorStyles.diffLineHunk).className].filter(Boolean).join(' ')}><i>{index + 1}</i><code>{line || ' '}</code></span>)}{truncated ? <span className={`diff-line diff-line--truncated ${stylex.props(inspectorStyles.diffLine, inspectorStyles.diffLineTruncated).className ?? ""}`}><i>…</i><code>Diff truncated in the desktop view. Open the file or use Git for the complete diff.</code></span> : null}</pre></ContextExcerpt>
+  const parsed = parseUnifiedDiffWithLineNumbers(lines.join('\n'))
+  let cursor = 0
+  // The parser omits Git metadata. Keep those raw lines so excerpt coordinates
+  // still refer to the original patch, including binary and rename-only diffs.
+  const displayLines = lines.map((raw): EnrichedDiffLine => {
+    const line = raw.replace(/\r$/, '')
+    const next = parsed[cursor]
+    if (next && line === diffPrefix[next.kind] + next.text) {
+      cursor += 1
+      return next
+    }
+    return { kind: 'gap', text: line }
+  })
+  // A metadata marker between '-' and '+' lines is not a break in a split pair.
+  // A patch with no hunks (e.g. a rename) still needs its raw metadata shown.
+  return { displayLines, splitLines: parsed.length ? parsed : displayLines, truncated }
+}
+
+function DiffCell({ line, number, side, displayLine }: {
+  line?: EnrichedDiffLine; number?: number; side?: 'left' | 'right'; displayLine?: number
+}) {
+  const divider = side === 'right' && inspectorStyles.diffSplitDivider
+  if (!line) return <span aria-hidden="true" {...stylex.props(inspectorStyles.diffSplitEmpty, divider)} />
+  const hunk = line.kind === 'gap' && line.text.startsWith('@@')
+  const modifier = hunk ? 'hunk' : line.kind === 'add' || line.kind === 'remove' ? line.kind : undefined
+  const props = stylex.props(inspectorStyles.diffLine, side && inspectorStyles.diffSplitCell, divider,
+    line.kind === 'gap' && inspectorStyles.diffSplitFullWidth, hunk && inspectorStyles.diffLineHunk,
+    line.kind === 'add' && inspectorStyles.diffLineAdd, line.kind === 'remove' && inspectorStyles.diffLineRemove)
+  return <span className={`diff-line ${modifier ? `diff-line--${modifier}` : ''} ${props.className ?? ''}`}
+    data-context-line={displayLine} data-context-line-kind={displayLine ? 'diff display lines' : undefined}>
+    <i>{number}</i><code>{diffPrefix[line.kind]}<DiffWords line={line} /></code>
+  </span>
+}
+
+const DiffView = memo(function DiffView({ text, path, scope, mode }: { text: string; path?: string; scope: string; mode: DiffMode }) {
+  const { displayLines, splitLines, truncated } = useMemo(() => displayDiff(text), [text])
+  if (!text) return <div className={`diff-placeholder ${stylex.props(inspectorStyles.diffPlaceholder).className ?? ''}`}><FileCode size={22} /><span>Select a changed file to inspect its diff.</span></div>
+  const split = mode === 'split'
+  return <ContextExcerpt key={`${path}:${scope}`} source={`Live ${scope} diff`} path={path} text={text}>
+    <pre className={`diff-view ${split ? 'diff-view--split' : ''} ${stylex.props(inspectorStyles.diffView, split && inspectorStyles.diffViewSplit).className ?? ''}`}>
+      {split ? buildSplitDiffRows(splitLines).map((row, index) => row.gap !== undefined
+        ? <DiffCell key={index} line={{ kind: 'gap', text: row.gap }} />
+        : <Fragment key={index}><DiffCell line={row.left} number={row.left?.oldLine} side="left" /><DiffCell line={row.right} number={row.right?.newLine} side="right" /></Fragment>)
+        : displayLines.map((line, index) => <DiffCell key={index} line={line} number={index + 1} displayLine={index + 1} />)}
+      {truncated && <span className={`diff-line diff-line--truncated ${stylex.props(inspectorStyles.diffLine, inspectorStyles.diffLineTruncated, inspectorStyles.diffSplitFullWidth).className ?? ''}`}><i>…</i><code>Diff truncated in the desktop view. Open the file or use Git for the complete diff.</code></span>}
+    </pre>
+  </ContextExcerpt>
 })
 
 export function ChangesPanel({ cwd, git, readOnly = false, onGrantProject, onRefreshGit }: { cwd?: string; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }) {
+  const [mode, setMode] = useState<DiffMode>('unified')
   const [snapshot, send] = useMachine(changesPanelMachine, {
     input: { initialSelectedPath: git.files[0]?.path },
   })
@@ -181,8 +231,8 @@ export function ChangesPanel({ cwd, git, readOnly = false, onGrantProject, onRef
           {visibleFiles.length === 0 ? <div className="compact-state"><EmptyState title={`No ${scope} changes.`}>{null}</EmptyState></div> : null}
         </div>
         <div className={`diff-pane scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.diffPane).className ?? ""}`}>
-          {selectedPath ? <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader).className ?? ""}`}><div><FileCode size={13} /><FilePathLabel path={selectedPath} /></div><div>{scope === 'unstaged' ? <ApexButton compact icon={<ArrowLineDown size={12} />} disabled={readOnly} onClick={() => void mutate('stage', [selectedPath])}>Stage</ApexButton> : <ApexButton compact icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => void mutate('unstage', [selectedPath])}>Unstage</ApexButton>}<ApexButton compact className="danger-action" icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => send({ type: 'OPEN_CONFIRM_UNDO', path: selectedPath })}>Undo changes</ApexButton></div></div> : null}
-          {loading ? <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div> : <DiffView text={diff} path={activeSelectedPath} scope={scope} />}
+          {selectedPath ? <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader).className ?? ""}`}><div><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>{!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}<div>{scope === 'unstaged' ? <ApexButton compact icon={<ArrowLineDown size={12} />} disabled={readOnly} onClick={() => void mutate('stage', [selectedPath])}>Stage</ApexButton> : <ApexButton compact icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => void mutate('unstage', [selectedPath])}>Unstage</ApexButton>}<ApexButton compact className="danger-action" icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => send({ type: 'OPEN_CONFIRM_UNDO', path: selectedPath })}>Undo changes</ApexButton></div></div> : null}
+          {loading ? <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div> : <DiffView text={diff} path={activeSelectedPath} scope={scope} mode={mode} />}
         </div>
       </div>
       <AnimatePresence initial={false}>

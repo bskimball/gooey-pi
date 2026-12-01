@@ -1,13 +1,14 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
+import { annotateWordDiffs, buildSplitDiffRows, type EnrichedDiffLine } from '@/lib/word-diff'
 import type { MessagePart } from '@/types/api'
 
 type ToolCall = Extract<MessagePart, { type: 'toolCall' }>
 type ToolResult = Extract<MessagePart, { type: 'toolResult' }>
 
-export interface DiffLine { kind: 'add' | 'remove' | 'context' | 'gap'; text: string }
+export type DiffLine = Pick<EnrichedDiffLine, 'kind' | 'text'>
 
 const PREVIEW_LINES = 10
 /** Bounds the DOM for very large writes; the line counts still cover the whole change. */
@@ -75,18 +76,53 @@ export function diffCounts(diff: DiffLine[]): { additions: number; deletions: nu
 
 const SIGNS: Record<DiffLine['kind'], string> = { add: '+', remove: '−', context: ' ', gap: ' ' }
 
+export type DiffMode = 'unified' | 'split'
+
+export function DiffModeToggle({ mode, onChange }: { mode: DiffMode; onChange(mode: DiffMode): void }) {
+  return <div role="group" aria-label="Diff view mode" {...stylex.props(transcriptStyles.activityEditDiffToggle)}>
+    {(['unified', 'split'] as const).map((value) => <button key={value} type="button" aria-pressed={value === mode}
+      {...stylex.props(transcriptStyles.activityEditDiffMode, value === mode && transcriptStyles.activityEditDiffModeSelected)}
+      onClick={() => onChange(value)}>{value === 'unified' ? 'Unified' : 'Split'}</button>)}
+  </div>
+}
+
+export function DiffWords({ line }: { line: EnrichedDiffLine }) {
+  return line.segments?.map((segment, index) => segment.changed
+    ? <mark key={index} {...stylex.props(transcriptStyles.activityEditDiffWord, line.kind === 'add' ? transcriptStyles.activityEditDiffWordAdd : transcriptStyles.activityEditDiffWordRemove)}>{segment.text}</mark>
+    : segment.text) ?? line.text
+}
+
+function EditLine({ line, right = false }: { line?: EnrichedDiffLine; right?: boolean }) {
+  const divider = right && transcriptStyles.activityEditDiffDivider
+  if (!line) return <span aria-hidden="true" {...stylex.props(transcriptStyles.activityEditDiffEmpty, divider)} />
+  const { kind } = line
+  const props = stylex.props(transcriptStyles.activityEditDiffLine, kind === 'add' && transcriptStyles.activityEditDiffLineIsAdd,
+    kind === 'remove' && transcriptStyles.activityEditDiffLineIsRemove, kind === 'gap' && transcriptStyles.activityEditDiffLineIsGap, divider)
+  return <span className={`activity-edit-diff__line is-${kind} ${props.className ?? ''}`}>
+    <span className={`activity-edit-diff__sign ${stylex.props(transcriptStyles.activityEditDiffSign).className ?? ''}`} aria-hidden="true">{SIGNS[kind]}</span>
+    <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ''}`}>{kind === 'add' ? 'added: ' : kind === 'remove' ? 'removed: ' : ''}</span>
+    <DiffWords line={line} />
+  </span>
+}
+
 export function EditDiff({ diff, id }: { diff: DiffLine[]; id?: string }) {
   const [expanded, setExpanded] = useState(false)
-  const shown = diff.slice(0, expanded ? MAX_RENDERED_LINES : PREVIEW_LINES)
-  return <div className={`activity-edit-diff ${stylex.props(transcriptStyles.activityEditDiff).className ?? ""}`} id={id}>
-    <pre className={`activity-edit-diff__lines ${stylex.props(transcriptStyles.activityEditDiffLines).className ?? ""}`}>
-      {shown.map((line, index) => <span key={index} className={[`activity-edit-diff__line is-${line.kind}`, stylex.props(transcriptStyles.activityEditDiffLine, ((line.kind === "add")) && transcriptStyles.activityEditDiffLineIsAdd, ((line.kind === "remove")) && transcriptStyles.activityEditDiffLineIsRemove, ((line.kind === "gap")) && transcriptStyles.activityEditDiffLineIsGap).className].filter(Boolean).join(' ')}>
-        <span className={`activity-edit-diff__sign ${stylex.props(transcriptStyles.activityEditDiffSign).className ?? ""}`} aria-hidden="true">{SIGNS[line.kind]}</span>
-        <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{line.kind === 'add' ? 'added: ' : line.kind === 'remove' ? 'removed: ' : ''}</span>
-        {line.text || ' '}
-      </span>)}
+  const [mode, setMode] = useState<DiffMode>('unified')
+  const annotated = useMemo(() => annotateWordDiffs(diff.slice(0, MAX_RENDERED_LINES)), [diff])
+  const canSplit = diff.some((line) => line.kind === 'add') && diff.some((line) => line.kind === 'remove')
+  const split = canSplit && mode === 'split'
+  const shown = expanded ? annotated : annotated.slice(0, PREVIEW_LINES)
+  const rows = split ? buildSplitDiffRows(annotated) : []
+  return <div className={`activity-edit-diff ${stylex.props(transcriptStyles.activityEditDiff).className ?? ''}`} id={id}>
+    {canSplit && <DiffModeToggle mode={mode} onChange={setMode} />}
+    <pre className={`activity-edit-diff__lines ${stylex.props(transcriptStyles.activityEditDiffLines).className ?? ''}`}>
+      {split ? <span {...stylex.props(transcriptStyles.activityEditDiffGrid)}>
+        {(expanded ? rows : rows.slice(0, PREVIEW_LINES)).map((row, index) => row.gap !== undefined
+          ? <EditLine key={index} line={{ kind: 'gap', text: row.gap }} />
+          : <Fragment key={index}><EditLine line={row.left} /><EditLine line={row.right} right /></Fragment>)}
+      </span> : shown.map((line, index) => <EditLine key={index} line={line} />)}
     </pre>
-    {diff.length > PREVIEW_LINES && !expanded ? <button type="button" className={`activity-edit-diff__more ${stylex.props(transcriptStyles.activityEditDiffMore).className ?? ""}`} onClick={() => setExpanded(true)}>Show all {diff.length} diff lines ▸</button> : null}
+    {(split ? rows.length > PREVIEW_LINES || diff.length > MAX_RENDERED_LINES : diff.length > PREVIEW_LINES) && <button type="button" aria-expanded={expanded} className={`activity-edit-diff__more ${stylex.props(transcriptStyles.activityEditDiffMore).className ?? ''}`} onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer lines' : `Show all ${diff.length} diff lines ▸`}</button>}
     {expanded && diff.length > MAX_RENDERED_LINES ? <p className={`activity-edit-diff__note ${stylex.props(transcriptStyles.activityEditDiffNote).className ?? ""}`}>{diff.length - MAX_RENDERED_LINES} more lines not shown</p> : null}
   </div>
 }

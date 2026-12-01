@@ -1,13 +1,16 @@
 import { assign, initialTransition, setup, transition, type SnapshotFrom } from 'xstate'
 import type { ExtensionUiQuestion, ExtensionUiQuestionnaireRequest } from '@/lib/extension-ui'
 
+export const SKIPPED_ANSWER = 'Skipped'
 export const OTHER_OPTION = 'Other (type your own answer)'
 
 export function questionnaireAnswer(
   question: ExtensionUiQuestion,
   selectedIndex: number,
   contexts: Record<string, string>,
+  skipped = false,
 ) {
+  if (skipped) return { answer: SKIPPED_ANSWER, answerSource: 'freeform' as const }
   const selected = question.options[selectedIndex]
   const typed = contexts[question.id]?.trim()
   if (selected === OTHER_OPTION) {
@@ -33,6 +36,7 @@ interface QuestionnaireContext {
   index: number
   selectedByQuestion: Record<string, number>
   answeredByQuestion: Record<string, boolean>
+  skippedByQuestion: Record<string, boolean>
   contexts: Record<string, string>
 }
 
@@ -41,6 +45,7 @@ type QuestionnaireEvent =
   | { type: 'SELECT'; index: number }
   | { type: 'TYPE_CONTEXT'; text: string }
   | { type: 'COMMIT'; index?: number }
+  | { type: 'SKIP' }
   | { type: 'NAVIGATE'; index: number }
   | { type: 'SUBMIT' }
   | { type: 'RESPONDED' }
@@ -54,6 +59,7 @@ const emptyContext: QuestionnaireContext = {
   index: 0,
   selectedByQuestion: {},
   answeredByQuestion: {},
+  skippedByQuestion: {},
   contexts: {},
 }
 
@@ -80,7 +86,7 @@ export function selectQuestionnaireComplete(context: QuestionnaireContext): bool
 export function selectQuestionnaireValues(context: QuestionnaireContext): Record<string, string> | undefined {
   const values: Record<string, string> = {}
   for (const question of context.questions) {
-    const answer = questionnaireAnswer(question, selectedFor(context, question), context.contexts)
+    const answer = questionnaireAnswer(question, selectedFor(context, question), context.contexts, context.skippedByQuestion[question.id])
     if (!answer) return undefined
     values[question.id] = JSON.stringify(answer)
   }
@@ -89,7 +95,7 @@ export function selectQuestionnaireValues(context: QuestionnaireContext): Record
 
 function navigateContext(context: QuestionnaireContext, index: number): Partial<QuestionnaireContext> {
   const question = activeQuestion(context)
-  const answer = question ? questionnaireAnswer(question, selectedFor(context, question), context.contexts) : undefined
+  const answer = question ? questionnaireAnswer(question, selectedFor(context, question), context.contexts, context.skippedByQuestion[question.id]) : undefined
   return {
     index: Math.max(0, Math.min(context.questions.length, index)),
     ...(question ? { answeredByQuestion: { ...context.answeredByQuestion, [question.id]: Boolean(answer) } } : {}),
@@ -136,6 +142,7 @@ export const extensionQuestionnaireMachine = setup({
             if (!question) return {}
             return {
               selectedByQuestion: { ...context.selectedByQuestion, [question.id]: boundedOption(question, event.index) },
+              skippedByQuestion: { ...context.skippedByQuestion, [question.id]: false },
               answeredByQuestion: { ...context.answeredByQuestion, [question.id]: false },
             }
           }),
@@ -146,7 +153,21 @@ export const extensionQuestionnaireMachine = setup({
             if (!question) return {}
             return {
               contexts: { ...context.contexts, [question.id]: event.text },
+              skippedByQuestion: { ...context.skippedByQuestion, [question.id]: false },
               answeredByQuestion: { ...context.answeredByQuestion, [question.id]: false },
+            }
+          }),
+        },
+        SKIP: {
+          actions: assign(({ context }) => {
+            const question = activeQuestion(context)
+            if (!question) return {}
+            return {
+              contexts: { ...context.contexts, [question.id]: '' },
+              selectedByQuestion: { ...context.selectedByQuestion, [question.id]: 0 },
+              skippedByQuestion: { ...context.skippedByQuestion, [question.id]: true },
+              answeredByQuestion: { ...context.answeredByQuestion, [question.id]: true },
+              index: context.index + 1,
             }
           }),
         },
@@ -158,6 +179,7 @@ export const extensionQuestionnaireMachine = setup({
             const answer = questionnaireAnswer(question, bounded, context.contexts)
             return {
               selectedByQuestion: { ...context.selectedByQuestion, [question.id]: bounded },
+              skippedByQuestion: { ...context.skippedByQuestion, [question.id]: false },
               answeredByQuestion: { ...context.answeredByQuestion, [question.id]: Boolean(answer) },
               // An empty "Other" answer stays on the question so its context field can take focus.
               index: answer ? context.index + 1 : context.index,

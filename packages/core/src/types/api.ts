@@ -27,7 +27,7 @@ export interface ApexExtensionApi {
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark'
-export type WorkspaceView = 'session' | 'projects' | 'activity' | 'scheduled' | 'plugins' | 'settings'
+export type WorkspaceView = 'session' | 'projects' | 'activity' | 'scheduled' | 'plugins' | 'settings' | 'quota'
 export type InspectorTab = 'summary' | 'specialists' | 'changes' | 'browser' | 'files'
 export type SessionStatus = 'idle' | 'running' | 'waiting' | 'complete' | 'failed' | 'unknown'
 
@@ -931,7 +931,85 @@ export interface CoordinatorAttachment extends CoordinatorHistory {
   pendingDialogs: Record<string, unknown>[]
 }
 
+export type QuotaProviderId = 'openai' | 'anthropic' | 'meta' | 'google' | 'xai' | string
+export type QuotaTrackingMode = 'official_quota' | 'local_activity'
+export type QuotaPaceStatus = 'on_track' | 'burning_fast' | 'under_pace' | 'exhausted' | 'unknown'
+export type QuotaProbeState = 'live' | 'cached' | 'auth_expired' | 'unavailable' | 'local_only'
+
+export interface QuotaWindow {
+  label: string
+  kind: 'weekly' | 'rolling' | 'model'
+  usedPercent: number
+  remainingPercent: number
+  windowDurationMs: number
+  resetAtMs: number | null
+  expectedPercent: number | null
+  deltaPercent: number | null
+  projectedEndPercent: number | null
+  paceStatus: QuotaPaceStatus
+}
+
+export interface QuotaModelGate {
+  modelId: string
+  available: boolean
+  availableAtMs: number | null
+}
+
+export interface ProviderLocalWeeklyUsage {
+  messages: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  estimatedCostUsd: number
+  topModels: Array<{ model: string; messages: number; totalTokens: number }>
+}
+
+export interface ProviderQuotaCard {
+  id: string
+  name: string
+  trackingMode: QuotaTrackingMode
+  probeState: QuotaProbeState
+  planLabel: string | null
+  statusNote: string | null
+  observedAtMs: number | null
+  limitReached: boolean
+  weeklyWindow: QuotaWindow | null
+  shortWindow: QuotaWindow | null
+  extraWindows: QuotaWindow[]
+  modelGates: QuotaModelGate[]
+  localUsage: ProviderLocalWeeklyUsage
+}
+
+export interface QuotaHistorySample {
+  timestampMs: number
+  providers: Record<string, { weeklyUsedPercent: number | null; shortUsedPercent: number | null; resetAtMs: number | null }>
+}
+
+export interface DailyLocalUsagePoint {
+  date: string
+  label: string
+  totalMessages: number
+  totalTokens: number
+  estimatedCostUsd: number
+  byProvider: Record<string, { messages: number; totalTokens: number; estimatedCostUsd: number }>
+}
+
+export interface QuotaOverview {
+  updatedAtMs: number
+  refreshing: boolean
+  overallPaceStatus: QuotaPaceStatus
+  providers: ProviderQuotaCard[]
+  history: QuotaHistorySample[]
+  dailyLocalUsage: DailyLocalUsagePoint[]
+  totals7d: { messages: number; totalTokens: number; estimatedCostUsd: number; activeProviders: number }
+}
+
 export interface ApexApi {
+  quota: {
+    getOverview(): Promise<QuotaOverview>
+    refresh(): Promise<QuotaOverview>
+    onChanged(callback: (overview: QuotaOverview) => void): () => void
+  }
   spaces: {
     list(): Promise<SpaceRecord[]>
     create(input: { name: string; objective: string; projectId: string; sessionIds?: string[] }): Promise<SpaceRecord>

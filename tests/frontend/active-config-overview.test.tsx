@@ -106,7 +106,7 @@ describe('ActiveConfigOverview', () => {
     const { onOpenSettings } = renderOverview()
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Active mode and models"]')!
     expect(trigger.textContent).toContain('Apex')
-    expect(trigger.textContent).toContain('Claude Sonnet 4.5')
+    expect(trigger.textContent).toContain('Claude Sonnet 4.5 · Standard')
 
     act(() => trigger.click())
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Active mode and models"]')!
@@ -122,9 +122,62 @@ describe('ActiveConfigOverview', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('selects a model inside the nested picker without dismissing the overview', () => {
+    const onModelChange = vi.fn()
+    renderOverview({ onModelChange })
+    act(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click())
+    const picker = container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!
+    act(() => picker.click())
+    const option = document.querySelector<HTMLButtonElement>('[role="option"]')!
+    act(() => option.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+    act(() => option.click())
+    expect(onModelChange).toHaveBeenCalledWith('anthropic/claude-opus-4-6')
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    act(() => picker.click())
+    act(() => document.querySelector('[aria-label="Search models"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(document.querySelector('[role="listbox"]')).toBeNull()
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    act(() => document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('steps through supported effort levels, scrubs the track and disables edits while busy', () => {
+    const config: Partial<ActiveConfigOverviewProps> = {
+      reasoningLevels: ['off', 'medium', 'high'], onModelChange: vi.fn(), onEffortChange: vi.fn(),
+    }
+    renderOverview(config)
+    act(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click())
+    const track = container.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Reasoning effort"]')!
+    const stops = [...track.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(stops.map((stop) => stop.getAttribute('aria-label'))).toEqual(['Off', 'Standard', 'High'])
+    expect(stops[1].getAttribute('aria-checked')).toBe('true')
+    act(() => stops[0].click())
+    expect(config.onEffortChange).toHaveBeenLastCalledWith('off')
+    for (const [key, stop, expected] of [['ArrowRight', 1, 2], ['Home', 2, 0], ['ArrowLeft', 0, 2], ['End', 0, 2]] as const) {
+      act(() => stops[stop].dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })))
+      expect(config.onEffortChange).toHaveBeenLastCalledWith(expected === 0 ? 'off' : 'high')
+      expect(document.activeElement).toBe(stops[expected])
+    }
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 0, 300, 30))
+    track.setPointerCapture = vi.fn()
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, { clientX: x, bubbles: true })
+      Object.defineProperty(event, 'pointerId', { value: 1 })
+      act(() => track.dispatchEvent(event))
+    }
+    pointer('pointerdown', 160)
+    pointer('pointermove', 309)
+    pointer('pointermove', -2)
+    expect(vi.mocked(config.onEffortChange!).mock.calls.slice(-2)).toEqual([['high'], ['off']])
+    renderOverview({ ...config, effort: 'off', disabled: true })
+    expect(stops[0].getAttribute('aria-checked')).toBe('true')
+    expect(stops.every((stop) => stop.disabled)).toBe(true)
+    expect(container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!.disabled).toBe(true)
+  })
+
   it('renders Fusion lead and sidekick models and closes on Escape', () => {
     renderOverview({
-      mode: 'fusion',
+      mode: 'fusion', onModelChange: vi.fn(), onEffortChange: vi.fn(), reasoningLevels: ['off', 'medium'],
       fusionPair: {
         lead: { provider: 'anthropic', modelId: 'claude-opus-4-6', thinking: 'high' },
         sidekick: { provider: 'openai', modelId: 'gpt-5.4', thinking: 'medium' },
@@ -136,6 +189,8 @@ describe('ActiveConfigOverview', () => {
 
     act(() => trigger.click())
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(trigger.textContent).not.toContain('Standard')
+    expect(dialog.querySelector('[role="radiogroup"], [aria-haspopup="listbox"]')).toBeNull()
     expect(dialog.textContent).toContain('Lead model')
     expect(dialog.textContent).toContain('Claude Opus 4.6')
     expect(dialog.textContent).toContain('Anthropic · Thinking: High')

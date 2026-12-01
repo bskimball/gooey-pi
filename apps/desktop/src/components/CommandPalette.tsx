@@ -3,7 +3,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
 import * as stylex from '@stylexjs/stylex'
-import { Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Robot, SidebarLeft, Terminal } from './icons'
+import { Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Robot, SidebarLeft, Terminal } from './icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HarnessId, InspectorTab, ProjectRecord, SessionRecord, WorkspaceView } from '@/types/api'
@@ -136,6 +136,7 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
       { key: 'activity', label: 'Open Activity', detail: 'Coordinate work with Chief of Staff', icon: <Stack size={14} />, run: () => onNavigate('activity') },
       { key: 'scheduled', label: 'Open Scheduled', detail: 'Manage recurring work', icon: <CalendarDots size={14} />, run: () => onNavigate('scheduled') },
       { key: 'plugins', label: 'Open Capabilities', detail: 'Extend the active harness', icon: <Package size={14} />, run: () => onNavigate('plugins') },
+      { key: 'quota', label: 'Open Quota', detail: 'Monitor weekly quota usage and pace', icon: <Gauge size={14} />, run: () => onNavigate('quota') },
       { key: 'changes', label: 'Show changes', detail: 'Review the diff for this workspace', shortcut: key(['Primary', '1']), icon: <GitDiff size={14} />, run: () => onOpenInspectorTab('changes') },
       { key: 'overview', label: 'Show overview', detail: 'Plan, agents, and progress for this session', shortcut: key(['Primary', '2']), icon: <Info size={14} />, run: () => onOpenInspectorTab('summary') },
       { key: 'agents', label: 'Show agents', detail: 'Specialists working in this session', shortcut: key(['Primary', '3']), icon: <Robot size={14} />, run: () => onOpenInspectorTab('specialists') },

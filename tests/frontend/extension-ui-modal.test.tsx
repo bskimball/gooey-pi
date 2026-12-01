@@ -268,6 +268,34 @@ describe('inline extension questionnaire', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('minimizes and expands an inline questionnaire without losing in-progress answers', async () => {
+    const onRespond = vi.fn()
+    await act(async () => { root.render(<ExtensionUiModal request={request} presentation="inline" onRespond={onRespond} />) })
+    // Answer Q1 so we advance to Q2
+    await clickButton(container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1])
+    expect(container.textContent).toContain('Pick a language')
+
+    const minimize = container.querySelector<HTMLButtonElement>('button[aria-label="Minimize questions"]')!
+    expect(minimize).not.toBeNull()
+    await clickButton(minimize)
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    const expand = container.querySelector<HTMLButtonElement>('button[aria-label^="Expand questions:"]')!
+    expect(expand).not.toBeNull()
+    expect(expand.textContent).toContain('Question 2 of 2')
+    expect(expand.textContent).toContain('Pick a language')
+
+    await clickButton(expand)
+    expect(container.querySelector('[role="listbox"]')).not.toBeNull()
+    expect(container.textContent).toContain('Pick a language')
+    // Finish Q2 and verify Q1's earlier answer was preserved
+    await clickButton(container.querySelectorAll<HTMLButtonElement>('[role="option"]')[0])
+    await clickButton([...container.querySelectorAll('button')].find((button) => button.textContent === 'Submit answers')!)
+    expect(onRespond).toHaveBeenCalledWith({ values: {
+      q1: JSON.stringify({ answer: 'Vue', answerSource: 'option' }),
+      q2: JSON.stringify({ answer: 'TypeScript', answerSource: 'option' }),
+    } })
+  })
+
   it('keeps select, confirm, input and editor requests modal even with inline requested', async () => {
     const requests: ExtensionUiRequest[] = [
       { method: 'select', id: 's', title: 'Select', options: ['One', 'Two'] },
@@ -280,6 +308,82 @@ describe('inline extension questionnaire', () => {
       expect(document.querySelector('[role="dialog"]')).not.toBeNull()
       expect(container.querySelector('section.extension-questionnaire-inline')).toBeNull()
     }
+  })
+})
+
+describe('Ask me shortcuts', () => {
+  const button = (label: string) => [...document.querySelectorAll('button')].find((node) => node.textContent === label)!
+
+  it('skips through review, clears stale context, and lets a skipped question be answered later', async () => {
+    const onRespond = vi.fn()
+    await act(async () => { root.render(<ExtensionUiModal request={request} presentation="inline" onRespond={onRespond} />) })
+    const input = container.querySelector('input')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'stale')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await clickButton(button('Skip'))
+    expect(document.activeElement).toBe(container.querySelector('[role="option"]'))
+    await clickButton(button('Skip'))
+    expect(document.activeElement).toBe(button('Review'))
+    const rows = container.querySelectorAll<HTMLButtonElement>('.extension-questionnaire__submit button')
+    expect([...rows].every((row) => row.textContent?.includes('Skipped'))).toBe(true)
+    await clickButton(rows[0])
+    expect(container.querySelector('input')?.value).toBe('')
+    await clickButton(container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1])
+    await clickButton(button('Submit answers'))
+    expect(onRespond).toHaveBeenCalledWith({ values: {
+      q1: JSON.stringify({ answer: 'Vue', answerSource: 'option' }),
+      q2: JSON.stringify({ answer: 'Skipped', answerSource: 'freeform' }),
+    } })
+  })
+
+  it('uses Escape to leave text editing, then minimize, and restores the selected option on request', async () => {
+    const onRespond = vi.fn()
+    await act(async () => { root.render(<ExtensionUiModal request={request} presentation="inline" onRespond={onRespond} />) })
+    const options = container.querySelectorAll<HTMLButtonElement>('[role="option"]')
+    pressKey(options[0], { key: '2' })
+    const input = container.querySelector('input')!
+    input.focus()
+    pressKey(input, { key: 'Escape' })
+    expect(document.activeElement).toBe(options[1])
+    pressKey(options[1], { key: 'Escape' })
+    expect(document.activeElement?.getAttribute('aria-expanded')).toBe('false')
+    act(() => { window.dispatchEvent(new CustomEvent('apex:focus-extension-ui')) })
+    await act(async () => { await new Promise(requestAnimationFrame) })
+    expect(document.activeElement).toBe(container.querySelectorAll('[role="option"]')[1])
+    expect(onRespond).not.toHaveBeenCalled()
+  })
+
+  it('cancels a single-question request when skipped', async () => {
+    const onRespond = vi.fn()
+    await act(async () => { root.render(<ExtensionUiModal request={{ ...request, questions: [request.questions[0]], total: 1 }} presentation="inline" onRespond={onRespond} />) })
+    await clickButton(button('Skip'))
+    expect(onRespond).toHaveBeenCalledWith({ cancelled: true })
+  })
+
+  it('answers a short select only for an in-range unmodified digit', async () => {
+    const onRespond = vi.fn()
+    await act(async () => { root.render(<ExtensionUiModal request={{ id: 's', method: 'select', title: 'Pick', options: ['One', 'Two'] }} onRespond={onRespond} />) })
+    const option = document.querySelector<HTMLButtonElement>('[role="option"]')!
+    for (const init of [{ key: '9' }, { key: '2', ctrlKey: true }, { key: '2', metaKey: true }, { key: '2', altKey: true }]) {
+      expect(pressKey(option, init).defaultPrevented).toBe(false)
+    }
+    pressKey(option, { key: '2' })
+    expect(onRespond.mock.calls).toEqual([[{ value: 'Two' }]])
+  })
+
+  it('confirms on Enter in the dialog but preserves Cancel activation and Escape', async () => {
+    const onRespond = vi.fn()
+    await act(async () => { root.render(<ExtensionUiModal request={{ method: 'confirm', id: 'c', title: 'Decision', message: 'Proceed?' }} onRespond={onRespond} />) })
+    await act(async () => { await new Promise(requestAnimationFrame) })
+    expect(document.activeElement).toBe(button('Confirm'))
+    button('Cancel').focus()
+    expect(pressKey(button('Cancel'), { key: 'Enter' }).defaultPrevented).toBe(false)
+    expect(onRespond).not.toHaveBeenCalled()
+    pressKey(document.querySelector<HTMLElement>('[role="dialog"]')!, { key: 'Enter' })
+    pressKey(button('Confirm'), { key: 'Escape' })
+    expect(onRespond.mock.calls).toEqual([[{ confirmed: true }], [{ cancelled: true }]])
   })
 })
 

@@ -32,6 +32,7 @@ import type { ModelCatalogProvider } from "./model-catalog";
 import type { PetService } from "./pets";
 import type { PluginService } from "./plugins";
 import type { ProjectService } from "./projects";
+import type { QuotaMonitorService } from "./quota";
 import type { AutomationService } from "./schedules/service";
 import type { BackgroundJobBridge } from "./background-jobs";
 import type { SessionHandoff } from "./session-handoff";
@@ -81,6 +82,7 @@ interface Services {
 	catalog: ModelCatalogProvider;
 	settings: SettingsService;
 	updates: UpdateService;
+	quota: QuotaMonitorService;
 	cuaDriver: CuaDriverService;
 	schedules: AutomationService;
 	browser: AgentBrowserService;
@@ -356,6 +358,8 @@ export function registerIpc(
 			return false;
 		}
 	});
+	handle("quota:get-overview", () => services.quota.getOverview());
+	handle("quota:refresh", () => services.quota.refresh());
 	handle("updates:get-state", () => services.updates.getState());
 	handle("updates:check", () => services.updates.check());
 	handle("updates:download-and-install", () =>
@@ -885,6 +889,19 @@ export function registerIpc(
 		typeof scheduleSubscription === "function"
 			? scheduleSubscription
 			: () => undefined;
+	const unsubscribeQuotaChanges = services.quota?.onChanged((overview) => {
+		for (const [id, contents] of authorized) {
+			if (contents.isDestroyed()) {
+				authorized.delete(id);
+				continue;
+			}
+			if (
+				isTrustedRendererUrl(contents.getURL(), expectedRendererUrl) &&
+				isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)
+			)
+				contents.send("quota:changed", overview);
+		}
+	});
 	const unsubscribeExtensionStatus =
 		services.browser.onExtensionStatusChanged?.((status) => {
 			for (const [id, contents] of authorized) {
@@ -972,6 +989,7 @@ export function registerIpc(
 			services.coordinator?.dispose();
 			unsubscribeExtensionStatus?.();
 			unsubscribeSessionChanges();
+			unsubscribeQuotaChanges?.();
 			specialists.dispose();
 			if (typeof unsubscribeScheduleChanges === "function")
 				unsubscribeScheduleChanges();
