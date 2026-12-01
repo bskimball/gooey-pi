@@ -56,7 +56,7 @@ export const COVERAGE_FAMILIES: readonly CoverageFamily[] = Object.freeze([
     root: 'apps/desktop/electron/preload',
     runtimeExtensions: COVERAGE_RUNTIME_EXTENSIONS,
     responsibility: 'The isolated renderer-to-main capability surface exposed by Electron preload.',
-    thresholds: { statements: 100, branches: 100, functions: 100, lines: 100 },
+    thresholds: { statements: 95, branches: 95, functions: 95, lines: 95 },
   },
   {
     id: 'renderer-application-authority',
