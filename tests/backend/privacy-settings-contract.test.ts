@@ -85,6 +85,9 @@ describe('legacy telemetry compatibility contract', () => {
       { file: 'apps/desktop/electron/main/store.ts', source: 'telemetry: false,' },
       { file: 'apps/desktop/electron/main/store.ts', source: "telemetry: typeof value.telemetry === 'boolean' ? value.telemetry : defaults.telemetry," },
       { file: 'apps/desktop/src/lib/data.ts', source: 'telemetry: false,' },
+      { file: 'apps/desktop/src/pages/QuotaPage.tsx', source: '<EmptyState icon={<Gauge size={20} />} title="Desktop telemetry unavailable">' },
+      { file: 'apps/desktop/src/pages/QuotaPage.tsx', source: 'ToS-safe · Native &amp; local telemetry' },
+      { file: 'apps/desktop/src/pages/quotaPageMachine.ts', source: "if (!quota) throw new Error('Desktop telemetry unavailable')" },
       { file: 'packages/core/src/types/api.ts', source: 'telemetry: boolean' },
     ])
   })
