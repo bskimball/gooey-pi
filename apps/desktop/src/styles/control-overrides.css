@@ -47,13 +47,14 @@
 }
 
 /* Restore Astryx input wrapper focus styles when app StyleX atomic classes
-   in @layer stylex shadow @layer astryx-base. */
-.astryx-text-input:focus-within,
+   in @layer stylex shadow @layer astryx-base. `.text-input--embedded` opts out
+   for inputs whose enclosing field draws the focus ring itself. */
+.astryx-text-input:not(.text-input--embedded):focus-within,
 .astryx-text-area:focus-within {
 	border-color: var(--color-accent);
 	box-shadow: inset 0 0 0 2px var(--color-accent-muted);
 }
-.astryx-text-input:has(:focus-visible),
+.astryx-text-input:not(.text-input--embedded):has(:focus-visible),
 .astryx-text-area:has(:focus-visible) {
 	outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
 	outline-offset: var(--focus-outline-offset);

@@ -533,6 +533,7 @@ export const ModelPicker = memo(function ModelPicker({
                   onKeyDown={onSearchKeyDown}
                   containerXstyle={styles.searchField}
                   controlXstyle={styles.searchControl}
+                  controlClassName="text-input--embedded"
                 />
                 <span {...stylex.props(styles.count)} aria-live="polite">
                   <span aria-hidden="true">{resultCount}</span>
