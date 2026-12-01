@@ -4,6 +4,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { Fragment, useMemo, useState } from 'react'
 import { annotateWordDiffs, buildSplitDiffRows, type EnrichedDiffLine } from '@/lib/word-diff'
 import type { MessagePart } from '@/types/api'
+import { Segmented } from '@/components/ui'
 
 type ToolCall = Extract<MessagePart, { type: 'toolCall' }>
 type ToolResult = Extract<MessagePart, { type: 'toolResult' }>
@@ -78,12 +79,10 @@ const SIGNS: Record<DiffLine['kind'], string> = { add: '+', remove: '−', conte
 
 export type DiffMode = 'unified' | 'split'
 
+const DIFF_MODES: Array<{ value: DiffMode; label: string }> = [{ value: 'unified', label: 'Unified' }, { value: 'split', label: 'Split' }]
+
 export function DiffModeToggle({ mode, onChange }: { mode: DiffMode; onChange(mode: DiffMode): void }) {
-  return <div role="group" aria-label="Diff view mode" {...stylex.props(transcriptStyles.activityEditDiffToggle)}>
-    {(['unified', 'split'] as const).map((value) => <button key={value} type="button" aria-pressed={value === mode}
-      {...stylex.props(transcriptStyles.activityEditDiffMode, value === mode && transcriptStyles.activityEditDiffModeSelected)}
-      onClick={() => onChange(value)}>{value === 'unified' ? 'Unified' : 'Split'}</button>)}
-  </div>
+  return <Segmented value={mode} options={DIFF_MODES} label="Diff view mode" onChange={onChange} />
 }
 
 export function DiffWords({ line }: { line: EnrichedDiffLine }) {

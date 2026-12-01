@@ -37,11 +37,11 @@ it('keeps the paired edit visible across the split preview boundary and restores
     { kind: 'gap', text: '⋯' }, { kind: 'add', text: 'last line' },
   ]
   await act(() => root.render(<EditDiff diff={diff} />))
-  expect(host.querySelector('[role="group"][aria-label="Diff view mode"]')).not.toBeNull()
-  expect(button('Unified').getAttribute('aria-pressed')).toBe('true')
+  expect(host.querySelector('[role="radiogroup"][aria-label="Diff view mode"]')).not.toBeNull()
+  expect(button('Unified').getAttribute('aria-checked')).toBe('true')
   expect(marks()).toEqual(['oldName'])
   await click('Split')
-  expect(button('Split').getAttribute('aria-pressed')).toBe('true')
+  expect(button('Split').getAttribute('aria-checked')).toBe('true')
   expect(marks()).toEqual(['oldName', 'newName'])
   await click('Show all 13 diff lines ▸')
   expect(host.querySelectorAll('.is-gap')).toHaveLength(1)
