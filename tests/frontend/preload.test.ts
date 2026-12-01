@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('electron', () => ({
   contextBridge: { 
     exposeInMainWorld: vi.fn((_key, api) => {
+        // @ts-ignore
         globalThis.apex = api;
     }) 
   },
@@ -20,10 +21,12 @@ import '../../apps/desktop/electron/preload/index'
 
 describe('preload API', () => {
   it('should expose apex on window', () => {
+    // @ts-ignore
     expect(globalThis.apex).toBeDefined()
   })
 
   it('should call quota.getOverview', async () => {
+    // @ts-ignore
     await globalThis.apex.quota.getOverview()
   })
 })
