@@ -321,6 +321,7 @@ export interface SpecialistRosterEntry {
   model?: string
   sessionFile?: string
   instanceId?: string
+  generation?: number
 }
 
 export interface SpecialistRosterChange {

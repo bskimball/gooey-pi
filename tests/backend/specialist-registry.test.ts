@@ -118,6 +118,59 @@ describe('worker transcript watching', () => {
     expect(watchers.filter((watcher) => !watcher.closed)).toEqual([])
   })
 
+  it('reconciles live specialists with worker.json sidecars and pushes updates when a sidecar settles', async () => {
+    const files = new Map<string, MessagePart[]>([
+      ['/sessions/project/a.jsonl', [
+        { type: 'toolCall', id: 'start-task_1', name: 'task_start', args: { agent: 'scout', prompt: 'Map' } },
+        { type: 'toolResult', name: 'task_start', text: 'started task_1', details: { worker: { id: 'task_1', instanceId: 'inst-1', generation: 1 } } },
+      ]],
+    ])
+    const sidecars = new Map<string, { instanceId: string; lifecycle: string; generation: number }>([
+      ['/sessions/rpc-workers/inst-1', { instanceId: 'inst-1', lifecycle: 'running', generation: 1 }],
+    ])
+    const watchers: Array<{ path: string; fire(): void; closed: boolean }> = []
+    const registry = new SpecialistRegistry({
+      read: vi.fn(async (path: string) => transcript(files.get(path) ?? [])),
+      requireSessionPath: async (path: string) => path,
+      watchDirectory: (path, onChange) => {
+        const entry = { path, fire: onChange, closed: false }
+        watchers.push(entry)
+        const watcher = { close: () => { entry.closed = true }, on: () => watcher }
+        return watcher
+      },
+      readWorkerSidecar: async (workerDir) => {
+        const normalized = workerDir.replace(/^[a-zA-Z]:/, '').replace(/\\/g, '/')
+        return sidecars.get(normalized)
+      },
+    })
+    const pushes: SpecialistPush[] = []
+    const send = (push: SpecialistPush) => { pushes.push(push) }
+
+    const initial = await registry.track(1, send, ['/sessions/project/a.jsonl'])
+    expect(initial['/sessions/project/a.jsonl']).toEqual([
+      expect.objectContaining({ id: 'worker:inst-1', taskId: 'task_1', status: 'running', generation: 1 }),
+    ])
+    expect(watchers).toHaveLength(1)
+    expect(watchers[0]!.closed).toBe(false)
+
+    // Worker finishes in background while parent transcript has not received async-task-settled yet.
+    sidecars.set('/sessions/rpc-workers/inst-1', { instanceId: 'inst-1', lifecycle: 'settled', generation: 1 })
+    watchers[0]!.fire()
+    await vi.runAllTimersAsync()
+
+    expect(pushes).toEqual([
+      {
+        channel: 'specialists:changed',
+        payload: {
+          filePath: '/sessions/project/a.jsonl',
+          specialists: [expect.objectContaining({ id: 'worker:inst-1', taskId: 'task_1', status: 'done', generation: 1 })],
+        },
+      },
+    ])
+    // Once settled, the sidecar watcher is closed automatically.
+    expect(watchers[0]!.closed).toBe(true)
+  })
+
   it('releases a closed window and closes every watcher on dispose', async () => {
     const { registry, send, watchers } = harness({})
     await registry.watchWorkers(7, send, ['/sessions/rpc-workers/abc/worker.jsonl'])

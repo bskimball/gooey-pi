@@ -83,3 +83,41 @@ export function agentMessagePart(raw: Record<string, unknown>): Extract<MessageP
   const text = string(details?.message) ?? string(raw.content) ?? ''
   return { type: 'agentMessage', text, agentName: string(from?.sessionName) }
 }
+
+export function asyncTaskSettledParts(
+  raw: Record<string, unknown>,
+): [Extract<MessagePart, { type: 'toolCall' }> & { id: string }, Extract<MessagePart, { type: 'toolResult' }>] | undefined {
+  if (raw.customType !== 'async-task-settled') return undefined
+  const text = string(raw.content) ?? resultText(raw)
+  const details = record(raw.details)
+  const rawWorkers = Array.isArray(details?.workers) ? details.workers : undefined
+  const workers = rawWorkers?.flatMap((item) => {
+    const worker = record(item)
+    if (!worker) return []
+    const id = string(worker.id)
+    if (!id) return []
+    return [{
+      id,
+      ...(string(worker.instanceId) ? { instanceId: string(worker.instanceId) } : {}),
+      ...(string(worker.lifecycle) ? { lifecycle: string(worker.lifecycle) } : {}),
+      ...(string(worker.agent) ? { agent: string(worker.agent) } : {}),
+      ...(typeof worker.generation === 'number' ? { generation: worker.generation } : {}),
+      ...(typeof worker.turns === 'number' ? { turns: worker.turns } : {}),
+      ...(string(worker.killReason) ? { killReason: string(worker.killReason) } : {}),
+      ...(string(worker.error) ? { error: string(worker.error) } : {}),
+    }]
+  })
+  if (!text && !workers?.length) return undefined
+  const rawId = string(raw.id)
+  const timestamp = typeof raw.timestamp === 'number' || typeof raw.timestamp === 'string' ? String(raw.timestamp) : undefined
+  const id = rawId ?? `async-task-settled:${timestamp ?? text.slice(0, 64)}`
+  return [
+    { type: 'toolCall', id, name: 'Async Task Settled' },
+    {
+      type: 'toolResult',
+      name: 'Async Task Settled',
+      text,
+      ...(workers?.length ? { details: { workers } } : {}),
+    },
+  ]
+}

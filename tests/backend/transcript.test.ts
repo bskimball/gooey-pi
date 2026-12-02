@@ -612,4 +612,59 @@ describe('nested tool calls on toolResult messages', () => {
       { type: 'text', text: 'Antigravity disconnected.' },
     ])
   })
+
+  it('preserves structured async-task-settled worker details and task_* nested calls past the general cap', async () => {
+    const file = makeSessionFile()
+    const nestedCalls = [
+      ...Array.from({ length: 65 }, (_, index) => ({
+        id: `ticket-2/${index + 1}`,
+        name: 'read',
+        status: 'ok',
+        arguments: { path: `file-${index}.ts` },
+      })),
+      { id: 'ticket-2/66', name: 'task_close', status: 'ok', arguments: { id: 'task_1' } },
+    ]
+    writeFileSync(file, [
+      JSON.stringify({ type: 'session', version: 3, id: 's-nested', timestamp: '2026-12-02T22:00:00.000Z', cwd: '/repo' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a1',
+        parentId: null,
+        message: { role: 'assistant', content: [{ type: 'toolCall', id: 'ticket-2', name: 'antigravity_acp_turn', arguments: { ticket: 'ticket-2' } }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'tr1',
+        parentId: 'a1',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'ticket-2',
+          toolName: 'antigravity_acp_turn',
+          content: [{ type: 'text', text: 'Antigravity finished its turn.' }],
+          details: { checkpoint: false },
+          nestedCalls: { calls: nestedCalls, complete: true },
+        },
+      }),
+      JSON.stringify({
+        type: 'custom_message',
+        id: 'cm1',
+        parentId: 'tr1',
+        customType: 'async-task-settled',
+        display: true,
+        content: 'Async RPC worker settled:\ntask_1: settled  agent=oracle  gen=2  turns=5',
+        details: { workers: [{ id: 'task_1', lifecycle: 'settled', agent: 'oracle', generation: 2, turns: 5, result: 'Long body' }] },
+      }),
+      '',
+    ].join('\n'))
+
+    const transcript = await readTranscript(file, false)
+    const parts = transcript.flatMap((message) => message.parts)
+    expect(parts).toContainEqual({ type: 'toolCall', id: 'ticket-2/66', name: 'task_close', args: { id: 'task_1' } })
+    expect(parts).toContainEqual({
+      type: 'toolResult',
+      name: 'Async Task Settled',
+      text: 'Async RPC worker settled:\ntask_1: settled  agent=oracle  gen=2  turns=5',
+      details: { workers: [{ id: 'task_1', lifecycle: 'settled', agent: 'oracle', generation: 2, turns: 5 }] },
+    })
+  })
 })

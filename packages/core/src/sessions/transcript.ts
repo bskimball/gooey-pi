@@ -107,13 +107,43 @@ function roleOf(message: JsonRecord): TranscriptMessage['role'] {
 
 function compactWorker(value: unknown): unknown {
   if (!isRecord(value)) return undefined
-  const { id, instanceId, lifecycle, generation, sessionFile, model, thinking, killReason, waiting_ui_requests } = value
-  return { id, instanceId, lifecycle, generation, sessionFile, model, thinking, killReason,
-    ...(Array.isArray(waiting_ui_requests) ? { waiting_ui_requests: waiting_ui_requests.slice(0, 1) } : {}) }
+  const { id, instanceId, agent, mission, lifecycle, generation, sessionFile, model, thinking, killReason, waiting_ui_requests } = value
+  return {
+    id,
+    instanceId,
+    ...(typeof agent === 'string' ? { agent } : {}),
+    ...(typeof mission === 'string' && mission ? { mission: boundedString(mission, 160) } : {}),
+    lifecycle,
+    generation,
+    sessionFile,
+    model,
+    thinking,
+    killReason,
+    ...(Array.isArray(waiting_ui_requests) ? { waiting_ui_requests: waiting_ui_requests.slice(0, 1) } : {}),
+  }
+}
+
+function compactSettlementWorker(value: unknown): unknown {
+  if (!isRecord(value)) return undefined
+  const { id, instanceId, lifecycle, agent, generation, turns, killReason, error } = value
+  return {
+    ...(typeof id === 'string' ? { id } : {}),
+    ...(typeof instanceId === 'string' ? { instanceId } : {}),
+    ...(typeof lifecycle === 'string' ? { lifecycle } : {}),
+    ...(typeof agent === 'string' ? { agent } : {}),
+    ...(typeof generation === 'number' ? { generation } : {}),
+    ...(typeof turns === 'number' ? { turns } : {}),
+    ...(typeof killReason === 'string' && killReason ? { killReason: boundedString(killReason, 256) } : {}),
+    ...(typeof error === 'string' && error ? { error: boundedString(error, 300) } : {}),
+  }
 }
 
 function compactTaskData(name: unknown, value: unknown, result: boolean): unknown {
-  if (typeof name !== 'string' || !name.startsWith('task_') || !isRecord(value)) return undefined
+  if (typeof name !== 'string' || !isRecord(value)) return undefined
+  if (result && (name === 'Async Task Settled' || name === 'async-task-settled') && Array.isArray(value.workers)) {
+    return { workers: value.workers.map(compactSettlementWorker).filter((item) => item !== undefined) }
+  }
+  if (!name.startsWith('task_')) return undefined
   if (!result) return { ...value, ...(typeof value.prompt === 'string' ? { prompt: boundedString(value.prompt, 1024) } : {}) }
   if (isRecord(value.worker)) return { worker: compactWorker(value.worker) }
   if (name === 'task_list' && isRecord(value.list) && Array.isArray(value.list.workers)) {
@@ -198,8 +228,12 @@ function nestedCallReceipts(message: JsonRecord): NestedCallReceipt[] {
   }
 
   let count = 0
-  for (let i = 0; i < source.length && count < MAX_NESTED_CALL_PARTS; i += 1) {
+  let extraTaskCount = 0
+  const isTaskCallName = (name: unknown): boolean => typeof name === 'string' && (name === 'task' || name.startsWith('task_'))
+  for (let i = 0; i < source.length; i += 1) {
     const call = source[i]!
+    const withinGeneral = count < MAX_NESTED_CALL_PARTS
+    if (!withinGeneral && (!isTaskCallName(call.name) || extraTaskCount >= MAX_NESTED_CALL_PARTS)) continue
     const id = typeof call.id === 'string' ? call.id : undefined
     const byId = id ? detailsById.get(id) : undefined
     const byPosition = detailsNested[i]
@@ -209,14 +243,17 @@ function nestedCallReceipts(message: JsonRecord): NestedCallReceipt[] {
       : undefined
     if (rich) usedDetails.add(rich)
     emit(call, rich)
-    count += 1
+    if (withinGeneral) count += 1
+    else extraTaskCount += 1
   }
   if (piNested.length > 0 && detailsNested.length > 0) {
     for (const rich of detailsNested) {
-      if (count >= MAX_NESTED_CALL_PARTS) break
+      const withinGeneral = count < MAX_NESTED_CALL_PARTS
+      if (!withinGeneral && (!isTaskCallName(rich.name) || extraTaskCount >= MAX_NESTED_CALL_PARTS)) continue
       if (usedDetails.has(rich) || (typeof rich.id === 'string' && usedIds.has(rich.id))) continue
       emit(rich, rich)
-      count += 1
+      if (withinGeneral) count += 1
+      else extraTaskCount += 1
     }
   }
   return out
@@ -614,6 +651,8 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
       const readableText = isGoalSummary ? (goalObjective ?? detailMessage) : detailMessage
       const text = boundedString(readableText ?? textFromContent(entry.content), MAX_PART_TEXT_CHARS)
       const timestamp = typeof entry.timestamp === 'string' ? boundedString(entry.timestamp, 128) : undefined
+      const isSettlementNotice = customType === 'async-task-settled'
+      const settlementDetails = isSettlementNotice && details ? compactTaskData(customType, details, true) : undefined
       if (isAgentMessage && activeAssistant) {
         appendAssistantParts([{ type: 'agentMessage', text, agentName }])
         activeAssistant.completedAt = timestamp ?? activeAssistant.completedAt
@@ -621,7 +660,7 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
         const name = customActivityName(customType)
         appendAssistantParts([
           { type: 'toolCall', id: safeId, name },
-          { type: 'toolResult', name, text },
+          { type: 'toolResult', name, text, ...(settlementDetails !== undefined ? { details: settlementDetails } : {}) },
         ])
         activeAssistant.completedAt = timestamp ?? activeAssistant.completedAt
       } else {
@@ -636,7 +675,7 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
               ? [{ type: 'text', text }]
               : [
                   { type: 'toolCall', id: safeId, name },
-                  { type: 'toolResult', name, text },
+                  { type: 'toolResult', name, text, ...(settlementDetails !== undefined ? { details: settlementDetails } : {}) },
                 ],
         })
         activeAssistant = undefined

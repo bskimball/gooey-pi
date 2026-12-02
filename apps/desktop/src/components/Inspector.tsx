@@ -18,8 +18,10 @@ import type {
 	InspectorTab,
 	ProjectRecord,
 	RuntimeInfo,
+	SpecialistRosterEntry,
 	TranscriptMessage,
 } from "@/types/api";
+import { reconcileSpecialists } from "@/lib/specialist-status";
 import type { AgentSlotRect } from "./AgentBrowserLayer";
 import { ArrowsInSimple, ArrowsOutSimple, SidebarRight } from "./icons";
 import { BrowserPanel } from "./inspector/BrowserPanel";
@@ -42,6 +44,7 @@ export interface InspectorProps {
 	onClose(): void;
 	selectedSpecialistId: string | null;
 	onSelectSpecialist(id: string): void;
+	trackedSpecialists?: readonly SpecialistRosterEntry[];
 	/** Agent name for runtime status. */
 	agentName?: string;
 	/** Agent short name for working copy. */
@@ -172,6 +175,7 @@ export const Inspector = memo(function Inspector({
 	browserActive = false,
 	platform = "darwin",
 	homeDir,
+	trackedSpecialists,
 }: InspectorProps) {
 	const [browserVisited, setBrowserVisited] = useState(activeTab === "browser");
 	useEffect(() => { if (activeTab === "browser") setBrowserVisited(true); }, [activeTab]);
@@ -234,7 +238,11 @@ export const Inspector = memo(function Inspector({
 	}, [browserSelected, slideNav]);
 	useEffect(() => () => browserAnimRef.current?.stop(), []);
 	const [selectSummary] = useState(createSessionSummarySelector);
-	const summary = useMemo(() => selectSummary(messages), [messages, selectSummary]);
+	const rawSummary = useMemo(() => selectSummary(messages), [messages, selectSummary]);
+	const summary = useMemo(() => {
+		const specialists = reconcileSpecialists(rawSummary.specialists, trackedSpecialists);
+		return specialists === rawSummary.specialists ? rawSummary : { ...rawSummary, specialists };
+	}, [rawSummary, trackedSpecialists]);
 	const [selectReadiness] = useState(createReadinessSelector);
 	const readiness = useMemo(() => selectReadiness(messages), [messages, selectReadiness]);
 	const specialistCount = summary.specialists.length;
@@ -349,6 +357,7 @@ export const Inspector = memo(function Inspector({
 								key={agentSessionKey ?? "no-session"}
 								cwd={cwd}
 								messages={messages}
+								trackedSpecialists={trackedSpecialists}
 								selectedId={selectedSpecialistId}
 								onSelect={onSelectSpecialist}
 								homeDir={homeDir}

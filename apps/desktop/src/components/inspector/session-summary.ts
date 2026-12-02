@@ -78,13 +78,15 @@ function extractWidgetsFromParts(flatParts: MessagePart[]): SessionWidgets {
       }
     }
   }
-  const specialists = parseSpecialistRecords(flatParts).map(({ id, taskId, launchCallId, instanceId, agent, mission, status, activity, model, thinking }): PiSpecialistSummary => ({
+  const specialists = parseSpecialistRecords(flatParts).map(({ id, taskId, launchCallId, instanceId, agent, mission, status, generation, activity, model, thinking }): PiSpecialistSummary => ({
     id,
-    ...(taskId && (taskId !== id || instanceId) ? { taskId, launchCallId } : {}),
+    ...(taskId && (taskId !== id || instanceId) ? { taskId } : {}),
+    ...(launchCallId ? { launchCallId } : {}),
     ...(instanceId ? { instanceId } : {}),
     agent,
     mission,
     status,
+    ...(generation !== undefined ? { generation } : {}),
     ...(activity ? { activity } : {}),
     ...(model ? { model } : {}),
     ...(thinking ? { thinking } : {}),
@@ -149,7 +151,7 @@ function summarizeMessage(message: TranscriptMessage, previous?: MessageSummary)
   for (const part of Array.isArray(message.parts) ? message.parts : EMPTY_PARTS) {
     if (part.type === 'text') {
       lastText = part.text
-      if (/^Async RPC worker settled:/m.test(part.text)) widgetParts.push(part)
+      if (/^(?:Async RPC worker|\d+ async RPC workers) settled:/im.test(part.text)) widgetParts.push(part)
     }
     if (part.type === 'toolCall') {
       toolCount += 1

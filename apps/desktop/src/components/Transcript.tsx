@@ -9,7 +9,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import { memo, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import * as stylex from '@stylexjs/stylex'
 import { CaretDown, CircleNotch } from './icons'
-import type { GitStatus, HarnessId, TranscriptMessage } from '@/types/api'
+import type { GitStatus, HarnessId, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
+import { reconcileSpecialists } from '@/lib/specialist-status'
 import { ChangesCard } from './ChangesCard'
 import { ErrorBoundary } from './ErrorBoundary'
 import { HARNESS_SHORT_NAMES } from '@/lib/harness'
@@ -116,6 +117,7 @@ interface TranscriptProps {
   sessionActions?: ReactNode
   onOpenSessionReference?(sessionId: string, harness: HarnessId): void
   onOpenSpecialist?(id: string): void
+  trackedSpecialists?: readonly SpecialistRosterEntry[]
   /** `chat` renders a conversation (prompts right, replies left) instead of a working thread. */
   variant?: 'thread' | 'chat'
   /** Name in live working labels; defaults to the harness name. */
@@ -123,10 +125,11 @@ interface TranscriptProps {
 }
 
 
-export const Transcript = memo(function Transcript({ messages, git, cwd, onRevealBrowserReference, harness = 'pi', loading, hidden = false, active = false, showReasoning = true, showTools = true, onOpenChanges, onSuggestion, suggestionsDisabled, showPinnedChanges = true, bottomDockHasChanges = false, queuedMessageCount = 0, externalScrollRef, sessionActions, onOpenSessionReference, onOpenSpecialist, variant = 'thread', shortName }: TranscriptProps) {
+export const Transcript = memo(function Transcript({ messages, trackedSpecialists, git, cwd, onRevealBrowserReference, harness = 'pi', loading, hidden = false, active = false, showReasoning = true, showTools = true, onOpenChanges, onSuggestion, suggestionsDisabled, showPinnedChanges = true, bottomDockHasChanges = false, queuedMessageCount = 0, externalScrollRef, sessionActions, onOpenSessionReference, onOpenSpecialist, variant = 'thread', shortName }: TranscriptProps) {
   const workingName = shortName ?? HARNESS_SHORT_NAMES[harness]
   const [selectSummary] = useState(createSessionSummarySelector)
-  const { specialists } = selectSummary(messages)
+  const rawSpecialists = selectSummary(messages).specialists
+  const specialists = useMemo(() => reconcileSpecialists(rawSpecialists, trackedSpecialists), [rawSpecialists, trackedSpecialists])
   const subagentContext = useMemo(() => ({ specialists, onOpen: onOpenSpecialist }), [specialists, onOpenSpecialist])
   const [coalesce] = useState(createAssistantTurnCoalescer)
   const groupedMessages = useMemo(() => coalesce(messages), [coalesce, messages])

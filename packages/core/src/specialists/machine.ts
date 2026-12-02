@@ -1,53 +1,149 @@
-import { setup, transition } from 'xstate'
+import { assign, setup, transition } from 'xstate'
 
 /**
- * One specialist's lifecycle as reported by the parent's task_* receipts.
- * Receipts are replayed through this machine, so a terminal outcome can only
- * be reopened by a new generation (RUNNING), never by a late abort or close.
+ * One specialist's lifecycle as reported by the parent's task_* receipts and
+ * durable worker sidecars. Replaying events through this machine guarantees
+ * that a terminal outcome is only reopened by a newer generation, never by a
+ * stale settlement, late abort/close, or same-generation running snapshot.
  */
+export type SpecialistStatus = 'running' | 'waiting' | 'done' | 'error' | 'stopped' | 'closed'
+
+export interface SpecialistContext {
+  generation: number | undefined
+}
+
+export interface SpecialistState {
+  status: SpecialistStatus
+  generation?: number
+}
+
 export type SpecialistEvent =
-  | { type: 'RUNNING' }
-  | { type: 'UI_REQUESTS'; waiting: boolean }
-  | { type: 'SETTLED' }
-  | { type: 'FAILED' }
-  | { type: 'ABORTED' }
-  | { type: 'CLOSED' }
+  | { type: 'NEW_GENERATION'; generation?: number }
+  | { type: 'RUNNING'; generation?: number }
+  | { type: 'UI_REQUESTS'; waiting: boolean; generation?: number }
+  | { type: 'SETTLED'; generation?: number }
+  | { type: 'FAILED'; generation?: number }
+  | { type: 'ABORTED'; generation?: number }
+  | { type: 'CLOSED'; generation?: number }
+
+const isCurrentOrNewer = (current: number | undefined, incoming: number | undefined): boolean =>
+  incoming === undefined || current === undefined || incoming >= current
+
+const isNewer = (current: number | undefined, incoming: number | undefined): boolean =>
+  incoming !== undefined && current !== undefined && incoming > current
 
 export const specialistMachine = setup({
-  types: { events: {} as SpecialistEvent },
+  types: {
+    context: {} as SpecialistContext,
+    events: {} as SpecialistEvent,
+  },
   guards: {
-    waiting: ({ event }) => event.type === 'UI_REQUESTS' && event.waiting,
-    notWaiting: ({ event }) => event.type === 'UI_REQUESTS' && !event.waiting,
+    isCurrentOrNewerGeneration: ({ context, event }) => isCurrentOrNewer(context.generation, event.generation),
+    isNewerGeneration: ({ context, event }) => isNewer(context.generation, event.generation),
+    waiting: ({ context, event }) =>
+      event.type === 'UI_REQUESTS' && event.waiting && isCurrentOrNewer(context.generation, event.generation),
+    notWaiting: ({ context, event }) =>
+      event.type === 'UI_REQUESTS' && !event.waiting && isCurrentOrNewer(context.generation, event.generation),
+  },
+  actions: {
+    syncGeneration: assign({
+      generation: ({ context, event }) => {
+        if (event.generation === undefined) return context.generation
+        return context.generation === undefined || event.generation > context.generation
+          ? event.generation
+          : context.generation
+      },
+    }),
+    advanceGeneration: assign({
+      generation: ({ context, event }) => {
+        if (event.generation !== undefined) {
+          return context.generation === undefined ? event.generation : Math.max(context.generation, event.generation)
+        }
+        return context.generation !== undefined ? context.generation + 1 : undefined
+      },
+    }),
   },
 }).createMachine({
   id: 'specialist',
   initial: 'running',
+  context: { generation: undefined },
   on: {
-    RUNNING: '.running',
-    FAILED: '.error',
+    NEW_GENERATION: { target: '.running', actions: 'advanceGeneration' },
   },
   states: {
     running: {
-      on: { SETTLED: 'done', ABORTED: 'stopped', CLOSED: 'closed', UI_REQUESTS: { guard: 'waiting', target: 'waiting' } },
+      on: {
+        RUNNING: { actions: 'syncGeneration' },
+        SETTLED: { guard: 'isCurrentOrNewerGeneration', target: 'done', actions: 'syncGeneration' },
+        FAILED: { guard: 'isCurrentOrNewerGeneration', target: 'error', actions: 'syncGeneration' },
+        ABORTED: { guard: 'isCurrentOrNewerGeneration', target: 'stopped', actions: 'syncGeneration' },
+        CLOSED: { guard: 'isCurrentOrNewerGeneration', target: 'closed', actions: 'syncGeneration' },
+        UI_REQUESTS: { guard: 'waiting', target: 'waiting', actions: 'syncGeneration' },
+      },
     },
     waiting: {
-      on: { SETTLED: 'done', ABORTED: 'stopped', CLOSED: 'closed', UI_REQUESTS: { guard: 'notWaiting', target: 'running' } },
+      on: {
+        RUNNING: { actions: 'syncGeneration' },
+        SETTLED: { guard: 'isCurrentOrNewerGeneration', target: 'done', actions: 'syncGeneration' },
+        FAILED: { guard: 'isCurrentOrNewerGeneration', target: 'error', actions: 'syncGeneration' },
+        ABORTED: { guard: 'isCurrentOrNewerGeneration', target: 'stopped', actions: 'syncGeneration' },
+        CLOSED: { guard: 'isCurrentOrNewerGeneration', target: 'closed', actions: 'syncGeneration' },
+        UI_REQUESTS: { guard: 'notWaiting', target: 'running', actions: 'syncGeneration' },
+      },
     },
-    done: {},
-    error: {},
-    stopped: {},
+    done: {
+      on: {
+        RUNNING: { guard: 'isNewerGeneration', target: 'running', actions: 'syncGeneration' },
+        FAILED: { guard: 'isNewerGeneration', target: 'error', actions: 'syncGeneration' },
+        ABORTED: { guard: 'isNewerGeneration', target: 'stopped', actions: 'syncGeneration' },
+      },
+    },
+    error: {
+      on: {
+        RUNNING: { guard: 'isNewerGeneration', target: 'running', actions: 'syncGeneration' },
+        SETTLED: { guard: 'isNewerGeneration', target: 'done', actions: 'syncGeneration' },
+        ABORTED: { guard: 'isNewerGeneration', target: 'stopped', actions: 'syncGeneration' },
+      },
+    },
+    stopped: {
+      on: {
+        RUNNING: { guard: 'isNewerGeneration', target: 'running', actions: 'syncGeneration' },
+        SETTLED: { guard: 'isNewerGeneration', target: 'done', actions: 'syncGeneration' },
+        FAILED: { guard: 'isNewerGeneration', target: 'error', actions: 'syncGeneration' },
+      },
+    },
     closed: {
-      on: { SETTLED: 'done', ABORTED: 'stopped' },
+      on: {
+        RUNNING: { guard: 'isNewerGeneration', target: 'running', actions: 'syncGeneration' },
+        SETTLED: { guard: 'isCurrentOrNewerGeneration', target: 'done', actions: 'syncGeneration' },
+        FAILED: { guard: 'isCurrentOrNewerGeneration', target: 'error', actions: 'syncGeneration' },
+        ABORTED: { guard: 'isCurrentOrNewerGeneration', target: 'stopped', actions: 'syncGeneration' },
+      },
     },
   },
 })
 
-export type SpecialistStatus = 'running' | 'waiting' | 'done' | 'error' | 'stopped' | 'closed'
-
-export function applySpecialistEvents(status: SpecialistStatus, events: readonly SpecialistEvent[]): SpecialistStatus {
-  let snapshot = specialistMachine.resolveState({ value: status })
+export function applySpecialistTransition(
+  state: SpecialistState,
+  events: readonly SpecialistEvent[],
+): SpecialistState {
+  let snapshot = specialistMachine.resolveState({
+    value: state.status,
+    context: { generation: state.generation },
+  })
   for (const event of events) [snapshot] = transition(specialistMachine, snapshot, event)
-  return snapshot.value as SpecialistStatus
+  return {
+    status: snapshot.value as SpecialistStatus,
+    ...(snapshot.context.generation !== undefined ? { generation: snapshot.context.generation } : {}),
+  }
+}
+
+export function applySpecialistEvents(
+  status: SpecialistStatus,
+  events: readonly SpecialistEvent[],
+  generation?: number,
+): SpecialistStatus {
+  return applySpecialistTransition({ status, generation }, events).status
 }
 
 export const isLiveSpecialist = (status: SpecialistStatus): boolean => status === 'running' || status === 'waiting'

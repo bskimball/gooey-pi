@@ -6,13 +6,13 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { type CSSProperties, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
-import { isLiveSpecialist, shortModelName, specialistMarkState, specialistStatusLabel } from '@/lib/specialist-status'
+import { isLiveSpecialist, reconcileSpecialists, shortModelName, specialistMarkState, specialistStatusLabel } from '@/lib/specialist-status'
 import { Banner } from '@astryxdesign/core/Banner'
 import { ApexButton } from '../ui'
 import { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
 import { CaretRight, Question, WarningCircle } from '../icons'
 import { StatusMark } from '../activity/StatusMark'
-import type { MessagePart, TranscriptMessage } from '@/types/api'
+import type { MessagePart, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
 import { coalesceAssistantTurns } from '../transcript/grouping'
 import { MarkdownScopeContext, MarkdownText } from '../MarkdownText'
 import { renderNarrativeWithActivity } from '../transcript/messages'
@@ -47,6 +47,7 @@ export function orderSpecialistTabs<T extends { status: PiSpecialistSession['sta
 
 interface SpecialistsPanelProps {
   messages: TranscriptMessage[]
+  trackedSpecialists?: readonly SpecialistRosterEntry[]
   selectedId: string | null
   onSelect(id: string): void
   homeDir?: string
@@ -107,6 +108,7 @@ function WorkOrderTurn({ text }: { text: string }) {
 
 export const SpecialistsPanel = memo(function SpecialistsPanel({
   messages,
+  trackedSpecialists,
   selectedId,
   onSelect,
   homeDir,
@@ -123,7 +125,8 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
   const instantTabs = shouldReduceMotion || instantSelection === true
   const instantCssTabs = actualReducedMotion || instantSelection === true
   const tabTransition = { layout: instantTabs ? { duration: 0 } : TAB_SPRING, opacity: { duration: instantTabs ? 0 : 0.14 } }
-  const specialists = useMemo(() => extractPiSpecialistSessions(messages), [messages])
+  const parsedSpecialists = useMemo(() => extractPiSpecialistSessions(messages), [messages])
+  const specialists = useMemo(() => reconcileSpecialists(parsedSpecialists, trackedSpecialists), [parsedSpecialists, trackedSpecialists])
   const tabs = useMemo(() => orderSpecialistTabs(specialists), [specialists])
   const liveTabCount = tabs.filter((spec) => isLiveSpecialist(spec.status)).length
   const active = useMemo(

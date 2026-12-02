@@ -1,13 +1,19 @@
 import { watch } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import type { SessionChangeEvent, SpecialistRosterEntry, TranscriptMessage } from '../../src/types/api'
 import { extractPiSpecialistSessions } from 'apex-core/specialists/records'
+import { applySpecialistTransition, isLiveSpecialist, specialistLifecycleEvent } from 'apex-core/specialists/status'
+import { isPathWithin } from 'apex-core/validation'
 
 /** Bounds keep one window from turning the registry into an unbounded set of reads or watchers. */
 export const MAX_TRACKED_SESSIONS = 64
 export const MAX_WATCHED_WORKERS = 8
+const MAX_WATCHED_SIDECARS = 32
+const MAX_SIDECAR_BYTES = 64 * 1024
 const ROSTER_DEBOUNCE_MS = 250
 const WORKER_DEBOUNCE_MS = 150
+const SAFE_INSTANCE_ID = /^[a-zA-Z0-9_-]{1,128}$/
 
 export interface SpecialistWatcher {
   close(): void
@@ -18,12 +24,46 @@ export type SpecialistWatchFactory = (path: string, listener: () => void) => Spe
 
 const watchDirectory: SpecialistWatchFactory = (path, listener) => watch(path, { persistent: false }, () => listener())
 
+export interface WorkerSidecarSnapshot {
+  instanceId: string
+  lifecycle: string
+  generation?: number
+  closed?: boolean
+}
+
+export type WorkerSidecarReader = (workerDir: string, sessionsRoot: string) => Promise<WorkerSidecarSnapshot | undefined>
+
+async function defaultReadWorkerSidecar(workerDir: string, sessionsRoot: string): Promise<WorkerSidecarSnapshot | undefined> {
+  try {
+    const [rootReal, dirReal] = await Promise.all([realpath(sessionsRoot), realpath(workerDir)])
+    if (!isPathWithin(rootReal, dirReal)) return undefined
+    const filePath = join(dirReal, 'worker.json')
+    const fileReal = await realpath(filePath)
+    if (!isPathWithin(dirReal, fileReal)) return undefined
+    const info = await stat(fileReal)
+    if (!info.isFile() || info.size > MAX_SIDECAR_BYTES) return undefined
+    const parsed: unknown = JSON.parse(await readFile(fileReal, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    const record = parsed as Record<string, unknown>
+    if (record.version !== 1 || typeof record.instanceId !== 'string' || typeof record.lifecycle !== 'string') return undefined
+    return {
+      instanceId: record.instanceId,
+      lifecycle: record.lifecycle,
+      ...(typeof record.generation === 'number' && Number.isSafeInteger(record.generation) && record.generation > 0 ? { generation: record.generation } : {}),
+      ...(typeof record.closed === 'boolean' ? { closed: record.closed } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
 export interface SpecialistRegistryDeps {
   /** Reads a session transcript through the session service's path authorization. */
   read(filePath: string): Promise<TranscriptMessage[]>
   /** Canonical, authorized session path; throws for anything outside the session root. */
   requireSessionPath(filePath: string): Promise<string>
   watchDirectory?: SpecialistWatchFactory
+  readWorkerSidecar?: WorkerSidecarReader
 }
 
 export type SpecialistPush =
@@ -31,6 +71,7 @@ export type SpecialistPush =
   | { channel: 'specialists:worker-changed'; payload: { workerFile: string } }
 
 interface WorkerWatch { canonical: string; watcher: SpecialistWatcher | null; timer: NodeJS.Timeout | null }
+interface SidecarWatch { sessions: Set<string>; watcher: SpecialistWatcher | null }
 
 interface Subscriber {
   send(push: SpecialistPush): void
@@ -49,6 +90,7 @@ export function rosterFromMessages(messages: TranscriptMessage[]): SpecialistRos
     agent: specialist.agent,
     mission: specialist.mission,
     status: specialist.status,
+    ...(specialist.generation !== undefined ? { generation: specialist.generation } : {}),
     ...(specialist.activity ? { activity: specialist.activity } : {}),
     ...(specialist.model ? { model: specialist.model } : {}),
     ...(specialist.sessionFile ? { sessionFile: specialist.sessionFile } : {}),
@@ -72,24 +114,26 @@ function requirePathList(value: unknown, max: number, label: string): string[] {
 
 /**
  * The sub-agents each session delegated to, owned by the main process. Rosters come from the
- * parent's saved task_* receipts and are pushed whenever that session file changes; worker
- * transcripts a window is showing are watched directly so the window re-reads on change
- * instead of polling.
+ * parent's saved task_* receipts reconciled with live worker.json sidecars through XState's
+ * specialistMachine, and are pushed whenever a tracked session or live worker sidecar changes.
  */
 export class SpecialistRegistry {
   private readonly subscribers = new Map<number, Subscriber>()
   private readonly rosters = new Map<string, string>()
   private readonly rosterTimers = new Map<string, NodeJS.Timeout>()
+  private readonly sidecarWatches = new Map<string, SidecarWatch>()
   private readonly watchDirectory: SpecialistWatchFactory
+  private readonly readWorkerSidecar: WorkerSidecarReader
 
   constructor(private readonly deps: SpecialistRegistryDeps) {
     this.watchDirectory = deps.watchDirectory ?? watchDirectory
+    this.readWorkerSidecar = deps.readWorkerSidecar ?? defaultReadWorkerSidecar
   }
 
   async list(filePath: unknown): Promise<SpecialistRosterEntry[]> {
     if (typeof filePath !== 'string') throw new TypeError('filePath must be a string')
     const canonical = await this.deps.requireSessionPath(filePath)
-    const roster = rosterFromMessages(await this.deps.read(canonical))
+    const roster = await this.loadRoster(canonical)
     this.rosters.set(canonical, signature(roster))
     return roster
   }
@@ -104,6 +148,7 @@ export class SpecialistRegistry {
     }))
     if (subscriber.trackGeneration !== generation || this.subscribers.get(subscriberId) !== subscriber) return {}
     subscriber.sessions = new Map(resolved.filter((entry): entry is readonly [string, string] => entry !== null))
+    this.pruneSidecarWatches()
     const rosters: Record<string, SpecialistRosterEntry[]> = {}
     await Promise.all([...subscriber.sessions].map(async ([path, canonical]) => {
       try { rosters[path] = await this.list(canonical) } catch { /* Unreadable sessions simply have no roster. */ }
@@ -156,10 +201,13 @@ export class SpecialistRegistry {
     if (!subscriber) return
     for (const worker of subscriber.workers.values()) this.closeWorker(worker)
     this.subscribers.delete(subscriberId)
+    this.pruneSidecarWatches()
   }
 
   dispose(): void {
     for (const id of [...this.subscribers.keys()]) this.release(id)
+    for (const watchEntry of this.sidecarWatches.values()) watchEntry.watcher?.close()
+    this.sidecarWatches.clear()
     for (const timer of this.rosterTimers.values()) clearTimeout(timer)
     this.rosterTimers.clear()
     this.rosters.clear()
@@ -186,6 +234,96 @@ export class SpecialistRegistry {
     return false
   }
 
+  private async resolveSidecarDir(canonicalSessionPath: string, entry: SpecialistRosterEntry): Promise<{ workerDir: string; sessionsRoot: string } | undefined> {
+    const sessionsRoot = dirname(dirname(canonicalSessionPath))
+    if (entry.sessionFile) {
+      try {
+        const canonicalWorker = await this.deps.requireSessionPath(entry.sessionFile)
+        return { workerDir: dirname(canonicalWorker), sessionsRoot }
+      } catch {
+        // Fall through to instanceId lookup if the recorded session file is absent or rotated.
+      }
+    }
+    if (!entry.instanceId || !SAFE_INSTANCE_ID.test(entry.instanceId)) return undefined
+    const candidate = resolve(sessionsRoot, 'rpc-workers', entry.instanceId)
+    return isPathWithin(sessionsRoot, candidate) ? { workerDir: candidate, sessionsRoot } : undefined
+  }
+
+  private async loadRoster(canonical: string): Promise<SpecialistRosterEntry[]> {
+    const roster = rosterFromMessages(await this.deps.read(canonical))
+    const liveSidecarDirs = new Set<string>()
+    await Promise.all(roster.map(async (entry) => {
+      if (!isLiveSpecialist(entry.status)) return
+      const target = await this.resolveSidecarDir(canonical, entry)
+      if (!target) return
+      const sidecar = await this.readWorkerSidecar(target.workerDir, target.sessionsRoot)
+      if (sidecar && (!entry.instanceId || sidecar.instanceId === entry.instanceId)) {
+        const lifecycle = sidecar.closed && (sidecar.lifecycle === 'running' || sidecar.lifecycle === 'starting' || sidecar.lifecycle === 'retrying')
+          ? 'closed'
+          : sidecar.lifecycle
+        const event = specialistLifecycleEvent(lifecycle, sidecar.generation)
+        if (event) {
+          const next = applySpecialistTransition({ status: entry.status, generation: entry.generation }, [event])
+          entry.status = next.status
+          if (next.generation !== undefined) entry.generation = next.generation
+          if (!isLiveSpecialist(entry.status)) delete entry.activity
+        }
+      }
+      if (isLiveSpecialist(entry.status)) liveSidecarDirs.add(target.workerDir)
+    }))
+    if (this.isTracked(canonical)) this.syncSidecarWatches(canonical, liveSidecarDirs)
+    return roster
+  }
+
+  private syncSidecarWatches(canonical: string, liveDirs: ReadonlySet<string>): void {
+    const wantedKeys = new Set([...liveDirs].map(pathKey))
+    for (const [key, entry] of this.sidecarWatches) {
+      if (wantedKeys.has(key)) continue
+      entry.sessions.delete(canonical)
+      if (entry.sessions.size === 0) {
+        entry.watcher?.close()
+        this.sidecarWatches.delete(key)
+      }
+    }
+    for (const dir of liveDirs) {
+      const key = pathKey(dir)
+      const existing = this.sidecarWatches.get(key)
+      if (existing) {
+        existing.sessions.add(canonical)
+        continue
+      }
+      if (this.sidecarWatches.size >= MAX_WATCHED_SIDECARS) break
+      const watchEntry: SidecarWatch = { sessions: new Set([canonical]), watcher: null }
+      try {
+        const watcher = this.watchDirectory(dir, () => {
+          for (const sessionPath of watchEntry.sessions) this.scheduleRoster(sessionPath)
+        })
+        watcher.on('error', () => {
+          watcher.close()
+          if (watchEntry.watcher === watcher) watchEntry.watcher = null
+          for (const sessionPath of watchEntry.sessions) this.scheduleRoster(sessionPath)
+        })
+        watchEntry.watcher = watcher
+      } catch {
+        // Missing worker directory: skip watching until a later session change creates it.
+        continue
+      }
+      this.sidecarWatches.set(key, watchEntry)
+    }
+  }
+
+  private pruneSidecarWatches(): void {
+    for (const [key, entry] of this.sidecarWatches) {
+      for (const sessionPath of entry.sessions) {
+        if (!this.isTracked(sessionPath)) entry.sessions.delete(sessionPath)
+      }
+      if (entry.sessions.size === 0) {
+        entry.watcher?.close()
+        this.sidecarWatches.delete(key)
+      }
+    }
+  }
+
   /** Fed from the session service's change stream, which the IPC layer already listens to. */
   notifySessionChange(event: SessionChangeEvent): void {
     const changed = event.filePath
@@ -210,7 +348,7 @@ export class SpecialistRegistry {
   private async refreshRoster(canonical: string): Promise<void> {
     if (!this.isTracked(canonical)) return
     let roster: SpecialistRosterEntry[]
-    try { roster = rosterFromMessages(await this.deps.read(canonical)) } catch { return }
+    try { roster = await this.loadRoster(canonical) } catch { return }
     const next = signature(roster)
     if (this.rosters.get(canonical) === next) return
     this.rosters.set(canonical, next)

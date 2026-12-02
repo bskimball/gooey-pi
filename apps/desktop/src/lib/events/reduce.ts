@@ -3,7 +3,7 @@ import type { MessagePart, QueuedPrompt, TranscriptMessage } from 'apex-core/typ
 import { applyCompactionEvent, isCompactionEvent } from './compaction'
 import { nextTranscriptId, withPartId } from './ids'
 import { fallbackModelFromRecord, fallbackNoticeText } from './model-fallback'
-import { agentMessagePart, record, resultDetails, resultImages, resultText, string } from './parse'
+import { agentMessagePart, asyncTaskSettledParts, record, resultDetails, resultImages, resultText, string } from './parse'
 
 export interface ApexEventReplayStats {
   messageScans: number
@@ -238,6 +238,31 @@ export function replayApexEvents(
     return { id: `user-${id}`, role: 'user', steerState: state, timestamp, parts }
   }
 
+  const appendSettlementNotice = (source: Record<string, unknown>): boolean => {
+    const settlement = asyncTaskSettledParts(source)
+    if (!settlement) return false
+    const [call, resultPart] = settlement
+    if (lastStreamingAssistant >= 0) {
+      const draft = draftParts(lastStreamingAssistant)
+      const existing = draft.firstToolById.get(call.id)
+      if (existing) setToolResult(draft, existing, resultPart)
+      else setToolResult(draft, appendNode(draft, withPartId(call)), resultPart)
+      return true
+    }
+    const alreadyPresent = next.some((message) =>
+      message.parts.some((part) => part.type === 'toolCall' && part.id === call.id),
+    )
+    if (alreadyPresent) return true
+    copyTranscript()
+    next.push({
+      id: nextTranscriptId('tool'),
+      role: 'tool',
+      timestamp: typeof source.timestamp === 'number' && Number.isFinite(source.timestamp) ? source.timestamp : Date.now(),
+      parts: [withPartId(call), withPartId(resultPart)],
+    })
+    return true
+  }
+
   for (const raw of events) {
     if (stats) stats.eventScans += 1
     const type = string(raw.type) ?? string(raw.event)
@@ -315,6 +340,7 @@ export function replayApexEvents(
     }
     if (type === 'message_end') {
       const message = record(raw.message)
+      if (message?.role === 'custom' && appendSettlementNotice(message)) continue
       if (message?.role !== 'assistant') continue
       const index = assistantIndex()
       const images = resultImages(message)
@@ -438,6 +464,7 @@ export function replayApexEvents(
       continue
     }
     if (type === 'custom_message') {
+      if (appendSettlementNotice(raw)) continue
       const part = agentMessagePart(raw)
       if (part) appendNode(draftParts(assistantIndex()), withPartId(part))
       continue

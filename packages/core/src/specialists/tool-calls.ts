@@ -1,6 +1,58 @@
 import type { MessagePart } from '../types/api'
+import { parseGenerationNumber } from './status'
 
 export type ToolResultPart = Extract<MessagePart, { type: 'toolResult' }>
+
+export interface CodemodeStartReceipt {
+  handle: string
+  verb: 'started' | 'reused'
+  agent?: string
+}
+
+export function parentCallId(id: string | undefined): string | undefined {
+  if (!id) return undefined
+  const slash = id.lastIndexOf('/')
+  return slash > 0 ? id.slice(0, slash) : undefined
+}
+
+export function normalizeMission(value: string | undefined): string {
+  return value ? value.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80) : ''
+}
+
+export function missionsMatch(left: string, right: string): boolean {
+  if (!left || !right) return false
+  const min = Math.min(left.length, right.length)
+  if (min < 12) return left === right
+  return left.startsWith(right.slice(0, min)) || right.startsWith(left.slice(0, min))
+}
+
+export function extractCodemodeStartReceipts(text: string): CodemodeStartReceipt[] {
+  const out: CodemodeStartReceipt[] = []
+  const pattern = /\b(started|reused)\s+(task_\d+)\b([^\n]*(?:\r?\nagent:\s*(\S+))?)/gi
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    out.push({
+      verb: match[1]!.toLowerCase() === 'reused' ? 'reused' : 'started',
+      handle: match[2]!,
+      ...(match[4] ? { agent: match[4] } : {}),
+    })
+  }
+  return out
+}
+
+export function extractCodemodeHandleResult(text: string, handle: string): ToolResultPart | undefined {
+  const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`\\b${escaped}\\s+(?:already\\s+|is\\s+)?(settled|failed|aborted|closed)\\b([^\\n]{0,160})`, 'i').exec(text)
+  if (!match) return undefined
+  const tail = match[2] ?? ''
+  const lifecycle = /\blifecycle\s*[:=]\s*([a-z_]+)\b/i.exec(tail)?.[1]?.toLowerCase() ?? match[1]!.toLowerCase()
+  const gen = parseGenerationNumber(tail)
+  return {
+    type: 'toolResult',
+    name: 'task_wait',
+    text: `lifecycle: ${lifecycle}${gen !== undefined ? `\ngeneration: ${gen}` : ''}`,
+  }
+}
 
 /**
  * Pairs toolCall indices in `flatParts` with their matching toolResult parts using

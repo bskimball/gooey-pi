@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { observedPath, specialistEvidence } from '../../apps/desktop/src/lib/specialist-evidence'
 import { createSessionSummarySelector, extractPiSessionWidgets, summarizeTranscript } from '../../apps/desktop/src/components/inspector/session-summary'
 import { createReadinessSelector, extractReadiness } from '../../apps/desktop/src/components/inspector/readiness'
-import { specialistMarkState, specialistOutcome, specialistStatusLabel, specialistStepStatus, type SpecialistStatus } from '../../apps/desktop/src/lib/specialist-status'
+import { reconcileSpecialists, specialistMarkState, specialistOutcome, specialistStatusLabel, specialistStepStatus, type SpecialistStatus } from '../../apps/desktop/src/lib/specialist-status'
 import { extractPiSpecialistSessions } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
 import type { MessagePart, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -865,5 +865,100 @@ describe('specialist status rules', () => {
         { type: 'toolResult', name: 'task_status', text: 'answered', details: { worker: { waiting_ui_requests: [] } } },
       ]),
     ).toBe('running')
+  })
+
+  it('tracks generation in specialistMachine so re-prompted workers settle and stale running snapshots never reopen done', () => {
+    const messages = [
+      message('m', [
+        { type: 'toolCall', id: 's1', name: 'task_start', args: { agent: 'sidekick', prompt: 'Work' } },
+        { type: 'toolResult', name: 'task_start', text: 'started task_1', details: { worker: { id: 'task_1', instanceId: 'inst-1', generation: 2 } } },
+        { type: 'toolCall', name: 'task_wait', args: { id: 'task_1' } },
+        { type: 'toolResult', name: 'task_wait', text: 'task_1 already settled (generation 2, lifecycle=settled).', details: { worker: { id: 'task_1', instanceId: 'inst-1', generation: 2, lifecycle: 'settled' } } },
+        // Same-generation late running snapshot must not resurrect a settled worker.
+        { type: 'toolCall', name: 'task_status', args: { id: 'task_1' } },
+        { type: 'toolResult', name: 'task_status', text: 'lifecycle: running', details: { worker: { id: 'task_1', instanceId: 'inst-1', generation: 2, lifecycle: 'running' } } },
+      ]),
+    ]
+    expect(extractPiSpecialistSessions(messages)[0]).toMatchObject({ status: 'done', generation: 2 })
+
+    // Re-prompting advances generation (without worker.generation in details) and gen=3 settles it.
+    messages.push(message('gen3', [
+      { type: 'toolCall', name: 'task_send', args: { id: 'task_1', mode: 'prompt', message: 'Continue' } },
+      { type: 'toolResult', name: 'task_send', text: 'task_1 accepted new prompt (generation 3, unit prompt 2).\nlifecycle: running', details: { send: { id: 'task_1', mode: 'prompt', note: 'generation 3 running' } } },
+      // Stale gen=2 settlement notice is ignored while gen=3 is running.
+      { type: 'toolResult', name: 'Async Task Settled', text: 'Async RPC worker settled:\ntask_1: settled  agent=sidekick  gen=2  turns=1' },
+    ]))
+    expect(extractPiSpecialistSessions(messages)[0]).toMatchObject({ status: 'running', generation: 3 })
+
+    messages.push(message('gen3-done', [
+      { type: 'toolResult', name: 'Async Task Settled', text: 'Async RPC worker settled:\ntask_1: settled  agent=sidekick  gen=3  turns=4', details: { workers: [{ id: 'task_1', agent: 'sidekick', lifecycle: 'settled', generation: 3, turns: 4 }] } },
+    ]))
+    expect(extractPiSpecialistSessions(messages)[0]).toMatchObject({ status: 'done', generation: 3, turns: 4 })
+  })
+
+  it('handles plural async settlement text, settled steer errors, and nested codemode/Antigravity task calls', () => {
+    const plural = [
+      message('starts', [
+        { type: 'toolCall', id: 'a', name: 'task_start', args: { agent: 'scout', prompt: 'One' } },
+        { type: 'toolResult', name: 'task_start', text: 'started task_1' },
+        { type: 'toolCall', id: 'b', name: 'task_start', args: { agent: 'oracle', prompt: 'Two' } },
+        { type: 'toolResult', name: 'task_start', text: 'started task_2' },
+      ]),
+      message('plural-settle', [
+        { type: 'text', text: '2 async RPC workers settled:\ntask_1: settled  agent=scout  gen=1\ntask_2: settled  agent=oracle  gen=1' },
+      ]),
+    ]
+    expect(createSessionSummarySelector()(plural).specialists.map(({ id, status }) => ({ id, status }))).toEqual([
+      { id: 'a', status: 'done' },
+      { id: 'b', status: 'done' },
+    ])
+
+    const settledSteer = [
+      message('steer', [
+        ...started,
+        { type: 'toolCall', name: 'task_send', args: { id: 'task_1', mode: 'steer', message: 'Check X' } },
+        { type: 'toolResult', name: 'task_send', isError: true, text: 'task_1 is settled; steer needs a live worker. Use follow_up to queue for the next generation, or prompt to start one.' },
+      ]),
+    ]
+    expect(extractPiSpecialistSessions(settledSteer)[0]?.status).toBe('done')
+
+    // Nested task_start inside codemode (empty nested result) correlates via codemode text and settles cleanly.
+    const codemodeNested = [
+      message('cm', [
+        { type: 'toolCall', id: 'cm-1', name: 'codemode', args: { code: 'await tools.task_start(...)' } },
+        { type: 'toolResult', name: 'codemode', text: 'Script completed\nstarted task_3\nagent: scout\ngeneration: 1' },
+        { type: 'toolCall', id: 'cm-1/1', name: 'task_start', args: { agent: 'scout', prompt: 'Map codebase' } },
+        { type: 'toolResult', name: 'task_start', text: '' },
+        { type: 'toolResult', name: 'Async Task Settled', text: 'Async RPC worker settled:\ntask_3: settled  agent=scout  gen=1  turns=2' },
+      ]),
+    ]
+    expect(extractPiSpecialistSessions(codemodeNested)[0]).toMatchObject({ id: 'cm-1/1', taskId: 'task_3', launchCallId: 'cm-1/1', status: 'done' })
+
+    // Nested task_start inside an Antigravity turn without rich details binds via task_wait + task_close.
+    const acpNested = [
+      message('acp', [
+        { type: 'toolCall', id: 'turn-1/7', name: 'task_start', args: { agent: 'oracle', prompt: 'Smoke test' } },
+        { type: 'toolResult', name: 'task_start', text: '' },
+        { type: 'toolCall', id: 'turn-1/8', name: 'task_wait', args: { id: 'task_2' } },
+        { type: 'toolResult', name: 'task_wait', text: '' },
+        { type: 'toolCall', id: 'turn-1/9', name: 'task_close', args: { id: 'task_2' } },
+        { type: 'toolResult', name: 'task_close', text: '' },
+      ]),
+    ]
+    expect(extractPiSpecialistSessions(acpNested)[0]).toMatchObject({ id: 'turn-1/7', taskId: 'task_2', launchCallId: 'turn-1/7', status: 'closed' })
+  })
+
+  it('reconciles live specialists with sidecar rosters through specialistMachine without regressing newer generations', () => {
+    const live = [
+      { id: 'worker:inst-1', instanceId: 'inst-1', agent: 'scout', mission: 'Inspect', status: 'running' as const, generation: 1, activity: 'bash: ls' },
+      { id: 'worker:inst-2', instanceId: 'inst-2', agent: 'oracle', mission: 'Review', status: 'running' as const, generation: 2, activity: 'read: a.ts' },
+    ]
+    const sidecars = [
+      { id: 'worker:inst-1', instanceId: 'inst-1', status: 'done' as const, generation: 1 },
+      { id: 'worker:inst-2', instanceId: 'inst-2', status: 'done' as const, generation: 1 },
+    ]
+    const merged = reconcileSpecialists(live, sidecars)
+    expect(merged[0]).toEqual({ id: 'worker:inst-1', instanceId: 'inst-1', agent: 'scout', mission: 'Inspect', status: 'done', generation: 1 })
+    expect(merged[1]).toEqual(live[1])
   })
 })

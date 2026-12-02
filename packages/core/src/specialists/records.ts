@@ -1,7 +1,27 @@
 import type { MessagePart, TranscriptMessage } from '../types/api'
-import { specialistOutcome, specialistStepStatus, uiRequestsEvent, workerDetails, type SpecialistStatus } from './status'
-import { applySpecialistEvents, isLiveSpecialist } from './machine'
-import { extractStaticToolCalls, pairToolCalls, type ToolResultPart } from './tool-calls'
+import {
+  applySpecialistTransition,
+  isLiveSpecialist,
+  parseGenerationNumber,
+  specialistLifecycleEvent,
+  specialistOutcomeState,
+  specialistStepStatus,
+  uiRequestsEvent,
+  workerDetails,
+  type SpecialistStatus,
+} from './status'
+import type { SpecialistEvent } from './machine'
+import {
+  extractCodemodeHandleResult,
+  extractCodemodeStartReceipts,
+  extractStaticToolCalls,
+  missionsMatch,
+  normalizeMission,
+  pairToolCalls,
+  parentCallId,
+  type CodemodeStartReceipt,
+  type ToolResultPart,
+} from './tool-calls'
 
 export { extractStaticToolCalls, pairToolCalls, type ToolResultPart } from './tool-calls'
 
@@ -15,6 +35,7 @@ export interface PiSpecialistSummary {
   agent: string
   mission: string
   status: SpecialistStatus
+  generation?: number
   activity?: string
   model?: string
   thinking?: string
@@ -26,7 +47,6 @@ export interface PiSpecialistSession extends PiSpecialistSummary {
   sessionFile?: string
   turns?: number
   maxTurns?: number
-  generation?: number
   killReason?: string
   finalReport?: string
   messages: TranscriptMessage[]
@@ -126,6 +146,7 @@ function buildMessagesFromTurns(turns: SpecialistTurnDraft[]): TranscriptMessage
 }
 
 const CODEMODE_TASK_TOOLS = new Set(['task_close', 'task_abort', 'task_wait'])
+const SETTLED_TEXT_HEADER = /^(?:Async RPC worker|\d+ async RPC workers) settled:/im
 
 export function extractPiSpecialistSessions(messages: TranscriptMessage[]): PiSpecialistSession[] {
   return parseSpecialistRecords(messages.flatMap((message) => message.parts))
@@ -137,6 +158,9 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
   const turnsBySpecId = new Map<string, SpecialistTurnDraft[]>()
   const workerByHandle = new Map<string, PiSpecialistSession>()
   const workerByInstance = new Map<string, PiSpecialistSession>()
+  const unboundStarts: PiSpecialistSession[] = []
+  const codemodeStartReceipts = new Map<string, CodemodeStartReceipt[]>()
+  const codemodeTaskOutputs = new Map<string, string>()
   const usedIds = new Set<string>()
   const pairedResults = pairToolCalls(flatParts)
 
@@ -145,6 +169,24 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     for (let ordinal = 2; usedIds.has(id); ordinal += 1) id = `${base}#${ordinal}`
     usedIds.add(id)
     return id
+  }
+
+  const applyState = (target: PiSpecialistSession, events: readonly SpecialistEvent[]) => {
+    const next = applySpecialistTransition({ status: target.status, generation: target.generation }, events)
+    target.status = next.status
+    if (next.generation !== undefined) target.generation = next.generation
+  }
+
+  const applyOutcome = (target: PiSpecialistSession, tool: string, result: ToolResultPart, startsGeneration = false) => {
+    const next = specialistOutcomeState({
+      previous: target.status,
+      generation: target.generation,
+      tool,
+      result,
+      startsGeneration,
+    })
+    target.status = next.status
+    if (next.generation !== undefined) target.generation = next.generation
   }
 
   const currentWorker = (handle: string, worker?: Record<string, unknown>): PiSpecialistSession | undefined => {
@@ -179,14 +221,16 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     }
     if (!worker) return
     if (typeof worker.cwd === 'string') target.cwd = worker.cwd
-    target.status = applySpecialistEvents(target.status, uiRequestsEvent(worker))
+    applyState(target, uiRequestsEvent(worker))
     rememberInstance(target, worker.instanceId)
     if (typeof worker.sessionFile === 'string' && worker.sessionFile) target.sessionFile = worker.sessionFile
     if (typeof worker.model === 'string' && worker.model) target.model = worker.model
     if (typeof worker.thinking === 'string' && worker.thinking) target.thinking = worker.thinking
     if (typeof worker.turns === 'number') target.turns = worker.turns
     if (typeof worker.maxTurns === 'number' && worker.maxTurns <= 100_000) target.maxTurns = worker.maxTurns
-    if (typeof worker.generation === 'number') target.generation = worker.generation
+    if (typeof worker.generation === 'number' && (target.generation === undefined || worker.generation > target.generation)) {
+      target.generation = worker.generation
+    }
     if (typeof worker.killReason === 'string' && worker.killReason) target.killReason = worker.killReason
   }
 
@@ -205,7 +249,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     const target = workerByHandle.get(handle)
     if (!target) return
     workerByHandle.delete(handle)
-    target.status = applySpecialistEvents(target.status, [{ type: 'CLOSED' }])
+    applyState(target, [{ type: 'CLOSED' }])
     syncTurnState(target)
   }
 
@@ -214,7 +258,44 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     if (target.taskId && target.taskId !== handle && workerByHandle.get(target.taskId) === target) workerByHandle.delete(target.taskId)
     target.taskId = handle
     workerByHandle.set(handle, target)
+    const unboundIndex = unboundStarts.indexOf(target)
+    if (unboundIndex >= 0) unboundStarts.splice(unboundIndex, 1)
   }
+
+  const claimUnboundWorker = (
+    handle: string,
+    hint?: { agent?: string; mission?: string; instanceId?: string },
+  ): PiSpecialistSession | undefined => {
+    if (workerByHandle.has(handle)) return undefined
+    const liveUnbound = unboundStarts.filter((spec) => !spec.taskId && isLiveSpecialist(spec.status))
+    if (!liveUnbound.length) return undefined
+    const candidates = hint?.agent ? liveUnbound.filter((spec) => spec.agent === hint.agent) : liveUnbound
+    if (!candidates.length) return undefined
+    const hintMission = normalizeMission(hint?.mission)
+    let matched: PiSpecialistSession | undefined
+    if (hintMission) {
+      matched = candidates.find((spec) => missionsMatch(normalizeMission(spec.mission), hintMission))
+    }
+    if (!matched) {
+      if (hint?.agent) matched = candidates[0]
+      else if (candidates.length === 1) matched = candidates[0]
+    }
+    if (!matched) return undefined
+    bindHandle(handle, matched)
+    rememberInstance(matched, hint?.instanceId)
+    return matched
+  }
+
+  const resolveWorker = (
+    handle: string,
+    worker?: Record<string, unknown>,
+    hint?: { agent?: string; mission?: string; instanceId?: string },
+  ): PiSpecialistSession | undefined =>
+    currentWorker(handle, worker) ?? claimUnboundWorker(handle, {
+      agent: hint?.agent ?? (typeof worker?.agent === 'string' ? worker.agent : undefined),
+      mission: hint?.mission ?? (typeof worker?.mission === 'string' ? worker.mission : undefined),
+      instanceId: hint?.instanceId ?? (typeof worker?.instanceId === 'string' ? worker.instanceId : undefined),
+    })
 
   const applyControlResult = (target: PiSpecialistSession, toolName: string, result: ToolResultPart) => {
     const details = asRecord(result.details)
@@ -225,7 +306,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     const killReason = /^kill_reason:[ \t]*(.+)$/m.exec(result.text)?.[1]?.trim()
     if (killReason) target.killReason = killReason
 
-    target.status = specialistOutcome({ previous: target.status, tool: toolName, result })
+    applyOutcome(target, toolName, result)
     const rawActivity = isLiveSpecialist(target.status)
       ? /^(?:activity|running):[ \t]*(.+)$/m
           .exec(result.text)?.[1]
@@ -265,18 +346,40 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     }
   }
 
-  const applyAsyncSettlementLines = (text: string) => {
+  const applyAsyncSettlement = (text: string, details?: unknown) => {
+    const handled = new Set<string>()
+    const rawWorkers = Array.isArray(asRecord(details)?.workers) ? (asRecord(details)!.workers as unknown[]) : []
+    for (const item of rawWorkers) {
+      const w = asRecord(item)
+      if (!w || typeof w.id !== 'string' || !w.id) continue
+      const agent = typeof w.agent === 'string' ? w.agent : undefined
+      const target = resolveWorker(w.id, w, { agent })
+      if (!target) continue
+      if (agent && agent !== target.agent) continue
+      const gen = parseGenerationNumber(w.generation)
+      const event = specialistLifecycleEvent(w.lifecycle, gen)
+      if (!event) continue
+      applyState(target, [event])
+      if (typeof w.turns === 'number') target.turns = w.turns
+      if (typeof w.killReason === 'string' && w.killReason) target.killReason = w.killReason
+      syncTurnState(target)
+      handled.add(w.id)
+    }
+
     const pattern = /^(task_\d+):\s*(settled|failed|aborted)\b(.*)$/gm
     let match: RegExpExecArray | null
     while ((match = pattern.exec(text)) !== null) {
-      const target = currentWorker(match[1]!)
+      const handle = match[1]!
+      if (handled.has(handle)) continue
+      const tail = match[3] ?? ''
+      const agent = /\bagent=(\S+)/.exec(tail)?.[1]
+      const gen = parseGenerationNumber(/\bgen=(\d+)\b/.exec(tail)?.[1] ? Number(/\bgen=(\d+)\b/.exec(tail)![1]) : undefined)
+      const target = resolveWorker(handle, undefined, { agent })
       if (!target) continue
-      // Saved async notices lack instance IDs. Their agent and generation can still rule out a stale notice.
-      const metadata = /^[ \t]+agent=(\S+)[ \t]+gen=(\d+)\b/.exec(match[3]!)
-      if (metadata && (metadata[1] !== target.agent || (target.generation !== undefined && Number(metadata[2]) !== target.generation))) continue
+      if (agent && agent !== target.agent) continue
       const word = match[2]!
       const eventType = word === 'settled' ? 'SETTLED' : word === 'failed' ? 'FAILED' : 'ABORTED'
-      target.status = applySpecialistEvents(target.status, [{ type: eventType }])
+      applyState(target, [{ type: eventType, generation: gen }])
       syncTurnState(target)
     }
   }
@@ -284,11 +387,11 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
   for (let index = 0; index < flatParts.length; index += 1) {
     const part = flatParts[index]!
     if (part.type === 'toolResult' && (part.name === 'Async Task Settled' || part.name === 'async-task-settled')) {
-      applyAsyncSettlementLines(part.text)
+      applyAsyncSettlement(part.text, part.details)
       continue
     }
-    if (part.type === 'text' && /^Async RPC worker settled:/m.test(part.text)) {
-      applyAsyncSettlementLines(part.text)
+    if (part.type === 'text' && SETTLED_TEXT_HEADER.test(part.text)) {
+      applyAsyncSettlement(part.text)
       continue
     }
     if (part.type !== 'toolCall') continue
@@ -394,13 +497,27 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
       const fullPrompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
       const rawPrompt = fullPrompt.replace(/\s+/g, ' ')
       const match = result ? /\b(started|reused)\s+(task_\d+)\b/i.exec(result.text) : null
-      const reportedHandle = (typeof workerView?.id === 'string' && workerView.id) || match?.[2]
+      let verb = match?.[1]?.toLowerCase()
+      let reportedHandle = (typeof workerView?.id === 'string' && workerView.id) || match?.[2]
+      if (!reportedHandle && !result?.isError) {
+        const parent = parentCallId(part.id)
+        const pendingReceipts = parent ? codemodeStartReceipts.get(parent) : undefined
+        if (pendingReceipts?.length) {
+          const matchedIndex = pendingReceipts.findIndex((receipt) => !receipt.agent || receipt.agent === args.agent)
+          if (matchedIndex >= 0) {
+            const receipt = pendingReceipts.splice(matchedIndex, 1)[0]!
+            reportedHandle = receipt.handle
+            verb = receipt.verb
+          }
+        }
+      }
       const handle = result?.isError ? undefined : reportedHandle
       const instanceId = typeof workerView?.instanceId === 'string' && workerView.instanceId ? workerView.instanceId : undefined
+      const startGen = parseGenerationNumber(workerView?.generation) ?? (result ? parseGenerationNumber(result.text) : undefined)
       const { parts: activityParts, runningLabel } = activityPartsFromDetails(workerView?.activities)
       const known = instanceId ? workerByInstance.get(instanceId) : undefined
       // A receipt with the same instance is a continuation. A legacy `started` receipt means a fresh worker.
-      const current = handle && match?.[1]?.toLowerCase() !== 'started' ? currentWorker(handle, workerView) : undefined
+      const current = handle && verb !== 'started' ? currentWorker(handle, workerView) : undefined
       const existing = handle ? known ?? current : undefined
       if (existing && handle) {
         bindHandle(handle, existing)
@@ -408,7 +525,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
         if (typeof args.cwd === 'string') existing.cwd = args.cwd
         if (rawPrompt) existing.mission = rawPrompt.slice(0, 120)
         if (fullPrompt) existing.prompt = fullPrompt
-        existing.status = applySpecialistEvents(existing.status, [{ type: 'RUNNING' }])
+        applyState(existing, [{ type: 'NEW_GENERATION', generation: startGen }])
         delete existing.killReason
         delete existing.finalReport
         delete existing.activity
@@ -437,26 +554,34 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
         turnsBySpecId.set(id, turns)
         const entry: PiSpecialistSession = {
           id,
-          ...(reportedHandle ? { taskId: reportedHandle, launchCallId: part.id } : {}),
+          ...(reportedHandle ? { taskId: reportedHandle } : {}),
+          ...(part.id ? { launchCallId: part.id } : {}),
           agent: args.agent,
           mission: rawPrompt.slice(0, 120),
           prompt: fullPrompt,
           cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
           status: result?.isError ? 'error' : 'running',
+          ...(startGen !== undefined && !result?.isError ? { generation: startGen } : {}),
           ...(runningLabel ? { activity: runningLabel } : {}),
           messages: buildMessagesFromTurns(turns),
         }
         if (handle) bindHandle(handle, entry)
+        else if (!result?.isError) unboundStarts.push(entry)
         // Failed launches can report the worker they tried to reuse. Don't attach its transcript to the failure.
         if (!result?.isError) applyWorkerDetails(entry, details)
         specialists.push(entry)
       }
     } else if (part.name === 'task_send' && typeof args?.id === 'string') {
       const result = getPairedResult(index, false)
-      if (result?.isError) continue
       const details = asRecord(result?.details)
-      const target = currentWorker(args.id, workerDetails(details))
+      const workerView = workerDetails(details)
+      const target = resolveWorker(args.id, workerView)
       if (!target) continue
+      if (result?.isError) {
+        applyOutcome(target, part.name, result, false)
+        syncTurnState(target)
+        continue
+      }
       applyWorkerDetails(target, details)
       const fullMessage = typeof args.message === 'string' ? args.message.trim() : ''
       const rawMessage = fullMessage.replace(/\s+/g, ' ')
@@ -466,7 +591,8 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
         target.mission = rawMessage.slice(0, 120)
         target.prompt = fullMessage
       }
-      target.status = specialistOutcome({ previous: target.status, tool: part.name, result, startsGeneration: mode === 'prompt' })
+      if (result) applyOutcome(target, part.name, result, mode === 'prompt')
+      else if (mode === 'prompt') applyState(target, [{ type: 'NEW_GENERATION' }])
       if (!isLiveSpecialist(target.status) || mode === 'prompt') delete target.activity
       if (isLiveSpecialist(target.status) && mode === 'prompt') {
         delete target.killReason
@@ -487,15 +613,26 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     } else if ((part.name === 'task_wait' || part.name === 'task_status' || part.name === 'task_close' || part.name === 'task_abort') && typeof args?.id === 'string') {
       const result = getPairedResult(index, part.name === 'task_wait' || part.name === 'task_status')
       if (!result) continue
-      const target = currentWorker(args.id, workerDetails(result.details))
-      if (target) applyControlResult(target, part.name, result)
+      const workerView = workerDetails(result.details)
+      const textAgent = /\bagent[=:]\s*(\S+)/i.exec(result.text)?.[1]
+      const textMission = /^mission:[ \t]*(.+)$/im.exec(result.text)?.[1]
+      const target = resolveWorker(args.id, workerView, { agent: textAgent, mission: textMission })
+      if (!target) continue
+      let effectiveResult = result
+      if (!result.text && !result.details && !result.isError) {
+        const parent = parentCallId(part.id)
+        const parentOutput = parent ? codemodeTaskOutputs.get(parent) : undefined
+        const extracted = parentOutput ? extractCodemodeHandleResult(parentOutput, args.id) : undefined
+        if (extracted) effectiveResult = extracted
+      }
+      applyControlResult(target, part.name, effectiveResult)
     } else if (part.name === 'task_wait' && Array.isArray(args?.ids)) {
       const result = getPairedResult(index, true)
       if (!result) continue
       const workerView = workerDetails(result.details)
       const primaryId = (typeof workerView?.id === 'string' && workerView.id) || /^(task_\d+)\s+(?:already\s+)?settled\b/im.exec(result.text)?.[1] || /^(task_\d+)\b/m.exec(result.text)?.[1]
       if (primaryId) {
-        const target = currentWorker(primaryId, workerView)
+        const target = resolveWorker(primaryId, workerView)
         if (workerByHandle.has(primaryId) && !target) continue
         if (target) applyControlResult(target, 'task_wait', result)
       }
@@ -506,13 +643,9 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
         while ((m = otherPattern.exec(othersLine)) !== null) {
           const otherId = m[1]!
           if (otherId === primaryId) continue
-          const other = currentWorker(otherId)
+          const other = resolveWorker(otherId)
           if (!other) continue
-          other.status = specialistOutcome({
-            previous: other.status,
-            tool: 'task_wait',
-            result: { type: 'toolResult', name: 'task_wait', text: `lifecycle: ${m[2]!.toLowerCase()}` },
-          })
+          applyOutcome(other, 'task_wait', { type: 'toolResult', name: 'task_wait', text: `lifecycle: ${m[2]!.toLowerCase()}` })
           syncTurnState(other)
         }
       }
@@ -531,12 +664,25 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
       const details = asRecord(result.details)
       const listObj = asRecord(details?.list)
       const rawWorkers = Array.isArray(listObj?.workers) ? listObj.workers : Array.isArray(details?.workers) ? details.workers : []
+      const rowPattern = /^(task_\d+)\s+(?:lifecycle=)?(settled|running|starting|retrying|failed|aborted|closed)\b(.*)$/gim
+      const rowHints = new Map<string, { agent?: string; mission?: string; lifecycle: string; generation?: number }>()
+      let rowMatch: RegExpExecArray | null
+      while ((rowMatch = rowPattern.exec(result.text)) !== null) {
+        const handle = rowMatch[1]!
+        const rowTail = rowMatch[3] ?? ''
+        const rowAgent = /\bagent=(\S+)/.exec(rowTail)?.[1]
+        const rowGenMatch = /\bgen=(\d+)\b/.exec(rowTail)?.[1]
+        const rowGen = rowGenMatch ? parseGenerationNumber(Number(rowGenMatch)) : undefined
+        const rowMission = /\blast=\S+[ \t]+(.+)$/.exec(rowTail)?.[1]?.trim()
+        rowHints.set(handle, { agent: rowAgent, mission: rowMission, lifecycle: rowMatch[2]!, generation: rowGen })
+      }
       const listedHandles = new Set<string>()
       for (const item of rawWorkers) {
         const w = asRecord(item)
         if (!w || typeof w.id !== 'string' || !w.id) continue
         listedHandles.add(w.id)
-        const target = currentWorker(w.id, w)
+        const rowHint = rowHints.get(w.id)
+        const target = resolveWorker(w.id, w, { agent: rowHint?.agent, mission: rowHint?.mission })
         if (!target) {
           // A snapshot can show that the handle now belongs to an unrecorded worker.
           retireHandle(w.id)
@@ -544,10 +690,11 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
         }
         if (typeof w.lifecycle !== 'string') continue
         rememberInstance(target, w.instanceId)
-        target.status = specialistOutcome({
-          previous: target.status,
-          tool: 'task_list',
-          result: { type: 'toolResult', name: 'task_list', text: `lifecycle: ${w.lifecycle}`, details: { worker: w } },
+        applyOutcome(target, 'task_list', {
+          type: 'toolResult',
+          name: 'task_list',
+          text: `lifecycle: ${w.lifecycle}`,
+          details: { worker: w },
         })
         syncTurnState(target)
       }
@@ -557,28 +704,32 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
           if (!listedHandles.has(handle)) retireHandle(handle)
         }
       }
-      const rowPattern = /^(task_\d+)\s+lifecycle=([a-z_]+)/gim
-      let rowMatch: RegExpExecArray | null
-      while ((rowMatch = rowPattern.exec(result.text)) !== null) {
-        const handle = rowMatch[1]!
+      for (const [handle, row] of rowHints) {
         if (listedHandles.has(handle)) continue
-        const target = currentWorker(handle)
+        const target = resolveWorker(handle, undefined, { agent: row.agent, mission: row.mission })
         if (!target) continue
-        target.status = specialistOutcome({
-          previous: target.status,
-          tool: 'task_list',
-          result: { type: 'toolResult', name: 'task_list', text: `lifecycle: ${rowMatch[2]!}` },
+        applyOutcome(target, 'task_list', {
+          type: 'toolResult',
+          name: 'task_list',
+          text: `lifecycle: ${row.lifecycle}${row.generation !== undefined ? `\ngeneration: ${row.generation}` : ''}`,
         })
         syncTurnState(target)
       }
-    } else if (part.name === 'codemode' && typeof args?.code === 'string') {
+    } else if (part.name === 'codemode') {
       const result = getPairedResult(index, false)
-      if (result?.isError) continue
+      if (result && part.id && result.text) {
+        if (!result.isError) {
+          const receipts = extractCodemodeStartReceipts(result.text)
+          if (receipts.length) codemodeStartReceipts.set(part.id, receipts)
+        }
+        codemodeTaskOutputs.set(part.id, result.text)
+      }
+      if (result?.isError || typeof args?.code !== 'string') continue
       const staticCalls = extractStaticToolCalls(args.code, CODEMODE_TASK_TOOLS)
       for (const call of staticCalls) {
         const id = typeof call.args.id === 'string' ? call.args.id : undefined
         if (!id) continue
-        const target = currentWorker(id)
+        const target = resolveWorker(id)
         if (!target) continue
         if (call.name === 'task_close' || call.name === 'task_abort') {
           applyControlResult(target, call.name, {
@@ -586,7 +737,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
             name: call.name,
             text: call.name === 'task_close' ? 'lifecycle: closed' : 'lifecycle: aborted',
           })
-        } else if (call.name === 'task_wait' && result?.text && (/\blifecycle[:=]\s*[a-z_]+/i.test(result.text) || /^task_\d+\s+(?:already\s+)?settled\b/im.test(result.text))) {
+        } else if (call.name === 'task_wait' && result?.text && (/\blifecycle[:=]\s*[a-z_]+/i.test(result.text) || /\btask_\d+\s+(?:already\s+)?settled\b/im.test(result.text))) {
           applyControlResult(target, 'task_wait', {
             type: 'toolResult',
             name: 'task_wait',

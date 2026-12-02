@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { applyApexEvent, createApexEventBuffer, replayApexEvents, resetTranscriptIdsForTests } from '../../apps/desktop/src/lib/events'
+import { extractPiSessionWidgets } from '../../apps/desktop/src/components/inspector/session-summary'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
 
 const streamingMessage = (): TranscriptMessage => ({
@@ -164,5 +165,29 @@ describe('agent transport events', () => {
     const result = replayed.replay(loaded)
     expect(result).toHaveLength(1)
     expect(result[0].id).toBe('persisted-compaction')
+  })
+
+  it('projects live async-task-settled custom message_end events so sub-agents settle immediately', () => {
+    const events: Record<string, unknown>[] = [
+      { type: 'agent_start' },
+      { type: 'tool_execution_start', toolCallId: 'start-1', toolName: 'task_start', args: { agent: 'scout', prompt: 'Inspect' } },
+      { type: 'tool_execution_end', toolCallId: 'start-1', toolName: 'task_start', result: { content: [{ type: 'text', text: 'started task_1' }], details: { worker: { id: 'task_1', instanceId: 'inst-1', generation: 1 } } } },
+      { type: 'agent_end' },
+      {
+        type: 'message_end',
+        message: {
+          role: 'custom',
+          customType: 'async-task-settled',
+          timestamp: 1_786_074_280_000,
+          content: 'Async RPC worker settled:\ntask_1: settled  agent=scout  gen=1  turns=3',
+          details: { workers: [{ id: 'task_1', agent: 'scout', lifecycle: 'settled', generation: 1, turns: 3 }] },
+        },
+      },
+    ]
+    const live = replayApexEvents([], events)
+    expect(live.every((message) => !message.streaming)).toBe(true)
+    expect(extractPiSessionWidgets(live).specialists).toEqual([
+      expect.objectContaining({ id: 'worker:inst-1', taskId: 'task_1', status: 'done', generation: 1 }),
+    ])
   })
 })
