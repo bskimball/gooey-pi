@@ -84,7 +84,7 @@ Apex checks common install locations automatically. If Pi is missing, open **Set
 
 GitHub Releases provides a DMG and ZIP for macOS, common Linux package formats plus AppImage, and a Windows installer and ZIP.
 
-Provider credentials stay with Pi. Optional voice keys are encrypted with the operating system's secure storage, and local `whisper.cpp` dictation needs no API key.
+Pi manages its provider credentials. To check Grok quota, the desktop quota monitor uses the current Pi xAI OAuth access token for read-only requests to `cli-chat-proxy.grok.com`. It does not use API keys, refresh tokens, or model calls for that check. Optional voice keys are encrypted with the operating system's secure storage, and local `whisper.cpp` dictation needs no API key.
 
 ## Star History
 

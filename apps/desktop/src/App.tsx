@@ -216,11 +216,13 @@ export default function App() {
     })
   }, [activeHarness, settingsState.settings.lastSelectedModels, settingsState.updateSettings])
   const activeSession = useMemo(() => sessions.find((session) => session.id === workspace.activeSessionId), [sessions, workspace.activeSessionId])
+  const busy = Boolean(isAgentBusy(agentTurn) || workspace.runtime?.isCompacting || workspace.messages.some((message) => message.streaming))
   const provider = useProviderCatalog({
     bridge,
     ready: settingsState.initialized,
     harness: activeHarness,
     runtime: workspace.runtime,
+    turnActive: busy,
     workspaceGeneration: workspace.workspaceGeneration,
     activeSession,
     setSessions,
@@ -741,11 +743,6 @@ export default function App() {
     'inspector-changes': () => showInspectorTab('changes'), 'inspector-summary': () => showInspectorTab('summary'), 'inspector-specialists': showAgentsOrNextLive, 'inspector-files': () => showInspectorTab('files'), 'inspector-browser': () => openBrowser(),
   }, view === 'settings')
 
-  const busy = Boolean(
-    isAgentBusy(agentTurn)
-    || workspace.runtime?.isCompacting
-    || workspace.messages.some((message) => message.streaming),
-  )
   const externalSessionRunning = Boolean(activeSession?.status === 'running' && workspace.runtime?.sessionFile !== activeSession.filePath)
   const queuedMessages = useMemo<QueuedPrompt[]>(
     () => workspace.pendingQueuedPrompts.filter((pending) => pending.intent === 'queue'),

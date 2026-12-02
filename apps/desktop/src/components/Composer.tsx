@@ -294,6 +294,7 @@ export const Composer = memo(function Composer({
 		setSettingsOpen(false);
 		requestAnimationFrame(() => settingsTriggerRef.current?.focus());
 	};
+	const modelControlsDisabled = Boolean(disabled || loading || (admitting && !busy));
 	const modelControls = (
 		<>
 			<ChatSettingsField label="Model">
@@ -301,6 +302,7 @@ export const Composer = memo(function Composer({
 					value={model}
 					modelsByProvider={modelsByProvider}
 					providers={providers}
+					disabled={modelControlsDisabled}
 					onChange={onModelChange}
 				/>
 			</ChatSettingsField>
@@ -311,6 +313,7 @@ export const Composer = memo(function Composer({
 					fullWidth
 					icon={<Gauge size={12} />}
 					value={effort}
+					disabled={modelControlsDisabled}
 					onChange={(event) =>
 						onEffortChange(event.target.value as ApexThinkingLevel)
 					}
@@ -1227,7 +1230,7 @@ export const Composer = memo(function Composer({
 							reasoningLevels={reasoningLevels}
 							onModelChange={onModelChange}
 							onEffortChange={onEffortChange}
-							disabled={busy || admitting}
+							disabled={modelControlsDisabled}
 							executingModel={executingModel ?? undefined}
 							fast={fast}
 							onOpenSettings={() => {

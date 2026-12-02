@@ -227,6 +227,8 @@ if (!args.includes('--no-session')) {
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n')
 let pendingPrompt
 let streaming = false
+let selectedModel = { provider: 'fixture', id: 'fixture-model', name: 'Fixture Model' }
+let thinkingLevel = 'medium'
 let barrierWatcher
 const barrierRelease = ${JSON.stringify(join(fixtureRoot, 'prompt-admission-barrier-release'))}
 const barrierStarted = ${JSON.stringify(join(fixtureRoot, 'prompt-admission-barrier-started'))}
@@ -244,8 +246,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       { provider: 'anthropic', id: 'claude-fixture', name: 'Claude Fixture', api: 'anthropic-messages', reasoning: true, input: ['text'], contextWindow: 200000, maxTokens: 8192 },
       { provider: 'openai-codex', id: 'gpt-fixture', name: 'GPT Fixture', api: 'openai-responses', reasoning: true, input: ['text'], contextWindow: 200000, maxTokens: 8192 },
     ] } })
+  } else if (command.type === 'set_model' || command.type === 'set_thinking_level') {
+    if (command.type === 'set_model') selectedModel = { provider: command.provider, id: command.modelId, name: command.modelId }
+    else thinkingLevel = command.level
+    send({ type: 'response', id: command.id, command: command.type, success: true, data: {} })
   } else if (command.type === 'get_state') {
-    const reply = () => send({ type: 'response', id: command.id, command: command.type, success: true, data: { sessionId: 'fixture-session', sessionFile, isStreaming: streaming, thinkingLevel: 'medium', model: { provider: 'fixture', id: 'fixture-model', name: 'Fixture Model' } } })
+    const reply = () => send({ type: 'response', id: command.id, command: command.type, success: true, data: { sessionId: 'fixture-session', sessionFile, isStreaming: streaming, thinkingLevel, model: selectedModel } })
     const hold = ${JSON.stringify(join(fixtureRoot, 'hold-chief-handshake'))}
     if (sessionFile && fs.existsSync(hold) && fs.readFileSync(hold, 'utf8') === sessionFile) {
       const timer = setInterval(() => {
@@ -302,6 +308,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         if (filename?.toString() !== 'prompt-admission-barrier-release' || !fs.existsSync(barrierRelease)) return
         barrierWatcher?.close()
         barrierWatcher = undefined
+        fs.appendFileSync(barrierAccepted, JSON.stringify({ message: 'finishing turn', model: selectedModel.id, thinkingLevel }) + '\\n')
         streaming = false
         send({ type: 'agent_end' })
       })
@@ -313,7 +320,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           error: 'Cannot send prompt before the terminal event' })
         return
       }
-      fs.appendFileSync(barrierAccepted, JSON.stringify(command) + '\\n')
+      fs.appendFileSync(barrierAccepted, JSON.stringify({ ...command, model: selectedModel.id, thinkingLevel }) + '\\n')
       const completedAt = new Date().toISOString()
       fs.appendFileSync(sessionFile, [
         JSON.stringify({ type: 'message', id: 'fixture-barrier-user', parentId: 'fixture-goal-summary',
@@ -781,15 +788,30 @@ test.describe('Prime Work desktop smoke', () => {
     const queuedTray = page.getByRole('region', { name: 'Queued messages' })
     await expect(queuedTray.locator('.composer-queue__item')).toHaveCount(1)
 
+    await page.getByRole('button', { name: 'Active mode and models' }).click()
+    const overview = page.getByRole('dialog', { name: 'Active mode and models' })
+    await overview.getByRole('button', { name: /^Model:/ }).click()
+    await page.getByRole('option', { name: /GPT Fixture/ }).click()
+    await overview.getByRole('radio', { name: 'High', exact: true }).click()
+    await expect(overview.getByRole('radio', { name: 'High', exact: true })).toBeChecked()
+    await expect(page.getByRole('button', { name: 'Stop Pi' })).toBeVisible()
+    await page.keyboard.press('Escape')
+
     writeFileSync(join(fixtureRoot, 'prompt-admission-barrier-release'), 'release')
     const acceptedPath = join(fixtureRoot, 'prompt-admission-barrier-accepted')
-    await expect.poll(() => existsSync(acceptedPath)).toBe(true)
-    expect(readFileSync(acceptedPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line))).toEqual([
-      expect.objectContaining({ type: 'prompt', message: 'barrier follow-up' }),
+    await expect.poll(() => existsSync(acceptedPath) ? readFileSync(acceptedPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []).toEqual([
+      { message: 'finishing turn', model: 'fixture-model', thinkingLevel: 'medium' },
+      expect.objectContaining({ type: 'prompt', message: 'barrier follow-up', model: 'gpt-fixture', thinkingLevel: 'high' }),
     ])
     await expect(queuedTray.locator('.composer-queue__item')).toHaveCount(0)
     await expect(page.locator('.message--user').filter({ hasText: 'barrier follow-up' })).toHaveCount(1)
     await expect(page.locator('.message--activity').filter({ hasText: 'Cannot send prompt' })).toHaveCount(0)
+
+    await composer.fill('barrier follow-up sent manually')
+    await composer.press('Enter')
+    await expect.poll(() => JSON.parse(readFileSync(acceptedPath, 'utf8').trim().split('\n').at(-1)!)).toMatchObject({
+      type: 'prompt', message: 'barrier follow-up sent manually', model: 'gpt-fixture', thinkingLevel: 'high',
+    })
   })
 
   test('centers the compact context-usage dial', async () => {

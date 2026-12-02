@@ -938,7 +938,7 @@ export type QuotaProbeState = 'live' | 'cached' | 'auth_expired' | 'unavailable'
 
 export interface QuotaWindow {
   label: string
-  kind: 'weekly' | 'rolling' | 'model'
+  kind: 'weekly' | 'rolling' | 'model' | 'billing'
   usedPercent: number
   remainingPercent: number
   windowDurationMs: number
@@ -982,7 +982,7 @@ export interface ProviderQuotaCard {
 
 export interface QuotaHistorySample {
   timestampMs: number
-  providers: Record<string, { weeklyUsedPercent: number | null; shortUsedPercent: number | null; resetAtMs: number | null }>
+  providers: Record<string, { weeklyUsedPercent: number | null; shortUsedPercent: number | null; resetAtMs: number | null; observedAtMs?: number }>
 }
 
 export interface DailyLocalUsagePoint {

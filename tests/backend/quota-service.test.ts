@@ -227,6 +227,62 @@ describe('QuotaMonitorService', () => {
     expect(f.execAgy).toHaveBeenCalledOnce()
   })
 
+  it('reads Grok credits and monthly allowance independently using only Pi xAI OAuth', async () => {
+    const f = await fixture()
+    await f.write(join(f.agentDir, 'auth.json'), { xai: { type: 'oauth', access: 'xai-test', refresh: 'never-send', expires: NOW + DAY } })
+    const credits = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits'
+    const monthly = 'https://cli-chat-proxy.grok.com/v1/billing'
+    f.fetchImpl.mockImplementation(async (url) => Response.json({ config: url === credits
+      ? { creditUsagePercent: 2, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: iso(NOW + 3 * DAY) } }
+      : { monthlyLimit: { val: '800' }, used: { val: 400 }, billingPeriodEnd: iso(NOW + 15 * DAY) } }))
+    const service = f.create()
+    const first = await service.refresh()
+    expect(first.providers.find((p) => p.id === 'xai')).toMatchObject({ trackingMode: 'official_quota', weeklyWindow: { usedPercent: 2, remainingPercent: 98, resetAtMs: NOW + 3 * DAY }, extraWindows: [{ kind: 'billing', remainingPercent: 50, resetAtMs: NOW + 15 * DAY }] })
+    expect(first.history[0]?.providers.xai?.weeklyUsedPercent).toBe(2)
+    expect(f.fetchImpl.mock.calls.map(([url]) => url).sort()).toEqual([monthly, credits])
+    for (const [, init] of f.fetchImpl.mock.calls) expect(init).toMatchObject({ method: 'GET', redirect: 'error', headers: { Authorization: 'Bearer xai-test', 'x-xai-token-auth': 'xai-grok-cli' } })
+
+    f.fetchImpl.mockImplementation(async (url) => url === credits ? new Response(null, { status: 403 }) : Response.json({ config: { monthlyLimit: 100, used: 105 } }))
+    const monthlyOnly = await service.refresh()
+    expect(monthlyOnly.providers.find((p) => p.id === 'xai')).toMatchObject({ weeklyWindow: null, extraWindows: [{ remainingPercent: 0 }] })
+    f.fetchImpl.mockImplementation(async (url) => Response.json({ config: url === credits ? { status: 'active' } : { monthlyLimit: { val: 0 }, used: { val: 0 } } }))
+    const unknown = await service.refresh()
+    expect(unknown.providers.find((p) => p.id === 'xai')).toMatchObject({ trackingMode: 'local_activity', statusNote: expect.stringContaining('Quota not reported'), weeklyWindow: null, shortWindow: null, extraWindows: [] })
+    expect(unknown.history).toEqual(first.history)
+    f.fetchImpl.mockImplementation(async (url) => Response.json({ config: url === credits ? { creditUsagePercent: ' ' } : { monthlyLimit: 100, used: { val: '' } } }))
+    expect((await service.refresh()).providers.find((p) => p.id === 'xai')).toMatchObject({ trackingMode: 'local_activity', extraWindows: [] })
+    f.fetchImpl.mockImplementation(async (url) => Response.json({ config: url === credits ? {} : { monthlyLimit: { val: 100 }, used: { other: 0 } } }))
+    expect((await service.refresh()).providers.find((p) => p.id === 'xai')).toMatchObject({ trackingMode: 'local_activity', extraWindows: [] })
+    f.fetchImpl.mockImplementation(async (url) => Response.json({ config: url === credits ? {} : { monthlyLimit: { val: 100 }, used: {} } }))
+    expect((await service.refresh()).providers.find((p) => p.id === 'xai')).toMatchObject({ weeklyWindow: null, extraWindows: [{ remainingPercent: 100 }] })
+  })
+
+  it('never sends a metered API key or expired Grok credential to billing', async () => {
+    const f = await fixture()
+    const service = f.create()
+    for (const xai of [{ type: 'api_key', key: 'not-for-billing' }, { type: 'oauth', access: 'expired', expires: NOW }]) {
+      await f.write(join(f.agentDir, 'auth.json'), { xai })
+      const { providers } = await service.refresh()
+      expect(providers.find((p) => p.id === 'xai')).toMatchObject({ trackingMode: 'local_activity', statusNote: expect.stringContaining('Quota not reported') })
+    }
+    expect(f.fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('preserves when Muse actually reported its last reading through inactivity and restart', async () => {
+    const f = await fixture()
+    const observedAtMs = NOW - HOUR
+    f.execMuse.mockResolvedValueOnce(JSON.stringify({ allowance: { asOfMs: observedAtMs, weekly: { usedPercent: 27 } } }))
+    f.execMuse.mockResolvedValue(JSON.stringify({ allowance: null, reason: 'server_sent_no_usage' }))
+    const first = f.create()
+    await first.refresh()
+    f.advance(2 * HOUR)
+    for (const service of [first, f.create()]) {
+      const { providers, history } = await service.refresh()
+      expect(providers.find((p) => p.id === 'meta')).toMatchObject({ probeState: 'cached', observedAtMs, weeklyWindow: { remainingPercent: 73 } })
+      expect(history).toHaveLength(1)
+    }
+  })
+
   it('keeps the last known Antigravity quota when the CLI fails after a restart', async () => {
     const f = await fixture()
     f.execAgy.mockResolvedValueOnce(agyUsage)

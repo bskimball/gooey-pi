@@ -60,6 +60,7 @@ interface UseProviderCatalogOptions {
   /** Harness whose model catalog is shown; catalogs are cached per harness. */
   harness?: HarnessId
   runtime: RuntimeInfo | null
+  turnActive?: boolean
   /** Owns provisional choices until a newly created workspace receives its session ID. */
   workspaceGeneration?: number
   /** Active session metadata if available. */
@@ -73,11 +74,12 @@ interface UseProviderCatalogOptions {
   reportError(error: unknown): void
 }
 
-export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runtime, activeSession, workspaceGeneration, setSessions, lastSelectedModel = '', rememberModel, syncRuntime, reportError }: UseProviderCatalogOptions) {
+export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runtime, turnActive = false, activeSession, workspaceGeneration, setSessions, lastSelectedModel = '', rememberModel, syncRuntime, reportError }: UseProviderCatalogOptions) {
   // Per-harness cache: switching back to a harness shows its last catalog
   // immediately while the background refresh updates it.
   const [catalogs, setCatalogs] = useState<Partial<Record<HarnessId, ApexModelCatalog>>>({})
   const catalog = catalogs[harness] ?? null
+  const deferSelection = Boolean(turnActive || runtime?.isStreaming || runtime?.isCompacting)
   const setCatalogFor = useCallback((target: HarnessId, next: ApexModelCatalog) => {
     setCatalogs((current) => ({ ...current, [target]: next }))
   }, [])
@@ -327,6 +329,8 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       updateFast(inFlight.selection.fast)
       return
     }
+    // A turn can make several model calls. Keep its runtime untouched until it settles.
+    if (deferSelection && slot.pending) return
     if (runtime && applyPendingSelectionToRuntime(runtime, true)) return
     const runtimeModel = runtime?.model?.provider && runtime.model.id
       ? catalog.models.find((candidate) => candidate.provider === runtime.model?.provider && candidate.id === runtime.model?.id && isUsable(candidate))
@@ -356,7 +360,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       }
     }
     // Never retarget a streaming runtime; the effect re-runs when the runtime settles.
-    if (runtime && !runtime.isStreaming) {
+    if (runtime && !deferSelection) {
       const targetModelKey = modelRef.current || fallbackModel(catalog)?.key || ''
       const targetModel = catalog.models.find((candidate) => candidate.key === targetModelKey && isUsable(candidate))
       const attempt = `${runtime.runtimeId}:${runtime.model?.provider}/${runtime.model?.id}->${targetModel?.key}`
@@ -386,14 +390,14 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
         )
       }
     }
-  }, [activeSession, applyPendingSelectionToRuntime, bridge, catalog, fallbackModel, lastSelectedModel, queueRuntimeMutation, runtime, sessionKey, slot, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
+  }, [activeSession, applyPendingSelectionToRuntime, bridge, catalog, deferSelection, fallbackModel, lastSelectedModel, queueRuntimeMutation, runtime, sessionKey, slot, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
 
   // Scoped to the runtime's reported tier so a catalog refresh cannot revert
   // an optimistic fast-mode toggle that the runtime has not confirmed yet.
   useEffect(() => {
-    if (!runtime || pendingMutations.current.has(runtime.runtimeId)) return
+    if (!runtime || slot.pending || pendingMutations.current.has(runtime.runtimeId)) return
     updateFast(runtime.serviceTier === 'priority')
-  }, [runtime?.runtimeId, runtime?.serviceTier, updateFast])
+  }, [runtime?.runtimeId, runtime?.serviceTier, slot, updateFast])
 
   const changeModel = useCallback((nextModelKey: string) => {
     const previous = { model: modelRef.current, effort: effortRef.current, fast: fastRef.current }
@@ -406,7 +410,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
     updateEffort(nextEffort)
     if (!nextModel?.fastModeSupported) updateFast(false)
     if (nextModel) syncActiveSessionChoice(nextModel.provider, nextModel.id, nextEffort)
-    if (!bridge || !runtime || !nextModel) {
+    if (!bridge || !runtime || deferSelection || !nextModel) {
       if (nextModel) {
         parkSelection({ model: nextModelKey, effort: nextEffort, fast: nextFast })
         rememberSelection(nextModelKey)
@@ -422,13 +426,13 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       },
       () => { updateModel(previous.model); updateEffort(previous.effort); updateFast(previous.fast) },
     )
-  }, [bridge, catalog?.models, parkSelection, queueRuntimeMutation, rememberSelection, runtime, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
+  }, [bridge, catalog?.models, deferSelection, parkSelection, queueRuntimeMutation, rememberSelection, runtime, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
 
   const changeEffort = useCallback((nextEffort: ApexThinkingLevel) => {
     const previous = effortRef.current
     updateEffort(nextEffort)
     syncActiveSessionChoice(undefined, undefined, nextEffort)
-    if (!bridge || !runtime) {
+    if (!bridge || !runtime || deferSelection) {
       parkSelection({ model: modelRef.current, effort: nextEffort, fast: fastRef.current })
       return
     }
@@ -437,12 +441,12 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       async () => { await bridge.agent.command(runtime.runtimeId, { type: 'set_thinking_level', level: nextEffort }) },
       () => updateEffort(previous),
     )
-  }, [bridge, parkSelection, queueRuntimeMutation, runtime, syncActiveSessionChoice, updateEffort])
+  }, [bridge, deferSelection, parkSelection, queueRuntimeMutation, runtime, syncActiveSessionChoice, updateEffort])
 
   const changeFast = useCallback((enabled: boolean) => {
     const previous = fastRef.current
     updateFast(enabled)
-    if (!bridge || !runtime) {
+    if (!bridge || !runtime || slot.pending) {
       parkSelection({ model: modelRef.current, effort: effortRef.current, fast: enabled })
       return
     }
@@ -451,7 +455,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       async () => { await bridge.agent.command(runtime.runtimeId, { type: 'set_service_tier', serviceTier: enabled ? 'priority' : 'default' }) },
       () => updateFast(previous),
     )
-  }, [bridge, parkSelection, queueRuntimeMutation, runtime, updateFast])
+  }, [bridge, parkSelection, queueRuntimeMutation, runtime, slot, updateFast])
 
   const setEnabled = useCallback(async (providerId: string, enabled: boolean) => {
     if (!bridge) throw new Error('Providers can only be configured in the desktop app.')

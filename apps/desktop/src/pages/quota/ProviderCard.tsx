@@ -3,7 +3,9 @@ import * as stylex from '@stylexjs/stylex'
 import { motion } from 'motion/react'
 import type { ProviderQuotaCard, QuotaWindow } from '@/types/api'
 import { s } from '../quota.stylex'
-import { clamp, compact, countdown, delta, money, paceColor, paceLabel, pct, providerColor } from './format'
+import { clamp, compact, countdown, delta, money, paceColor, paceLabel, pct } from './format'
+
+const LOW_QUOTA_PERCENT = 10
 
 export function Facts({ items }: { items: string[][] }) {
   return (
@@ -18,27 +20,26 @@ export function Facts({ items }: { items: string[][] }) {
   )
 }
 
-function Track({ window, color, weekly = false, instant }: { window: QuotaWindow; color: string; weekly?: boolean; instant: boolean }) {
-  const target = weekly && window.expectedPercent !== null ? clamp(window.expectedPercent) : null
+function Track({ window, weekly = false, instant }: { window: QuotaWindow; weekly?: boolean; instant: boolean }) {
+  const remaining = clamp(window.remainingPercent)
+  const low = remaining <= LOW_QUOTA_PERCENT
+  const color = low ? 'var(--danger)' : 'var(--success)'
+  const target = weekly && window.expectedPercent !== null ? 100 - clamp(window.expectedPercent) : null
   return (
     <div>
       <div {...stylex.props(s.header)}>
         <span {...stylex.props(s.label)}>{window.label}</span>
-        <strong {...stylex.props(s.value)}>{pct(window.usedPercent)} used</strong>
+        <strong {...stylex.props(s.value)} style={low ? { color } : undefined}>
+          {pct(remaining)} left
+        </strong>
       </div>
       <div {...stylex.props(s.track, !weekly && s.smallTrack, target !== null && s.weeklyTarget)}>
-        <motion.div
-          {...stylex.props(s.fill)}
-          style={{ backgroundColor: color }}
-          initial={false}
-          animate={{ scaleX: clamp(window.usedPercent) / 100 }}
-          transition={{ duration: instant ? 0 : 0.16, ease: 'easeOut' }}
-        />
+        <motion.div {...stylex.props(s.fill)} style={{ backgroundColor: color }} initial={false} animate={{ scaleX: remaining / 100 }} transition={{ duration: instant ? 0 : 0.16, ease: 'easeOut' }} />
         {target !== null && (
           <>
             <span {...stylex.props(s.tick)} style={{ left: `${target}%` }} />
             <span {...stylex.props(s.target)} style={{ left: `${target}%`, transform: `translateX(-${target}%)` }}>
-              Target {pct(window.expectedPercent)}
+              Target {pct(target)} left
             </span>
           </>
         )}
@@ -53,7 +54,6 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
   const pace = card.limitReached ? 'exhausted' : (weekly?.paceStatus ?? 'unknown')
   const auth = card.probeState === 'auth_expired'
   const stale = card.probeState === 'cached' || auth
-  const color = providerColor(card.id)
   return (
     <article {...stylex.props(s.card)} aria-label={card.name}>
       <header>
@@ -75,6 +75,11 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
           )}
         </div>
       </header>
+      {card.id === 'meta' && card.probeState === 'live' && card.observedAtMs !== null && (
+        <time {...stylex.props(s.muted)} dateTime={new Date(card.observedAtMs).toISOString()}>
+          Observed {new Date(card.observedAtMs).toLocaleString()}
+        </time>
+      )}
       {(card.statusNote || stale || card.probeState === 'unavailable') && (
         <div {...stylex.props(s.muted, official && s.note)}>
           {card.statusNote ?? (auth ? 'Re-authenticate to update this quota.' : stale ? 'Showing cached usage.' : 'Official quota is unavailable.')}{' '}
@@ -86,10 +91,9 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
         <>
           {weekly ? (
             <>
-              <Track window={weekly} color={color} weekly instant={instant} />
+              <Track window={weekly} weekly instant={instant} />
               <Facts
                 items={[
-                  ['Left', pct(weekly.remainingPercent)],
                   ['Vs. pace', delta(weekly.deltaPercent)],
                   ['Projected end', pct(weekly.projectedEndPercent)],
                   ['Reset in', countdown(weekly.resetAtMs, now)],
@@ -101,7 +105,7 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
           )}
           {[...(card.shortWindow ? [card.shortWindow] : []), ...card.extraWindows].map((window, i) => (
             <div key={`${window.kind}:${window.label}:${i}`}>
-              <Track window={window} color={color} instant={instant} />
+              <Track window={window} instant={instant} />
               {window.resetAtMs !== null && <p {...stylex.props(s.muted)}>Reset in {countdown(window.resetAtMs, now)}</p>}
             </div>
           ))}
