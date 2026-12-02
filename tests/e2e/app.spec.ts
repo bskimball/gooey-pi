@@ -741,6 +741,50 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(page.locator('.activity-main')).not.toHaveAttribute('inert', '')
   })
 
+  test('restores a busy chat with activity received before and during a session switch', async () => {
+    const first = page.locator('.session-row[title="Hermetic desktop fixture"]')
+    const other = page.locator('.session-row[title="Ownership peer fixture"]')
+    const chat = page.locator('.session-workspace .transcript')
+    await first.click()
+    const composer = page.getByRole('combobox', { name: 'Message Pi' })
+    await composer.fill('stay busy tool until I return')
+    await composer.press('Enter')
+    await expect(chat).toContainText('npm test')
+    const runtimeId = await page.evaluate(async () => (await window.apex!.agent.list()).find((runtime) => runtime.isStreaming)?.runtimeId)
+    if (!runtimeId) throw new Error('Busy fixture runtime was not attached')
+    appendFileSync(fixtureSessionFile, `${JSON.stringify({ type: 'message', id: 'switch-user', parentId: 'fixture-goal-summary',
+      message: { role: 'user', content: 'stay busy tool until I return', timestamp: Date.now() } })}\n`)
+    await other.click()
+    await expect(chat).toHaveCount(1)
+    await expect(chat).toContainText('Ownership peer fixture')
+    await expect(chat).not.toContainText('stay busy tool until I return')
+    await app!.evaluate(({ BrowserWindow }, runtimeId) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('agent:event', { runtimeId, event: {
+        type: 'tool_execution_update', toolName: 'antigravity_acp_turn', toolCallId: 'switch-test',
+        partialResult: { details: { acpReply: true }, content: [{ type: 'text', text: 'Partial reply while away' }] },
+      } })
+    }, runtimeId)
+    await expect(chat).not.toContainText('Partial reply while away')
+    await first.click()
+    await expect(chat).toHaveCount(1)
+    await expect(chat).toContainText('Partial reply while away')
+    await expect(chat).toContainText('npm test')
+    await expect(chat.getByText('stay busy tool until I return', { exact: true })).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Stop Pi' })).toBeVisible()
+
+    await other.click()
+    await expect(chat).toHaveCount(1)
+    await expect(chat).toContainText('Ownership peer fixture')
+    appendFileSync(fixtureSessionFile, `${JSON.stringify({ type: 'message', id: 'switch-final', parentId: 'switch-user',
+      message: { role: 'assistant', content: 'Persisted final reply', timestamp: Date.now() } })}\n`)
+    await page.evaluate((id) => window.apex!.agent.stop(id), runtimeId)
+    await first.click()
+    await expect(chat).toHaveCount(1)
+    await expect(chat.getByText('Persisted final reply', { exact: true })).toHaveCount(1)
+    await expect(chat.getByText('stay busy tool until I return', { exact: true })).toHaveCount(1)
+    await expect(chat).not.toContainText('Partial reply while away')
+  })
+
   test('steers the active turn with Enter and queues with Ctrl+Enter', async () => {
     await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
     const composer = page.getByRole('combobox', { name: 'Message Pi' })

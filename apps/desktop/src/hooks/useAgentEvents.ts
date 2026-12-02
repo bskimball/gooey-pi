@@ -20,6 +20,7 @@ interface UseAgentEventsOptions {
   clearQueuedPromptFlushFailures?(): void
   clearQueuedPrompts?(): void
   queueAgentEvent(event: Record<string, unknown>): void
+  queueBackgroundEvent?(runtimeId: string, event: Record<string, unknown>): void
   reconcileTranscriptForEvent(runtimeId: string, event: Record<string, unknown>): void
   showExtensionUi(runtimeId: string, event: Record<string, unknown>): void
   clearExtensionUi(runtimeId?: string): void
@@ -41,6 +42,7 @@ export function useAgentEvents({
   clearQueuedPromptFlushFailures = () => undefined,
   clearQueuedPrompts = () => undefined,
   queueAgentEvent,
+  queueBackgroundEvent,
   reconcileTranscriptForEvent,
   showExtensionUi,
   clearExtensionUi,
@@ -89,6 +91,7 @@ export function useAgentEvents({
       showExtensionUi(runtimeId, event)
       if (type === 'runtime_exit') clearExtensionUi(runtimeId)
       if (runtimeIdRef.current !== runtimeId) {
+        queueBackgroundEvent?.(runtimeId, event)
         if (type === 'runtime_exit') runtimeSessionsRef.current.delete(runtimeId)
         return
       }
@@ -166,6 +169,7 @@ export function useAgentEvents({
     clearQueuedPrompts,
     reconcileQueuedPrompts,
     workspaceRef,
+    queueBackgroundEvent,
     queueAgentEvent,
     reconcileTranscriptForEvent,
     refreshGit,

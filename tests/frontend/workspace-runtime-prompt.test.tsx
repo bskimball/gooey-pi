@@ -222,6 +222,29 @@ describe('prompt admission versus background transcript reads', () => {
     expect(latest.messages.some((message) => message.id === 'user-1754500000000')).toBe(true)
   })
 
+  it('keeps partial text when switching away and back before the first disk read resolves', async () => {
+    const reads: Array<(rows: TranscriptMessage[]) => void> = []
+    const bridge = { sessions: { read: () => new Promise<TranscriptMessage[]>((resolve) => reads.push(resolve)) } } as unknown as ApexApi
+    const delta = (text: string) => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } })
+    act(() => { root.render(createElement(Probe, { bridge })) })
+    act(() => {
+      latest.attachRuntime({ runtimeId: 'live', harness: 'pi', cwd: project.path, sessionFile: session.filePath, isStreaming: true }, 0)
+      latest.queueAgentEvent(delta('before'))
+      latest.activateWorkspace(project)
+      latest.queueBackgroundEvent('live', delta(' away'))
+      latest.activateWorkspace(project, session)
+    })
+    expect(latest.messages.at(-1)?.parts).toMatchObject([{ text: 'before away' }])
+    act(() => { latest.queueAgentEvent(delta(' back')) })
+    const disk: TranscriptMessage[] = [
+      { id: 'old', role: 'assistant', timestamp: 0, parts: [{ type: 'text', text: 'old answer' }] },
+      { id: 'prompt', role: 'user', timestamp: 1, parts: [{ type: 'text', text: 'current prompt' }] },
+    ]
+    expect(reads).toHaveLength(1)
+    await act(async () => { reads[0](disk) })
+    expect(latest.messages).toMatchObject([...disk, { role: 'assistant', parts: [{ text: 'before away back' }] }])
+  })
+
   it('reads a selected session during activation and ignores the previous session’s late reply', async () => {
     const other = { ...session, id: 'other', filePath: '/sessions/other.jsonl' }
     let resolveRead!: (value: TranscriptMessage[]) => void

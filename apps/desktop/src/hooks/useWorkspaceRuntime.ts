@@ -1,5 +1,5 @@
 import { useActorRef, useSelector } from '@xstate/react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react'
 import {
   AGENT_EVENT_FLUSH_CHUNK,
   admitAgentEvent,
@@ -40,6 +40,34 @@ function queuedPromptOwner(
   return undefined
 }
 
+// Selection can change in the same batch as a runtime event, before React renders it.
+function useWorkspaceValue<T extends TranscriptMessage[] | RuntimeInfo | null>(initial: T) {
+  const [value, publish] = useState(initial)
+  const ref = useRef(value)
+  const set = useCallback((update: SetStateAction<T>) => {
+    ref.current = typeof update === 'function' ? update(ref.current) : update
+    publish(ref.current)
+  }, [])
+  return [value, set, ref] as const
+}
+
+interface ParkedTranscript {
+  runtime: RuntimeInfo
+  sessionFile?: string
+  messages: TranscriptMessage[]
+  events: Record<string, unknown>[]
+  history?: Promise<TranscriptMessage[]>
+  needsRead: boolean
+}
+
+function flushParkedEvents(parked: ParkedTranscript) {
+  const events = parked.events
+  if (!events.length) return
+  parked.messages = replayApexEvents(parked.messages, events)
+  if (parked.history) parked.history = parked.history.then((rows) => replayApexEvents(rows, events))
+  parked.events = []
+}
+
 interface UseWorkspaceRuntimeOptions {
   bridge: ApexApi | null
   /** Active harness; runtime discovery only attaches runtimes it owns. */
@@ -60,7 +88,9 @@ export function useWorkspaceRuntime({
   initialMessages,
   reportError,
 }: UseWorkspaceRuntimeOptions) {
-  const [messages, setMessages] = useState(initialMessages)
+  const [messages, setMessages, messagesRef] = useWorkspaceValue(initialMessages)
+  const parkedTranscripts = useRef(new Map<string, ParkedTranscript>())
+  const activeRead = useRef<{ load: TranscriptLoad; promise: Promise<TranscriptMessage[]> } | null>(null)
   const [pendingQueuedPrompts, setPendingQueuedPrompts] = useState<QueuedPrompt[]>([])
   const pendingQueuedPromptsRef = useRef<QueuedPrompt[]>([])
   const queuedPromptsByOwnerRef = useRef<Map<string, QueuedPrompt[]>>(new Map())
@@ -68,7 +98,7 @@ export function useWorkspaceRuntime({
   const activeQueuedPromptOwnerRef = useRef<string | undefined>(queuedPromptOwner(initialProject, initialSession, undefined, 0))
   const [activeProjectId, setActiveProjectId] = useState(initialProject?.id)
   const [activeSessionId, setActiveSessionId] = useState(initialSession?.id)
-  const [runtime, setRuntime] = useState<RuntimeInfo | null>(null)
+  const [runtime, setRuntime, runtimeRef] = useWorkspaceValue<RuntimeInfo | null>(null)
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0)
   const loadActor = useActorRef(workspaceLoadMachine)
   const loadingSession = useSelector(loadActor, (snapshot) => snapshot.matches('admitted') || snapshot.matches('reading'))
@@ -188,6 +218,7 @@ export function useWorkspaceRuntime({
     reconciliation: boolean,
     runtimeId?: string,
     admittedLoad?: TranscriptLoad,
+    restoredHistory?: Promise<TranscriptMessage[]>,
   ) => {
     if (!bridge || !selected.sessionFile) return
     const previousLoad = loadActor.getSnapshot().context.load
@@ -205,7 +236,11 @@ export function useWorkspaceRuntime({
     loadActor.send({ type: 'READ_STARTED', load: pendingLoad })
 
     void runTranscriptRead({
-      read: () => bridge.sessions.read(selected.sessionFile!),
+      read: () => {
+        const promise = restoredHistory ?? bridge.sessions.read(selected.sessionFile!)
+        activeRead.current = { load: pendingLoad, promise }
+        return promise
+      },
       isCurrent: () => loadActor.getSnapshot().context.load === pendingLoad
         && workspaceRef.current.generation === pendingLoad.generation
         && workspaceRef.current.sessionFile === pendingLoad.sessionFile,
@@ -241,6 +276,7 @@ export function useWorkspaceRuntime({
         reportError(error)
       },
       onFinally: () => {
+        if (activeRead.current?.load === pendingLoad) activeRead.current = null
         loadActor.send({ type: 'READ_SETTLED', load: pendingLoad })
         const deferred = loadActor.getSnapshot().context.deferredReconciliation
         if (!deferred || loadActor.getSnapshot().context.load) return
@@ -254,7 +290,45 @@ export function useWorkspaceRuntime({
     })
   }, [bridge, flushAgentEvents, loadActor, reportError])
 
+  const queueBackgroundEvent = useCallback((runtimeId: string, event: Record<string, unknown>) => {
+    const parked = parkedTranscripts.current.get(runtimeId)
+    if (!parked) return
+    if (isTranscriptTerminalEvent(event) || event.type === 'transport_error') {
+      parkedTranscripts.current.delete(runtimeId)
+      return
+    }
+    parked.events.push(event)
+    if (parked.events.length >= AGENT_EVENT_FLUSH_CHUNK) flushParkedEvents(parked)
+  }, [])
+
   const activateWorkspace = useCallback((project?: ProjectRecord, session?: SessionRecord, nextRuntime?: RuntimeInfo) => {
+    const outgoing = runtimeRef.current
+    const previous = workspaceRef.current
+    if (bridge && outgoing && (outgoing.isStreaming || outgoing.isCompacting)) {
+      const load = loadActor.getSnapshot().context.load
+      const rows = replayApexEvents(messagesRef.current, eventsForWorkspace(pendingAgentEventsRef.current, previous.generation))
+      const messages = load ? load.eventBuffer.replay(rows) : rows
+      // A switch can interrupt the very first history read. Carry its disk base
+      // and ordered events together instead of merging two partial assistant rows.
+      const history = load && activeRead.current?.load === load
+        ? activeRead.current.promise.then((base) => reconcileTranscriptMessages(rows, load.eventBuffer.replay(base)), (error) => {
+          reportError(error)
+          return messages
+        })
+        : undefined
+      parkedTranscripts.current.set(outgoing.runtimeId, {
+        runtime: outgoing, sessionFile: outgoing.sessionFile ?? previous.sessionFile,
+        messages, history, events: [], needsRead: Boolean(load) || reconcileOnVisibleRef.current,
+      })
+    }
+    const restored = session && [...parkedTranscripts.current.values()].find((item) =>
+      (item.sessionFile ?? runtimeSessionsRef.current.get(item.runtime.runtimeId)) === session.filePath
+      && item.runtime.harness === session.harness
+      && (!nextRuntime || (nextRuntime.runtimeId === item.runtime.runtimeId && (nextRuntime.isStreaming || nextRuntime.isCompacting))))
+    if (restored) {
+      parkedTranscripts.current.delete(restored.runtime.runtimeId)
+      flushParkedEvents(restored)
+    }
     pendingAgentEventsRef.current = []
     reconcileOnVisibleRef.current = false
     if (agentEventFrameRef.current !== null) {
@@ -275,7 +349,7 @@ export function useWorkspaceRuntime({
     }
     loadActor.send({
       type: 'ACTIVATE',
-      load: bridge && session?.filePath
+      load: bridge && session?.filePath && (!restored || restored.needsRead)
         ? { generation, sessionFile: session.filePath, eventBuffer: createApexEventBuffer(), reconciliation: false, admissionRevision: 0 }
         : null,
     })
@@ -287,19 +361,19 @@ export function useWorkspaceRuntime({
     setPendingQueuedPrompts(queuedPrompts)
     setActiveProjectId(project?.id)
     setActiveSessionId(session?.id)
-    attachRuntime(nextRuntime, generation)
+    attachRuntime(nextRuntime ?? restored?.runtime, generation)
     if (bridge) {
-      setMessages([])
+      setMessages(restored?.messages ?? [])
       const admitted = loadActor.getSnapshot().context.load
-      if (session && admitted) {
+      if (session) {
         // Start I/O in the selection event so it overlaps the first render of the new workspace.
         lastTranscriptReadWorkspaceRef.current = { generation, sessionFile: session.filePath }
         lastObservedCatalogRef.current = { generation, filePath: session.filePath, updatedAt: session.updatedAt, syncRevision: session.syncRevision }
-        startTranscriptRead(workspaceRef.current, false, undefined, admitted)
+        if (admitted) startTranscriptRead(workspaceRef.current, false, undefined, admitted, restored?.history)
       }
     }
     return generation
-  }, [attachRuntime, bridge, loadActor, startTranscriptRead])
+  }, [attachRuntime, bridge, loadActor, messagesRef, reportError, runtimeRef, setMessages, startTranscriptRead])
 
   const runOverflowReconciliation = useCallback(() => {
     reconcileOnVisibleRef.current = false
@@ -632,6 +706,7 @@ export function useWorkspaceRuntime({
     reconcileRuntime,
     prepareForPrompt,
     queueAgentEvent,
+    queueBackgroundEvent,
     reconcileTranscriptForEvent,
   }
 }

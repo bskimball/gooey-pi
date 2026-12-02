@@ -552,9 +552,14 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
               ? { ...current, sessionActions: actions }
               : current)
           }
+          const disposition = (response.data as { disposition?: unknown } | undefined)?.disposition
           if (intent === 'steer' && queuedPromptId) {
-            workspace.acceptSteer(queuedPromptId)
-            if (actions) workspace.acknowledgeSteer(queuedPromptId, actions)
+            if (disposition === 'handled') {
+              workspace.removeQueuedPrompt(queuedPromptId)
+            } else {
+              workspace.acceptSteer(queuedPromptId)
+              if (actions) workspace.acknowledgeSteer(queuedPromptId, actions)
+            }
           }
           completeQueuedFlush()
         } else {

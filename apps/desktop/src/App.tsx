@@ -347,7 +347,7 @@ export default function App() {
     setSessions, setRuntime: workspace.setRuntime, promoteStartedSession: workspace.promoteStartedSession, reconcileQueuedPrompts: workspace.reconcileQueuedPrompts,
     clearQueuedPromptFlushFailures: workspace.clearQueuedPromptFlushFailures,
     clearQueuedPrompts: workspace.clearQueuedPrompts, queueAgentEvent: workspace.queueAgentEvent,
-    reconcileTranscriptForEvent: workspace.reconcileTranscriptForEvent,
+    queueBackgroundEvent: workspace.queueBackgroundEvent, reconcileTranscriptForEvent: workspace.reconcileTranscriptForEvent,
     showExtensionUi: extension.showExtensionUi, clearExtensionUi: extension.clearExtensionUi,
     refreshGit, refreshGitOnTerminalEvent: Boolean(activeCwd),
     activeSessionVisible: view === 'session',
