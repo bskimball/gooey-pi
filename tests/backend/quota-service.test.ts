@@ -69,8 +69,11 @@ async function fixture() {
     ])
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }))
   const execMuse = vi.fn<(signal: AbortSignal) => Promise<string>>(async () => '{}')
+  const execAgy = vi.fn<(signal: AbortSignal) => Promise<string>>(async () => {
+    throw new Error('Antigravity CLI unavailable')
+  })
   const create = () => {
-    const service = new QuotaMonitorService({ homeDir, agentDir, historyPath, fetchImpl, execMuse, now: () => nowMs })
+    const service = new QuotaMonitorService({ homeDir, agentDir, historyPath, fetchImpl, execMuse, execAgy, now: () => nowMs })
     services.push(service)
     return service
   }
@@ -82,6 +85,7 @@ async function fixture() {
     auth,
     fetchImpl,
     execMuse,
+    execAgy,
     create,
     advance: (ms: number) => {
       nowMs += ms
@@ -116,6 +120,28 @@ const anthropicUsage = {
   seven_day_sonnet: { utilization: 14, resets_at: iso(NOW + 4 * DAY) },
 }
 
+const agyUsage = JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        { name: 'Other Models', buckets: [{ id: 'other-weekly', window: 'weekly', remaining_fraction: 0.25, reset_time: iso(NOW + 3 * DAY) }] },
+        null,
+        {
+          name: 'Gemini Models',
+          buckets: [
+            { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.875, reset_time: iso(NOW + 3 * DAY) },
+            { id: 'gemini-5h', window: '5h', remaining_fraction: 0.9375, reset_time: iso(NOW + 2 * HOUR) },
+            { id: 'invalid-remaining', window: 'weekly', remaining_fraction: 1.1, reset_time: iso(NOW + WEEK) },
+            { id: 'invalid-window', window: 'unknown', remaining_fraction: 0.3 },
+          ],
+        },
+      ],
+    },
+  },
+})
+
 describe('QuotaMonitorService', () => {
   it('parses native provider quota and makes only the two allowlisted HTTP requests', async () => {
     const f = await fixture()
@@ -136,6 +162,7 @@ describe('QuotaMonitorService', () => {
         },
       }),
     )
+    f.execAgy.mockResolvedValue(agyUsage)
     const service = f.create()
     const changed = vi.fn()
     const unsubscribe = service.onChanged(changed)
@@ -170,7 +197,14 @@ describe('QuotaMonitorService', () => {
       weeklyWindow: { usedPercent: 37, windowDurationMs: WEEK },
       shortWindow: { usedPercent: 19, resetAtMs: NOW + HOUR, windowDurationMs: 5 * HOUR },
     })
-    expect(byId.google).toMatchObject({ trackingMode: 'local_activity', probeState: 'local_only', statusNote: expect.stringContaining('ToS-safe') })
+    expect(byId.google).toMatchObject({
+      trackingMode: 'official_quota',
+      probeState: 'live',
+      weeklyWindow: { label: 'Gemini Models · Weekly', usedPercent: 12.5, remainingPercent: 87.5, resetAtMs: NOW + 3 * DAY, windowDurationMs: WEEK },
+      shortWindow: { label: 'Gemini Models · 5-hour', usedPercent: 6.25, remainingPercent: 93.75, resetAtMs: NOW + 2 * HOUR, windowDurationMs: 5 * HOUR },
+      extraWindows: [{ label: 'Other Models · Weekly', kind: 'model', usedPercent: 75 }],
+    })
+    expect(overview.history[0]?.providers.google).toEqual({ weeklyUsedPercent: 12.5, shortUsedPercent: 6.25, resetAtMs: NOW + 3 * DAY })
     expect(byId.xai).toMatchObject({ trackingMode: 'local_activity', probeState: 'local_only', weeklyWindow: null })
     const urls = f.fetchImpl.mock.calls.map(([url]) => String(url))
     expect(urls.sort()).toEqual([anthropicUrl, openAiUrl])
@@ -190,6 +224,85 @@ describe('QuotaMonitorService', () => {
       }),
     )
     expect(f.execMuse).toHaveBeenCalledOnce()
+    expect(f.execAgy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the last known Antigravity quota when the CLI fails after a restart', async () => {
+    const f = await fixture()
+    f.execAgy.mockResolvedValueOnce(agyUsage)
+    const first = f.create()
+    const { history } = await first.refresh()
+    first.dispose()
+    f.advance(6 * 60_000)
+    const overview = await f.create().refresh()
+    expect(overview.providers.find((p) => p.id === 'google')).toMatchObject({
+      trackingMode: 'official_quota',
+      probeState: 'cached',
+      observedAtMs: NOW,
+      weeklyWindow: { usedPercent: 12.5, resetAtMs: NOW + 3 * DAY },
+      shortWindow: { usedPercent: 6.25, resetAtMs: null },
+    })
+    expect(overview.history).toEqual(history)
+  })
+
+  it('shows other Antigravity groups without adding them to Gemini quota history', async () => {
+    const f = await fixture()
+    f.execAgy.mockResolvedValueOnce(
+      JSON.stringify({
+        status: 'SUCCESS',
+        command: { name: 'usage', data: { groups: [{ name: 'Other Models', buckets: [{ id: 'other-weekly', window: 'weekly', remaining_fraction: 0.25, reset_time: iso(NOW + 3 * DAY) }] }] } },
+      }),
+    )
+    const service = f.create()
+    const first = await service.refresh()
+    expect(first.providers.find((p) => p.id === 'google')).toMatchObject({
+      probeState: 'live',
+      weeklyWindow: null,
+      extraWindows: [{ label: 'Other Models · Weekly', usedPercent: 75 }],
+    })
+    expect(first.history).toEqual([])
+
+    f.advance(6 * 60_000)
+    f.execAgy.mockResolvedValueOnce(agyUsage)
+    const { history } = await service.refresh()
+    expect(history.map((sample) => sample.providers.google?.weeklyUsedPercent)).toEqual([12.5])
+  })
+
+  it('times out a stalled Antigravity probe without blocking other quota results', async () => {
+    const f = await fixture()
+    f.execMuse.mockResolvedValue(JSON.stringify({ allowance: { weekly: { usedPercent: 37 } } }))
+    const agyStarted = deferred<AbortSignal>()
+    const pendingAgy = deferred<string>()
+    f.execAgy.mockImplementation((signal) => {
+      agyStarted.resolve(signal)
+      return pendingAgy.promise
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const refresh = f.create().refresh()
+      const signal = await agyStarted.promise
+      await vi.advanceTimersByTimeAsync(5000)
+      const { providers } = await refresh
+      expect(signal.aborted).toBe(true)
+      expect(providers.find((p) => p.id === 'meta')).toMatchObject({ probeState: 'live' })
+      expect(providers.find((p) => p.id === 'google')).toMatchObject({ probeState: 'local_only' })
+    } finally {
+      pendingAgy.resolve(agyUsage)
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows when Muse returns no allowance without inventing quota or a history point', async () => {
+    const f = await fixture()
+    f.execMuse.mockResolvedValue(JSON.stringify({ schemaVersion: 1, allowance: null, reason: 'server_sent_no_usage' }))
+    const { providers, history } = await f.create().refresh()
+    expect(providers.find((p) => p.id === 'meta')).toMatchObject({
+      probeState: 'unavailable',
+      statusNote: expect.stringContaining('Muse didn\'t report quota for this subscription'),
+      weeklyWindow: null,
+      shortWindow: null,
+    })
+    expect(history).toEqual([])
   })
 
   it('starts a new refresh when a completion listener requests one', async () => {
@@ -237,13 +350,15 @@ describe('QuotaMonitorService', () => {
     expect(byId.meta).toMatchObject({ probeState: 'live', observedAtMs: NOW, weeklyWindow: { usedPercent: 19 }, shortWindow: null })
   })
 
-  it('aborts both HTTP probes and Muse on disposal without publishing an update', async () => {
+  it('aborts both HTTP probes and both CLI probes on disposal without publishing an update', async () => {
     const f = await fixture()
     await f.auth()
     const bothRequestsStarted = deferred<void>()
     const museStarted = deferred<AbortSignal>()
+    const agyStarted = deferred<AbortSignal>()
     const pendingResponse = deferred<Response>()
     const pendingMuse = deferred<string>()
+    const pendingAgy = deferred<string>()
     f.fetchImpl.mockImplementation(() => {
       if (f.fetchImpl.mock.calls.length === 2) bothRequestsStarted.resolve()
       return pendingResponse.promise
@@ -252,25 +367,32 @@ describe('QuotaMonitorService', () => {
       museStarted.resolve(signal)
       return pendingMuse.promise
     })
+    f.execAgy.mockImplementation((signal) => {
+      agyStarted.resolve(signal)
+      return pendingAgy.promise
+    })
     const service = f.create()
     const changed = vi.fn()
     service.onChanged(changed)
     const refresh = service.refresh()
-    const [, museSignal] = await Promise.all([bothRequestsStarted.promise, museStarted.promise])
+    const [, museSignal, agySignal] = await Promise.all([bothRequestsStarted.promise, museStarted.promise, agyStarted.promise])
     const signals = f.fetchImpl.mock.calls.map(([, options]) => options?.signal)
     expect(signals.map((signal) => signal?.aborted)).toEqual([false, false])
     expect(museSignal.aborted).toBe(false)
+    expect(agySignal.aborted).toBe(false)
     service.dispose()
     // The refresh settles even if an injected probe never reacts to cancellation.
     await expect(refresh).resolves.toBe(service.getOverview())
     expect(signals.map((signal) => signal?.aborted)).toEqual([true, true])
     expect(museSignal.aborted).toBe(true)
+    expect(agySignal.aborted).toBe(true)
     expect(service.getOverview()).toMatchObject({ refreshing: false, history: [] })
     const lateResponse = Response.json(openAiUsage)
     const readLateBody = vi.spyOn(lateResponse, 'json')
     pendingResponse.resolve(lateResponse)
     pendingMuse.resolve(JSON.stringify({ allowance: { weekly: { usedPercent: 37 } } }))
-    await Promise.all([pendingResponse.promise, pendingMuse.promise])
+    pendingAgy.resolve(agyUsage)
+    await Promise.all([pendingResponse.promise, pendingMuse.promise, pendingAgy.promise])
     expect(readLateBody).not.toHaveBeenCalled()
     expect(changed).toHaveBeenCalledOnce()
     await expect(readFile(f.historyPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
@@ -413,13 +535,19 @@ describe('QuotaMonitorService', () => {
       ['2026-01-12', 'Mon', 1],
     ])
     expect(first.dailyLocalUsage[6]?.byProvider.google).toEqual({ messages: 1, totalTokens: 6, estimatedCostUsd: 0.25 })
-    expect(first.providers.find((p) => p.id === 'google')?.localUsage).toEqual({
-      messages: 1,
-      inputTokens: 2,
-      outputTokens: 3,
-      totalTokens: 6,
-      estimatedCostUsd: 0.25,
-      topModels: [{ model: 'agy-default', messages: 1, totalTokens: 6 }],
+    expect(first.providers.find((p) => p.id === 'google')).toMatchObject({
+      trackingMode: 'local_activity',
+      probeState: 'local_only',
+      statusNote: expect.stringContaining('agy usage --json'),
+      weeklyWindow: null,
+      localUsage: {
+        messages: 1,
+        inputTokens: 2,
+        outputTokens: 3,
+        totalTokens: 6,
+        estimatedCostUsd: 0.25,
+        topModels: [{ model: 'agy-default', messages: 1, totalTokens: 6 }],
+      },
     })
     expect(first.providers.find((p) => p.id === 'cloudflare-workers-ai')).toMatchObject({ trackingMode: 'local_activity', localUsage: { messages: 1 } })
     expect(vi.mocked(createReadStream).mock.calls.map(([path]) => path)).toEqual([session])

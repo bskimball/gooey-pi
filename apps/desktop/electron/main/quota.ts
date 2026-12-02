@@ -1,16 +1,18 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { constants, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { access, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
+import { windowsPathDirs } from 'apex-core/pi-harness'
 import type { ProviderQuotaCard, QuotaHistorySample, QuotaModelGate, QuotaOverview, QuotaPaceStatus, QuotaWindow } from 'apex-core/types/api'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import { initialTransition, transition, type SnapshotFrom } from 'xstate'
+import { safeChildEnvironment } from './process-utils'
 import { computeQuotaWindow, DAY_MS, emptyDailyUsage, emptyLocalUsage, QuotaSessionScanner, SHORT_WINDOW_MS, WEEK_MS } from './quota-analytics'
 import { quotaLifecycleMachine, type QuotaRefreshResult } from './quota-lifecycle-machine'
 
@@ -20,11 +22,13 @@ const MINUTE_MS = 60_000
 const OPENAI_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const ANTHROPIC_URL = 'https://api.anthropic.com/api/oauth/usage'
 const ANTHROPIC_EXPIRED = 'Claude OAuth token expired — run `claude` or re-authenticate to resume live sync.'
-const officialProviders = { openai: 'OpenAI', anthropic: 'Anthropic', meta: 'Meta Muse' }
+const AGY_UNAVAILABLE = 'Install or update the Antigravity CLI, sign in, and run `agy usage --json` to check live quota.'
+const AGY_PROBE_TIMEOUT_MS = 5000
+const officialProviders = { openai: 'OpenAI', anthropic: 'Anthropic', meta: 'Meta Muse', google: 'Google Antigravity' }
 type OfficialProvider = keyof typeof officialProviders
 
 const localProviders = {
-  google: { name: 'Google Antigravity', note: 'ToS-safe local tracking — official Antigravity CLI does not expose a quota API.' },
+  google: { name: officialProviders.google, note: AGY_UNAVAILABLE },
   xai: { name: 'xAI', note: 'Local session activity — xAI does not expose a subscription quota endpoint.' },
 }
 
@@ -33,7 +37,7 @@ type Observation = Pick<ProviderQuotaCard, 'planLabel' | 'limitReached' | 'weekl
 }
 type Probe = { state: 'live'; observation: Observation } | { state: 'auth_expired' | 'unavailable'; note: string }
 type CompactObservation = QuotaHistorySample['providers'][string]
-type ExecMuse = (signal: AbortSignal) => Promise<string>
+type ExecUsage = (signal: AbortSignal) => Promise<string>
 
 interface QuotaMonitorOptions {
   historyPath: string
@@ -41,7 +45,8 @@ interface QuotaMonitorOptions {
   agentDir?: string
   now?: () => number
   fetchImpl?: typeof fetch
-  execMuse?: ExecMuse
+  execMuse?: ExecUsage
+  execAgy?: ExecUsage
 }
 
 // Keep usable siblings when an optional field or collection entry is malformed.
@@ -123,23 +128,43 @@ const decodeAnthropic = decoder(
 const decodeMuse = decoder(
   Schema.fromJsonString(
     Schema.Struct({
-      allowance: Schema.Struct({
-        asOfMs: optionalField(Schema.Finite),
-        tier: optionalField(nonBlankText),
-        weekly: optionalField(
-          Schema.Struct({
-            usedPercent: Schema.Finite,
-            resetsAtMs: optionalField(Schema.Finite),
-          }),
-        ),
-        window: optionalField(
-          Schema.Struct({
-            usedPercent: Schema.Finite,
-            resetsAtMs: optionalField(Schema.Finite),
-            windowDurationMs: optionalField(Schema.Finite),
-          }),
-        ),
-      }),
+      reason: optionalField(Schema.String),
+      allowance: Schema.NullOr(
+        Schema.Struct({
+          asOfMs: optionalField(Schema.Finite),
+          tier: optionalField(nonBlankText),
+          weekly: optionalField(
+            Schema.Struct({
+              usedPercent: Schema.Finite,
+              resetsAtMs: optionalField(Schema.Finite),
+            }),
+          ),
+          window: optionalField(
+            Schema.Struct({
+              usedPercent: Schema.Finite,
+              resetsAtMs: optionalField(Schema.Finite),
+              windowDurationMs: optionalField(Schema.Finite),
+            }),
+          ),
+        }),
+      ),
+    }),
+  ),
+)
+const agyBucket = nullableValue(
+  Schema.Struct({
+    id: nonBlankText,
+    window: Schema.Literals(['weekly', '5h']),
+    remaining_fraction: Schema.Finite.check(Schema.makeFilter((value) => value >= 0 && value <= 1)),
+    reset_time: optionalField(Schema.String),
+  }),
+)
+const agyGroup = nullableValue(Schema.Struct({ name: nonBlankText, buckets: Schema.Array(agyBucket) }))
+const decodeAgy = decoder(
+  Schema.fromJsonString(
+    Schema.Struct({
+      status: Schema.Literal('SUCCESS'),
+      command: Schema.Struct({ name: Schema.Literal('usage'), data: Schema.Struct({ groups: Schema.Array(agyGroup) }) }),
     }),
   ),
 )
@@ -222,18 +247,70 @@ function parseAnthropic(value: unknown, nowMs: number): Observation | null {
   return windows.length ? makeObservation(nowMs, null, windows) : null
 }
 
-function parseMuse(value: string, nowMs: number): Observation | null {
+function parseMuse(value: string, nowMs: number): Probe | null {
   const data = decodeMuse(value)
   if (!data) return null
-  const { allowance } = data
+  const { allowance, reason } = data
+  if (!allowance) {
+    return reason === 'server_sent_no_usage'
+      ? { state: 'unavailable', note: "Muse didn't report quota for this subscription. It may appear after your first use in a new window." }
+      : null
+  }
   const { weekly, window: short } = allowance
   const windows: QuotaWindow[] = []
   if (weekly) windows.push(makeWindow('Weekly', 'weekly', weekly.usedPercent, WEEK_MS, weekly.resetsAtMs ?? null, nowMs))
   if (short) windows.push(makeWindow('5-hour', 'rolling', short.usedPercent, short.windowDurationMs ?? SHORT_WINDOW_MS, short.resetsAtMs ?? null, nowMs))
-  return windows.length ? makeObservation(allowance.asOfMs ?? nowMs, allowance.tier ?? null, windows) : null
+  return windows.length ? { state: 'live', observation: makeObservation(allowance.asOfMs ?? nowMs, allowance.tier ?? null, windows) } : null
+}
+
+function parseAgy(value: string, nowMs: number): Observation | null {
+  const groups = decodeAgy(value)?.command.data.groups ?? []
+  const windows = groups.flatMap((group) => {
+    if (!group) return []
+    return group.buckets.flatMap((bucket) => {
+      if (!bucket) return []
+      const weekly = bucket.window === 'weekly'
+      // Only the same buckets may contribute to the provider's history series.
+      const kind = weekly ? (bucket.id === 'gemini-weekly' ? 'weekly' : 'model') : bucket.id === 'gemini-5h' ? 'rolling' : 'model'
+      return [makeWindow(`${group.name} · ${weekly ? 'Weekly' : '5-hour'}`, kind, (1 - bucket.remaining_fraction) * 100, weekly ? WEEK_MS : SHORT_WINDOW_MS, isoTime(bucket.reset_time), nowMs)]
+    })
+  })
+  return windows.length ? makeObservation(nowMs, null, windows) : null
 }
 
 const execFileAsync = promisify(execFile)
+async function runAgy(homeDir: string, signal: AbortSignal): Promise<string> {
+  const env = safeChildEnvironment()
+  const windows = process.platform === 'win32'
+  const dirs = windows ? windowsPathDirs(env) : (env.PATH ?? '').split(delimiter)
+  if (windows && env.LOCALAPPDATA) dirs.push(join(env.LOCALAPPDATA, 'agy', 'bin'))
+  if (!windows) dirs.push(join(homeDir, '.local', 'bin'))
+  for (const dir of dirs) {
+    signal.throwIfAborted()
+    if (!isAbsolute(dir)) continue
+    const executable = join(dir, windows ? 'agy.exe' : 'agy')
+    try {
+      if (!(await stat(executable)).isFile()) continue
+      await access(executable, constants.X_OK)
+    } catch {
+      continue
+    }
+    signal.throwIfAborted()
+    const { stdout } = await execFileAsync(executable, ['usage', '--json'], {
+      cwd: homeDir,
+      env,
+      signal,
+      shell: false,
+      windowsHide: true,
+      timeout: 5000,
+      maxBuffer: 64 * 1024,
+      encoding: 'utf8',
+    })
+    return stdout
+  }
+  throw new Error('Antigravity CLI unavailable')
+}
+
 async function runMuse(signal: AbortSignal): Promise<string> {
   let executable = process.env.PI_MUSE_BINARY?.trim()
   if (!executable && process.platform === 'win32' && process.env.LOCALAPPDATA) {
@@ -307,7 +384,8 @@ export class QuotaMonitorService {
   private readonly agentDir: string
   private readonly now: () => number
   private readonly fetchImpl: typeof fetch
-  private readonly execMuse: ExecMuse
+  private readonly execMuse: ExecUsage
+  private readonly execAgy: ExecUsage
   private readonly scanner: QuotaSessionScanner
   private readonly listeners = new Set<(overview: QuotaOverview) => void>()
   private readonly observations = new Map<OfficialProvider, Observation>()
@@ -322,6 +400,7 @@ export class QuotaMonitorService {
     this.now = options.now ?? Date.now
     this.fetchImpl = options.fetchImpl ?? fetch
     this.execMuse = options.execMuse ?? runMuse
+    this.execAgy = options.execAgy ?? ((signal) => runAgy(this.homeDir, signal))
     this.scanner = new QuotaSessionScanner(join(this.agentDir, 'sessions'))
     const nowMs = this.now()
     const [lifecycle] = initialTransition(quotaLifecycleMachine, {
@@ -501,8 +580,8 @@ export class QuotaMonitorService {
       signal.throwIfAborted()
       const output = await this.execMuse(signal)
       signal.throwIfAborted()
-      const observation = parseMuse(output, nowMs)
-      if (observation) return { state: 'live', observation }
+      const probe = parseMuse(output, nowMs)
+      if (probe) return probe
     } catch {
       signal.throwIfAborted()
       // Missing binary and bad output both leave live quota unavailable.
@@ -510,13 +589,30 @@ export class QuotaMonitorService {
     return { state: 'unavailable', note: 'Run `muse usage --json` to verify Muse quota is available locally.' }
   }
 
+  private async probeAgy(nowMs: number, signal: AbortSignal): Promise<Probe> {
+    try {
+      signal.throwIfAborted()
+      const output = await this.execAgy(signal)
+      signal.throwIfAborted()
+      const observation = parseAgy(output, nowMs)
+      if (observation) return { state: 'live', observation }
+    } catch {
+      signal.throwIfAborted()
+    }
+    return { state: 'unavailable', note: AGY_UNAVAILABLE }
+  }
+
   private update(nowMs: number) {
     return Effect.gen({ self: this }, function* () {
-      const [openai, anthropic, meta, activity, parsed] = yield* Effect.all(
+      const [openai, anthropic, meta, google, activity, parsed] = yield* Effect.all(
         [
           Effect.tryPromise({ try: (signal) => this.probeOpenAi(nowMs, signal), catch: (error) => error }),
           Effect.tryPromise({ try: (signal) => this.probeAnthropic(nowMs, signal), catch: (error) => error }),
           Effect.tryPromise({ try: (signal) => this.probeMuse(nowMs, signal), catch: (error) => error }),
+          Effect.timeoutOrElse(Effect.tryPromise({ try: (signal) => this.probeAgy(nowMs, signal), catch: (error) => error }), {
+            duration: AGY_PROBE_TIMEOUT_MS,
+            orElse: () => Effect.succeed<Probe>({ state: 'unavailable', note: AGY_UNAVAILABLE }),
+          }),
           Effect.tryPromise({ try: (signal) => this.scanner.scan(nowMs, signal), catch: (error) => error }),
           this.historyLoaded
             ? Effect.succeed(this.getOverview().history)
@@ -530,7 +626,7 @@ export class QuotaMonitorService {
         ],
         { concurrency: 'unbounded' },
       )
-      const probes = { openai, anthropic, meta }
+      const probes = { openai, anthropic, meta, google }
       const snapshot = Object.values(probes).some((probe) => probe.state !== 'live')
         ? yield* Effect.tryPromise({
             try: (signal) => readJson(join(this.agentDir, 'harness', 'quota-snapshot.json'), decodeSnapshot, signal),
@@ -551,7 +647,7 @@ export class QuotaMonitorService {
     const history = parsed.filter((sample) => sample.timestampMs >= nowMs - 14 * DAY_MS && sample.timestampMs <= nowMs).sort((a, b) => a.timestampMs - b.timestampMs)
     const providers: ProviderQuotaCard[] = []
     const sampled = new Map<OfficialProvider, CompactObservation>()
-    for (const id of ['openai', 'anthropic', 'meta'] as const) {
+    for (const id of ['openai', 'anthropic', 'meta', 'google'] as const) {
       const probe = probes[id]
       if (probe.state === 'live') {
         const observation = probe.observation
@@ -578,7 +674,7 @@ export class QuotaMonitorService {
       const candidates = [this.observations.get(id), fromSnapshot(snapshot, id, nowMs), previous && summary ? fromCompact(summary, previous.timestampMs, nowMs) : null]
       const cached = candidates.filter((candidate): candidate is Observation => Boolean(candidate && candidate.observedAtMs <= nowMs)).sort((a, b) => b.observedAtMs - a.observedAtMs)[0]
       const state = cached && probe.state === 'unavailable' ? 'cached' : probe.state
-      providers.push(this.officialCard(id, state, cached ? `${probe.note} Showing the last known usage.` : probe.note, cached))
+      providers.push(id === 'google' && !cached ? this.localCard(id) : this.officialCard(id, state, cached ? `${probe.note} Showing the last known usage.` : probe.note, cached))
     }
     const lastSample = history.at(-1)
     if (sampled.size) {
@@ -592,7 +688,7 @@ export class QuotaMonitorService {
     if (sampled.size || history.length !== parsed.length) this.persist(history)
     this.historyLoaded = true
 
-    providers.push(this.localCard('google'), this.localCard('xai'))
+    providers.push(this.localCard('xai'))
     const known = new Set(providers.map((card) => card.id))
     for (const id of [...activity.byProvider.keys()].sort()) if (!known.has(id)) providers.push(this.localCard(id))
     for (const provider of providers) provider.localUsage = activity.byProvider.get(provider.id) ?? provider.localUsage
