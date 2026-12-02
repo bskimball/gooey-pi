@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AssistantMessage, renderNarrativeWithActivity } from '../../apps/desktop/src/components/transcript/messages'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
 import { WorkTimeline } from '../../apps/desktop/src/components/transcript/timeline'
-import { replayApexEvents } from '../../apps/desktop/src/lib/events'
+import { applyApexEvent, replayApexEvents } from '../../apps/desktop/src/lib/events'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
 
 let container: HTMLDivElement
@@ -31,6 +31,76 @@ function renderTimeline(message: TranscriptMessage): void {
 }
 
 describe('timeline part identity', () => {
+  it('projects live Antigravity snapshots onto stable native rows without duplicating Pi calls', () => {
+    const toolName = 'antigravity_acp_turn'
+    const first = { id: 'native-1', source: 'native', name: 'read', title: 'File activity-marker.txt', status: 'running' }
+    const second = { id: 'native-2', source: 'native', name: 'task_start', title: 'Native lookup', status: 'failed' }
+    const third = { id: 'native-3', source: 'native', name: 'read', title: 'Read logs', status: 'interrupted' }
+    const child = { id: 'pi-1', source: 'pi', name: 'bash', title: 'Not another tool row', status: 'completed' }
+    const transport = { toolName, toolCallId: 'turn-1' }
+    const childExecution = { toolName: 'bash', toolCallId: child.id, parentToolCallId: transport.toolCallId }
+    const payload = (acpActivity: object[], text = 'Antigravity finished its turn.') => ({ details: { acpActivity }, content: [{ type: 'text', text }] })
+    const delta = (text: string) => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } })
+    let messages = replayApexEvents([], [
+      { type: 'agent_start' },
+      { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', toolCall: { id: transport.toolCallId, name: toolName } } },
+      { type: 'tool_execution_start', ...transport, args: { ticket: 'private' } },
+      { type: 'tool_execution_update', ...transport, partialResult: payload([first]) },
+    ])
+    renderTimeline(messages[0])
+    const nativeRow = container.querySelector('.activity-line--tool')
+    expect(nativeRow?.textContent).toContain('File activity-marker.txt')
+    expect(nativeRow?.querySelector('.activity-tool__state')?.textContent?.trim()).toBe('running')
+
+    for (const text of ['The final', 'The final answer.']) {
+      const partialResult = { content: [{ type: 'text', text }], details: { acpActivity: [first], acpReply: true } }
+      messages = applyApexEvent(messages, { type: 'tool_execution_update', ...transport, partialResult })
+      expect(messages[0].parts.filter(part => part.type === 'text').map(part => part.text)).toEqual([text])
+    }
+    for (const event of [
+      { type: 'tool_execution_start', ...childExecution, args: { command: 'echo child' } },
+      { type: 'tool_execution_end', ...childExecution, result: 'child' },
+      { type: 'tool_execution_update', ...transport, partialResult: payload([first, second, child]) },
+      { type: 'tool_execution_end', ...transport, result: payload([{ ...first, status: 'completed' }, second, third, child]) },
+      { type: 'tool_execution_end', ...transport, toolCallId: 'turn-2', result: payload([{ ...first, title: 'Read once more', status: 'completed' }]) },
+      delta('The final answer.'),
+      { type: 'agent_end' },
+    ]) messages = applyApexEvent(messages, event)
+
+    expect(messages[0].parts.filter(part => part.type === 'text').map(part => part.text)).toEqual(['The final answer.'])
+    renderTimeline(messages[0])
+    expect(container.querySelector('.activity-line--tool')).toBe(nativeRow)
+    expect([...container.querySelectorAll('.activity-line--tool .activity-tool__state')].map((state) => state.textContent?.trim())).toEqual([
+      'done', 'done', 'failed', 'interrupted', 'done',
+    ])
+    expect(container.querySelectorAll('.activity-line--shell')).toHaveLength(1)
+    expect(container.textContent).toContain('Native lookup')
+    expect(container.textContent).toContain('Read once more')
+    expect(container.textContent).toContain('The final answer.')
+    expect(container.textContent).not.toMatch(/antigravity_acp_turn|private|Not another tool row|Antigravity finished/)
+
+    act(() => root.render(<AssistantMessage message={messages[0]} showReasoning showTools />))
+    const workSummary = container.querySelector<HTMLButtonElement>('.work-group__summary')
+    act(() => workSummary?.click())
+    expect(container.querySelectorAll('.activity-line--tool')).toHaveLength(5)
+    expect(container.textContent).toContain('File activity-marker.txt')
+    expect(container.textContent).not.toMatch(/antigravity_acp_turn|private|Not another tool row|Antigravity finished/)
+  })
+
+  it('keeps transport notices readable with tool rows hidden and separate from the next answer', () => {
+    const transport = { type: 'tool_execution_end', toolName: 'antigravity_acp_turn', toolCallId: 'turn-1' }
+    const messages = replayApexEvents([], [
+      { ...transport, result: { details: { checkpoint: true }, content: [{ type: 'text', text: 'Saved for steering.' }] } },
+      { ...transport, toolCallId: 'turn-2', isError: true, result: { content: [{ type: 'text', text: 'Antigravity disconnected.' }] } },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'The final answer.' } },
+      { type: 'agent_end' },
+    ])
+    act(() => root.render(<AssistantMessage message={messages[0]} showReasoning={false} showTools={false} />))
+    expect([...container.querySelectorAll('.message__content p')].map((paragraph) => paragraph.textContent)).toEqual([
+      'Saved for steering.', 'Antigravity disconnected.', 'The final answer.',
+    ])
+  })
+
   it('does not render settled coalesced assistant rows during tail streaming', () => {
     const readHistoricalText = vi.fn(() => 'Settled answer')
     const history: TranscriptMessage[] = [

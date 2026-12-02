@@ -13,7 +13,8 @@ export function workCounts(parts: MessagePart[]): { agents: number; tools: numbe
   let tools = 0
   for (const part of parts) {
     if (part.type !== 'toolCall') continue
-    if (part.name === 'task' || part.name === 'task_start') agents += 1
+    if (part.title) tools += 1
+    else if (part.name === 'task' || part.name === 'task_start') agents += 1
     else if (part.name === 'task_chain') {
       const steps = (part.args as { steps?: unknown } | undefined)?.steps
       agents += Array.isArray(steps) ? steps.length : 1

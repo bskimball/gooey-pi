@@ -175,7 +175,7 @@ export type ApexCompactionOutcome = 'failed' | 'cancelled' | 'skipped'
 export type MessagePart =
   | { type: 'text'; partId?: string; text: string }
   | { type: 'thinking'; partId?: string; text: string }
-  | { type: 'toolCall'; partId?: string; id?: string; name: string; args?: unknown }
+  | { type: 'toolCall'; partId?: string; id?: string; name: string; args?: unknown; title?: string }
   | {
       type: 'toolResult'
       partId?: string
@@ -184,6 +184,7 @@ export type MessagePart =
       images?: Array<{ type: 'image'; partId?: string; mimeType?: string; data?: string; dataTruncated?: boolean }>
       isError?: boolean
       streaming?: boolean
+      interrupted?: boolean
       details?: unknown
     }
   | { type: 'agentMessage'; partId?: string; text: string; agentName?: string }

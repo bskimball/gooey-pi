@@ -493,3 +493,123 @@ describe('prompt-derived session titles', () => {
     expect(promptTitle(`So ${'word '.repeat(40)}`, 20)).toHaveLength(20)
   })
 })
+
+describe('nested tool calls on toolResult messages', () => {
+  it('interleaves native actions with recorded Pi calls and keeps unmatched or unfinished receipts on reload', async () => {
+    const file = makeSessionFile()
+    writeFileSync(file, [
+      JSON.stringify({ type: 'session', id: 'session-1', cwd: '/tmp' }),
+      JSON.stringify({ type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: 'Call oracle' } }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a1',
+        parentId: 'u1',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'ticket-1', name: 'antigravity_acp_turn', arguments: { ticket: 'ticket-1' } }],
+          stopReason: 'toolUse',
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'tr1',
+        parentId: 'a1',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'ticket-1',
+          toolName: 'antigravity_acp_turn',
+          content: [{ type: 'text', text: 'Antigravity finished its turn.' }],
+          isError: false,
+          details: {
+            checkpoint: false,
+            acpActivity: [
+              { id: 'pi-2', source: 'pi', name: 'task_start', title: 'Mismatched name', status: 'completed' },
+              { id: 'pi-1', source: 'pi', name: 'task_start', title: 'Do not duplicate the Pi call', status: 'completed' },
+              { id: 'native-1', source: 'native', name: 'read', title: 'Read project notes', status: 'completed' },
+              { id: 'pi-2', source: 'pi', name: 'task_wait', title: 'Wait for oracle', status: 'failed' },
+              { id: 'native-2', source: 'native', name: 'search', title: 'Search workspace', status: 'interrupted' },
+              { id: 'pi-3', source: 'pi', name: 'bash', title: 'Display status is not authoritative', status: 'completed' },
+              { id: 'pi-9', source: 'pi', name: 'bash', title: 'No recorded call', status: 'completed' },
+            ],
+            nestedCalls: [
+              {
+                id: 'ticket-1/1',
+                name: 'task_start',
+                args: { agent: 'oracle', model: 'openai/gpt-6.2-astra', prompt: 'Smoke test' },
+                text: 'started task_2\nagent: oracle',
+                details: { worker: { id: 'task_2', model: 'openai/gpt-6.2-astra', thinking: 'xhigh', lifecycle: 'running' } },
+                isError: false,
+                durationMs: 1200,
+              },
+              { id: 'ticket-1/1/1', name: 'read', text: 'Recorded grandchild', isError: false },
+              { id: 'ticket-1/3', name: 'bash', text: 'Partial output', isError: false },
+              { id: 'legacy', name: 'bash', text: 'Recorded without a snapshot slot', isError: false },
+            ],
+          },
+          nestedCalls: {
+            calls: [
+              { id: 'ticket-1/1', name: 'task_start', status: 'ok', arguments: { agent: 'oracle', model: 'openai/gpt-6.2-astra', prompt: 'Smoke test' }, durationMs: 1200 },
+              { id: 'ticket-1/2', name: 'task_wait', status: 'error', arguments: { id: 'task_2' }, durationMs: 50, error: 'timed out' },
+              { id: 'ticket-1/3', name: 'bash', status: 'unfinished', arguments: { command: 'npm test' } },
+            ],
+            complete: true,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a2',
+        parentId: 'tr1',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], stopReason: 'stop' },
+      }),
+      '',
+    ].join('\n'))
+
+    const transcript = await readTranscript(file, false)
+    const assistant = transcript.find((message) => message.role === 'assistant')
+    expect(assistant).toBeDefined()
+    expect(assistant!.parts).toEqual([
+      { type: 'toolCall', id: 'ticket-1/1', name: 'task_start', args: { agent: 'oracle', model: 'openai/gpt-6.2-astra', prompt: 'Smoke test' } },
+      {
+        type: 'toolResult',
+        name: 'task_start',
+        text: 'started task_2\nagent: oracle',
+        isError: false,
+        details: { worker: { id: 'task_2', model: 'openai/gpt-6.2-astra', thinking: 'xhigh', lifecycle: 'running' } },
+      },
+      { type: 'toolCall', id: 'ticket-1/1/1', name: 'read' },
+      { type: 'toolResult', name: 'read', text: 'Recorded grandchild', isError: false },
+      { type: 'toolCall', id: 'ticket-1:native-1', name: 'read', title: 'Read project notes' },
+      { type: 'toolResult', name: 'read', text: '', streaming: false, isError: false },
+      { type: 'toolCall', id: 'ticket-1/2', name: 'task_wait', args: { id: 'task_2' } },
+      { type: 'toolResult', name: 'task_wait', text: 'timed out', isError: true },
+      { type: 'toolCall', id: 'ticket-1:native-2', name: 'search', title: 'Search workspace' },
+      { type: 'toolResult', name: 'search', text: '', streaming: false, isError: false, interrupted: true },
+      { type: 'toolCall', id: 'ticket-1/3', name: 'bash', args: { command: 'npm test' } },
+      { type: 'toolResult', name: 'bash', text: 'Partial output', isError: true, interrupted: true },
+      { type: 'toolCall', id: 'legacy', name: 'bash' },
+      { type: 'toolResult', name: 'bash', text: 'Recorded without a snapshot slot', isError: false },
+      { type: 'text', text: 'Done.' },
+    ])
+  })
+
+  it('preserves transport errors and checkpoint text, but never exposes an unmatched ticket', async () => {
+    const file = makeSessionFile()
+    const toolName = 'antigravity_acp_turn'
+    const entries = [
+      { role: 'assistant', content: [
+        { type: 'toolCall', name: toolName, id: 'checkpoint', arguments: { ticket: 'private' } },
+        { type: 'toolCall', name: toolName, id: 'failure', arguments: { ticket: 'private' } },
+        { type: 'toolCall', name: toolName, id: 'orphan', arguments: { ticket: 'private' } },
+      ] },
+      { role: 'toolResult', toolName, toolCallId: 'checkpoint', content: 'Saved for steering.', details: { checkpoint: true } },
+      { role: 'toolResult', toolName, toolCallId: 'failure', content: [{ type: 'text', text: 'Antigravity disconnected.' }], isError: true },
+    ]
+    writeFileSync(file, entries.map((message, index) => JSON.stringify({ type: 'message', id: String(index), parentId: index ? String(index - 1) : null, message })).join('\n'))
+    const transcript = await readTranscript(file, false)
+    expect(transcript[0]?.parts).toEqual([
+      { type: 'text', text: 'Saved for steering.' },
+      { type: 'text', text: 'Antigravity disconnected.' },
+    ])
+  })
+})

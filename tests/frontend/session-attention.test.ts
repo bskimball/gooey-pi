@@ -406,6 +406,19 @@ describe('cleared-attention store', () => {
 })
 
 describe('session live reducer and sectioning', () => {
+  it('keeps the ACP transport out of thread status without clearing a real Pi child', () => {
+    const file = '/sessions/live.jsonl'
+    const transport = { toolName: 'antigravity_acp_turn', toolCallId: 'turn-1' }
+    const reduce = (state: SessionLiveMap, event: Record<string, unknown>) => reduceSessionLive(state, { runtimeId: 'rt-1', sessionFile: file, event })
+    const thinking = reduce({}, { type: 'agent_start' })
+    expect(reduce(thinking, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', toolCall: { name: transport.toolName } } })).toBe(thinking)
+    expect(reduce(thinking, { type: 'tool_execution_start', ...transport })).toBe(thinking)
+    const child = reduce(thinking, { type: 'tool_execution_start', toolName: 'bash', toolCallId: 'child', parentToolCallId: transport.toolCallId })
+    expect(child[file]?.currentTool?.name).toBe('bash')
+    expect(reduce(child, { type: 'tool_execution_update', ...transport })).toBe(child)
+    expect(reduce(child, { type: 'tool_execution_end', ...transport })).toBe(child)
+  })
+
   it('tracks live phases, tools, usage, errors, and throttles token delta floods', () => {
     const file = '/sessions/live.jsonl'
     let state: SessionLiveMap = {}

@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_TURN_TOOL } from 'apex-core/sessions/antigravity-activity'
 import { contextUsageFromEvent, eventType, sessionUsageFromEvent } from './agent-events'
 import { activityNotificationSignature, isSessionRunning, signatureCleared } from './session-attention'
 import { ASK_USER_TIMEOUT_MS, parseExtensionUiRequest } from '@/lib/extension-ui'
@@ -287,6 +288,7 @@ export function reduceSessionLive(
     const deltaType = typeof delta?.type === 'string' ? delta.type : ''
     if (deltaType === 'toolcall_end') {
       const tool = asRecord(delta?.toolCall)
+      if (tool?.name === ANTIGRAVITY_TURN_TOOL) return state
       return apply({ type: 'TOOL_STARTED', now, tool: toolInfo(tool?.name, tool?.id, summarizeToolArgs(tool?.arguments ?? tool?.args)) })
     }
     const targetPhase: SessionLivePhase = base.phase === 'compacting' ? 'compacting' : 'thinking'
@@ -300,6 +302,9 @@ export function reduceSessionLive(
     }
     return apply({ type: 'TEXT_DELTA', now })
   }
+
+  // The ACP transport is not itself a tool activity. Real Pi child events still drive this status.
+  if (event.toolName === ANTIGRAVITY_TURN_TOOL && (type === 'tool_execution_start' || type === 'tool_execution_update' || type === 'tool_execution_end')) return state
 
   if (type === 'tool_execution_start') {
     return apply({ type: 'TOOL_STARTED', now, tool: toolInfo(event.toolName, event.toolCallId, summarizeToolArgs(event.args)) })

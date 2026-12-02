@@ -231,9 +231,11 @@ function readRange(part: Extract<MessagePart, { type: 'toolCall' }>): string | u
 const ToolPart = memo(function ToolPart({ part, result, animateArrival = false }: { part: Extract<MessagePart, { type: 'toolCall' }>; result?: Extract<MessagePart, { type: 'toolResult' }>; animateArrival?: boolean }) {
   const instant = useInstantMotion()
   const failed = result?.isError
+  const interrupted = result?.interrupted
   const finished = result && !result.streaming
-  const kind = classifyTool(part.name)
-  const diff = useMemo(() => isEditTool(part.name) ? editDiffLines(part, result) : [], [part, result])
+  const classifiedKind = classifyTool(part.name)
+  const kind = part.title && classifiedKind === 'question' ? 'mcp' : classifiedKind
+  const diff = useMemo(() => !part.title && isEditTool(part.name) ? editDiffLines(part, result) : [], [part, result])
   const showDiff = diff.length > 0
   // Edits start open on their diff and other rows closed; a click flips either.
   const [toggled, setToggled] = useState(false)
@@ -256,7 +258,7 @@ const ToolPart = memo(function ToolPart({ part, result, animateArrival = false }
     ]
   }, [open, showDiff, command, part.args, output, failed])
   const canExpand = showDiff || Boolean(output || !command && part.args !== undefined && part.args !== '')
-  const state = failed ? 'error' : finished ? 'done' : kind === 'question' ? 'waiting' : 'running'
+  const state = failed || interrupted ? 'error' : finished ? 'done' : kind === 'question' ? 'waiting' : 'running'
   const preview = toolPreview(part)
   const range = readRange(part)
   const { additions, deletions } = diffCounts(diff)
@@ -281,20 +283,20 @@ const ToolPart = memo(function ToolPart({ part, result, animateArrival = false }
   const collapse = collapseMotionProps(instant)
 
   return (
-    <><motion.div className={[`activity-line activity-line--tool activity-line--${kind} is-${state}${command ? ' activity-line--shell' : ''}`, stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineTool, classifyTool(part.name) === "question" && transcriptStyles.activityLineQuestion).className].filter(Boolean).join(' ')} {...arrivalMotionProps(instant, animateArrival)}>
+    <><motion.div className={[`activity-line activity-line--tool activity-line--${kind} is-${state}${command ? ' activity-line--shell' : ''}`, stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineTool, kind === 'question' && transcriptStyles.activityLineQuestion).className].filter(Boolean).join(' ')} {...arrivalMotionProps(instant, animateArrival)}>
       <button type="button" className={`activity-tool__summary ${stylex.props(transcriptStyles.activityToolSummary, [responsiveStyles.activityToolSummary, responsiveLayoutStyles.activityToolSummary]).className ?? ""}`} disabled={!canExpand} onClick={() => setToggled((value) => !value)} aria-expanded={canExpand ? open : undefined} aria-controls={canExpand && open ? detailsId : undefined}>
         <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}>{command ? <Terminal size={14} /> : toolIcon(kind)}</span>
         {command
           ? <code className={`activity-tool__command ${stylex.props(transcriptStyles.activityToolCommand).className ?? ""}`} title={command}><span className={`activity-tool__prompt ${stylex.props(transcriptStyles.activityToolPrompt).className ?? ""}`} aria-hidden="true">$</span> {boundText(command.replace(/\s+/g, ' ').trim(), 180, '…')}</code>
           : <>
-            <span className={`activity-line__kind ${stylex.props(transcriptStyles.activityLineKind).className ?? ""}`}>{kind === 'question' ? 'Question' : part.name}</span>
+            <span className={`activity-line__kind ${stylex.props(transcriptStyles.activityLineKind).className ?? ""}`}>{part.title ?? (kind === 'question' ? 'Question' : part.name)}</span>
             {preview ? <code className={`activity-tool__preview ${stylex.props(transcriptStyles.activityToolPreview).className ?? ""}`}><SyntaxText text={preview} /></code> : null}
             {range ? <span className={`activity-tool__range ${stylex.props(transcriptStyles.activityToolRange).className ?? ""}`}>{range}</span> : null}
           </>}
         {showDiff ? <span className={`activity-tool__diff-counts ${stylex.props(transcriptStyles.activityToolDiffCounts).className ?? ""}`}><span className={`diff-count diff-count--add ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountAdd).className ?? ""}`}>+{additions}</span><span className={`diff-count diff-count--remove ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountRemove).className ?? ""}`}>−{deletions}</span></span> : null}
         <span className={`activity-tool__state ${stylex.props(transcriptStyles.activityToolState, [responsiveStyles.activityToolState, responsiveLayoutStyles.activityToolState]).className ?? ""}`}>
-          <MorphInline morphKey={state} instant={instant}>
-            {failed ? <><WarningCircle size={12} /> failed</> : finished ? <><Check size={12} /> done</> : kind === 'question' ? 'needs input' : <><StatusMark state="running" size={12} /> running</>}
+          <MorphInline morphKey={interrupted ? 'interrupted' : state} instant={instant}>
+            {interrupted ? <><WarningCircle size={12} /> interrupted</> : failed ? <><WarningCircle size={12} /> failed</> : finished ? <><Check size={12} /> done</> : kind === 'question' ? 'needs input' : <><StatusMark state="running" size={12} /> running</>}
           </MorphInline>
         </span>
         {canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}
@@ -426,10 +428,11 @@ export function WorkTimeline({ id, parts, showReasoning, showTools, streaming = 
       const next = parts[index + 1]
       const result = next?.type === 'toolResult' ? next : undefined
       // Questions and the user's answers are conversation, so they stay visible when tool rows are hidden.
-      const exchange = classifyTool(part.name) === 'question' ? askUserExchange(part, result) : undefined
+      const exchange = !part.title && classifyTool(part.name) === 'question' ? askUserExchange(part, result) : undefined
       if (!showTools && !exchange) return null
       if (result) pairedResults.add(index + 1)
       if (!result || result.streaming) pendingKeys.add(key)
+      if (part.title) return <ToolPart key={key} part={part} result={result} animateArrival={streaming} />
       if (exchange) return <Fragment key={key}><AskUserCard exchange={exchange} animateArrival={streaming} /><ImageParts images={result?.images} /></Fragment>
       if (part.name === 'todo_write') return <TodoStep key={key} part={part} animateArrival={streaming} />
       if (isSubagentTool(part.name) && !(part.name === 'task_wait' && result?.isError)) return <Fragment key={key}><SubagentLane part={part} result={result} followUps={followUps.get(part)} animateArrival={streaming} /><ImageParts images={result?.images} /></Fragment>
@@ -479,6 +482,7 @@ export function activeWorkLabel(parts: MessagePart[]): string | undefined {
     const part = parts[index]
     const next = parts[index + 1]
     if (part.type !== 'toolCall' || (next?.type === 'toolResult' && !next.streaming)) continue
+    if (part.title) return part.title
     if (part.name === 'todo_write') return 'Updating the plan'
     if (classifyTool(part.name) === 'question') return 'Waiting for your answer'
     const args = (part.args && typeof part.args === 'object' ? part.args : {}) as { agent?: unknown; steps?: unknown }

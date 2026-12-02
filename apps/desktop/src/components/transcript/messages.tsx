@@ -45,7 +45,7 @@ export function renderNarrative(parts: MessagePart[], keyPrefix: string, streami
 function isPinnedPart(parts: MessagePart[], index: number): boolean {
   const callIndex = parts[index].type === 'toolResult' ? index - 1 : index
   const call = parts[callIndex]
-  if (call?.type !== 'toolCall') return false
+  if (call?.type !== 'toolCall' || call.title) return false
   if (call.name === 'todo_write' || classifyTool(call.name) === 'question') return true
   if (!isSubagentTool(call.name)) return false
   const result = parts[callIndex + 1]

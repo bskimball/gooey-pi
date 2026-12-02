@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_TURN_TOOL, antigravityNativeTools, antigravityTurnNotice } from 'apex-core/sessions/antigravity-activity'
 import type { MessagePart, QueuedPrompt, TranscriptMessage } from 'apex-core/types/api'
 import { applyCompactionEvent, isCompactionEvent } from './compaction'
 import { nextTranscriptId, withPartId } from './ids'
@@ -22,6 +23,7 @@ interface PartDraft {
   tail?: PartNode
   length: number
   firstToolById: Map<string | undefined, PartNode>
+  replyPreview?: PartNode
 }
 
 /** Applies a frame batch with one transcript scan and one scan of each drafted part list. */
@@ -36,6 +38,8 @@ function effectiveToolId(id: string | undefined, name: string): string {
 
 const MAX_ERROR_CHARS = 256 * 1024
 const EMPTY_TURN_FALLBACK = 'Completed without a text response.'
+const ACP_NOTICE_PREFIX = 'acp-notice:'
+const ACP_REPLY_PREFIX = 'acp-reply:'
 const LOCAL_STEER_PICKUP = Symbol('gooeypi-steer-pickup')
 const LOCAL_STEER_ACCEPTED = Symbol('gooeypi-steer-accepted')
 
@@ -95,6 +99,7 @@ export function replayApexEvents(
     draft.tail = node
     draft.length += 1
     if (part.type === 'toolCall' && !draft.firstToolById.has(part.id)) draft.firstToolById.set(part.id, node)
+    if (part.type === 'text' && part.partId?.startsWith(ACP_REPLY_PREFIX)) draft.replyPreview = node
     return node
   }
   const draftParts = (index: number): PartDraft => {
@@ -154,6 +159,16 @@ export function replayApexEvents(
     }
     return appendNode(draft, withPartId(tool))
   }
+  const clearReplyPreview = (draft: PartDraft) => {
+    const node = draft.replyPreview
+    if (!node) return
+    if (node.previous) node.previous.next = node.next
+    else draft.head = node.next
+    if (node.next) node.next.previous = node.previous
+    else draft.tail = node.previous
+    draft.replyPreview = undefined
+    draft.length -= 1
+  }
   const setToolResult = (draft: PartDraft, call: PartNode, result: MessagePart) => {
     if (call.next?.part.type === 'toolResult') call.next.part = { ...result, partId: call.next.part.partId }
     else insertAfter(draft, call, withPartId(result))
@@ -161,9 +176,15 @@ export function replayApexEvents(
   // A tool whose end event never arrived would otherwise read as running forever.
   const closeOrphanedResults = (index: number, message: TranscriptMessage) => {
     const isOrphan = (part: MessagePart) => part.type === 'toolResult' && part.streaming === true
-    if (!partDrafts.has(index) && !message.parts.some(isOrphan)) return
-    for (let node = draftParts(index).head; node; node = node.next) {
-      if (isOrphan(node.part)) node.part = { ...node.part, streaming: false, isError: true } as MessagePart
+    if (!partDrafts.has(index) && !message.parts.some(part => isOrphan(part) || part.partId?.startsWith(ACP_REPLY_PREFIX))) return
+    const draft = draftParts(index)
+    clearReplyPreview(draft)
+    for (let node = draft.head; node; node = node.next) {
+      if (node.part.type !== 'toolResult' || !node.part.streaming) continue
+      const call = node.previous?.part
+      node.part = call?.type === 'toolCall' && call.title
+        ? { ...node.part, streaming: false, interrupted: true }
+        : { ...node.part, streaming: false, isError: true }
     }
   }
   const finalizeStreaming = (completedAt: number, addFallback: boolean) => {
@@ -330,14 +351,42 @@ export function replayApexEvents(
       if ((deltaType === 'text_delta' || deltaType === 'thinking_delta') && text) {
         const draft = draftParts(assistantIndex())
         const partType = deltaType === 'text_delta' ? 'text' : 'thinking'
-        if (draft.tail?.part.type === partType) draft.tail.part = { ...draft.tail.part, text: draft.tail.part.text + text }
+        if (draft.tail?.part.type === partType && draft.tail !== draft.replyPreview && !draft.tail.part.partId?.startsWith(ACP_NOTICE_PREFIX)) draft.tail.part = { ...draft.tail.part, text: draft.tail.part.text + text }
         else appendNode(draft, withPartId({ type: partType, text }))
       } else if (deltaType === 'toolcall_end') {
         const tool = record(delta?.toolCall)
         const name = string(tool?.name) ?? 'Tool'
-        upsertToolDraft(assistantIndex(), effectiveToolId(string(tool?.id), name), name, tool?.arguments ?? tool?.args)
+        if (name !== ANTIGRAVITY_TURN_TOOL) upsertToolDraft(assistantIndex(), effectiveToolId(string(tool?.id), name), name, tool?.arguments ?? tool?.args)
       }
       continue
+    }
+    if (raw.toolName === ANTIGRAVITY_TURN_TOOL) {
+      if (type === 'tool_execution_start') continue
+      if (type === 'tool_execution_update' || type === 'tool_execution_end') {
+        const ended = type === 'tool_execution_end'
+        const result = ended ? raw.result : raw.partialResult
+        const details = resultDetails(result)
+        const tools = antigravityNativeTools(raw.toolCallId, details)
+        const notice = ended ? antigravityTurnNotice(result, raw.isError === true) : undefined
+        const reply = !ended && details?.acpReply === true ? resultText(result).slice(0, 64_000) : ''
+        if (!ended && !tools.length && !reply) continue
+        const draft = draftParts(assistantIndex())
+        if (ended) clearReplyPreview(draft)
+        for (const [call, resultPart] of tools) {
+          const existing = draft.firstToolById.get(call.id)
+          if (existing) {
+            existing.part = { ...call, partId: existing.part.partId }
+            setToolResult(draft, existing, resultPart)
+          } else setToolResult(draft, appendNode(draft, withPartId(call)), resultPart)
+        }
+        if (reply) {
+          const part: MessagePart = { type: 'text', text: reply, partId: `${ACP_REPLY_PREFIX}${string(raw.toolCallId) ?? ''}` }
+          if (draft.replyPreview) draft.replyPreview.part = part
+          else appendNode(draft, part)
+        }
+        if (notice) appendNode(draft, { type: 'text', text: notice, partId: `${ACP_NOTICE_PREFIX}${string(raw.toolCallId) ?? ''}` })
+        continue
+      }
     }
     if (type === 'tool_execution_start') {
       const name = string(raw.toolName) ?? 'Tool'

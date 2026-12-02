@@ -73,8 +73,12 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
     } else if (part.type === 'toolCall') {
       const next = parts[index + 1]
       const result = next?.type === 'toolResult' ? next : undefined
-      if (result?.isError) failed += 1
+      if (result?.isError || result?.interrupted) failed += 1
       if (streaming && (!result || result.streaming)) running = true
+      if (part.title) {
+        tools += 1
+        continue
+      }
       // Agent lanes render outside the group; a failed task_wait only adds to the failure count.
       if (isSubagentTool(part.name)) continue
       if (isEditTool(part.name)) edits.add(pathArg(part) ?? `${index}`)

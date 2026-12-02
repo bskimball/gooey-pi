@@ -146,7 +146,7 @@ export function pairSubagentCalls(parts: MessagePart[]): SubagentPairs {
   const absorbed = new Set<MessagePart>()
   const starts = new Map<string, ToolCall>()
   parts.forEach((part, index) => {
-    if (part.type !== 'toolCall') return
+    if (part.type !== 'toolCall' || part.title) return
     const next = parts[index + 1]
     const result = next?.type === 'toolResult' ? next : undefined
     if (part.name === 'task_start') {

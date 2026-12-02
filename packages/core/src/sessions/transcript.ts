@@ -5,6 +5,7 @@ import { parseGooeyPiAgentMessage } from '../collaboration/message-envelope'
 import { strictJsonLines } from '../jsonl'
 import { SESSION_FILE_RECORD_LIMIT_BYTES } from '../jsonl-limits'
 import { isRecord } from '../validation'
+import { ANTIGRAVITY_TURN_TOOL, antigravityNativeTools, antigravityTurnNotice } from './antigravity-activity'
 import type { JsonRecord } from './metadata'
 
 const MAX_TRANSCRIPT_GRAPH_BYTES = 16 * 1024 * 1024
@@ -134,7 +135,143 @@ function boundedArgs(value: unknown, tool?: string, result = false): unknown {
   }
 }
 
+const MAX_NESTED_CALL_PARTS = 64
+
+interface NestedCallReceipt {
+  id: string | undefined
+  name: string
+  parts: [Extract<MessagePart, { type: 'toolCall' }>, Extract<MessagePart, { type: 'toolResult' }>]
+}
+
+function nestedCallReceipts(message: JsonRecord): NestedCallReceipt[] {
+  const detailsNested = isRecord(message.details) && Array.isArray(message.details.nestedCalls)
+    ? message.details.nestedCalls.filter(isRecord)
+    : []
+  const piNested = isRecord(message.nestedCalls) && Array.isArray(message.nestedCalls.calls)
+    ? message.nestedCalls.calls.filter(isRecord)
+    : []
+  if (detailsNested.length === 0 && piNested.length === 0) return []
+
+  const detailsById = new Map<string, JsonRecord>()
+  for (const item of detailsNested) {
+    if (typeof item.id === 'string' && item.id) detailsById.set(item.id, item)
+  }
+  const source = piNested.length > 0 ? piNested : detailsNested
+  const usedDetails = new Set<JsonRecord>()
+  const usedIds = new Set<string>()
+  const out: NestedCallReceipt[] = []
+  const emit = (call: JsonRecord, rich?: JsonRecord) => {
+    const rawName = typeof call.name === 'string' ? call.name : typeof rich?.name === 'string' ? rich.name : undefined
+    if (!rawName) return
+    const name = boundedString(rawName, 512)
+    const rawId = typeof call.id === 'string' ? call.id : typeof rich?.id === 'string' ? rich.id : undefined
+    if (rawId && usedIds.has(rawId)) return
+    if (rawId) usedIds.add(rawId)
+    const id = rawId ? boundedString(rawId, 1_024) : undefined
+    const rawArgs = rich?.args !== undefined ? rich.args : call.arguments !== undefined ? call.arguments : call.args
+    const args = boundedArgs(rawArgs, name)
+    const interrupted = call.status === 'unfinished'
+    const isError = interrupted || (rich ? rich.isError === true : call.status === 'error' || call.isError === true)
+    const rawText = typeof rich?.text === 'string'
+      ? rich.text
+      : typeof call.text === 'string'
+        ? call.text
+        : typeof call.error === 'string'
+          ? call.error
+          : call.status === 'unfinished'
+            ? 'unfinished'
+            : ''
+    const rawDetails = isRecord(rich?.details) ? rich.details : isRecord(call.details) ? call.details : undefined
+    const details = rawDetails ? boundedArgs(rawDetails, name, true) : undefined
+    out.push({
+      id: rawId,
+      name: rawName,
+      parts: [
+        { type: 'toolCall', ...(id ? { id } : {}), name, ...(args !== undefined ? { args } : {}) },
+        {
+          type: 'toolResult', name, text: boundedString(rawText, MAX_PART_TOOL_CHARS), isError,
+          ...(interrupted ? { interrupted: true } : {}),
+          ...(details !== undefined ? { details } : {}),
+        },
+      ],
+    })
+  }
+
+  let count = 0
+  for (let i = 0; i < source.length && count < MAX_NESTED_CALL_PARTS; i += 1) {
+    const call = source[i]!
+    const id = typeof call.id === 'string' ? call.id : undefined
+    const byId = id ? detailsById.get(id) : undefined
+    const byPosition = detailsNested[i]
+    const rich = piNested.length === 0 ? call
+      : byId && byId.name === call.name ? byId
+      : byPosition && byPosition.name === call.name && (!id || typeof byPosition.id !== 'string') ? byPosition
+      : undefined
+    if (rich) usedDetails.add(rich)
+    emit(call, rich)
+    count += 1
+  }
+  if (piNested.length > 0 && detailsNested.length > 0) {
+    for (const rich of detailsNested) {
+      if (count >= MAX_NESTED_CALL_PARTS) break
+      if (usedDetails.has(rich) || (typeof rich.id === 'string' && usedIds.has(rich.id))) continue
+      emit(rich, rich)
+      count += 1
+    }
+  }
+  return out
+}
+
+function antigravityActivityParts(message: JsonRecord): MessagePart[] {
+  const { toolCallId, details } = message
+  const receipts = nestedCallReceipts(message)
+  if (typeof toolCallId !== 'string' || !toolCallId || toolCallId.length > 1_024 || !isRecord(details) || !Array.isArray(details.acpActivity)) {
+    return receipts.flatMap((receipt) => receipt.parts)
+  }
+  const native = new Map(antigravityNativeTools(toolCallId, details).map((parts) => [parts[0].id, parts]))
+  const pi = new Map(receipts.map((receipt) => [receipt.id, receipt]))
+  const emitted = new Set<NestedCallReceipt>()
+  const out: MessagePart[] = []
+  const appendReceipt = (receipt: NestedCallReceipt) => {
+    if (emitted.has(receipt)) return
+    out.push(...receipt.parts)
+    emitted.add(receipt)
+    if (!receipt.id) return
+    const prefix = `${receipt.id}/`
+    // The snapshot only names direct children. Keep deeper recorded calls beside their origin.
+    for (const child of receipts) {
+      if (!emitted.has(child) && child.id?.startsWith(prefix)) {
+        out.push(...child.parts)
+        emitted.add(child)
+      }
+    }
+  }
+  // Use only the bounded snapshot prefix consumed by antigravityNativeTools.
+  for (const entry of details.acpActivity.slice(0, MAX_PARTS_PER_RECORD)) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || entry.id.length > 256) continue
+    if (entry.source === 'native') {
+      const key = `${toolCallId}:${entry.id}`
+      const parts = native.get(key)
+      if (parts) {
+        out.push(...parts)
+        native.delete(key)
+      }
+    } else if (entry.source === 'pi' && /^pi-\d+$/.test(entry.id)) {
+      const receipt = pi.get(`${toolCallId}/${entry.id.slice(3)}`)
+      if (receipt && receipt.name === entry.name) appendReceipt(receipt)
+    }
+  }
+  for (const receipt of receipts) appendReceipt(receipt)
+  return out
+}
+
 function partsFromMessage(message: JsonRecord): MessagePart[] {
+  if ((message.role === 'toolResult' || message.role === 'tool') && message.toolName === ANTIGRAVITY_TURN_TOOL) {
+    const notice = antigravityTurnNotice(message, message.isError === true)
+    const parts = antigravityActivityParts(message)
+    if (notice) parts.push({ type: 'text', text: notice })
+    return parts
+  }
   const content = message.content
   const parts: MessagePart[] = []
   if (typeof content === 'string') parts.push({ type: 'text', text: boundedString(content, MAX_PART_TEXT_CHARS) })
@@ -149,7 +286,7 @@ function partsFromMessage(message: JsonRecord): MessagePart[] {
           type: 'toolCall',
           id: typeof raw.id === 'string' ? boundedString(raw.id, 1_024) : undefined,
           name: boundedString(raw.name, 512),
-          args: boundedArgs(raw.arguments ?? raw.args, raw.name),
+          args: raw.name === ANTIGRAVITY_TURN_TOOL ? undefined : boundedArgs(raw.arguments ?? raw.args, raw.name),
         })
       } else if (raw.type === 'image') {
         parts.push({
@@ -167,7 +304,10 @@ function partsFromMessage(message: JsonRecord): MessagePart[] {
       .map((part) => part.text)
       .join('\n')
     const images = parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
-    const details = isRecord(message.details) ? boundedArgs(message.details, typeof message.toolName === 'string' ? message.toolName : undefined, true) : undefined
+    const rawDetails = isRecord(message.details)
+      ? (Array.isArray(message.details.nestedCalls) ? (({ nestedCalls: _nested, ...rest }) => rest)(message.details) : message.details)
+      : undefined
+    const details = rawDetails ? boundedArgs(rawDetails, typeof message.toolName === 'string' ? message.toolName : undefined, true) : undefined
     return [
       {
         type: 'toolResult',
@@ -177,6 +317,7 @@ function partsFromMessage(message: JsonRecord): MessagePart[] {
         isError: message.isError === true,
         ...(details !== undefined ? { details } : {}),
       },
+      ...nestedCallReceipts(message).flatMap((receipt) => receipt.parts),
     ]
   }
   if (message.role === 'bashExecution') {
@@ -243,8 +384,8 @@ function boundedTranscript(transcript: TranscriptMessage[]): TranscriptMessage[]
     const errorMessage = message.errorMessage === undefined ? undefined : boundedString(message.errorMessage, Math.min(MAX_PART_TEXT_CHARS, textBudget))
     textBudget -= errorMessage?.length ?? 0
     const parts: MessagePart[] = []
-    for (const part of [...message.parts].reverse()) {
-      if (partBudget <= 0) break
+    for (let index = message.parts.length - 1; index >= 0 && partBudget > 0; index -= 1) {
+      const part = message.parts[index]!
       const receipt = reserved.receipts.get(part)
       toolBudget += receipt?.text ?? 0
       argsBudget += receipt?.args ?? 0
@@ -259,7 +400,9 @@ function boundedTranscript(transcript: TranscriptMessage[]): TranscriptMessage[]
         const images = part.images?.length
           ? [...part.images].reverse().map(boundImagePart).reverse()
           : undefined
-        if (toolBudget > 0 || images?.length || receipt?.compact !== undefined) {
+        const call = message.parts[index - 1]
+        // Native rows have no tool output; keep their status even with no text budget left.
+        if (toolBudget > 0 || images?.length || receipt?.compact !== undefined || part.interrupted || (call?.type === 'toolCall' && call.title)) {
           const text = boundedString(part.text.length <= toolBudget ? part.text : receipt?.notice ?? part.text, toolBudget)
           toolBudget -= text.length
           let details: unknown
@@ -276,6 +419,8 @@ function boundedTranscript(transcript: TranscriptMessage[]): TranscriptMessage[]
           }
         }
       } else if (part.type === 'toolCall') {
+        // A transport whose result is not in the retained graph is still not a visible tool.
+        if (part.name === ANTIGRAVITY_TURN_TOOL && !part.title) continue
         let args: unknown
         if (part.args !== undefined && argsBudget > 0) {
           const serialized = typeof part.args === 'string' ? part.args : JSON.stringify(part.args)
@@ -532,11 +677,17 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
       const toolCallId = typeof message.toolCallId === 'string' ? boundedString(message.toolCallId, 1_024) : undefined
       const callIndex = toolCallId !== undefined ? (toolCallIndexById.get(toolCallId) ?? -1) : -1
       if (callIndex >= 0) {
-        activeAssistant.parts.splice(callIndex + 1, 0, ...parts)
+        // Keep projected activity at the hidden transport's position, just as an ordinary result pairs with its call.
+        const call = activeAssistant.parts[callIndex]
+        const replaceCall = message.toolName === ANTIGRAVITY_TURN_TOOL && call?.type === 'toolCall' && call.name === ANTIGRAVITY_TURN_TOOL && !call.title
+        const removed = replaceCall ? 1 : 0
+        const start = callIndex + 1 - removed
+        activeAssistant.parts.splice(start, removed, ...parts)
+        if (replaceCall && toolCallId !== undefined) toolCallIndexById.delete(toolCallId)
         for (const [callId, index] of toolCallIndexById) {
-          if (index > callIndex) toolCallIndexById.set(callId, index + parts.length)
+          if (index > callIndex) toolCallIndexById.set(callId, index + parts.length - removed)
         }
-        registerToolCalls(callIndex + 1, parts)
+        registerToolCalls(start, parts)
       } else appendAssistantParts(parts)
       activeAssistant.completedAt = completedAt ?? activeAssistant.completedAt
       continue
