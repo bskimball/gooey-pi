@@ -1196,7 +1196,7 @@ export const styles = stylex.create({
     "paddingTop": "2px",
     "paddingRight": "6px",
     "paddingBottom": "2px",
-    "paddingLeft": "6px",
+    "paddingLeft": 0,
     "borderTopLeftRadius": "var(--radius-sm)",
     "borderTopRightRadius": "var(--radius-sm)",
     "borderBottomRightRadius": "var(--radius-sm)",
