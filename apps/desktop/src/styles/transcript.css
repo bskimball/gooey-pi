@@ -12,16 +12,11 @@
   .prompt-suggestions button:hover { color: var(--text); background: color-mix(in srgb, var(--surface-selected) 70%, var(--text-tertiary)); transform: translateY(-1px); }
 }
 .prompt-suggestions button:active { transform: scale(.97); }
-/* Each sent prompt is a left-aligned tinted block, so your side of a long session stays
-   easy to find while scanning the agent's output. */
 .message--user>* { grid-column: 1; min-width: 0; }
-.message--user>.message-actions { grid-row: 2; grid-column: 1; margin-top: 2px; }
-/* Turns are grouped by air, not rules: a short gap from prompt to reply, a long pause before the next prompt.
-   The reply's hover-only Copy row (30px) already opens that pause, so the margin adds only the rest. */
-.message~.message--user { margin-top: 44px; }
-/* Turn outcome: quiet duration (or live state) under the prompt bubble, left-aligned
-   in the row where Copy appears on hover, so the two trade places instead of stacking. */
-.message--user>.message__turn-status { grid-row: 2; grid-column: 1; align-self: center; white-space: nowrap; pointer-events: none; transition: opacity 130ms ease-out; }
+.message ~ .message--user { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border-subtle); }
+/* Status and hover actions share the row below the eyebrow and prompt. */
+.message--user>.message-actions { grid-row: 3; grid-column: 1; margin-top: 2px; }
+.message--user>.message__turn-status { grid-row: 3; grid-column: 1; align-self: center; white-space: nowrap; pointer-events: none; transition: opacity 130ms ease-out; }
 .message--user:hover>.message__turn-status, .message--user:focus-within>.message__turn-status { opacity: 0; }
 .message--steer-read span { flex: 0 0 auto; }
 .user-annotations>summary { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--annotation) 35%, var(--border)); border-radius: var(--radius-sm); color: var(--annotation); background: color-mix(in srgb, var(--annotation) 8%, transparent); cursor: pointer; font-size: var(--chat-meta); font-weight: 600; list-style: none; user-select: none; }
@@ -61,8 +56,7 @@
 .activity-line--tool.is-done:is(:hover,:focus-within) .activity-tool__state { opacity: 1; }
 .activity-line--tool.is-done .activity-line__kind { font-weight: 550; }
 .activity-line.is-error .activity-tool__state { color: var(--danger); }
-/* Live scrollback: newest lines of a running command, fading out at the top edge. */
-.activity-tool__tail.is-error { color: var(--danger); -webkit-mask-image: none; mask-image: none; }
+.activity-tool__tail.is-error { color: var(--danger); }
 /* Shell calls read as the command itself: `$ npm test`, status on the right. */
 .activity-line--shell.is-running .activity-tool__command { color: var(--text); }
 /* Edits show the change itself under the header, sign column first, capped to a preview. */
@@ -148,14 +142,12 @@ article.message--user:last-of-type { animation: row-in 240ms cubic-bezier(.23, 1
 .activity-run__summary .disclosure-caret { margin-left: auto; color: var(--text-tertiary); }
 .activity-run__summary[aria-expanded="true"] .disclosure-caret { transform: rotate(90deg); }
 /* A run of agent work condenses to one summary row; live, only the step in progress shows beneath it. */
-.work-group__summary:hover .work-group__label { color: var(--text); }
 .work-group.is-running>.work-group__summary .activity-line__icon { color: var(--apex); }
 .work-group__summary .disclosure-caret { margin-left: 2px; color: var(--text-tertiary); opacity: .7; }
 .work-group__summary:hover .disclosure-caret, .work-group__summary:focus-visible .disclosure-caret, .work-group__summary[aria-expanded="true"] .disclosure-caret { color: var(--text-secondary); opacity: 1; }
 .work-group__summary[aria-expanded="true"] .disclosure-caret { transform: rotate(90deg); }
-.work-group .work-timeline { padding: 4px 0 0; }
 /* The specialist inspector retains its current-step preview; main chat uses the disclosure. */
-.specialists-panel .work-group__current .activity-line--reasoning { max-height: calc(6 * 1.65em + 14px); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 1.4em); mask-image: linear-gradient(180deg, transparent 0, #000 1.4em); }
+.specialists-panel .work-group__current .activity-line--reasoning { max-height: calc(6 * 1.65em + 14px); overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
 .work-group__summary .disclosure-caret { transition: transform 160ms cubic-bezier(.23, 1, .32, 1), color 120ms ease-out, opacity 120ms ease-out; }
 @media (prefers-reduced-motion: reduce) {
   .work-group__summary .disclosure-caret { transition: none; }

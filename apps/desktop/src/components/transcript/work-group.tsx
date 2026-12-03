@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import { Brain, CaretRight, WarningCircle } from '../icons'
+import { Brain, CaretRight } from '../icons'
 import type { MessagePart } from '@/types/api'
 import { StatusMark } from '../activity/StatusMark'
 import { isEditTool } from './edit-diff'
@@ -52,10 +52,10 @@ function pathArg(part: ToolCall): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-interface WorkSummary { label: string; failed: number; running: boolean; thoughtsOnly: boolean }
+interface WorkSummary { label: string; running: boolean; thoughtsOnly: boolean }
 
 function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean): WorkSummary {
-  let thoughts = 0, searches = 0, commands = 0, tools = 0, questions = 0, messages = 0, compactions = 0, failed = 0
+  let thoughts = 0, searches = 0, commands = 0, tools = 0, questions = 0, messages = 0, compactions = 0
   let running = false
   const reads = new Set<string>()
   const edits = new Set<string>()
@@ -66,20 +66,17 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
     else if (part.type === 'compaction') {
       compactions += 1
       if (part.status === 'running') running = true
-      else if (part.status !== 'done') failed += 1
     } else if (part.type === 'toolResult') {
       tools += 1
-      if (part.isError) failed += 1
     } else if (part.type === 'toolCall') {
       const next = parts[index + 1]
       const result = next?.type === 'toolResult' ? next : undefined
-      if (result?.isError || result?.interrupted) failed += 1
       if (streaming && (!result || result.streaming)) running = true
       if (part.title) {
         tools += 1
         continue
       }
-      // Agent lanes render outside the group; a failed task_wait only adds to the failure count.
+      // Agent lanes render outside the group.
       if (isSubagentTool(part.name)) continue
       if (isEditTool(part.name)) edits.add(pathArg(part) ?? `${index}`)
       else if (isExploreTool(part.name)) {
@@ -104,7 +101,7 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
   if (messages) phrases.push(plural(messages, 'agent message'))
   if (compactions) phrases.push('compacted context')
   const sentence = phrases.join(', ') || 'worked'
-  return { label: sentence[0].toUpperCase() + sentence.slice(1), failed, running, thoughtsOnly: thoughts > 0 && phrases.length === 1 }
+  return { label: sentence[0].toUpperCase() + sentence.slice(1), running, thoughtsOnly: thoughts > 0 && phrases.length === 1 }
 }
 
 /** Index of the pending tool call that activeWorkLabel describes; mirrors its scan. */
@@ -156,7 +153,7 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
   // Transition identity is the step, not its text: streamed args update the label in place.
   const labelKey = currentLabel !== undefined ? `tool-${activeToolIndex(parts)}` : live && latestStep !== undefined ? `step-${latestStep}` : 'settled'
   const label = currentLabel ?? (presentation === 'summary' && live && latestStep !== undefined && parts[latestStep].type === 'thinking' ? 'Thinking' : summary.label)
-  const state = summary.failed ? 'is-error' : summary.running || live ? 'is-running' : 'is-done'
+  const state = summary.running || live ? 'is-running' : 'is-done'
   const toolKinds = new Set(summarized.flatMap((index) => {
     const part = parts[index]
     if ((part.type === 'toolCall' || part.type === 'toolResult') && part.name) return [classifyTool(part.name)]
@@ -206,7 +203,6 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
               </motion.span>
             </AnimatePresence>
           </span>
-          {summary.failed ? <span className={`work-group__failed ${stylex.props(transcriptStyles.workGroupFailed).className ?? ""}`}><WarningCircle size={12} /> {summary.failed} failed</span> : null}
           <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
         </button>
       </motion.div> : null}

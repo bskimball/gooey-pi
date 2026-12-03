@@ -68,8 +68,8 @@ export function TurnReceipt({ duration, failed = false, agents, tools, git, onRe
         </> : null}
         <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={11} />
       </button>
-      {onReviewChanges ? <button type="button" className={`turn-receipt__action turn-receipt__review ${stylex.props(transcriptStyles.turnReceiptAction, transcriptStyles.turnReceiptReview).className ?? ""}`} onClick={onReviewChanges}>Review</button> : null}
     </span> })
+    if (onReviewChanges) facts.push({ key: 'review', node: <button type="button" className={`turn-receipt__action turn-receipt__review ${stylex.props(transcriptStyles.turnReceiptAction, transcriptStyles.turnReceiptReview).className ?? ""}`} onClick={onReviewChanges}>Review</button> })
   }
   if (copy) facts.push({ key: 'copy', node: copy })
   // The motion box has no margin or min-height, so the whole receipt (top margin included) grows from 0.

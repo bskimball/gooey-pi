@@ -298,9 +298,9 @@ function UserWorkflowActions({ messageId }: { messageId: string }) {
   )
 }
 
-export const UserMessage = memo(function UserMessage({ message, turnLabel, turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; turnLabel?: string; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
+export const UserMessage = memo(function UserMessage({ message, turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; turnLabel?: string; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
   const copyableText = message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
-  const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : turnLabel ? 'done' : undefined
+  const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
   const images = message.parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
   const referencedImages = new Set(message.parts.flatMap((part) => part.type === 'text' ? parseAnnotationReferences(splitAnnotationBlock(splitTerminalContextBlock(part.text).text).block ?? '').flatMap((reference) => reference.imageIndex === undefined ? [] : [reference.imageIndex]) : []))
   let imageIndex = 0
@@ -309,21 +309,20 @@ export const UserMessage = memo(function UserMessage({ message, turnLabel, turnS
     : message.parts
   return (
     <article className={`message message--user ${stylex.props(transcriptStyles.message, transcriptStyles.messageUser).className ?? ""}`}>
+      <span className={`user-eyebrow ${stylex.props(transcriptStyles.userEyebrow).className ?? ""}`}>You</span>
       <div className={`user-bubble ${stylex.props(transcriptStyles.userBubble).className ?? ""}`}>
         {visibleParts.map((part, index) => (part.type === 'text' ? <UserText key={index} text={part.text} images={images} onOpenSessionReference={onOpenSessionReference} /> : part.type === 'image' ? imageRunAt(visibleParts, index, part.partId ?? `user-${index}`) : null))}
       </div>
       {turnState ? (
-        <span className={[`message__turn-status is-${turnState}`, stylex.props(transcriptStyles.messageTurnStatus, (turnState === 'done') && transcriptStyles.messageTurnStatusDone, (turnState === 'running') && transcriptStyles.messageTurnStatusRunning, (turnState === 'failed') && transcriptStyles.messageTurnStatusFailed).className].filter(Boolean).join(' ')}>
+        <span className={[`message__turn-status is-${turnState}`, stylex.props(transcriptStyles.messageTurnStatus, turnState === 'running' ? transcriptStyles.messageTurnStatusRunning : transcriptStyles.messageTurnStatusFailed).className].filter(Boolean).join(' ')}>
           <span aria-hidden="true">
             {turnState === 'running' ? (
               <><WorkingDot /> Running <LiveElapsed since={turnSince} /></>
-            ) : turnState === 'failed' ? (
-              <><X size={11} /> Turn failed</>
             ) : (
-              <><Check size={11} /> {turnLabel}</>
+              <><X size={11} /> Turn failed</>
             )}
           </span>
-          <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{turnState === 'running' ? 'Turn running' : turnState === 'failed' ? 'Turn failed' : `Turn took ${turnLabel}`}</span>
+          <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{turnState === 'running' ? 'Turn running' : 'Turn failed'}</span>
         </span>
       ) : null}
       {message.steerState ? <div className={[`message__steer-state is-${message.steerState}`, stylex.props(transcriptStyles.messageSteerState, ((message.steerState === "read")) && transcriptStyles.messageSteerStateIsRead).className].filter(Boolean).join(' ')} role="status">{message.steerState === 'accepted' ? 'Accepted — waiting for the next safe steering point' : 'Read by agent'}</div> : null}

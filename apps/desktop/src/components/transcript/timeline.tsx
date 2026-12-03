@@ -84,7 +84,7 @@ export const isExploreTool = (name: string) => READ_TOOLS.test(name) || SEARCH_T
 
 const plural = (count: number, noun: string, many = `${noun}s`) => `${count} ${count === 1 ? noun : many}`
 
-interface RunMember { failed: boolean; running: boolean; search: boolean; label: string }
+interface RunMember { running: boolean; search: boolean; label: string }
 
 function exploreLabel(part: Extract<MessagePart, { type: 'toolCall' }>): string {
   const preview = toolPreview(part)
@@ -95,14 +95,13 @@ function ToolRun({ members, children, animateArrival = false }: { members: RunMe
   const [open, setOpen] = useState(false)
   const bodyId = useId()
   const instant = useInstantMotion()
-  const failed = members.filter((member) => member.failed).length
   const running = members.some((member) => member.running)
   const searches = members.filter((member) => member.search).length
   const reads = members.length - searches
   const label = reads ? `Read ${plural(reads, 'file')}${searches ? `, ${plural(searches, 'search', 'searches')}` : ''}` : `Ran ${plural(searches, 'search', 'searches')}`
   const names = members.map((member) => member.label).filter(Boolean)
   return (
-    <motion.div className={[`activity-run activity-line--file ${failed ? 'is-error' : running ? 'is-running' : 'is-done'}`, stylex.props(transcriptStyles.activityRun).className].filter(Boolean).join(' ')} {...arrivalMotionProps(instant, animateArrival)}>
+    <motion.div className={[`activity-run activity-line--file ${running ? 'is-running' : 'is-done'}`, stylex.props(transcriptStyles.activityRun).className].filter(Boolean).join(' ')} {...arrivalMotionProps(instant, animateArrival)}>
       <button type="button" className={`activity-run__summary ${stylex.props(transcriptStyles.activityRunSummary).className ?? ""}`} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => setOpen((value) => !value)}>
         <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}>
           <MorphInline morphKey={running ? 'running' : 'done'} instant={instant}>{running ? <StatusMark state="running" size={14} /> : toolIcon('file')}</MorphInline>
@@ -111,7 +110,6 @@ function ToolRun({ members, children, animateArrival = false }: { members: RunMe
           <MorphInline morphKey={label} instant={instant}>{label}</MorphInline>
         </span>
         {names.length ? <span className={`activity-run__names ${stylex.props(transcriptStyles.activityRunNames).className ?? ""}`}>{names.slice(0, 3).join(', ')}{names.length > 3 ? '…' : ''}</span> : null}
-        {failed ? <span className={`activity-run__failed ${stylex.props(transcriptStyles.activityRunFailed).className ?? ""}`}><WarningCircle size={12} /> {failed} failed</span> : null}
         <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
       </button>
       <AnimatePresence initial={false}>
@@ -207,7 +205,7 @@ export function LiveElapsed({ since }: { since?: string | number }) {
 }
 
 /** The last few lines of streamed output, shown under a running command like a terminal's live scrollback. */
-const TAIL_LINES = 5
+const TAIL_LINES = 10
 function outputTail(output: string, lines = TAIL_LINES): string {
   return output.slice(-4_000).trimEnd().split('\n').slice(-lines).join('\n')
 }
@@ -438,7 +436,7 @@ export function WorkTimeline({ id, parts, showReasoning, showTools, streaming = 
       if (isSubagentTool(part.name) && !(part.name === 'task_wait' && result?.isError)) return <Fragment key={key}><SubagentLane part={part} result={result} followUps={followUps.get(part)} animateArrival={streaming} /><ImageParts images={result?.images} /></Fragment>
       if (isExploreTool(part.name)) {
         const running = streaming && (!result || Boolean(result.streaming))
-        runMembers.set(key, { failed: Boolean(result?.isError), running, search: SEARCH_TOOLS.test(part.name), label: exploreLabel(part) })
+        runMembers.set(key, { running, search: SEARCH_TOOLS.test(part.name), label: exploreLabel(part) })
       }
       return <ToolPart key={key} part={part} result={result} animateArrival={streaming} />
     }

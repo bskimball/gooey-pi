@@ -87,7 +87,7 @@ describe('transcript rendering', () => {
       expect(liveArticle.querySelector('section.work-disclosure.is-running [role="status"]')).not.toBeNull()
       expect(container.textContent).toContain('I will focus on keyboard navigation.')
       messages[3] = { ...messages[3], streaming: false, parts: [...messages[3].parts,
-        { type: 'toolResult', name: 'read', text: 'Complete', isError: true },
+        { type: 'toolResult', name: 'read', text: 'Could not read next.ts', isError: true },
         { type: 'text', text: 'The keyboard review is complete.' },
       ] }
       await update(false)
@@ -101,7 +101,16 @@ describe('transcript rendering', () => {
       expect(openBody.isConnected).toBe(true)
       expect(liveArticle.querySelector('.turn-receipt')).not.toBeNull()
       expect(container.querySelector('.message--assistant .turn-receipt')).toBe(historicReceipt)
-      expect(container.querySelector('.work-group__failed')?.textContent).toContain('1 failed')
+      expect(container.querySelector('.work-group__failed')).toBeNull()
+      const runSummary = openBody.querySelector<HTMLButtonElement>('.activity-run__summary')!
+      expect(runSummary.getAttribute('aria-expanded')).toBe('false')
+      expect(runSummary.querySelector('.activity-run__failed')).toBeNull()
+      await act(async () => runSummary.click())
+      const failedRead = openBody.querySelector('.activity-line--tool.is-error')!
+      expect(failedRead.textContent).toContain('next.ts')
+      expect(failedRead.querySelector('.activity-tool__state')?.textContent?.trim()).toBe('failed')
+      await act(async () => failedRead.querySelector<HTMLButtonElement>('.activity-tool__summary')!.click())
+      expect(failedRead.querySelector('[aria-label="Error"]')?.textContent).toContain('Could not read next.ts')
       expect([...container.querySelectorAll('.work-group__label')].map(node => node.textContent)).toContain('Read 2 files')
       const settledLabel = [...container.querySelectorAll('.work-group__label')].at(-1)
       expect(settledLabel).not.toBe(nextLabel)
@@ -296,14 +305,16 @@ describe('transcript rendering', () => {
     const root = createRoot(container)
     try {
       await act(async () => root.render(createElement(Transcript, { messages, git, onOpenChanges: noop, onSuggestion: noop })))
-      // The failed receipt folds into the work summary, which names the failure and expands to the row.
-      const group = container.querySelector('.work-group')!
-      expect(group.querySelector('.work-group__failed')?.textContent).toContain('1 failed')
-      await act(async () => group.querySelector<HTMLButtonElement>('.work-group__summary')!.click())
-      const operation = container.querySelector('.activity-line--tool.is-error')!
+      const summary = container.querySelector<HTMLButtonElement>('.work-group__summary')!
+      expect(summary.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.work-group__failed')).toBeNull()
+      expect(container.querySelector('.activity-line--tool.is-error')).toBeNull()
+      await act(async () => summary.click())
+      const operation = container.querySelector('.work-group__body .activity-line--tool.is-error')!
       expect(operation.textContent).toContain(tool)
+      expect(operation.querySelector('.activity-tool__state')?.textContent?.trim()).toBe('failed')
       await act(async () => operation.querySelector<HTMLButtonElement>('.activity-tool__summary')!.click())
-      expect(operation.textContent).toContain('Operation rejected: worker transport unavailable')
+      expect(operation.querySelector('[aria-label="Error"]')?.textContent).toContain('Operation rejected: worker transport unavailable')
       if (tool !== 'task_wait') expect(container.querySelector('.subagent-lane__state')?.textContent).toBe('done')
       expect(container.querySelector('.subagent-lane')?.textContent).toContain('Completed report')
     } finally {
@@ -767,6 +778,28 @@ describe('transcript rendering', () => {
     expect(cleanGoal('Goal: Audit the sidebar state')).toBe('Audit the sidebar state')
     expect(cleanOutcome('## Summary\n---\n```handoff\noutcome: Reduced SubagentLane to one 28px row\n```')).toBe('Reduced SubagentLane to one 28px row')
     expect(cleanOutcome('{"outcome": "All 4 checks passed"}')).toBe('All 4 checks passed')
+  })
+
+  it('labels user turns and shows a status only while running or after failure', () => {
+    const prompt: TranscriptMessage = { id: 'prompt', role: 'user', parts: [{ type: 'text', text: 'Try it' }] }
+    const reply: TranscriptMessage = {
+      id: 'reply', role: 'assistant', startedAt: 1_000, completedAt: 3_000,
+      parts: [{ type: 'text', text: 'Here is the result.' }],
+    }
+    const renderPrompt = (assistant: TranscriptMessage) => new DOMParser()
+      .parseFromString(render([prompt, assistant]), 'text/html').querySelector('.message--user')!
+
+    const settled = renderPrompt(reply)
+    const eyebrow = settled.querySelector('.user-eyebrow')
+    expect(eyebrow?.textContent).toBe('You')
+    expect(eyebrow?.nextElementSibling).toBe(settled.querySelector('.user-bubble'))
+    expect(settled.querySelector('.message__turn-status')).toBeNull()
+
+    const running = renderPrompt({ ...reply, completedAt: undefined, streaming: true })
+    expect(running.querySelector('.message__turn-status.is-running .sr-only')?.textContent).toBe('Turn running')
+
+    const failed = renderPrompt({ ...reply, errorMessage: 'Provider failed' })
+    expect(failed.querySelector('.message__turn-status.is-failed .sr-only')?.textContent).toBe('Turn failed')
   })
 
   it('marks a failed turn on its prompt and shows the latest turn diff inline', () => {
