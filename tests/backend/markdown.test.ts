@@ -24,7 +24,28 @@ describe('chat Markdown rendering', () => {
     expect(html).toMatch(/<strong\b[^>]*>Done<\/strong>/)
     expect(html).toMatch(/<ul\b[^>]*dir="auto"/)
     expect(html).toMatch(/<pre\b[^>]*dir="ltr"[^>]*><code\b[^>]*class="language-ts\b/)
-    expect(html).toMatch(/<table\b/)
+    expect(html).toMatch(/<div\b[^>]*><table\b/)
+  })
+
+  it('wraps Markdown tables and distinguishes compact label columns from wide prose columns', () => {
+    const html = renderToStaticMarkup(createElement(MarkdownText, {
+      text: [
+        '| Phase | Scope | Target |',
+        '| --- | --- | --- |',
+        '| Phase 1 | Stand up the new VPC, configure VPN tunnels, and validate connectivity across all sites | Weeks 1–2 |',
+        '| Phase 2 | Migrate core workloads and verify nightly batch jobs | Week 3 |',
+      ].join('\n'),
+    }))
+
+    expect(html).toMatch(/<div\b[^>]*><table\b[^>]*>[\s\S]*<\/table><\/div>/)
+    const tdClasses = [...html.matchAll(/<td\b[^>]*class="([^"]*)"[^>]*>/g)].map((match) => match[1])
+    expect(tdClasses).toHaveLength(6)
+    // Col 0 ("Phase 1") and Col 2 ("Weeks 1–2") are compact; Col 1 (long description) is wide.
+    expect(tdClasses[0]).toBe(tdClasses[2])
+    expect(tdClasses[0]).toBe(tdClasses[3])
+    expect(tdClasses[0]).toBe(tdClasses[5])
+    expect(tdClasses[1]).toBe(tdClasses[4])
+    expect(tdClasses[0]).not.toBe(tdClasses[1])
   })
 
   it('preserves local file URLs as clickable links without enabling unsafe schemes', () => {

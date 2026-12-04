@@ -72,7 +72,69 @@ function fenceSource(children: ReactNode, languages: readonly string[]): string 
   return typeof body === 'string' ? body : undefined
 }
 
-type MarkdownAstNode = { type: string; tagName?: string; data?: Record<string, unknown>; children?: MarkdownAstNode[] }
+type MarkdownAstNode = { type: string; tagName?: string; value?: string; data?: Record<string, unknown>; children?: MarkdownAstNode[] }
+
+const COMPACT_TABLE_COLUMN_MAX_CHARS = 18
+
+function markdownNodeTextLength(node: MarkdownAstNode): number {
+  let text = ''
+  const walk = (current: MarkdownAstNode) => {
+    if (current.type === 'text' && typeof current.value === 'string') {
+      text += current.value
+      return
+    }
+    if (!current.children) return
+    for (const child of current.children) walk(child)
+  }
+  walk(node)
+  return text.replace(/\s+/g, ' ').trim().length
+}
+
+function collectTableRows(table: MarkdownAstNode): MarkdownAstNode[] {
+  const rows: MarkdownAstNode[] = []
+  for (const child of table.children ?? []) {
+    if (child.type !== 'element') continue
+    if (child.tagName === 'tr') rows.push(child)
+    else if (child.tagName === 'thead' || child.tagName === 'tbody' || child.tagName === 'tfoot') {
+      for (const row of child.children ?? []) {
+        if (row.type === 'element' && row.tagName === 'tr') rows.push(row)
+      }
+    }
+  }
+  return rows
+}
+
+function annotateTableColumns(node: MarkdownAstNode): void {
+  if (node.type === 'element' && node.tagName === 'table') {
+    const rows = collectTableRows(node)
+    const rowCells = rows.map((row) =>
+      (row.children ?? []).filter((cell) => cell.type === 'element' && (cell.tagName === 'th' || cell.tagName === 'td')),
+    )
+    const maxLengths: number[] = []
+    for (const cells of rowCells) {
+      for (let i = 0; i < cells.length; i += 1) {
+        const length = markdownNodeTextLength(cells[i])
+        if (length > (maxLengths[i] ?? 0)) maxLengths[i] = length
+      }
+    }
+    for (const cells of rowCells) {
+      for (let i = 0; i < cells.length; i += 1) {
+        const maxLength = maxLengths[i] ?? 0
+        if (maxLength === 0) continue
+        const tableColSize = maxLength <= COMPACT_TABLE_COLUMN_MAX_CHARS ? 'compact' : 'wide'
+        cells[i].data = { ...cells[i].data, tableColSize }
+      }
+    }
+    return
+  }
+  for (const child of node.children ?? []) annotateTableColumns(child)
+}
+
+function markdownTableColumns() {
+  return (tree: { children: MarkdownAstNode[] }) => {
+    for (const child of tree.children) annotateTableColumns(child)
+  }
+}
 
 function markdownEdges() {
   return (tree: { children: MarkdownAstNode[] }) => {
@@ -89,7 +151,7 @@ function markdownEdges() {
   }
 }
 
-const markdownRehypePlugins = [markdownImageGalleries, markdownEdges]
+const markdownRehypePlugins = [markdownImageGalleries, markdownTableColumns, markdownEdges]
 
 type MarkdownBlockTag = 'p' | 'blockquote' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'ul' | 'ol' | 'li' | 'pre' | 'table' | 'td' | 'th' | 'hr' | 'strong'
 
@@ -111,8 +173,10 @@ function useMarkdownStyles(Tag: MarkdownBlockTag, node?: ExtraProps['node']): st
     Tag === 'li' && markdownStyles.item,
     Tag === 'blockquote' && markdownStyles.quote,
     Tag === 'pre' && markdownStyles.pre,
-    Tag === 'table' && markdownStyles.table,
+    Tag === 'table' && markdownStyles.tableWrap,
     (Tag === 'td' || Tag === 'th') && markdownStyles.cell,
+    (Tag === 'td' || Tag === 'th') && node?.data && 'tableColSize' in node.data && node.data.tableColSize === 'compact' && markdownStyles.compactCell,
+    (Tag === 'td' || Tag === 'th') && node?.data && 'tableColSize' in node.data && node.data.tableColSize === 'wide' && markdownStyles.wideCell,
     Tag === 'th' && markdownStyles.headerCell,
     Tag === 'hr' && markdownStyles.rule,
     rendering.streaming && (Tag === 'p' || heading) && markdownStyles.streamingText,
@@ -135,6 +199,16 @@ function MarkdownBlock({ as: Tag, node, className, ...props }: HTMLAttributes<HT
   const direction = Tag === 'pre' ? 'ltr' : 'auto'
   const preserveDirection = Tag === 'table' || Tag === 'hr' || Tag === 'strong'
   return <Tag {...props} className={[className, applied.className].filter(Boolean).join(' ')} dir={preserveDirection ? undefined : direction} />
+}
+
+function MarkdownTable({ node, className, ...props }: ComponentProps<'table'> & ExtraProps) {
+  const wrapApplied = stylex.props(useMarkdownStyles('table', node))
+  const tableApplied = stylex.props(markdownStyles.table)
+  return (
+    <div className={wrapApplied.className}>
+      <table {...props} className={[className, tableApplied.className].filter(Boolean).join(' ')} />
+    </div>
+  )
 }
 
 function MarkdownCode({ node: _node, block = false, className, ...props }: ComponentProps<'code'> & ExtraProps & { block?: boolean }) {
@@ -184,7 +258,7 @@ const markdownComponents: Components = {
   ol: (props) => <MarkdownBlock {...props} as="ol" />,
   p: (props) => <MarkdownBlock {...props} as="p" />,
   pre: MarkdownPre,
-  table: (props) => <MarkdownBlock {...props} as="table" />,
+  table: MarkdownTable,
   td: (props) => <MarkdownBlock {...props} as="td" />,
   th: (props) => <MarkdownBlock {...props} as="th" />,
   ul: (props) => <MarkdownBlock {...props} as="ul" />,
