@@ -33,13 +33,13 @@ export interface SessionLiveContext {
   queuedCount?: number
   lastError?: string
   pendingQuestion?: SessionLiveQuestion
+  subAgentRunning?: boolean
   /** Phase to return to when a compaction ends without a retry: `thinking` when a run was active. */
   compactionResume?: 'idle' | 'thinking'
 }
 
 export interface SessionLive extends SessionLiveContext {
   phase: SessionLivePhase
-  subAgentRunning?: boolean
 }
 
 export interface SessionLiveToolInfo {

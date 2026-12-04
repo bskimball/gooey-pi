@@ -1,5 +1,6 @@
+import { isLiveSpecialist } from 'apex-core/specialists/status'
 import { transition } from 'xstate'
-import type { SessionRecord, SessionStatus } from '@/types/api'
+import type { SessionRecord, SessionStatus, SpecialistRosterEntry } from '@/types/api'
 import { sessionStatusMachine, sessionStatusSnapshot, type SessionStatusState, type SessionStatusTrigger } from './sessionStatusMachine'
 import { SESSION_RUN_TERMINAL_EVENT_TYPES, type SessionLive } from './sessionLiveMachine'
 
@@ -66,13 +67,21 @@ export function applySessionLifecycleEvent(
   return trigger ? applySessionStatusEvent(session, trigger, visible, now) : session
 }
 
-/**
- * The single running predicate. A pending question or waiting status is never running, even when the
- * live phase is still non-idle; a live phase otherwise counts as running whatever the stored status says.
- */
-export function isSessionRunning(session: { status: SessionStatus } | undefined, live?: SessionLive): boolean {
+export function hasLiveSubagents(specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[]): boolean {
+  return Boolean(specialists?.some((specialist) => isLiveSpecialist(specialist.status)))
+}
+
+/** A pending question or waiting status takes precedence over live lead or sub-agent work. */
+export function isSessionRunning(
+  session: { status: SessionStatus } | undefined,
+  live?: SessionLive,
+  specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[],
+): boolean {
   if (live?.pendingQuestion || session?.status === 'waiting') return false
-  return session?.status === 'running' || (live !== undefined && live.phase !== 'idle') || (live?.subAgentRunning === true)
+  return session?.status === 'running'
+    || (live !== undefined && live.phase !== 'idle')
+    || live?.subAgentRunning === true
+    || hasLiveSubagents(specialists)
 }
 
 export function isSessionWaiting(session: { status: SessionStatus } | undefined): boolean {

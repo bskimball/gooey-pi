@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
-import type { ProjectRecord, SessionRecord, WorkspaceView } from '@/types/api'
+import type { ProjectRecord, SessionRecord, SpecialistRosterEntry, WorkspaceView } from '@/types/api'
+import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
@@ -61,9 +62,9 @@ export function WaitingClockBadge() {
  * on a question/approval, a crossed crest for a failure that still needs review, and an amber dot for
  * unread completed sessions. The wrapper always takes its slot so titles never shift.
  */
-export function SessionStatusGlyph({ session, attention, live }: { session: SessionRecord; attention: boolean; live?: SessionLive }) {
+export function SessionStatusGlyph({ session, attention, live, specialists }: { session: SessionRecord; attention: boolean; live?: SessionLive; specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[] }) {
   const waiting = isSessionWaiting(session) || Boolean(live?.pendingQuestion)
-  const mark = isSessionRunning(session, live) ? <WorkingDot />
+  const mark = isSessionRunning(session, live, specialists) ? <WorkingDot />
     : waiting ? <WaitingClockBadge />
       : session.status === 'failed' && attention ? <StatusMark state="failed" size={14} />
         : attention ? <span className={`session-row__dot ${stylex.props(sidebarStyles.sessionRowDot).className ?? ""}`} />
@@ -76,6 +77,7 @@ interface SidebarAttentionGroupsProps {
   attention: SessionRecord[]
   running: SessionRecord[]
   liveBySession?: SessionLiveMap
+  specialistRosters?: SpecialistRosters
   projects: ProjectRecord[]
   activeSessionId?: string
   activeView: WorkspaceView
@@ -98,7 +100,7 @@ export function SidebarAttentionGroups({ attention, running, ...shared }: Sideba
 }
 
 /** Keep exiting rows inert until their slide, fade, and height collapse complete. */
-function AttentionPresenceRow({ skipMotion, index, scope, instant, session, projectId, projectName, selected, attention, live, onOpenSession }: {
+function AttentionPresenceRow({ skipMotion, index, scope, instant, session, projectId, projectName, selected, attention, live, specialists, onOpenSession }: {
   skipMotion: boolean
   index: number
   scope: string
@@ -109,6 +111,7 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, proj
   selected: boolean
   attention: boolean
   live?: SessionLive
+  specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[]
   onOpenSession(session: SessionRecord, projectId?: string): void
 }) {
   const isPresent = useIsPresent()
@@ -124,7 +127,7 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, proj
         {selected ? <SidebarSelectionMark scope={scope} instant={instant} /> : null}
         <span className={`sidebar-attention__title ${stylex.props(sidebarStyles.sidebarAttentionTitle).className ?? ""}`}>{session.title}</span>
         <span className={`sidebar-attention__project ${stylex.props(sidebarStyles.sidebarAttentionProject).className ?? ""}`}>{projectName}</span>
-        <SessionStatusGlyph session={session} attention={attention} live={live} />
+        <SessionStatusGlyph session={session} attention={attention} live={live} specialists={specialists} />
       </button>
     </SidebarPresenceRow>
   )
@@ -137,7 +140,7 @@ type AttentionGroupProps = Omit<SidebarAttentionGroupsProps, 'attention' | 'runn
   skipMotion: boolean
 }
 
-function AttentionGroup({ label, sessions, attention, skipMotion, instant = false, liveBySession, projects, activeSessionId, activeView, onOpenSession }: AttentionGroupProps) {
+function AttentionGroup({ label, sessions, attention, skipMotion, instant = false, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession }: AttentionGroupProps) {
   const scope = useId()
   const isPresent = useIsPresent()
   return (
@@ -183,6 +186,7 @@ function AttentionGroup({ label, sessions, attention, skipMotion, instant = fals
               selected={selected}
               attention={attention}
               live={liveBySession?.[session.filePath]}
+              specialists={specialistRosters?.[session.filePath]}
               onOpenSession={onOpenSession}
             />
           )

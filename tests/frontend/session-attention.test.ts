@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityNotificationSignature, applySessionLifecycleEvent, applySessionStatusEvent, isSessionRunning, isSessionWaiting, readClearedActivity, readClearedAttention, sessionAttentionSignature, signatureCleared } from '../../apps/desktop/src/app/session-attention'
+import { activityNotificationSignature, applySessionLifecycleEvent, applySessionStatusEvent, hasLiveSubagents, isSessionRunning, isSessionWaiting, readClearedActivity, readClearedAttention, sessionAttentionSignature, signatureCleared } from '../../apps/desktop/src/app/session-attention'
 import {
   buildActivitySections,
   deriveAttention,
@@ -20,6 +20,7 @@ import {
 import type { PendingExtensionUi } from '../../apps/desktop/src/hooks/useExtensionUi'
 import { ASK_USER_TIMEOUT_MS } from '../../apps/desktop/src/lib/extension-ui'
 import { mergeSessionCatalog } from '../../apps/desktop/src/hooks/useBootstrap'
+import { sidebarRosterTargets } from '../../apps/desktop/src/hooks/useSpecialistRosters'
 import type { RuntimeInfo, SessionRecord } from '../../apps/desktop/src/types/api'
 
 const session = (): SessionRecord => ({
@@ -140,6 +141,42 @@ describe('session lifecycle attention', () => {
     const completed = applySessionLifecycleEvent(waiting, { type: 'agent_end' }, false, 2)
     expect(applySessionStatusEvent(completed, { type: 'QUESTION_RESOLVED' })).toBe(completed)
     expect(applySessionStatusEvent(session(), { type: 'QUESTION_RESOLVED' })).toEqual(session())
+  })
+})
+
+describe('background sub-agents', () => {
+  it.each(['running', 'waiting'] as const)('counts a %s sub-agent as running after the lead stops', (status) => {
+    const specialists = [{ status }]
+    expect(hasLiveSubagents(specialists)).toBe(true)
+    expect(isSessionRunning({ status: 'idle' }, undefined, specialists)).toBe(true)
+    expect(isSessionRunning({ status: 'complete' }, { runtimeId: 'rt', phase: 'idle', lastEventAt: 0 }, specialists)).toBe(true)
+  })
+
+  it('does not count a roster of terminal sub-agents as running', () => {
+    const specialists = [{ status: 'done' }, { status: 'error' }, { status: 'stopped' }, { status: 'closed' }] as const
+    expect(hasLiveSubagents(specialists)).toBe(false)
+    expect(isSessionRunning({ status: 'complete' }, undefined, specialists)).toBe(false)
+  })
+
+  it('does not override a waiting parent or a pending parent question', () => {
+    const specialists = [{ status: 'running' }] as const
+    expect(isSessionRunning({ status: 'waiting' }, undefined, specialists)).toBe(false)
+    expect(isSessionRunning({ status: 'complete' }, {
+      runtimeId: 'rt', phase: 'idle', lastEventAt: 0,
+      pendingQuestion: { id: 'q1', title: 'Continue?', method: 'confirm', runtimeId: 'rt' },
+    }, specialists)).toBe(false)
+  })
+
+  it('keeps live background rosters ahead of idle attached runtimes until their sub-agents finish', () => {
+    const attached = session()
+    const background: SessionRecord = { ...session(), id: 'background', filePath: '/sessions/background.jsonl', status: 'complete' }
+    const active = { ...session(), id: 'active', filePath: '/sessions/active.jsonl' }
+    const sessions = [attached, background, active]
+    const live: SessionLiveMap = { [attached.filePath]: { runtimeId: 'rt', phase: 'idle', lastEventAt: 0 } }
+
+    expect(sidebarRosterTargets(sessions, active.id, live, new Set([background.filePath])))
+      .toEqual([active.filePath, background.filePath, attached.filePath])
+    expect(sidebarRosterTargets(sessions, active.id, live, new Set())).toEqual([active.filePath, attached.filePath])
   })
 })
 
@@ -727,6 +764,20 @@ describe('session live reducer and sectioning', () => {
     )
     expect(restarted[fileB]?.phase).toBe('thinking')
     expect(restarted[fileB]?.runStartedAt).toBe(4_000)
+  })
+
+  it('preserves a running sub-agent when a runtime refresh settles the lead phase', () => {
+    const filePath = '/sessions/a.jsonl'
+    const initial: SessionLiveMap = {
+      [filePath]: { runtimeId: 'rt-a', phase: 'thinking', lastEventAt: 1, subAgentRunning: true },
+    }
+    const runtimes: RuntimeInfo[] = [
+      { runtimeId: 'rt-a', harness: 'pi', cwd: '/project', sessionFile: filePath, isStreaming: false },
+    ]
+
+    const settled = seedSessionLiveFromRuntimes(initial, runtimes, 2)
+    expect(settled[filePath]).toMatchObject({ phase: 'idle', subAgentRunning: true })
+    expect(seedSessionLiveFromRuntimes(settled, runtimes, 3)).toBe(settled)
   })
 
   it('syncs pending extension UI questions across existing and newly discovered sessions', () => {

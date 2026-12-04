@@ -178,10 +178,12 @@ export function seedSessionLiveFromRuntimes(
         : {}),
       ...(previous?.lastError ? { lastError: previous.lastError } : {}),
       ...(previous?.pendingQuestion ? { pendingQuestion: previous.pendingQuestion } : {}),
+      ...(previous?.subAgentRunning ? { subAgentRunning: true } : {}),
     }
     if (previous
       && previous.runtimeId === candidate.runtimeId
       && previous.phase === candidate.phase
+      && previous.subAgentRunning === candidate.subAgentRunning
       && previous.currentTool === candidate.currentTool
       && previous.runStartedAt === candidate.runStartedAt
       && sameContextUsage(previous.contextUsage, candidate.contextUsage)

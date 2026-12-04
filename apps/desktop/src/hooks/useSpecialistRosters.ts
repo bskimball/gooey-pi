@@ -1,7 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SessionRecord, SpecialistRosterEntry } from '@/types/api'
-import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
+import { hasLiveSubagents, isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import { isLiveSpecialist } from '@/lib/specialist-status'
 
@@ -10,11 +10,19 @@ export type SpecialistRosters = Readonly<Record<string, readonly SpecialistRoste
 /** The sidebar lists sub-agents for the open session and for sessions with live work. */
 export const MAX_SIDEBAR_ROSTERS = 16
 
-export function sidebarRosterTargets(sessions: readonly SessionRecord[], activeSessionId: string | undefined, liveBySession: SessionLiveMap): string[] {
+export function sidebarRosterTargets(
+  sessions: readonly SessionRecord[],
+  activeSessionId: string | undefined,
+  liveBySession: SessionLiveMap,
+  liveRosterPaths?: ReadonlySet<string>,
+): string[] {
   const active = sessions.find((session) => session.id === activeSessionId && !session.archived)
-  const live = sessions.filter((session) => !session.archived && session.id !== activeSessionId
-    && (isSessionRunning(session, liveBySession[session.filePath]) || isSessionWaiting(session)))
-  return [...new Set([...(active ? [active] : []), ...live].map((session) => session.filePath))].slice(0, MAX_SIDEBAR_ROSTERS)
+  const background = sessions.filter((session) => !session.archived && session.id !== activeSessionId)
+  const live = background.filter((session) => isSessionRunning(session, liveBySession[session.filePath])
+    || isSessionWaiting(session) || liveRosterPaths?.has(session.filePath))
+  const attached = background.filter((session) => Boolean(liveBySession[session.filePath]))
+  return [...new Set([...(active ? [active] : []), ...live, ...attached].map((session) => session.filePath))]
+    .slice(0, MAX_SIDEBAR_ROSTERS)
 }
 
 const EMPTY: SpecialistRosters = {}
@@ -24,8 +32,18 @@ const EMPTY: SpecialistRosters = {}
  * session's task_* receipts and pushes a new roster whenever that session file changes.
  */
 export function useSpecialistRosters(sessions: readonly SessionRecord[], activeSessionId: string | undefined, liveBySession: SessionLiveMap): SpecialistRosters {
-  const targetKey = useMemo(() => sidebarRosterTargets(sessions, activeSessionId, liveBySession).join('\n'), [sessions, activeSessionId, liveBySession])
   const [rosters, setRosters] = useState<SpecialistRosters>(EMPTY)
+  const liveRosterPaths = useMemo(() => {
+    const paths = new Set<string>()
+    for (const [path, entries] of Object.entries(rosters)) {
+      if (hasLiveSubagents(entries)) paths.add(path)
+    }
+    return paths
+  }, [rosters])
+  const targetKey = useMemo(
+    () => sidebarRosterTargets(sessions, activeSessionId, liveBySession, liveRosterPaths).join('\n'),
+    [sessions, activeSessionId, liveBySession, liveRosterPaths],
+  )
 
   useEffect(() => {
     const api = typeof window === 'undefined' ? undefined : window.apex?.specialists

@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Sidebar } from '../../apps/desktop/src/components/Sidebar'
+import { Sidebar, type SidebarProps } from '../../apps/desktop/src/components/Sidebar'
 import { sidebarSubagentRows } from '../../apps/desktop/src/components/SidebarSubagents'
 import { orderSpecialistTabs, SpecialistsPanel } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
 import { MAX_SIDEBAR_ROSTERS, nextLiveSpecialistId, sidebarRosterTargets, useOpenSessionSpecialist, useSpecialistRosters, type SpecialistRosters } from '../../apps/desktop/src/hooks/useSpecialistRosters'
@@ -157,12 +157,68 @@ describe('sidebar sub-agent rows', () => {
   })
 })
 
+describe('sidebar status with live sub-agents', () => {
+  const props = {
+    projects: [project], activeView: 'session', clearedAttention: {},
+    onSelectProject: noop, onSelectSession: noop, onNavigate: noop, onNewSession: noop, onAddProject: noop, onRemoveProject: noop,
+    onClose: noop, onOpenPalette: noop, onRenameSession: async () => undefined, onArchiveSession: async () => undefined,
+  } satisfies Omit<SidebarProps, 'sessions'>
+  const workingDot = '.session-row__trail > span[aria-hidden="true"]:empty'
+
+  it('shows an unread completed parent as running until its last sub-agent finishes', async () => {
+    const parent = session('parent', { status: 'complete', unread: true })
+    const sessions = [parent]
+    const renderRoster = (entries: SpecialistRosterEntry[]) => act(async () => root.render(
+      <Sidebar {...props} sessions={sessions} specialistRosters={{ [parent.filePath]: entries }} />,
+    ))
+    const settled = [agent('a', 'done'), agent('b', 'error'), agent('c', 'stopped')]
+    await renderRoster([...settled, agent('d', 'waiting')])
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand Project"]')!.click())
+
+    const runningRow = container.querySelector(`section[aria-label="Running"] button[title="${parent.title}"]`)
+    expect(runningRow?.querySelector(workingDot)).toBeInstanceOf(HTMLElement)
+    expect(container.querySelector('section[aria-label="Needs you"]')).toBeNull()
+    expect(container.querySelector('.project-row [aria-label="Agent working"]')).not.toBeNull()
+    const treeRow = container.querySelector('.session-list .session-row-wrap--running')
+    expect(treeRow?.querySelector('.sr-only')?.textContent?.trim()).toBe('Running:')
+    expect(treeRow?.querySelector(workingDot)).toBeInstanceOf(HTMLElement)
+
+    await renderRoster([...settled, agent('d', 'closed')])
+    expect(container.querySelector('section[aria-label="Running"]:not([inert])')).toBeNull()
+    expect(container.querySelector(`section[aria-label="Needs you"] button[title="${parent.title}"]`)).not.toBeNull()
+    expect(container.querySelector('.project-row [aria-label="Agent working"]')).toBeNull()
+    const finishedRow = container.querySelector('.session-list .session-row-wrap--complete')
+    expect(finishedRow?.querySelector('.sr-only')?.textContent?.trim()).toBe('Finished:')
+    expect(finishedRow?.querySelector('.session-row__dot')).toBeInstanceOf(HTMLElement)
+  })
+
+  it('keeps a waiting parent in Needs you even with a running sub-agent', async () => {
+    const parent = session('parent', { status: 'waiting' })
+    await act(async () => root.render(
+      <Sidebar {...props} sessions={[parent]} specialistRosters={{ [parent.filePath]: [agent('worker', 'running')] }} />,
+    ))
+    const row = container.querySelector(`section[aria-label="Needs you"] button[title="${parent.title}"]`)
+    expect(row?.querySelector('.session-row__waiting')).toBeInstanceOf(HTMLElement)
+    expect(container.querySelector('section[aria-label="Running"]')).toBeNull()
+    expect(container.querySelector('.project-row [aria-label="Agent working"]')).toBeNull()
+  })
+})
+
 describe('roster targets and agent navigation', () => {
   it('tracks the open session first, then sessions with live work, never archived ones', () => {
     const sessions = [session('a', { status: 'running' }), session('b'), session('c', { status: 'waiting' }), session('d', { status: 'running', archived: true })]
     expect(sidebarRosterTargets(sessions, 'b', {})).toEqual(['/sessions/b.jsonl', '/sessions/a.jsonl', '/sessions/c.jsonl'])
     const many = Array.from({ length: MAX_SIDEBAR_ROSTERS + 4 }, (_, index) => session(String(index), { status: 'running' }))
     expect(sidebarRosterTargets(many, undefined, {})).toHaveLength(MAX_SIDEBAR_ROSTERS)
+  })
+
+  it('retains background sessions with a live roster or an attached idle runtime', () => {
+    const attached = session('attached')
+    const delegated = session('delegated', { status: 'complete' })
+    const targets = sidebarRosterTargets([attached, session('inactive'), delegated], undefined, {
+      [attached.filePath]: { phase: 'idle', runtimeId: 'runtime', lastEventAt: 1 },
+    }, new Set([delegated.filePath]))
+    expect(targets).toEqual([delegated.filePath, attached.filePath])
   })
 
   it('steps through live agents and wraps', () => {

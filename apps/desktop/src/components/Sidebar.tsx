@@ -30,7 +30,7 @@ import {
 } from './icons'
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useIsPresent, type Variants } from 'motion/react'
-import { PROJECT_SORT_MODES, type HarnessId, type ProjectRecord, type ProjectSortMode, type RuntimeOwnerView, type SessionRecord, type SideConversation, type WorkspaceView } from '@/types/api'
+import { PROJECT_SORT_MODES, type HarnessId, type ProjectRecord, type ProjectSortMode, type RuntimeOwnerView, type SessionRecord, type SideConversation, type SpecialistRosterEntry, type WorkspaceView } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { HARNESS_PRODUCT_NAMES } from '@/lib/harness'
 import { sortProjects } from '@/lib/project-order'
@@ -159,8 +159,8 @@ const NO_LIVE: SessionLiveMap = {}
 const NO_ROSTERS: SpecialistRosters = {}
 
 /** Concise meta text for a session row: live owner when idle/complete, otherwise narrow recency. */
-function sessionRowMeta(session: SessionRecord, owner?: RuntimeOwnerView, live?: SessionLive): string {
-  if (owner && !isSessionRunning(session, live) && !isSessionWaiting(session)) {
+function sessionRowMeta(session: SessionRecord, owner?: RuntimeOwnerView, live?: SessionLive, specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[]): string {
+  if (owner && !isSessionRunning(session, live, specialists) && !isSessionWaiting(session)) {
     return owner.app === 'vscode' ? 'In VS Code' : 'In Apex'
   }
   return formatRelative(session.updatedAt, 'narrow')
@@ -304,15 +304,15 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
   const [archiveTarget, setArchiveTarget] = useState<SessionRecord | null>(null)
   const [removeTarget, setRemoveTarget] = useState<ProjectRecord | null>(null)
   const { activeSessions, sessionsByProject } = useMemo(() => indexSidebarSessions(projects, sessions), [projects, sessions])
-  const isRunning = (session: SessionRecord) => isSessionRunning(session, liveBySession[session.filePath])
+  const isRunning = (session: SessionRecord) => isSessionRunning(session, liveBySession[session.filePath], specialistRosters[session.filePath])
   const needsAttention = (session: SessionRecord) => sessionNeedsAttention(session, clearedAttention)
   const attentionSessions = useMemo(
     () => activeSessions.filter((session) => !isRunning(session) && (isSessionWaiting(session) || Boolean(liveBySession[session.filePath]?.pendingQuestion) || sessionNeedsAttention(session, clearedAttention))),
-    [activeSessions, clearedAttention, liveBySession],
+    [activeSessions, clearedAttention, liveBySession, specialistRosters],
   )
   const runningSessions = useMemo(
     () => activeSessions.filter((session) => isRunning(session)),
-    [activeSessions, liveBySession],
+    [activeSessions, liveBySession, specialistRosters],
   )
   useEffect(() => {
     if (!renameTarget) return
@@ -457,6 +457,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
             attention={attentionSessions}
             running={runningSessions}
             liveBySession={liveBySession}
+            specialistRosters={specialistRosters}
             projects={projects}
             activeSessionId={activeSessionId}
             activeView={activeView}
@@ -507,13 +508,15 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                           {visibleSessions.map((session, index) => {
                             const isSelected = activeSessionId === session.id && activeView === 'session'
                             const hasAttn = needsAttention(session)
-                            const roster = onOpenSpecialist ? specialistRosters[session.filePath] : undefined
-                            const hasSubagents = Boolean(roster?.length && onOpenSpecialist && sidebarSubagentRows(roster, isSelected).shown.length > 0)
+                            const sessionSpecialists = specialistRosters[session.filePath]
+                            const sessionRunning = isRunning(session)
+                            const effectiveStatus = sessionRunning ? 'running' : session.status
+                            const hasSubagents = Boolean(sessionSpecialists?.length && onOpenSpecialist && sidebarSubagentRows(sessionSpecialists, isSelected).shown.length > 0)
                             const subagentsCollapsed = Boolean(collapsedSubagents[session.id])
                             const menuOpen = sessionMenu === session.id
                             return (
                               <SidebarPresenceRow key={session.id} index={index} skipMotion={skipMotion} menuOpen={menuOpen}>
-                                <div className={[`session-row-wrap session-row-wrap--${session.status} ${hasAttn ? 'has-attention' : ''} ${isSelected ? 'is-selected' : ''} ${menuOpen ? 'is-menu-open' : ''}`, stylex.props(sidebarStyles.sessionRowWrap, menuOpen && sidebarStyles.sessionRowWrapIsMenuOpen, isSelected && sidebarStyles.sessionRowWrapIsSelected).className].filter(Boolean).join(' ')}>
+                                <div className={[`session-row-wrap session-row-wrap--${effectiveStatus} ${hasAttn ? 'has-attention' : ''} ${isSelected ? 'is-selected' : ''} ${menuOpen ? 'is-menu-open' : ''}`, stylex.props(sidebarStyles.sessionRowWrap, menuOpen && sidebarStyles.sessionRowWrapIsMenuOpen, isSelected && sidebarStyles.sessionRowWrapIsSelected).className].filter(Boolean).join(' ')}>
                                   {isSelected ? <SidebarSelectionMark scope={`${selectionScope}-${section.id}-session`} instant={skipEnter} /> : null}
                                   {hasSubagents ? (
                                     <button
@@ -581,9 +584,9 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                   ) : (
                                     <>
                                       <button type="button" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={() => openSession(session, project.id)} onContextMenu={(event) => { event.preventDefault(); setSessionMenu(session.id) }}>
-                                        <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[session.status]}: </span>
-                                        <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath])}</span></span>
-                                        <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} />
+                                        <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[effectiveStatus]}: </span>
+                                        <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
+                                        <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
                                       </button>
                                       <button type="button"
                                         className={`icon-button icon-button--small session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowArchive, (archiveTarget?.id === session.id) && sidebarStyles.sessionRowArchiveIsConfirming).className ?? ""}`}
@@ -603,8 +606,8 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
                                         {onContinueInVsCode && !runtimeOwners?.has(session.filePath) ? <button
                                           type="button"
-                                          disabled={isRunning(session) || isSessionWaiting(session)}
-                                          title={isRunning(session) || isSessionWaiting(session) ? 'Stop the current run before continuing in VS Code.' : 'Move this session to VS Code. You can close Desktop afterward.'}
+                                          disabled={sessionRunning || isSessionWaiting(session)}
+                                          title={sessionRunning || isSessionWaiting(session) ? 'Stop the current run before continuing in VS Code.' : 'Move this session to VS Code. You can close Desktop afterward.'}
                                           onClick={() => { setSessionMenu(null); onContinueInVsCode(session) }}
                                         ><Code size={12}/> Continue in VS Code</button> : null}
                                         {activeSessionId === session.id && onOpenSideConversation ? sideConversations?.map((side, index) => <button key={side.sessionFile} type="button" disabled={taskActionPending} onClick={() => { setSessionMenu(null); onOpenSideConversation(side.sessionFile) }}><ChatCircleDots size={12} /> Open side conversation {index + 1}</button>) : null}
@@ -612,7 +615,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                     </>
                                   )}
                                 </div>
-                                {roster?.length && onOpenSpecialist ? <SidebarSubagents session={session} specialists={roster} selected={isSelected} collapsed={subagentsCollapsed} openSpecialistId={isSelected ? openSpecialistId : null} onOpen={onOpenSpecialist} /> : null}
+                                {sessionSpecialists?.length && onOpenSpecialist ? <SidebarSubagents session={session} specialists={sessionSpecialists} selected={isSelected} collapsed={subagentsCollapsed} openSpecialistId={isSelected ? openSpecialistId : null} onOpen={onOpenSpecialist} /> : null}
                               </SidebarPresenceRow>
                             )
                           })}
