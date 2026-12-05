@@ -1424,7 +1424,7 @@ describe('harness settings surfaces', () => {
 
     expect(container.textContent).toContain('Pi catalogue')
     expect(container.textContent).toContain('Credentials managed by the pi CLI')
-    const toggles = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    const toggles = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
     expect(toggles).toHaveLength(2)
     const buttonLabels = [...container.querySelectorAll('button')].map((button) => button.textContent ?? '')
     expect(buttonLabels.some((text) => text.includes('Hide all'))).toBe(true)

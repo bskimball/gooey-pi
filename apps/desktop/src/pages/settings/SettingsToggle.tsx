@@ -1,33 +1,30 @@
-import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
+import { useId } from 'react'
+import { ApexToggle } from '@/components/ui'
 import { styles as settingsStyles } from 'apex-ui/styles/settings.stylex'
 import * as stylex from '@stylexjs/stylex'
-
-const styles = stylex.create({
-  checkbox: {
-    flex: '0 0 auto',
-  },
-})
 
 interface SettingsToggleProps {
   checked: boolean
   onChange(value: boolean): void
   label: string
   description?: string
+  disabled?: boolean
 }
 
-export function SettingsToggle({ checked, onChange, label, description }: SettingsToggleProps) {
+export function SettingsToggle({ checked, onChange, label, description, disabled }: SettingsToggleProps) {
+  const descriptionId = useId()
   return (
     <div className={`settings-row settings-toggle ${stylex.props(settingsStyles.settingsRow).className ?? ''}`}>
       <span>
         <strong>{label}</strong>
-        {description ? <small>{description}</small> : null}
+        {description ? <small id={descriptionId}>{description}</small> : null}
       </span>
-      <CheckboxInput
-        label=""
+      <ApexToggle
         aria-label={label}
-        value={checked}
-        onChange={(next) => onChange(next)}
-        xstyle={styles.checkbox}
+        aria-describedby={description ? descriptionId : undefined}
+        checked={checked}
+        disabled={disabled}
+        onChange={onChange}
       />
     </div>
   )

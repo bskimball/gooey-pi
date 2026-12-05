@@ -849,9 +849,9 @@ export const styles = stylex.create({
     "rowGap": "6px",
     "columnGap": "6px",
     "paddingTop": 0,
-    "paddingRight": "11px",
+    "paddingRight": "12px",
     "paddingBottom": 0,
-    "paddingLeft": "11px",
+    "paddingLeft": "12px",
     "borderTopWidth": "1px",
     "borderTopStyle": "solid",
     "borderTopColor": "var(--border-strong)",
@@ -864,140 +864,62 @@ export const styles = stylex.create({
     "borderLeftWidth": "1px",
     "borderLeftStyle": "solid",
     "borderLeftColor": "var(--border-strong)",
-    "borderTopLeftRadius": "var(--radius-md)",
-    "borderTopRightRadius": "var(--radius-md)",
-    "borderBottomRightRadius": "var(--radius-md)",
-    "borderBottomLeftRadius": "var(--radius-md)",
+    "borderTopLeftRadius": "var(--radius-sm)",
+    "borderTopRightRadius": "var(--radius-sm)",
+    "borderBottomRightRadius": "var(--radius-sm)",
+    "borderBottomLeftRadius": "var(--radius-sm)",
     "color": "var(--text)",
     "backgroundColor": {
       "default": "var(--surface-hover)",
       ":hover": "var(--surface-selected)"
     },
-    "backgroundImage": {
-      "default": "var(--gradient-apex)",
-      ":hover": "var(--gradient-apex)"
-    },
-    "backgroundPosition": {
-      "default": "0% 0%",
-      ":hover": "0% 0%"
-    },
-    "backgroundSize": {
-      "default": "auto auto",
-      ":hover": "auto auto"
-    },
-    "backgroundRepeat": {
-      "default": "repeat",
-      ":hover": "repeat"
-    },
-    "backgroundAttachment": {
-      "default": "scroll",
-      ":hover": "scroll"
-    },
-    "backgroundOrigin": {
-      "default": "padding-box",
-      ":hover": "padding-box"
-    },
-    "backgroundClip": {
-      "default": "border-box",
-      ":hover": "border-box"
-    },
-    "boxShadow": {
-      "default": "var(--shadow-control)",
-      "@media (hover: hover) and (pointer: fine)": {
-        "default": null,
-        ":hover:not(:disabled)": "var(--shadow-control-hover)"
-      }
-    },
+    "backgroundImage": "none",
+    "boxShadow": "none",
     "fontSize": "var(--fs-body)",
     "fontWeight": 550,
-    "transition": "background var(--fast), border-color var(--fast), box-shadow var(--fast), transform 100ms ease-out"
+    "transition": "background var(--fast), border-color var(--fast), transform 100ms ease-out"
   },
   "buttonCompact": {
-    "minHeight": "28px",
+    "minHeight": "26px",
+    "rowGap": "5px",
+    "columnGap": "5px",
     "borderTopLeftRadius": "var(--radius-sm)",
     "borderTopRightRadius": "var(--radius-sm)",
     "borderBottomRightRadius": "var(--radius-sm)",
     "borderBottomLeftRadius": "var(--radius-sm)",
     "paddingInlineStart": "9px",
-    "paddingInlineEnd": "9px"
+    "paddingInlineEnd": "9px",
+    "fontSize": "var(--fs-ui)"
   },
   "buttonPrimary": {
-    "borderTopLeftRadius": "var(--radius-md)",
-    "borderTopRightRadius": "var(--radius-md)",
-    "borderBottomRightRadius": "var(--radius-md)",
-    "borderBottomLeftRadius": "var(--radius-md)",
-    "paddingInlineStart": "11px",
-    "paddingInlineEnd": "11px",
+    "borderTopLeftRadius": "var(--radius-sm)",
+    "borderTopRightRadius": "var(--radius-sm)",
+    "borderBottomRightRadius": "var(--radius-sm)",
+    "borderBottomLeftRadius": "var(--radius-sm)",
+    "paddingInlineStart": "12px",
+    "paddingInlineEnd": "12px",
     "color": {
-      "default": "var(--text)",
-      ":hover": "var(--text)"
+      "default": "var(--primary-ink)",
+      ":hover": "var(--primary-ink)"
     },
     "backgroundColor": {
-      "default": "var(--surface-selected)",
-      ":hover": "color-mix(in srgb, var(--surface-selected) 82%, var(--text))"
+      "default": "var(--interaction-accent, var(--primary-fill))",
+      ":hover": "color-mix(in srgb, var(--interaction-accent, var(--primary-fill)) 88%, var(--text))"
     },
-    "backgroundImage": {
-      "default": "var(--gradient-apex)",
-      ":hover": "var(--gradient-apex)"
-    },
-    "backgroundPosition": {
-      "default": "0% 0%",
-      ":hover": "0% 0%"
-    },
-    "backgroundSize": {
-      "default": "auto auto",
-      ":hover": "auto auto"
-    },
-    "backgroundRepeat": {
-      "default": "repeat",
-      ":hover": "repeat"
-    },
-    "backgroundAttachment": {
-      "default": "scroll",
-      ":hover": "scroll"
-    },
-    "backgroundOrigin": {
-      "default": "padding-box",
-      ":hover": "padding-box"
-    },
-    "backgroundClip": {
-      "default": "border-box",
-      ":hover": "border-box"
-    },
-    "boxShadow": {
-      "default": "var(--shadow-control)",
-      "@media (hover: hover) and (pointer: fine)": {
-        "default": null,
-        ":hover:not(:disabled)": "var(--shadow-control-hover)"
-      }
-    },
-    "borderTopColor": {
-      "default": "var(--border-apex)",
-      ":hover": "var(--apex)"
-    },
-    "borderRightColor": {
-      "default": "var(--border-apex)",
-      ":hover": "var(--apex)"
-    },
-    "borderBottomColor": {
-      "default": "var(--border-apex)",
-      ":hover": "var(--apex)"
-    },
-    "borderLeftColor": {
-      "default": "var(--border-apex)",
-      ":hover": "var(--apex)"
-    }
+    "backgroundImage": "none",
+    "boxShadow": "none",
+    "borderTopColor": "transparent",
+    "borderRightColor": "transparent",
+    "borderBottomColor": "transparent",
+    "borderLeftColor": "transparent"
   },
   "buttonDanger": {
-    "color": "#fff",
+    "color": "var(--canvas)",
     "backgroundColor": {
       "default": "var(--danger)",
-      ":hover": "var(--danger)"
+      ":hover": "color-mix(in srgb, var(--danger) 88%, var(--text))"
     },
-    "backgroundImage": {
-      "default": "none",
-      ":hover": "none"
-    },
+    "backgroundImage": "none",
     "backgroundPosition": {
       "default": "0% 0%",
       ":hover": "0% 0%"

@@ -74,13 +74,15 @@ body:not([class*='vscode-']) .composer {
 	--primary-fill: var(--interaction-accent);
 }
 body:not([class*='vscode-']) .button--primary:enabled {
-	background: var(--interaction-accent);
+	background-color: var(--interaction-accent);
+	background-image: none;
+	box-shadow: none;
 	color: var(--primary-ink);
 	border-color: transparent;
 }
 @media (hover: hover) and (pointer: fine) {
 	body:not([class*='vscode-']) .button--primary:enabled:hover {
-		background: color-mix(in srgb, var(--interaction-accent) 90%, var(--text));
+		background-color: color-mix(in srgb, var(--interaction-accent) 88%, var(--text));
 	}
 }
 

@@ -32,8 +32,8 @@ describe('GeneralSettings macOS background controls', () => {
     expect(container.textContent).toContain('Launch at login')
     expect(container.textContent).toContain('Start the app in the background when you log in to this Mac.')
 
-    const toggles = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
-    expect(toggles.slice(-2).map((toggle) => toggle.checked)).toEqual([false, false])
+    const toggles = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+    expect(toggles.slice(-2).map((toggle) => toggle.getAttribute('aria-checked'))).toEqual(['false', 'false'])
     act(() => toggles.at(-2)?.click())
     act(() => toggles.at(-1)?.click())
     expect(update).toHaveBeenNthCalledWith(1, { keepRunningInBackground: true })

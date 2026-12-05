@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
-import { ApexButton, EmptyState, Segmented, SelectControl } from '../packages/ui/src/ui'
+import { ApexButton, ApexToggle, EmptyState, Segmented, SelectControl } from '../packages/ui/src/ui'
 
 const styles = stylex.create({
   gallery: { display: 'grid', gap: 24, maxWidth: 920, padding: 24, color: 'var(--text)', backgroundColor: 'var(--canvas)' },
@@ -16,6 +16,7 @@ const styles = stylex.create({
 function FoundationGallery() {
   const [branch, setBranch] = useState('main')
   const [view, setView] = useState('chat')
+  const [enabled, setEnabled] = useState(true)
   return (
     <main {...stylex.props(styles.gallery)}>
       <header>
@@ -45,6 +46,8 @@ function FoundationGallery() {
           <option value="feature">feature/preview</option>
         </SelectControl>
         <Segmented label="View" value={view} options={[{ value: 'chat', label: 'Chat' }, { value: 'agents', label: 'Agents' }]} onChange={setView} />
+        <ApexToggle aria-label="Sample toggle" checked={enabled} onChange={setEnabled} />
+        <ApexToggle aria-label="Disabled toggle" checked={false} disabled onChange={() => undefined} />
       </section>
       <section aria-label="Button variants" {...stylex.props(styles.row)}>
         <ApexButton variant="primary">Primary</ApexButton>

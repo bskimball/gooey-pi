@@ -100,28 +100,23 @@ const styles = stylex.create({
     justifyContent: 'center',
     gap: 6,
     paddingBlock: 0,
-    paddingInline: 11,
+    paddingInline: 12,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: 'var(--border-strong)',
-    borderRadius: 'var(--radius-md)',
+    borderRadius: 'var(--radius-sm)',
     color: 'var(--text)',
-    // Gray tonal fill like the sidebar session actions, with a defined edge.
+    // Matte flat: tonal surface steps and crisp 1px edges, no gradients or halos.
     backgroundColor: {
       default: 'var(--surface-hover)',
       '@media (hover: hover) and (pointer: fine)': {
         default: null,
         ':hover': 'var(--surface-selected)',
+        ':active:not(:disabled)': 'color-mix(in srgb, var(--surface-selected) 88%, var(--text))',
       },
     },
-    backgroundImage: 'var(--gradient-apex)',
-    boxShadow: {
-      default: 'var(--shadow-control)',
-      '@media (hover: hover) and (pointer: fine)': {
-        default: null,
-        ':hover:not(:disabled)': 'var(--shadow-control-hover)',
-      },
-    },
+    backgroundImage: 'none',
+    boxShadow: 'none',
     fontSize: 'var(--fs-body)',
     fontWeight: 550,
     cursor: 'pointer',
@@ -134,60 +129,50 @@ const styles = stylex.create({
       '@media (prefers-reduced-motion: reduce)': 'none',
     },
     transition: {
-      default: 'transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background-color var(--fast), color var(--fast), border-color var(--fast), box-shadow var(--fast)',
+      default: 'transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background-color var(--fast), color var(--fast), border-color var(--fast)',
       '@media (prefers-reduced-motion: reduce)': 'none',
     },
   },
   buttonCompact: {
-    minHeight: 28,
+    minHeight: 26,
+    gap: 5,
     borderRadius: 'var(--radius-sm)',
     paddingInline: 9,
+    fontSize: 'var(--fs-ui)',
   },
-  // Primary: gray fill one step stronger, with apex gradient/border.
+  // Primary: solid matte flat accent fill with crisp contrast ink.
   buttonPrimary: {
     color: {
-      default: 'var(--text)',
+      default: 'var(--primary-ink)',
       '@media (hover: hover) and (pointer: fine)': {
         default: null,
-        ':hover': 'var(--text)',
+        ':hover': 'var(--primary-ink)',
       },
     },
     backgroundColor: {
-      default: 'var(--surface-selected)',
+      default: 'var(--interaction-accent, var(--primary-fill))',
       '@media (hover: hover) and (pointer: fine)': {
         default: null,
-        ':hover': 'color-mix(in srgb, var(--surface-selected) 82%, var(--text))',
+        ':hover': 'color-mix(in srgb, var(--interaction-accent, var(--primary-fill)) 88%, var(--text))',
       },
     },
-    backgroundImage: 'var(--gradient-apex)',
-    boxShadow: {
-      default: 'var(--shadow-control)',
-      '@media (hover: hover) and (pointer: fine)': {
-        default: null,
-        ':hover:not(:disabled)': 'var(--shadow-control-hover)',
-      },
-    },
-    borderColor: {
-      default: 'var(--border-apex)',
-      '@media (hover: hover) and (pointer: fine)': {
-        default: null,
-        ':hover': 'var(--apex)',
-      },
-    },
+    backgroundImage: 'none',
+    boxShadow: 'none',
+    borderColor: 'transparent',
     fontWeight: 600,
   },
   buttonDanger: {
-    borderRadius: 999,
-    paddingInline: 14,
-    color: '#ffffff',
+    borderRadius: 'var(--radius-sm)',
+    paddingInline: 12,
+    color: 'var(--canvas)',
     backgroundColor: {
       default: 'var(--danger)',
       '@media (hover: hover) and (pointer: fine)': {
         default: null,
-        ':hover': 'var(--danger)',
+        ':hover': 'color-mix(in srgb, var(--danger) 88%, var(--text))',
       },
     },
-    borderColor: 'var(--danger)',
+    borderColor: 'transparent',
     backgroundImage: {
       default: 'none',
       '@media (hover: hover) and (pointer: fine)': {
@@ -196,13 +181,7 @@ const styles = stylex.create({
       },
     },
     boxShadow: 'none',
-    filter: {
-      default: null,
-      '@media (hover: hover) and (pointer: fine)': {
-        default: null,
-        ':hover': 'brightness(0.94)',
-      },
-    },
+    fontWeight: 600,
   },
   buttonQuiet: {
     borderTopColor: 'transparent',
@@ -231,6 +210,75 @@ const styles = stylex.create({
         ':hover': 'var(--text)',
       },
     },
+  },
+  toggleTrack: {
+    appearance: 'none',
+    position: 'relative',
+    display: 'inline-flex',
+    alignItems: 'center',
+    flex: '0 0 auto',
+    width: 34,
+    height: 20,
+    margin: 0,
+    padding: 0,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: {
+      default: 'var(--border-strong)',
+      '@media (hover: hover) and (pointer: fine)': {
+        default: null,
+        ':hover:not(:disabled)': 'var(--text-tertiary)',
+      },
+    },
+    borderRadius: 999,
+    backgroundColor: 'var(--surface-selected)',
+    backgroundImage: 'none',
+    boxShadow: 'none',
+    cursor: {
+      default: 'pointer',
+      ':disabled': 'not-allowed',
+    },
+    opacity: {
+      default: 1,
+      ':disabled': 0.45,
+    },
+    transitionProperty: 'background-color, border-color',
+    transitionDuration: {
+      default: '160ms',
+      '@media (prefers-reduced-motion: reduce)': '0ms',
+    },
+    transitionTimingFunction: 'var(--ease-out)',
+  },
+  toggleTrackOn: {
+    backgroundColor: 'var(--interaction-accent)',
+    borderColor: {
+      default: 'var(--interaction-accent)',
+      '@media (hover: hover) and (pointer: fine)': {
+        default: null,
+        ':hover:not(:disabled)': 'var(--interaction-accent)',
+      },
+    },
+  },
+  toggleThumb: {
+    position: 'absolute',
+    top: '50%',
+    left: 2,
+    width: 14,
+    height: 14,
+    borderRadius: 999,
+    pointerEvents: 'none',
+    backgroundColor: 'var(--text-tertiary)',
+    transform: 'translate(0, -50%)',
+    transitionProperty: 'transform, background-color',
+    transitionDuration: {
+      default: '180ms',
+      '@media (prefers-reduced-motion: reduce)': '0ms',
+    },
+    transitionTimingFunction: 'var(--ease-out)',
+  },
+  toggleThumbOn: {
+    backgroundColor: 'var(--primary-ink)',
+    transform: 'translate(14px, -50%)',
   },
   selectRoot: {
     position: 'relative',
@@ -490,6 +538,44 @@ export function ApexButton({
     >
       {children}
     </AstryxButton>
+  )
+}
+
+export interface ApexToggleProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange' | 'type' | 'role'> {
+  checked: boolean
+  onChange(checked: boolean): void
+  xstyle?: stylex.StyleXStyles
+  ref?: Ref<HTMLButtonElement>
+}
+
+export function ApexToggle({
+  checked,
+  onChange,
+  disabled,
+  xstyle,
+  className = '',
+  onClick,
+  ref,
+  ...props
+}: ApexToggleProps) {
+  const trackStyle = stylex.props(styles.toggleTrack, checked && styles.toggleTrackOn, xstyle)
+  return (
+    <button
+      {...props}
+      ref={ref}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      className={[className, trackStyle.className].filter(Boolean).join(' ')}
+      style={trackStyle.style}
+      onClick={(event) => {
+        onClick?.(event)
+        if (!event.defaultPrevented && !disabled) onChange(!checked)
+      }}
+    >
+      <span aria-hidden="true" {...stylex.props(styles.toggleThumb, checked && styles.toggleThumbOn)} />
+    </button>
   )
 }
 

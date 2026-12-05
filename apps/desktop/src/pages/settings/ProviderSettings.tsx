@@ -3,12 +3,11 @@ import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
-import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowsClockwise, ArrowSquareOut, CaretRight, Gauge, Lightning, MagnifyingGlass } from '@/components/icons'
-import { ApexButton, IconButton } from '@/components/ui'
+import { ApexButton, ApexToggle, IconButton } from '@/components/ui'
 import { useMemo, useState } from 'react'
 import { errorMessage } from '@/lib/errors'
 import type { HarnessId, ApexModelCatalog, ApexModelDescriptor, } from '@/types/api'
@@ -162,13 +161,13 @@ export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnab
         {providers.map((provider) => {
           const busy = busyProvider === provider.id
           return <div className={`provider-row ${stylex.props(settingsStyles.providerRow).className ?? ""}`} key={provider.id}>
-            <CheckboxInput
-              label=""
+            <ApexToggle
               aria-label={`Show ${provider.name} provider`}
-              value={provider.enabled}
-              isDisabled={busy}
+              checked={provider.enabled}
+              disabled={busy}
               onChange={(checked) => void run(provider.id, () => onSetEnabled(provider.id, checked))}
-              className={`provider-row__toggle ${stylex.props(settingsStyles.providerRowToggle).className ?? ""}`}
+              className="provider-row__toggle"
+              xstyle={settingsStyles.providerRowToggle}
             />
             <div className={`provider-row__identity ${stylex.props(settingsStyles.providerRowIdentity).className ?? ""}`}><strong>{provider.name}</strong><small>{provider.availableModelCount.toLocaleString()} {provider.availableModelCount === 1 ? 'model' : 'models'} available</small></div>
           </div>
@@ -199,13 +198,13 @@ export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnab
               {model.fastModeSupported ? <span><Lightning size={11} /> Fast</span> : null}
               <span className={model.available && model.enabled !== false ? 'is-available' : ''}>{model.enabled === false ? 'Hidden' : 'Shown'}</span>
             </div>
-            <CheckboxInput
-              label=""
+            <ApexToggle
               aria-label={`Show ${model.name} model`}
-              value={model.enabled !== false}
-              isDisabled={busyProvider === `model:${model.key}`}
+              checked={model.enabled !== false}
+              disabled={busyProvider === `model:${model.key}`}
               onChange={(checked) => void run(`model:${model.key}`, () => onSetModelEnabled(model.key, checked))}
-              className={`provider-row__toggle provider-model-row__toggle ${stylex.props(settingsStyles.providerRowToggle, settingsStyles.providerModelRowToggle).className ?? ""}`}
+              className="provider-row__toggle provider-model-row__toggle"
+              xstyle={[settingsStyles.providerRowToggle, settingsStyles.providerModelRowToggle]}
             />
           </div>)}</div>
         </div>})}

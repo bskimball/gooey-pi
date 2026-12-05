@@ -72,9 +72,9 @@ describe('provider settings behavior and accessibility', () => {
     const onSetEnabled = vi.fn().mockRejectedValue(new Error('Provider policy was not saved'))
     await render(<ProviderSettings harness="pi" catalog={catalog} onRefresh={noop} onSetEnabled={onSetEnabled} onSetAllEnabled={noop} onSetAllDisabled={noop} onSetModelEnabled={noop} onOpenDocs={() => undefined} />)
 
-    const checkbox = container.querySelector<HTMLInputElement>('input[aria-label="Show Anthropic provider"]')
-    expect(checkbox).not.toBeNull()
-    await click(checkbox!)
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show Anthropic provider"]')
+    expect(toggle).not.toBeNull()
+    await click(toggle!)
 
     expect(onSetEnabled).toHaveBeenCalledWith('anthropic', true)
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('Provider policy was not saved')
@@ -133,7 +133,7 @@ describe('provider settings behavior and accessibility', () => {
 
     await click(button('Models'))
     const row = container.querySelector('.provider-model-row')
-    const toggle = row?.querySelector<HTMLInputElement>('input[aria-label="Show GPT-5.6 model"]')
+    const toggle = row?.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show GPT-5.6 model"]')
     expect(toggle).not.toBeNull()
     expect(row?.lastElementChild?.classList.contains('provider-model-row__toggle')).toBe(true)
     await click(toggle!)
