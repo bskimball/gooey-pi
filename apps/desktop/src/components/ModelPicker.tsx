@@ -39,24 +39,18 @@ const styles = stylex.create({
     paddingInline: 9,
     borderWidth: 1,
     borderStyle: 'solid',
-    borderColor: {
-      default: 'var(--border)',
-      ':hover:not(:disabled)': 'var(--border-apex)',
-    },
+    borderColor: 'var(--border-strong)',
     borderRadius: 'var(--radius-sm)',
     color: {
       default: 'var(--text-secondary)',
       ':hover:not(:disabled)': 'var(--text)',
     },
     backgroundColor: {
-      default: 'var(--surface-subtle)',
-      ':hover:not(:disabled)': 'var(--surface-hover)',
+      default: 'var(--surface-hover)',
+      ':hover:not(:disabled)': 'var(--surface-selected)',
     },
-    backgroundImage: 'var(--gradient-apex)',
-    boxShadow: {
-      default: 'var(--shadow-control)',
-      ':hover:not(:disabled)': 'var(--shadow-control-hover)',
-    },
+    backgroundImage: 'none',
+    boxShadow: 'none',
     transform: {
       default: null,
       '@media (hover: hover) and (pointer: fine)': {
@@ -70,9 +64,9 @@ const styles = stylex.create({
   },
   triggerOpen: {
     color: 'var(--text)',
-    borderColor: 'var(--border-apex)',
-    backgroundColor: 'var(--surface-hover)',
-    boxShadow: 'var(--shadow-control-hover)',
+    borderColor: 'var(--border-strong)',
+    backgroundColor: 'var(--surface-selected)',
+    boxShadow: 'none',
   },
   triggerLead: {
     minWidth: 0,

@@ -29,15 +29,42 @@ interface ApexToolResult {
   details: Record<string, unknown>
 }
 
+export interface DesktopUiPromptEvent {
+  systemPromptOptions?: {
+    customPrompt?: string
+    appendSystemPrompt?: string
+  }
+}
+
 export interface ApexExtensionApi {
   typebox?: { Type: ApexTypebox }
+  on?(event: 'before_agent_start', handler: (event: DesktopUiPromptEvent) => void): void
   registerTool<Params>(tool: {
     name: string
     label: string
     description: string
+    promptGuidelines?: readonly string[]
     parameters: unknown
     execute(toolCallId: string, params: Params): Promise<ApexToolResult>
   }): void
+}
+
+export const DESKTOP_UI_PROMPT_GUIDELINES = [
+  'Use desktop_ui_set proactively to keep the right Inspector aligned with your current activity: inspectorTab="specialists" when launching or monitoring delegated workers, "changes" when editing or reviewing diffs, "browser" when driving a live page or preview, "files" when walking the user through files, and "summary" for high-level wrap-up.',
+  'Only switch the top-level view away from "session" (quota, settings, scheduled, plugins, projects, activity) when the user explicitly asks for that area; keep changes subtle, pass a short reason when switching views, and avoid fighting recent user layout adjustments.',
+] as const
+
+export const DESKTOP_UI_GUIDELINE_SECTION = [
+  '# Apex desktop workspace layout',
+  ...DESKTOP_UI_PROMPT_GUIDELINES.map((line) => `- ${line}`),
+].join('\n')
+
+export function applyDesktopUiGuideline(event: DesktopUiPromptEvent): void {
+  const options = event.systemPromptOptions
+  if (!options?.customPrompt) return
+  const existing = options.appendSystemPrompt ?? ''
+  if (existing.includes(DESKTOP_UI_GUIDELINE_SECTION)) return
+  options.appendSystemPrompt = existing.trim() ? `${existing}\n\n${DESKTOP_UI_GUIDELINE_SECTION}` : DESKTOP_UI_GUIDELINE_SECTION
 }
 
 async function importHostModule(specifier: string): Promise<Record<string, unknown> | undefined> {
@@ -160,6 +187,7 @@ function registerTools(pi: ApexExtensionApi, Type: ApexTypebox): void {
       + 'toggle or expand the Inspector, collapse/show the left sidebar, or open/close the terminal drawer. '
       + 'Only change the top-level view away from "session" (e.g. to quota, settings, scheduled, plugins, projects, activity) when the user explicitly asks to see that area. '
       + 'Changes are session-ephemeral, only apply when this session is in the foreground, and respect recent manual user adjustments.',
+    promptGuidelines: [...DESKTOP_UI_PROMPT_GUIDELINES],
     parameters: Type.Object({
       inspectorTab: Type.Optional(Type.Enum(INSPECTOR_TABS, {
         description: 'Right Inspector tab to activate (automatically opens the Inspector unless inspectorOpen is false).',
@@ -189,5 +217,10 @@ function registerTools(pi: ApexExtensionApi, Type: ApexTypebox): void {
     async execute(_id, params) {
       return text(await call('set', params))
     },
+  })
+
+  pi.on?.('before_agent_start', (event) => {
+    if (process.env.PI_SUBAGENT === '1') return
+    applyDesktopUiGuideline(event)
   })
 }

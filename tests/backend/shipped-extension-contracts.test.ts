@@ -81,7 +81,7 @@ const expectedRegistrations: Record<string, Registration[]> = {
     { kind: 'event', name: 'before_provider_request' },
   ],
   'apex-visual-previews.ts': [{ kind: 'event', name: 'before_agent_start' }],
-  'apex-desktop-ui.ts': [{ kind: 'tool', name: 'desktop_ui_get' }, { kind: 'tool', name: 'desktop_ui_set' }],
+  'apex-desktop-ui.ts': [{ kind: 'tool', name: 'desktop_ui_get' }, { kind: 'tool', name: 'desktop_ui_set' }, { kind: 'event', name: 'before_agent_start' }],
 }
 
 const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly [string, string]>> = {

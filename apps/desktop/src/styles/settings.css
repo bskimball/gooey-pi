@@ -56,7 +56,7 @@
 @media (hover: hover) and (pointer: fine) {
   .text-size-options button:hover { color: var(--text); background: var(--surface-hover); }
 }
-.text-size-options button.is-active { color: var(--text); background: var(--surface-raised); box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+.text-size-options button.is-active { color: var(--text); background: var(--surface-selected); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .runtime-card > span { width: 34px; height: 34px; display: grid; place-items: center; border-radius: var(--radius-md); color: var(--danger); background: var(--danger-soft); }
 .runtime-card > span.is-online { color: var(--success); background: var(--success-soft); }
 .runtime-card > div { min-width: 0; flex: 1; display: flex; flex-direction: column; }
@@ -65,7 +65,6 @@
 .runtime-card code { font-size: var(--fs-micro); }
 .shortcut-row span { display: flex; align-items: center; gap: 7px; }
 .shortcut-row kbd { padding: 4px 7px; border: 1px solid var(--border); border-bottom-color: var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-subtle); }
-.shortcut-choice .button.is-active { color: var(--text); border-color: var(--apex); background: var(--surface-selected); }
 .provider-catalog-summary strong { font-size: var(--fs-ui); font-weight: 550; }
 .provider-catalog-summary small { color: var(--text-tertiary); font-size: var(--fs-micro); text-align: right; }
 .provider-row__identity strong { font-size: var(--fs-ui); font-weight: 550; }

@@ -4,9 +4,8 @@ import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { Banner } from '@astryxdesign/core/Banner'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { ArrowsClockwise, Keyboard, Robot } from '@/components/icons'
-import { ApexButton } from '@/components/ui'
+import { ApexButton, Segmented } from '@/components/ui'
 import { useState } from 'react'
 import { HARNESS_IDS, type HarnessId } from '@/types/api'
 import { useI18n } from '@/lib/i18n'
@@ -85,24 +84,12 @@ export function AgentSettings({ settings, meta, onUpdate, onRefreshHarnesses }: 
         <h2>Message shortcuts</h2>
         <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ""}`}>
           <span><strong>Enter while Pi is working</strong><small>{oppositeActionShortcut} always uses the opposite action. {newLineShortcut} adds a new line.</small></span>
-          <SegmentedControl
+          <Segmented
             label="Primary Enter action"
-            size="sm"
             value={settings.messageEnterAction}
-            onChange={(next) => {
-              if (next === 'queue' || next === 'steer') void onUpdate({ messageEnterAction: next })
-            }}
-            className={`shortcut-choice ${stylex.props(settingsStyles.shortcutChoice).className ?? ""}`}
-          >
-            {(['queue', 'steer'] as const).map((action) => (
-              <SegmentedControlItem
-                key={action}
-                value={action}
-                label={action === 'queue' ? 'Queue' : 'Steer'}
-                className={settings.messageEnterAction === action ? 'is-active' : ''}
-              />
-            ))}
-          </SegmentedControl>
+            options={[{ value: 'queue', label: 'Queue' }, { value: 'steer', label: 'Steer' }]}
+            onChange={(next) => { void onUpdate({ messageEnterAction: next }) }}
+          />
         </div>
         <div className={`shortcut-row ${stylex.props(settingsStyles.shortcutRow).className ?? ""}`}><span><Keyboard size={14} />{settings.messageEnterAction === 'queue' ? 'Queue message' : 'Steer current turn'}</span><kbd>Enter</kbd></div>
         <div className={`shortcut-row ${stylex.props(settingsStyles.shortcutRow).className ?? ""}`}><span><Keyboard size={14} />{settings.messageEnterAction === 'queue' ? 'Steer current turn' : 'Queue message'}</span><kbd>{oppositeActionShortcut}</kbd></div>

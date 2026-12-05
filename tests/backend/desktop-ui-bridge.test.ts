@@ -1,5 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopUiBridge } from '../../apps/desktop/electron/main/desktop-ui-bridge'
+import {
+  applyDesktopUiGuideline,
+  DESKTOP_UI_GUIDELINE_SECTION,
+  DESKTOP_UI_PROMPT_GUIDELINES,
+} from '../../apps/desktop/assets/extensions/apex-desktop-ui'
 import type { DesktopUiCommand } from '../../packages/core/src/types/api'
 
 async function callBridge(url: string, token: string, method: string, params: Record<string, unknown> = {}) {
@@ -107,5 +112,61 @@ describe('DesktopUiBridge', () => {
 
     const res = await callBridge(env.APEX_DESKTOP_UI_URL!, env.APEX_DESKTOP_UI_TOKEN!, 'get')
     expect(res.body).toEqual({ ok: true, result: { applied: false, reason: 'renderer_timeout' } })
+  })
+})
+
+describe('apex-desktop-ui prompt guidelines', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  })
+
+  it('registers bounded promptGuidelines on desktop_ui_set and appends under customPrompt only for lead sessions', async () => {
+    for (const line of DESKTOP_UI_PROMPT_GUIDELINES) {
+      expect(line.length).toBeLessThanOrEqual(400)
+    }
+
+    const stockEvent: { systemPromptOptions: { appendSystemPrompt?: string } } = { systemPromptOptions: {} }
+    applyDesktopUiGuideline(stockEvent)
+    expect(stockEvent.systemPromptOptions.appendSystemPrompt).toBeUndefined()
+
+    const customEvent = { systemPromptOptions: { customPrompt: 'Custom system prompt', appendSystemPrompt: '  Existing note.' } }
+    applyDesktopUiGuideline(customEvent)
+    applyDesktopUiGuideline(customEvent)
+    expect(customEvent.systemPromptOptions.appendSystemPrompt).toBe(`  Existing note.\n\n${DESKTOP_UI_GUIDELINE_SECTION}`)
+
+    vi.resetModules()
+    vi.stubEnv('APEX_DESKTOP_UI_URL', 'http://127.0.0.1:1/')
+    vi.stubEnv('APEX_DESKTOP_UI_TOKEN', 'test-token')
+    const mod = await import('../../apps/desktop/assets/extensions/apex-desktop-ui')
+    const tools: Array<{ name: string; promptGuidelines?: readonly string[] }> = []
+    let beforeStart: ((event: { systemPromptOptions?: { customPrompt?: string; appendSystemPrompt?: string } }) => void) | undefined
+    await mod.default({
+      registerTool(tool) { tools.push(tool) },
+      on(_event, handler) { beforeStart = handler },
+    })
+
+    expect(tools.find((tool) => tool.name === 'desktop_ui_set')?.promptGuidelines).toEqual([...DESKTOP_UI_PROMPT_GUIDELINES])
+    expect(beforeStart).toBeTypeOf('function')
+
+    const originalSubagent = process.env.PI_SUBAGENT
+    try {
+      delete process.env.PI_SUBAGENT
+      const leadEvent: { systemPromptOptions: { customPrompt: string; appendSystemPrompt?: string } } = {
+        systemPromptOptions: { customPrompt: 'Custom system prompt' },
+      }
+      beforeStart?.(leadEvent)
+      expect(leadEvent.systemPromptOptions.appendSystemPrompt).toBe(DESKTOP_UI_GUIDELINE_SECTION)
+
+      process.env.PI_SUBAGENT = '1'
+      const workerEvent: { systemPromptOptions: { customPrompt: string; appendSystemPrompt?: string } } = {
+        systemPromptOptions: { customPrompt: 'Custom system prompt' },
+      }
+      beforeStart?.(workerEvent)
+      expect(workerEvent.systemPromptOptions.appendSystemPrompt).toBeUndefined()
+    } finally {
+      if (originalSubagent === undefined) delete process.env.PI_SUBAGENT
+      else process.env.PI_SUBAGENT = originalSubagent
+    }
   })
 })

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { MarkdownText } from '../../apps/desktop/src/components/MarkdownText'
-import { applyVisualPreviewGuideline, VISUAL_PREVIEW_GUIDELINE } from '../../apps/desktop/assets/extensions/apex-visual-previews'
+import apexVisualPreviews, { applyVisualPreviewGuideline, VISUAL_PREVIEW_GUIDELINE } from '../../apps/desktop/assets/extensions/apex-visual-previews'
 
 describe('chat Markdown rendering', () => {
   it('groups consecutive image paragraphs and retains text around individual inline images', () => {
@@ -71,13 +71,49 @@ describe('chat Markdown rendering', () => {
     expect(html).not.toContain('<section>')
   })
 
-  it('asks the agent for HTML option previews without duplicating the guideline', () => {
-    const guidelines = ['Keep answers short.']
-    const event = { systemPromptOptions: { promptGuidelines: guidelines } }
+  it('appends visual preview instructions without duplication and forwards them to agy-acp', () => {
+    const event = { systemPromptOptions: { appendSystemPrompt: '  Keep answers short.' } }
     applyVisualPreviewGuideline(event)
     applyVisualPreviewGuideline(event)
-    expect(guidelines).toEqual(['Keep answers short.', VISUAL_PREVIEW_GUIDELINE])
+    expect(event.systemPromptOptions.appendSystemPrompt).toBe(`  Keep answers short.\n\n${VISUAL_PREVIEW_GUIDELINE}`)
+
+    const emptyEvent: { systemPromptOptions: { appendSystemPrompt?: string } } = { systemPromptOptions: {} }
+    applyVisualPreviewGuideline(emptyEvent)
+    expect(emptyEvent.systemPromptOptions.appendSystemPrompt).toBe(VISUAL_PREVIEW_GUIDELINE)
     applyVisualPreviewGuideline({})
+
+    const emitted: Array<{ event: string; payload: unknown }> = []
+    let handler: ((event: { systemPromptOptions?: { appendSystemPrompt?: string } }, ctx?: { model?: { provider?: string } }) => void) | undefined
+    apexVisualPreviews({
+      events: { emit: (name, payload) => { emitted.push({ event: name, payload }) } },
+      on: (_name, fn) => { handler = fn },
+    })
+    expect(handler).toBeTypeOf('function')
+
+    const originalSubagent = process.env.PI_SUBAGENT
+    try {
+      delete process.env.PI_SUBAGENT
+      const acpEvent: { systemPromptOptions: { appendSystemPrompt?: string } } = { systemPromptOptions: {} }
+      handler?.(acpEvent, { model: { provider: 'agy-acp' } })
+      expect(acpEvent.systemPromptOptions.appendSystemPrompt).toBe(VISUAL_PREVIEW_GUIDELINE)
+      expect(emitted).toEqual([{
+        event: 'pi:antigravity:context',
+        payload: { key: 'apex-visual-previews', text: `# Apex desktop chat previews\n\n${VISUAL_PREVIEW_GUIDELINE}` },
+      }])
+
+      emitted.length = 0
+      handler?.({ systemPromptOptions: {} }, { model: { provider: 'openai' } })
+      expect(emitted).toEqual([])
+
+      process.env.PI_SUBAGENT = '1'
+      const workerEvent: { systemPromptOptions: { appendSystemPrompt?: string } } = { systemPromptOptions: {} }
+      handler?.(workerEvent, { model: { provider: 'agy-acp' } })
+      expect(workerEvent.systemPromptOptions.appendSystemPrompt).toBeUndefined()
+      expect(emitted).toEqual([])
+    } finally {
+      if (originalSubagent === undefined) delete process.env.PI_SUBAGENT
+      else process.env.PI_SUBAGENT = originalSubagent
+    }
   })
 
   it('does not enable raw HTML or remote image loading', () => {

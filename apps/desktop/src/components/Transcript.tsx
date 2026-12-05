@@ -53,9 +53,10 @@ const styles = stylex.create({
     borderColor: 'var(--border-strong)',
     borderRadius: 999,
     color: 'var(--text)',
-    backgroundColor: 'color-mix(in srgb, var(--surface-raised) 92%, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--surface-raised) 94%, transparent)',
     backdropFilter: 'blur(8px)',
-    boxShadow: 'var(--shadow-control)',
+    backgroundImage: 'none',
+    boxShadow: 'none',
     fontSize: 'var(--fs-meta)',
     fontWeight: 550,
     cursor: 'pointer',
@@ -74,7 +75,7 @@ const styles = stylex.create({
     '@media (hover: hover) and (pointer: fine)': {
       ':hover': {
         backgroundColor: 'var(--surface-hover)',
-        borderColor: 'var(--border-apex)',
+        borderColor: 'var(--border-strong)',
       },
     },
   },
