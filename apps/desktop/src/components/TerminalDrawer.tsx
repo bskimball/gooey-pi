@@ -457,7 +457,7 @@ export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerPro
                       transition={instant ? { duration: 0 } : { type: 'spring', duration: 0.24, bounce: 0 }}
                     />
                   ) : null}
-                  <button type="button" {...stylex.props(terminalContext.tabButton)} role="tab" aria-selected={tab.id === activeTabId} onClick={() => setActiveTabId(tab.id)}>
+                  <button type="button" {...stylex.props(terminalContext.tabButton, tab.id === activeTabId && terminalContext.tabButtonActive)} role="tab" aria-selected={tab.id === activeTabId} onClick={() => setActiveTabId(tab.id)}>
                     <TerminalIcon size={14}/>
 
                     <span>{tab.label ?? `${tab.shellName} ${tab.number}`}</span>
@@ -483,7 +483,7 @@ export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerPro
                       transition={instant ? { duration: 0 } : { type: 'spring', duration: 0.24, bounce: 0 }}
                     />
                   ) : null}
-                  <button type="button" {...stylex.props(terminalContext.tabButton)} role="tab" aria-selected={job.key === activeTabId} title={`${job.id} · ${job.command}`} onClick={() => setActiveTabId(job.key)}>
+                  <button type="button" {...stylex.props(terminalContext.tabButton, job.key === activeTabId && terminalContext.tabButtonActive)} role="tab" aria-selected={job.key === activeTabId} title={`${job.id} · ${job.command}`} onClick={() => setActiveTabId(job.key)}>
                     <Lightning size={14}/>
                     <span>{job.title}</span>
                     <span className={[`terminal-live-dot ${job.status === 'running' ? 'is-connected' : ''}`, stylex.props(terminalStyles.terminalLiveDot, (job.status === 'running') && terminalStyles.terminalLiveDotIsConnected).className].filter(Boolean).join(' ')}/>

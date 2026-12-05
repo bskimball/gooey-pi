@@ -3,11 +3,11 @@ import type { ReactNode, RefObject } from 'react'
 import { TurnNavigator } from './transcript/turn-navigator'
 
 const styles = stylex.create({
-  // Sits above (not over) the transcript scroller, so a hairline is enough separation. Transparent keeps the
-  // app shell's --canvas-glow wash continuous instead of painting a flat --canvas band across it.
+  // Sits above (not over) the transcript scroller. A translucent darkening tint separates the
+  // chat header from the transcript while letting the shell's --canvas-glow wash read through.
   header: {
     position: 'relative', zIndex: 20, width: '100%', flexShrink: 0,
-    backgroundColor: 'transparent', borderBottom: '1px solid var(--border-subtle)',
+    backgroundColor: 'var(--transcript-header, transparent)', borderBottom: '1px solid var(--border-subtle)',
   },
   inner: {
     width: '100%', maxWidth: 'var(--transcript-measure)', marginInline: 'auto', display: 'flex', alignItems: 'center',

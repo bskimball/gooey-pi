@@ -64,16 +64,20 @@ const navStyles = stylex.create({
     },
   },
   itemActive: {
-    color: 'var(--text)',
+    color: 'var(--interaction-accent, var(--text))',
     backgroundColor: 'transparent',
     ':hover': {
-      color: 'var(--text)',
+      color: 'var(--interaction-accent, var(--text))',
       backgroundColor: 'transparent',
     },
   },
   itemActiveStatic: {
-    color: 'var(--text)',
+    color: 'var(--interaction-accent, var(--text))',
     backgroundColor: 'var(--surface-selected)',
+    ':hover': {
+      color: 'var(--interaction-accent, var(--text))',
+      backgroundColor: 'var(--surface-selected)',
+    },
   },
 })
 

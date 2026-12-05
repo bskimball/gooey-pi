@@ -274,6 +274,9 @@ export const contextStyles = stylex.create({
     transform: { default: 'none', ':active': 'scale(0.97)' },
     transition: 'transform 120ms ease-out',
   },
+  tabButtonActive: {
+    color: 'var(--interaction-accent, var(--terminal-control-active))',
+  },
   closeActive: {
     opacity: {
       default: .7,

@@ -249,7 +249,14 @@ export const styles = stylex.create({
     "borderRightColor": "var(--border-strong)",
     "borderBottomColor": "var(--border-strong)",
     "borderLeftColor": "var(--border-strong)",
-    "color": "var(--text)",
+    "color": {
+      "default": "var(--interaction-accent, var(--text))",
+      "@media (hover: hover) and (pointer: fine)": {
+        "default": null,
+        ":hover": "var(--interaction-accent, var(--text))"
+      },
+      ":focus-visible": "var(--interaction-accent, var(--text))"
+    },
     "backgroundColor": {
       "default": "var(--surface-selected)",
       "@media (hover: hover) and (pointer: fine)": {

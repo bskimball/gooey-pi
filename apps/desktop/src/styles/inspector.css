@@ -30,8 +30,8 @@
 		color: var(--text);
 	}
 }
-.inspector__tabs > button.is-active {
-	color: var(--text);
+.inspector__tabs > button:not(.icon-button)[aria-selected="true"] {
+	color: var(--interaction-accent, var(--text));
 }
 .inspector__tabs > .icon-button {
 	align-self: center;
@@ -406,7 +406,7 @@
 }
 .browser-tabstrip > button.is-active {
 	border-color: var(--border);
-	color: var(--text);
+	color: var(--interaction-accent, var(--text));
 	background: var(--canvas);
 }
 .browser-tabstrip__agent span {

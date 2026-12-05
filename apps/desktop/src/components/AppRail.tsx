@@ -111,7 +111,7 @@ export function AppRail({ view, vscodeProject, activeProjectScriptKind, onRunPro
         {onOpenInVsCode ? <IconButton xstyle={railStyles.button} label={vscodeProject ? `Open ${vscodeProject.name} in VS Code` : 'Open in VS Code'} disabled={!vscodeProject} onClick={() => { if (vscodeProject) onOpenInVsCode(vscodeProject.path) }}><Code size={16} /></IconButton> : null}
         {onToggleTerminal ? <IconButton xstyle={[railStyles.button, terminalOpen && railStyles.active]} className={terminalOpen ? 'is-active' : ''} label={`Toggle terminal (${terminalShortcut})`} aria-pressed={terminalOpen} onClick={onToggleTerminal}><Terminal size={16} /></IconButton> : null}
         <IconButton xstyle={[railStyles.button, voiceOpen && railStyles.active]} className={voiceOpen ? `is-active voice-toggle--active ${stylex.props(voiceStyles.voiceToggleActive).className}` : ''} label={voiceOpen ? 'Close realtime voice' : 'Open realtime voice'} aria-pressed={voiceOpen} onClick={onToggleVoice}><Waveform size={16} /></IconButton>
-        <IconButton xstyle={[railStyles.button, view === 'settings' && railStyles.active]} className={view === 'settings' ? 'is-active' : ''} label={`${t('nav.settings')} (${settingsShortcut})`} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => onNavigate('settings')}><Gear size={16} /></IconButton>
+        <IconButton xstyle={[railStyles.button, view === 'settings' && railStyles.current]} className={view === 'settings' ? 'is-active' : ''} label={`${t('nav.settings')} (${settingsShortcut})`} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => onNavigate('settings')}><Gear size={16} /></IconButton>
       </div>
     </nav>
   )

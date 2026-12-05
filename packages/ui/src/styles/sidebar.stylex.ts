@@ -427,7 +427,10 @@ export const styles = stylex.create({
     "outlineColor": { "default": null, ":focus-visible": "var(--focus)" },
     "outlineOffset": { "default": null, ":focus-visible": "-2px" },
   },
-  "sidebarAttentionRowIsSelected": { "color": "var(--text)", "fontWeight": 550 },
+  "sidebarAttentionRowIsSelected": {
+    "color": { "default": "var(--interaction-accent, var(--text))", ":hover": "var(--interaction-accent, var(--text))", ":focus-visible": "var(--interaction-accent, var(--text))" },
+    "fontWeight": 550,
+  },
   "sidebarAttentionTitle": { "minWidth": 0, "flexGrow": 1, "flexShrink": 1, "flexBasis": "0%", "overflowX": "hidden", "overflowY": "hidden", "whiteSpace": "nowrap", "textOverflow": "ellipsis" },
   "sidebarAttentionProject": {
     "maxWidth": "80px",
@@ -623,7 +626,7 @@ export const styles = stylex.create({
     "bottom": "6px",
     "width": "2px",
     "borderRadius": "2px",
-    "backgroundColor": "var(--apex)",
+    "backgroundColor": "var(--interaction-accent, var(--apex))",
     "pointerEvents": "none",
   },
   "rowIconButton": {
@@ -854,10 +857,11 @@ export const styles = stylex.create({
     "outlineColor": { "default": null, ":focus-visible": "var(--focus)" },
     "outlineOffset": { "default": null, ":focus-visible": "-2px" },
   },
-  "subagentRowSelected": { "color": "var(--text)", "backgroundColor": "var(--surface-hover)" },
+  "subagentRowSelected": { "color": { "default": "var(--interaction-accent, var(--text))", ":hover": "var(--interaction-accent, var(--text))" }, "backgroundColor": "var(--surface-hover)" },
   "subagentMark": { "display": "inline-grid", "placeItems": "center", "flexShrink": 0, "color": "var(--text-tertiary)" },
   "subagentMarkWaiting": { "color": "var(--warning)" },
   "subagentAgent": { "flexShrink": 0, "maxWidth": "45%", "overflowX": "hidden", "color": "var(--text-secondary)", "fontWeight": 550, "whiteSpace": "nowrap", "textOverflow": "ellipsis" },
+  "subagentAgentSelected": { "color": "var(--interaction-accent, var(--text))" },
   "subagentMission": { "minWidth": 0, "flexGrow": 1, "flexShrink": 1, "flexBasis": "0%", "overflowX": "hidden", "whiteSpace": "nowrap", "textOverflow": "ellipsis" },
   "subagentModel": { "flexShrink": 0, "maxWidth": "84px", "overflowX": "hidden", "color": "color-mix(in srgb, var(--text-tertiary) 72%, transparent)", "fontSize": "var(--fs-micro)", "whiteSpace": "nowrap", "textOverflow": "ellipsis" },
   "subagentMore": { "color": { "default": "color-mix(in srgb, var(--text-tertiary) 72%, transparent)", ":hover": "var(--text-secondary)" } },

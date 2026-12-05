@@ -186,7 +186,7 @@ export const styles = stylex.create({
     "backgroundAttachment": "scroll",
     "backgroundOrigin": "padding-box",
     "backgroundClip": "border-box",
-    "boxShadow": "inset 3px 0 0 var(--apex)",
+    "boxShadow": "inset 3px 0 0 var(--interaction-accent, var(--apex))",
   },
   "activityRowMain": {
     "minWidth": 0,

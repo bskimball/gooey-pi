@@ -44,7 +44,7 @@ export const styles = stylex.create({
     transition: { default: 'transform 120ms ease-out, opacity 120ms ease-out', '@media (prefers-reduced-motion: reduce)': 'none' },
   },
   highlighted: { transform: 'scaleX(1)', backgroundColor: 'var(--text)', opacity: 1 },
-  current: { transform: 'scaleX(1)', backgroundColor: 'var(--apex)', opacity: 1 },
+  current: { transform: 'scaleX(1)', backgroundColor: 'var(--interaction-accent, var(--apex))', opacity: 1 },
   instant: { transition: 'none' },
   anchor: { position: 'absolute', right: 'calc(100% + 8px)', transform: 'translateY(-50%)', pointerEvents: 'none' },
   preview: {

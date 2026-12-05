@@ -80,7 +80,7 @@ export const SidebarSubagents = memo(function SidebarSubagents({ session, specia
                     <span className={stylex.props(sidebarStyles.subagentMark, specialist.status === 'waiting' && sidebarStyles.subagentMarkWaiting).className} aria-hidden="true">
                       {specialist.status === 'waiting' ? <Question size={12} /> : <StatusMark state={specialistMarkState(specialist.status)} size={12} />}
                     </span>
-                    <span className={`session-subagent__agent ${stylex.props(sidebarStyles.subagentAgent).className ?? ''}`}>{specialist.agent}</span>
+                    <span className={`session-subagent__agent ${stylex.props(sidebarStyles.subagentAgent, isOpen && sidebarStyles.subagentAgentSelected).className ?? ''}`}>{specialist.agent}</span>
                     <span className={`session-subagent__mission ${stylex.props(sidebarStyles.subagentMission).className ?? ''}`}>{specialist.mission}</span>
                     {model ? <span className={`session-subagent__model ${stylex.props(sidebarStyles.subagentModel).className ?? ''}`}>{model}</span> : null}
                   </button>

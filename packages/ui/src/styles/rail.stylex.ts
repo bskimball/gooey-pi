@@ -14,6 +14,16 @@ export const styles = stylex.create({
   bottom: { marginTop: 'auto' },
   button: { width: 40, height: 40, flexShrink: 0 },
   active: { color: 'var(--text)', backgroundColor: 'var(--surface-hover)' },
+  current: {
+    color: {
+      default: 'var(--interaction-accent, var(--text))',
+      '@media (hover: hover) and (pointer: fine)': {
+        default: null,
+        ':hover': 'var(--interaction-accent, var(--text))',
+      },
+    },
+    backgroundColor: 'var(--surface-hover)',
+  },
   menu: {
     backgroundColor: 'var(--surface)',
     border: '1px solid var(--edge)',

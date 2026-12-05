@@ -55,10 +55,12 @@
   --edge: rgba(15, 32, 60, .12);
   /* Inner bevel on the panel side of a seam. */
   --edge-highlight: rgba(255, 255, 255, .7);
-  --focus: #3b7fb5;
+  --interaction-accent: #605091;
+  --focus: var(--interaction-accent);
   --apex: #2d6595;
   --apex-soft: #e8eff6;
   --canvas-glow: color-mix(in srgb, var(--apex) 7%, transparent);
+  --transcript-header: rgba(15, 23, 42, .04);
   --accent: #2d6595;
   --success: #0d755a;
   --success-soft: #e6f6f1;
@@ -150,10 +152,12 @@
   --border-strong: #344262;
   --edge: rgba(160, 185, 230, .12);
   --edge-highlight: rgba(255, 255, 255, .035);
-  --focus: #93bde3;
+  --interaction-accent: #b6a9df;
+  --focus: var(--interaction-accent);
   --apex: #7eb0dc;
   --apex-soft: #16212c;
   --canvas-glow: color-mix(in srgb, var(--apex) 14%, transparent);
+  --transcript-header: rgba(2, 5, 12, .42);
   --accent: #7eb0dc;
   --success: #4ade80;
   --success-soft: #0f2e28;

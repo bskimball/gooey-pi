@@ -60,6 +60,30 @@
 	outline-offset: var(--focus-outline-offset);
 }
 
+/* Selected Astryx tabs (Capabilities/Skills, Providers/Models, etc.) take the interaction accent
+   for current-location text and the existing indicator bar without touching arbitrary [aria-selected]. */
+.astryx-tab:is([role="tab"][aria-selected="true"], [aria-current="true"]) {
+	color: var(--interaction-accent, var(--color-text-primary));
+}
+.astryx-tab:is([role="tab"][aria-selected="true"], [aria-current="true"]) > .astryx-tab-indicator[data-selected="selected"] {
+	background-color: var(--interaction-accent, var(--color-accent));
+}
+
+/* Desktop primary actions and composer send use --interaction-accent while VS Code keeps its existing native styles. */
+body:not([class*='vscode-']) .composer {
+	--primary-fill: var(--interaction-accent);
+}
+body:not([class*='vscode-']) .button--primary:enabled {
+	background: var(--interaction-accent);
+	color: var(--primary-ink);
+	border-color: transparent;
+}
+@media (hover: hover) and (pointer: fine) {
+	body:not([class*='vscode-']) .button--primary:enabled:hover {
+		background: color-mix(in srgb, var(--interaction-accent) 90%, var(--text));
+	}
+}
+
 /* StyleX hides message actions until hover; the reveal must sit after the `stylex` layer to win. */
 .message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; }
 

@@ -43,6 +43,7 @@ body[class*='vscode-'] {
   --border: var(--vscode-widget-border, color-mix(in srgb, var(--text) 12%, transparent));
   --border-subtle: color-mix(in srgb, var(--text) 7%, transparent);
   --border-strong: var(--vscode-input-border, color-mix(in srgb, var(--text) 18%, transparent));
+  --interaction-accent: initial;
   --focus: var(--vscode-focusBorder, #007fd4);
   --apex: var(--vscode-textLink-foreground, #3794ff);
   --apex-soft: color-mix(in srgb, var(--apex) 14%, var(--canvas));
