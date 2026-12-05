@@ -83,6 +83,9 @@ export class RpcRuntime {
   // Pi answers an extension command's prompt only after its dialogs close, so
   // a pending prompt's deadline holds while one awaits the user (id -> expiry).
   private readonly blockingUiRequests = new Map<string, number>()
+  // Active background work reported by Pi extensions (e.g. async-tasks, bg-jobs)
+  // keeps an otherwise non-streaming runtime from being idle-evicted.
+  private readonly activeBackgroundWork = new Set<string>()
   private pendingBytes = 0
   private readonly lifecycle = createRpcRuntimeLifecycle()
   private readonly child: ChildProcessWithoutNullStreams
@@ -195,6 +198,7 @@ export class RpcRuntime {
     const activity = this.activity.getSnapshot()
     return Object.freeze({ ...this.info, isStreaming: streamingActivity(activity), isCompacting: compactingActivity(activity) })
   }
+  hasActiveBackgroundWork(): boolean { return this.activeBackgroundWork.size > 0 }
   childPid(): number | undefined { return this.child.pid }
   async handshake(): Promise<RuntimeInfo> {
     // Harnesses with a versioned protocol must agree on the version before any
@@ -516,6 +520,11 @@ export class RpcRuntime {
     if (value.type === 'session_action_update') {
       const actions = parseSessionActionSnapshot(value.actions)
       if (actions) this.info.sessionActions = actions
+    }
+    if (value.type === 'extension_ui_request' && value.method === 'setStatus'
+      && (value.statusKey === 'async-tasks' || value.statusKey === 'bg-jobs')) {
+      if (typeof value.statusText === 'string' && value.statusText.trim()) this.activeBackgroundWork.add(value.statusKey)
+      else this.activeBackgroundWork.delete(value.statusKey)
     }
     // The activity machine applies the turn, retry, continuation, and compaction
     // transitions; its actions emit any synthetic row closes ahead of this frame.

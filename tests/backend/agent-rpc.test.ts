@@ -1039,6 +1039,59 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     }
   })
 
+  it('keeps non-streaming runtimes alive while async background tasks are active, then expires them once cleared', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const cwd = mkdtempSync(join(tmpdir(), 'apex-rpc-bg-work-'))
+    dirs.push(cwd)
+    const executable = join(cwd, 'agent.cjs')
+    writeFileSync(executable, `#!/usr/bin/env node
+const input = require('node:readline').createInterface({ input: process.stdin })
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n')
+input.on('line', (line) => {
+  const command = JSON.parse(line)
+  if (command.type === 'prompt' && command.message === 'start-bg') {
+    send({ id: command.id, type: 'response', command: 'prompt', success: true })
+    send({ type: 'extension_ui_request', id: 'bg-on', method: 'setStatus', statusKey: 'async-tasks', statusText: '1 task' })
+    return
+  }
+  if (command.type === 'prompt' && command.message === 'clear-bg') {
+    send({ id: command.id, type: 'response', command: 'prompt', success: true })
+    send({ type: 'extension_ui_request', id: 'bg-off', method: 'setStatus', statusKey: 'async-tasks', statusText: undefined })
+    return
+  }
+  send({ id: command.id, type: 'response', command: command.type, success: true, data: command.type === 'get_state' ? { isStreaming: false } : {} })
+})
+`)
+    chmodSync(executable, 0o755)
+    const manager = managerFor(executable)
+    const events: string[] = []
+    manager.subscribe((envelope) => {
+      if (envelope.event.type === 'extension_ui_request' && typeof envelope.event.id === 'string') events.push(envelope.event.id)
+    })
+    try {
+      const started = await manager.start({ cwd })
+      await manager.command(started.runtimeId, { type: 'prompt', message: 'start-bg' })
+      await waitUntil(() => events.includes('bg-on'))
+
+      const now = Date.now()
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60_000)
+      vi.advanceTimersByTime(30_000)
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(manager.list()).toHaveLength(1)
+
+      await manager.command(started.runtimeId, { type: 'prompt', message: 'clear-bg' })
+      await waitUntil(() => events.includes('bg-off'))
+
+      nowSpy.mockReturnValue(now + 12 * 60_000)
+      vi.advanceTimersByTime(30_000)
+      await waitUntil(() => manager.list().length === 0)
+    } finally {
+      await manager.stopAll()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
   it('admits prompts while the initial context-usage request is unanswered', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'apex-rpc-ready-'))
     dirs.push(cwd)

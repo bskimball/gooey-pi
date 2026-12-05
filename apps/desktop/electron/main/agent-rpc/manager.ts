@@ -672,6 +672,7 @@ export class AgentRpcManager {
     if (this.activeCommands.has(runtime.runtimeId)) return false
     if (this.startingRuntimes.has(runtime.runtimeId)) return false
     if (this.retiringRuntimes.has(runtime.runtimeId)) return false
+    if (runtime.hasActiveBackgroundWork()) return false
     return !this.isBusy(runtime) && (runtime.snapshot().sessionActions?.queuedCount ?? 0) === 0
   }
 
