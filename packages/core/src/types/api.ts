@@ -27,8 +27,42 @@ export interface ApexExtensionApi {
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark'
-export type WorkspaceView = 'session' | 'projects' | 'activity' | 'scheduled' | 'plugins' | 'settings' | 'quota'
-export type InspectorTab = 'summary' | 'specialists' | 'changes' | 'browser' | 'files'
+export const WORKSPACE_VIEWS = ['session', 'projects', 'activity', 'scheduled', 'plugins', 'settings', 'quota'] as const
+export type WorkspaceView = (typeof WORKSPACE_VIEWS)[number]
+export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'files'] as const
+export type InspectorTab = (typeof INSPECTOR_TABS)[number]
+
+export interface DesktopUiLayoutSnapshot {
+  view: WorkspaceView
+  inspectorOpen: boolean
+  inspectorTab: InspectorTab
+  inspectorExpanded: boolean
+  sidebarOpen: boolean
+  terminalOpen: boolean
+  settingsSection?: string
+  activeSessionFile?: string
+}
+
+export interface DesktopUiCommand {
+  requestId: string
+  sessionFile?: string
+  action: 'get' | 'set'
+  view?: WorkspaceView
+  inspectorOpen?: boolean
+  inspectorTab?: InspectorTab
+  inspectorExpanded?: boolean
+  sidebarOpen?: boolean
+  terminalOpen?: boolean
+  settingsSection?: string
+  reason?: string
+}
+
+export interface DesktopUiCommandResult {
+  requestId: string
+  applied: boolean
+  reason?: string
+  layout?: DesktopUiLayoutSnapshot
+}
 export type SessionStatus = 'idle' | 'running' | 'waiting' | 'complete' | 'failed' | 'unknown'
 
 export const HARNESS_IDS = ['pi'] as const
@@ -1125,6 +1159,10 @@ export interface ApexApi {
     stop(key: string): Promise<boolean>
     dismiss(key: string): Promise<boolean>
     onEvent(callback: (event: BackgroundJobEvent) => void): () => void
+  }
+  desktopUi?: {
+    onCommand(callback: (command: DesktopUiCommand) => void): () => void
+    respond(result: DesktopUiCommandResult): Promise<void>
   }
   git: { status(cwd: string): Promise<GitStatus>; diff(cwd: string, path?: string, staged?: boolean): Promise<GitDiff>; stage(cwd: string, paths: string[]): Promise<boolean>; unstage(cwd: string, paths: string[]): Promise<boolean>; restore(cwd: string, paths: string[]): Promise<boolean>; commit(cwd: string, message: string): Promise<ProcessOutcome> }
   plugins: {

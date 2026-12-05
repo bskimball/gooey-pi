@@ -7,6 +7,7 @@ import type {
 	AppUpdateState,
 	ApexEventEnvelope,
 	BackgroundJobEvent,
+	DesktopUiCommand,
 	ApexApi,
 	CoordinatorAttachment,
 	CoordinatorHistory,
@@ -241,6 +242,11 @@ const api: ApexApi = {
 		dismiss: (key) => invoke("background-jobs:dismiss", key),
 		onEvent: (callback) =>
 			subscribe<BackgroundJobEvent>("background-jobs:event", callback),
+	},
+	desktopUi: {
+		onCommand: (callback) =>
+			subscribe<DesktopUiCommand>("desktop-ui:command", callback),
+		respond: (result) => invoke("desktop-ui:respond", result),
 	},
 	git: {
 		status: (cwd) => invoke("git:status", cwd),

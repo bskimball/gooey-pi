@@ -35,6 +35,7 @@ import type { ProjectService } from "./projects";
 import type { QuotaMonitorService } from "./quota";
 import type { AutomationService } from "./schedules/service";
 import type { BackgroundJobBridge } from "./background-jobs";
+import type { DesktopUiBridge } from "./desktop-ui-bridge";
 import type { SessionHandoff } from "./session-handoff";
 import type { SessionService } from "./sessions";
 import { SpecialistRegistry, type SpecialistPush } from "./specialists";
@@ -77,6 +78,7 @@ interface Services {
 	coordinator: ActivityCoordinatorService;
 	terminals: TerminalService;
 	backgroundJobs: Pick<BackgroundJobBridge, "list" | "stopJob" | "dismissJob">;
+	desktopUi?: Pick<DesktopUiBridge, "handleResult">;
 	git: GitService;
 	plugins: PluginService;
 	catalog: ModelCatalogProvider;
@@ -689,6 +691,10 @@ export function registerIpc(
 	handle("background-jobs:dismiss", (_event, key) =>
 		services.backgroundJobs.dismissJob(key),
 	);
+
+	handle("desktop-ui:respond", (_event, result) => {
+		services.desktopUi?.handleResult(result);
+	});
 
 	handle("git:status", (_event, cwd) => services.git.status(cwd));
 	handle("git:diff", (_event, cwd, path, staged) =>

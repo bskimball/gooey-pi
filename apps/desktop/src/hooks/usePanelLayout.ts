@@ -181,6 +181,7 @@ export function usePanelLayout({
     setInspectorWidth: changeInspectorWidth,
     inspectorDefaultWidth: browserSelected ? Math.max(INSPECTOR_MIN, Math.round((workspaceRowRef.current?.clientWidth ?? 820) / 2)) : INSPECTOR_DEFAULT,
     inspectorExpanded,
+    setInspectorExpanded,
     toggleInspectorExpanded,
     terminalHeight,
     setTerminalHeight,

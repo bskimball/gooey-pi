@@ -3,7 +3,7 @@ import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { appendTaskContext, EXCERPT_LIMIT, useTaskWorkflowContext, type TaskExcerpt } from '@/lib/task-context';
 import { cleanRequestErrorDetail } from "@/app/workspace";
@@ -280,6 +280,10 @@ export const Composer = memo(function Composer({
 			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
 				.IS_REACT_ACT_ENVIRONMENT,
 		);
+	const actionClusterId = useId();
+	const slideTransition = instant
+		? { duration: 0 }
+		: { type: "spring" as const, duration: 0.26, bounce: 0 };
 	const taskWorkflow = useTaskWorkflowContext();
 	const excerpts = taskExcerpts ?? taskWorkflow?.excerpts ?? [];
 	const removeExcerpts = onRemoveTaskExcerpts ?? taskWorkflow?.remove;
@@ -813,6 +817,19 @@ export const Composer = memo(function Composer({
 		}
 	};
 
+	const submitDisabled =
+		(!value.trim() &&
+			images.length === 0 &&
+			unsupportedFiles.length === 0 &&
+			annotations.length === 0 &&
+			!sharedSelection &&
+			!terminalSelection?.text &&
+			excerpts.length === 0) ||
+		processingImages ||
+		(!busy && admitting) ||
+		loading ||
+		disabled;
+
 	return (
 		<div className={`composer-wrap ${stylex.props(workbenchStyles.composerWrap, workbenchStyles.composerWrapDocked).className ?? ""}`}>
 			<AnimatePresence initial={false}>
@@ -1301,26 +1318,33 @@ export const Composer = memo(function Composer({
 							</Modal>
 						) : null}
 					</AnimatePresence>
+					<LayoutGroup id={actionClusterId}>
 					<div className={`composer__actions ${stylex.props(styles.actions).className}`}>
 						{dictation.state === "connecting" ||
 						dictation.state === "recording" ? (
-							<button
+							<motion.button
 								type="button"
+								layout={instant ? false : "position"}
+								transition={{ layout: slideTransition }}
 								{...stylex.props(styles.cancelDictation)}
 								aria-label="Cancel dictation"
 								title="Cancel dictation"
 								onClick={dictation.cancel}
 							>
 								<X size={14} />
-							</button>
+							</motion.button>
 						) : (
 							<ContextUsageRing
 								contextUsage={contextUsage}
 								sessionUsage={sessionUsage}
+								layout={instant ? false : "position"}
+								layoutTransition={slideTransition}
 							/>
 						)}
-						<button
+						<motion.button
 							type="button"
+							layout={instant ? false : "position"}
+							transition={{ layout: slideTransition }}
 							{...stylex.props(styles.dictation, dictation.state === 'recording' && styles.recording)}
 							aria-label={
 								dictation.state === "recording"
@@ -1377,63 +1401,35 @@ export const Composer = memo(function Composer({
 									)}
 								</motion.span>
 							</AnimatePresence>
-						</button>
+						</motion.button>
 						{dictation.state === "recording" ? (
-							<button
+							<motion.button
 								type="button"
+								layout={instant ? false : "position"}
+								transition={{ layout: slideTransition, scale: { duration: 0.11, ease: "easeOut" } }}
+								whileTap={instant ? undefined : { scale: 0.96 }}
 								{...stylex.props(styles.send)}
 								aria-label="Transcribe and send message"
 								onClick={() => void finishDictation(true)}
 							>
-								<ArrowUp size={17} />
-							</button>
+								<ArrowUp size={16} />
+							</motion.button>
 						) : (
 							<>
-								<button
+								<motion.button
 									type="button"
+									layout={instant ? false : "position"}
+									transition={{ layout: slideTransition, scale: { duration: 0.11, ease: "easeOut" } }}
+									whileTap={instant || submitDisabled ? undefined : { scale: 0.96 }}
 									{...stylex.props(styles.send, busy && styles.steer)}
 									aria-label={busy ? "Steer this run" : "Send message"}
 									title={busy ? "Steer this run" : undefined}
-									disabled={
-										(!value.trim() &&
-											images.length === 0 &&
-											unsupportedFiles.length === 0 &&
-											annotations.length === 0 && !sharedSelection &&
-											!terminalSelection?.text && excerpts.length === 0) ||
-										processingImages ||
-										(!busy && admitting) ||
-										loading ||
-										disabled
-									}
+									disabled={submitDisabled}
 									onClick={() => void submit(busy ? "steer" : "queue")}
 								>
-									<AnimatePresence mode="popLayout" initial={false}>
-										<motion.span
-											key={busy ? "steer" : "send"}
-											initial={instant ? false : { opacity: 0, scale: 0.25, filter: "blur(4px)" }}
-											animate={{
-												opacity: 1,
-												scale: 1,
-												filter: "blur(0px)",
-												transition: instant ? { duration: 0 } : { type: "spring", duration: 0.3, bounce: 0 },
-											}}
-											exit={
-												instant
-													? undefined
-													: {
-															opacity: 0,
-															scale: 0.25,
-															filter: "blur(4px)",
-															transition: { duration: 0.12, ease: [0.2, 0, 0, 1] },
-														}
-											}
-											style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-										>
-											<ArrowUp size={17} />
-										</motion.span>
-									</AnimatePresence>
-								</button>
-								<AnimatePresence mode="popLayout" initial={false}>
+									<ArrowUp size={16} />
+								</motion.button>
+								<AnimatePresence mode="popLayout" initial={false} anchorX="right">
 									{busy ? (
 										<motion.button
 											key="stop-run"
@@ -1441,23 +1437,26 @@ export const Composer = memo(function Composer({
 											{...stylex.props(styles.send, styles.stop)}
 											aria-label="Stop Pi"
 											title="Stop this run"
-											initial={instant ? false : { opacity: 0, scale: 0.25, filter: "blur(4px)" }}
+											initial={instant ? false : { opacity: 0, scale: 0.72, x: 6 }}
 											animate={{
 												opacity: 1,
 												scale: 1,
-												filter: "blur(0px)",
-												transition: instant ? { duration: 0 } : { type: "spring", duration: 0.3, bounce: 0 },
+												x: 0,
+												pointerEvents: "auto",
+												transition: instant ? { duration: 0 } : { type: "spring", duration: 0.26, bounce: 0, delay: 0.04 },
 											}}
 											exit={
 												instant
 													? undefined
 													: {
 															opacity: 0,
-															scale: 0.25,
-															filter: "blur(4px)",
+															scale: 0.72,
+															x: 0,
+															pointerEvents: "none",
 															transition: { duration: 0.12, ease: [0.2, 0, 0, 1] },
 														}
 											}
+											whileTap={instant ? undefined : { scale: 0.96 }}
 											onClick={() => void onStop()}
 										>
 											<Square {...stylex.props(styles.stopIcon)} size={10} fill="currentColor" aria-hidden="true" />
@@ -1467,6 +1466,7 @@ export const Composer = memo(function Composer({
 							</>
 						)}
 					</div>
+					</LayoutGroup>
 				</div>
 			</div>
 		</div>

@@ -55,6 +55,7 @@ import { WorktreeProvenance } from "./worktree-provenance";
 import { AgentCollaborationBridge } from "./collaboration/agent-bridge";
 import { ActivityCoordinatorService, buildCoordinatorInstructions, linkSpaceSession } from "./collaboration/coordinator";
 import { BackgroundJobBridge } from "./background-jobs";
+import { DesktopUiBridge } from "./desktop-ui-bridge";
 import {
 	configureGooeyPiAgentMessageSigning,
 	loadOrCreateGooeyPiAgentMessageKey,
@@ -142,6 +143,7 @@ let agentBrowserBridge: AgentBrowserBridge | null = null;
 let desktopLink: DesktopLinkServer | null = null;
 let agentCollaborationBridge: AgentCollaborationBridge | null = null;
 let backgroundJobBridge: BackgroundJobBridge | null = null;
+let desktopUiBridge: DesktopUiBridge | null = null;
 let backgroundMode: MacBackgroundController | null = null;
 const shutdown = createAppShutdown();
 let trustedRendererUrl = "";
@@ -1221,11 +1223,29 @@ async function bootstrap(): Promise<void> {
 			renderer.send("background-jobs:event", event);
 	});
 	backgroundJobBridge = jobsBridge;
+	const uiBridge = new DesktopUiBridge({
+		sendCommand: (command) => {
+			const renderer = mainWindow?.webContents;
+			if (
+				!isShutdownStarted(shutdown) &&
+				renderer &&
+				!renderer.isDestroyed() &&
+				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
+				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
+			) {
+				renderer.send("desktop-ui:command", command);
+				return true;
+			}
+			return false;
+		},
+	});
+	desktopUiBridge = uiBridge;
 	await Promise.all([
 		piScheduleBridge.start(),
 		browserBridge.start(),
 		collaborationBridge.start(),
 		jobsBridge.start(),
+		uiBridge.start(),
 	]);
 	agentScheduleBridges = [piScheduleBridge];
 	agentBrowserBridge = browserBridge;
@@ -1254,6 +1274,7 @@ async function bootstrap(): Promise<void> {
 				environment.GOOEYPI_COLLABORATION_TOKEN,
 			],
 			["background jobs", jobsBridge, environment.APEX_BACKGROUND_JOBS_TOKEN],
+			["desktop ui", uiBridge, environment.APEX_DESKTOP_UI_TOKEN],
 		];
 		for (const [name, bridge, token] of claims) {
 			try {
@@ -1298,6 +1319,8 @@ async function bootstrap(): Promise<void> {
 			...collaborationBridge.environmentFor({ ...scope, harness: "pi" }),
 			GOOEYPI_COORDINATOR_INSTRUCTIONS: space ? buildCoordinatorInstructions(space) : isCoordinator ? buildCoordinatorInstructions() : undefined,
 			...jobsBridge.environmentFor(scope),
+			...uiBridge.environmentFor(scope),
+			APEX_DESKTOP_UI_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'desktopUi').filename, extensionPathContext),
 			GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: piFastModeExtensionPath,
 			GOOEYPI_CUA_DRIVER_PATH: stateStore.getSettings().computerUseEnabled
 				? (cuaDriver.executable() ?? undefined)
@@ -1320,6 +1343,7 @@ async function bootstrap(): Promise<void> {
 			info.runtimeId,
 		);
 		jobsBridge.bindSession(environment.APEX_BACKGROUND_JOBS_TOKEN, info.sessionFile);
+		uiBridge.bindSession(environment.APEX_DESKTOP_UI_TOKEN, info.sessionFile);
 	});
 	piManager.setRuntimeEndListener((environment) =>
 		revokeRuntimeCapabilities(environment, piScheduleBridge),
@@ -1362,6 +1386,7 @@ async function bootstrap(): Promise<void> {
 			coordinator,
 			terminals,
 			backgroundJobs: jobsBridge,
+			desktopUi: uiBridge,
 			git,
 			plugins: piPlugins,
 			catalog: piCatalog,
@@ -1611,6 +1636,7 @@ app.on("before-quit", (event) => {
 		extensionBrowserBridge?.stop() ?? Promise.resolve(),
 		agentCollaborationBridge?.stop() ?? Promise.resolve(),
 		backgroundJobBridge?.stop() ?? Promise.resolve(),
+		desktopUiBridge?.stop() ?? Promise.resolve(),
 		automation?.stop() ?? Promise.resolve(),
 		terminals?.killAll() ?? Promise.resolve(),
 		piAgents?.stopAll() ?? Promise.resolve(),

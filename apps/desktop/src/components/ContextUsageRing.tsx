@@ -1,4 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
+import { motion, type Transition } from 'motion/react'
 import type { ApexContextUsage, SessionUsage } from '@/types/api'
 import { contextDialLabel } from '@/lib/format-cost'
 
@@ -63,13 +64,25 @@ const styles = stylex.create({
 })
 
 /** How much of the model's context the session has used, as a ring beside the send controls. */
-export function ContextUsageRing({ contextUsage, sessionUsage }: { contextUsage?: ApexContextUsage | null; sessionUsage?: SessionUsage | null }) {
+export function ContextUsageRing({
+  contextUsage,
+  sessionUsage,
+  layout = false,
+  layoutTransition,
+}: {
+  contextUsage?: ApexContextUsage | null
+  sessionUsage?: SessionUsage | null
+  layout?: 'position' | false
+  layoutTransition?: Transition
+}) {
   const percent = contextUsage?.percent === null || contextUsage?.percent === undefined ? null : Math.min(100, Math.max(0, contextUsage.percent))
   const label = contextDialLabel(contextUsage ?? undefined, sessionUsage ?? undefined)
   const color = percent === null ? 'var(--text-tertiary)' : percent >= 95 ? 'var(--danger)' : percent >= 80 ? 'var(--warning)' : 'var(--apex)'
   const dialStyle = stylex.props(styles.dial, styles.fill(percent ?? 0, color))
   return (
-    <span
+    <motion.span
+      layout={layout}
+      transition={layoutTransition ? { layout: layoutTransition } : undefined}
       className={`context-usage-dial ${dialStyle.className}`}
       role="meter"
       tabIndex={0}
@@ -83,6 +96,6 @@ export function ContextUsageRing({ contextUsage, sessionUsage }: { contextUsage?
       style={dialStyle.style}
     >
       <span {...stylex.props(styles.label)}>{percent === null ? '—' : Math.min(99, Math.round(percent))}</span>
-    </span>
+    </motion.span>
   )
 }

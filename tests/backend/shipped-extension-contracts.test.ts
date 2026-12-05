@@ -81,6 +81,7 @@ const expectedRegistrations: Record<string, Registration[]> = {
     { kind: 'event', name: 'before_provider_request' },
   ],
   'apex-visual-previews.ts': [{ kind: 'event', name: 'before_agent_start' }],
+  'apex-desktop-ui.ts': [{ kind: 'tool', name: 'desktop_ui_get' }, { kind: 'tool', name: 'desktop_ui_set' }],
 }
 
 const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly [string, string]>> = {
@@ -89,6 +90,7 @@ const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly
   browserAgent: ['APEX_BROWSER_URL', 'APEX_BROWSER_TOKEN'],
   schedule: ['APEX_SCHEDULE_URL', 'APEX_SCHEDULE_TOKEN'],
   collaboration: ['GOOEYPI_COLLABORATION_URL', 'GOOEYPI_COLLABORATION_TOKEN'],
+  desktopUi: ['APEX_DESKTOP_UI_URL', 'APEX_DESKTOP_UI_TOKEN'],
 }
 
 const UNPREFIXED_TOOLS = [
@@ -98,6 +100,7 @@ const UNPREFIXED_TOOLS = [
   'browser_click', 'browser_type', 'browser_press_key', 'browser_scroll', 'browser_evaluate',
   'scheduled_tasks_list', 'scheduled_task_create_once', 'scheduled_task_create_recurring',
   'scheduled_task_update', 'scheduled_task_manage',
+  'desktop_ui_get', 'desktop_ui_set',
 ]
 
 async function loadExtension(injection: ExtensionInjection, configured: boolean) {

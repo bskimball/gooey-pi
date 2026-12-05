@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HarnessId } from '../../src/types/api'
 
-export type ExtensionCapability = 'schedule' | 'browser' | 'browserAgent' | 'askUser' | 'collaboration' | 'piFastMode' | 'editor' | 'visualPreview'
+export type ExtensionCapability = 'schedule' | 'browser' | 'browserAgent' | 'askUser' | 'collaboration' | 'piFastMode' | 'editor' | 'visualPreview' | 'desktopUi'
 
 export interface ExtensionInjection {
   readonly capability: ExtensionCapability
@@ -20,6 +20,7 @@ const injectionsByHarness = {
     { capability: 'browserAgent', filename: 'apex-browser-agent.ts', environmentVariable: 'APEX_BROWSER_AGENT_EXTENSION_PATH' },
     { capability: 'askUser', filename: 'apex-ask-user.ts', environmentVariable: 'APEX_ASK_USER_EXTENSION_PATH' },
     { capability: 'collaboration', filename: 'apex-collaboration.ts', environmentVariable: 'GOOEYPI_COLLABORATION_EXTENSION_PATH' },
+    { capability: 'desktopUi', filename: 'apex-desktop-ui.ts', environmentVariable: 'APEX_DESKTOP_UI_EXTENSION_PATH' },
   ],
 } as const satisfies Readonly<Record<HarnessId, readonly ExtensionInjection[]>>
 
