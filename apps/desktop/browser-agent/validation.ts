@@ -38,6 +38,107 @@ function expectation(value: unknown): asserts value is Expectation {
   if (value.timeout_ms !== undefined) integer(value.timeout_ms, 0, 10000, 'timeout_ms')
   if (!['url_includes', 'title_includes', 'text_includes', 'text_absent', 'element', 'judge'].some((key) => value[key] !== undefined)) throw new Error('expect needs a condition')
 }
+const ALL_STEP_SCHEMA_KEYS = new Set([
+  'target', 'from', 'to', 'double', 'button', 'text', 'submit', 'clear', 'value',
+  'key', 'modifiers', 'repeat', 'url', 'direction', 'amount', 'x', 'y', 'ms', 'steps', 'expect',
+])
+
+function isEmptyDefaultTarget(value: unknown): boolean {
+  if (!record(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length === 0) return true
+  return keys.every((k) => {
+    const v = value[k]
+    return v === undefined || v === null || v === '' || v === 0
+  })
+}
+
+function isEmptyDefaultExpect(value: unknown): boolean {
+  if (!record(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length === 0) return false
+  return keys.every((k) => {
+    const v = value[k]
+    if (k === 'element') return v === undefined || v === null || isEmptyDefaultTarget(v)
+    return v === undefined || v === null || v === '' || v === 0
+  })
+}
+
+function isStrictDefaultStepValue(key: string, value: unknown): boolean {
+  if (value === undefined || value === null || value === '' || value === 0 || value === false) return true
+  if (Array.isArray(value) && value.length === 0) return true
+  if (key === 'target' || key === 'from' || key === 'to') return isEmptyDefaultTarget(value)
+  if (key === 'expect') return isEmptyDefaultExpect(value)
+  return false
+}
+
+/**
+ * Normalize OpenAI strict-mode flat-object payloads where every optional property
+ * in a step/target/expect schema is emitted with a zero/empty default.
+ */
+function normalizeStrictTarget(value: Record<string, unknown>, coordinates: boolean): void {
+  const isStrictShape = 'ref' in value && 'role' in value && 'name' in value && 'nth' in value && 'intent' in value
+  if (!isStrictShape) return
+  const hasCoords = typeof value.x === 'number' && typeof value.y === 'number' && (value.x > 0 || value.y > 0)
+  const hasRef = typeof value.ref === 'number' && value.ref > 0
+  const hasSemantic = (typeof value.role === 'string' && value.role.trim().length > 0)
+    || (typeof value.name === 'string' && value.name.trim().length > 0)
+
+  if (hasCoords && coordinates && !hasRef) {
+    for (const k of ['ref', 'role', 'name', 'nth', 'intent']) delete value[k]
+    return
+  }
+  if (value.x === 0 && value.y === 0 && (hasRef || hasSemantic)) {
+    delete value.x
+    delete value.y
+  }
+  if (hasRef && !hasCoords) {
+    for (const k of ['role', 'name', 'nth', 'intent']) delete value[k]
+    return
+  }
+  if (!hasRef && hasSemantic) {
+    delete value.ref
+    for (const k of ['role', 'name', 'intent']) {
+      if (value[k] === '') delete value[k]
+    }
+  }
+}
+
+function normalizeStrictExpect(value: Record<string, unknown>): void {
+  const isStrictShape = 'url_includes' in value && 'title_includes' in value && 'text_includes' in value && 'text_absent' in value
+  if (!isStrictShape) return
+  for (const k of ['url_includes', 'title_includes', 'text_includes', 'text_absent', 'judge']) {
+    if (value[k] === '') delete value[k]
+  }
+  if (value.timeout_ms === 0) delete value.timeout_ms
+  if (value.element !== undefined && isEmptyDefaultTarget(value.element)) {
+    delete value.element
+  } else if (record(value.element)) {
+    normalizeStrictTarget(value.element, false)
+  }
+}
+
+function normalizeStrictStep(step: Record<string, unknown>, allowedForAction: string[]): void {
+  const keep = new Set(['action', 'expect', ...allowedForAction])
+  for (const key of Object.keys(step)) {
+    if (!keep.has(key) && ALL_STEP_SCHEMA_KEYS.has(key) && isStrictDefaultStepValue(key, step[key])) {
+      delete step[key]
+    }
+  }
+  if (step.action !== 'expect' && step.expect !== undefined && isEmptyDefaultExpect(step.expect)) {
+    delete step.expect
+  } else if (record(step.expect)) {
+    normalizeStrictExpect(step.expect)
+  }
+  if (step.action === 'click' || step.action === 'type' || step.action === 'select') {
+    if (record(step.target)) normalizeStrictTarget(step.target, step.action === 'click')
+  }
+  if (step.action === 'drag') {
+    if (record(step.from)) normalizeStrictTarget(step.from, true)
+    if (record(step.to)) normalizeStrictTarget(step.to, true)
+  }
+}
+
 export function validateInput(value: unknown): asserts value is RunInput {
   if (!record(value) || !Array.isArray(value.steps) || value.steps.length < 1 || value.steps.length > 25) throw new Error('steps must contain 1 to 25 steps')
   fields(value, ['steps', 'tab_id'])
@@ -48,7 +149,10 @@ export function validateInput(value: unknown): asserts value is RunInput {
       click: ['target', 'double', 'button'], drag: ['from', 'to', 'steps'], type: ['target', 'text', 'submit', 'clear'], select: ['target', 'value'],
       press: ['key', 'modifiers', 'repeat'], navigate: ['url'], scroll: ['direction', 'amount', 'x', 'y'], wait: ['ms'], expect: [],
     }
-    if (typeof step.action === 'string' && allowed[step.action]) fields(step, ['action', 'expect', ...allowed[step.action]])
+    if (typeof step.action === 'string' && allowed[step.action]) {
+      normalizeStrictStep(step, allowed[step.action])
+      fields(step, ['action', 'expect', ...allowed[step.action]])
+    }
     if (step.expect !== undefined) expectation(step.expect)
     switch (step.action) {
       case 'click':

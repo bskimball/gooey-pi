@@ -167,4 +167,49 @@ describe('step validation', () => {
     for (const steps of [[], Array.from({ length: 26 }, () => ({ action: 'wait', ms: 0 }))]) expect(() => validateInput({ steps })).toThrow('1 to 25')
     expect(() => validateInput({ tab_id: 3, steps: [{ action: 'wait', ms: 0 }] })).toThrow('tab_id')
   })
+  it('accepts OpenAI strict-mode flat step payloads with empty default fields', () => {
+    const emptyTarget = { ref: 0, role: '', name: '', nth: 0, intent: '', x: 0, y: 0 }
+    const emptyExpect = { url_includes: '', title_includes: '', text_includes: '', text_absent: '', element: { ref: 0, role: '', name: '', nth: 0, intent: '' }, judge: '', timeout_ms: 0 }
+    const refClick = {
+      tab_id: 'bt-1',
+      steps: [{
+        action: 'click',
+        target: { ref: 25, role: 'button', name: 'Open accounts', nth: 0, intent: 'Open hub', x: 0, y: 0 },
+        from: { ...emptyTarget },
+        to: { ...emptyTarget },
+        double: false,
+        button: 'left',
+        text: '',
+        submit: false,
+        clear: false,
+        value: '',
+        key: '',
+        modifiers: [],
+        repeat: 0,
+        url: '',
+        direction: '',
+        amount: 0,
+        x: 0,
+        y: 0,
+        ms: 0,
+        steps: 0,
+        expect: { ...emptyExpect },
+      }],
+    }
+    expect(() => validateInput(refClick)).not.toThrow()
+    expect(refClick.steps[0].target).toEqual({ ref: 25 })
+    expect('from' in refClick.steps[0]).toBe(false)
+    expect('expect' in refClick.steps[0]).toBe(false)
+
+    const coordClick = {
+      steps: [{
+        action: 'click',
+        target: { ref: 0, role: 'button', name: 'Theme', nth: 0, intent: 'restore', x: 1334, y: 205 },
+        from: { ...emptyTarget },
+        to: { ...emptyTarget },
+      }],
+    }
+    expect(() => validateInput(coordClick)).not.toThrow()
+    expect(coordClick.steps[0].target).toEqual({ x: 1334, y: 205 })
+  })
 })
