@@ -29,9 +29,36 @@ export interface WorkerSidecarSnapshot {
   lifecycle: string
   generation?: number
   closed?: boolean
+  pid?: number
+  parentPid?: number
 }
 
 export type WorkerSidecarReader = (workerDir: string, sessionsRoot: string) => Promise<WorkerSidecarSnapshot | undefined>
+export type ProcessLivenessCheck = (pid: number) => boolean
+
+const LIVE_SIDECAR_LIFECYCLES = new Set(['running', 'starting', 'retrying', 'waiting'])
+
+function defaultIsProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function resolveSidecarLifecycle(
+  sidecar: WorkerSidecarSnapshot,
+  isProcessAlive: ProcessLivenessCheck,
+): string {
+  if (!LIVE_SIDECAR_LIFECYCLES.has(sidecar.lifecycle.toLowerCase())) return sidecar.lifecycle
+  if (sidecar.closed) return 'closed'
+  if (sidecar.pid !== undefined && !isProcessAlive(sidecar.pid)) return 'aborted'
+  if (sidecar.parentPid !== undefined && !isProcessAlive(sidecar.parentPid)) return 'aborted'
+  return sidecar.lifecycle
+}
 
 async function defaultReadWorkerSidecar(workerDir: string, sessionsRoot: string): Promise<WorkerSidecarSnapshot | undefined> {
   try {
@@ -51,6 +78,8 @@ async function defaultReadWorkerSidecar(workerDir: string, sessionsRoot: string)
       lifecycle: record.lifecycle,
       ...(typeof record.generation === 'number' && Number.isSafeInteger(record.generation) && record.generation > 0 ? { generation: record.generation } : {}),
       ...(typeof record.closed === 'boolean' ? { closed: record.closed } : {}),
+      ...(typeof record.pid === 'number' && Number.isSafeInteger(record.pid) && record.pid > 0 ? { pid: record.pid } : {}),
+      ...(typeof record.parentPid === 'number' && Number.isSafeInteger(record.parentPid) && record.parentPid > 0 ? { parentPid: record.parentPid } : {}),
     }
   } catch {
     return undefined
@@ -64,6 +93,7 @@ export interface SpecialistRegistryDeps {
   requireSessionPath(filePath: string): Promise<string>
   watchDirectory?: SpecialistWatchFactory
   readWorkerSidecar?: WorkerSidecarReader
+  isProcessAlive?: ProcessLivenessCheck
 }
 
 export type SpecialistPush =
@@ -124,10 +154,12 @@ export class SpecialistRegistry {
   private readonly sidecarWatches = new Map<string, SidecarWatch>()
   private readonly watchDirectory: SpecialistWatchFactory
   private readonly readWorkerSidecar: WorkerSidecarReader
+  private readonly isProcessAlive: ProcessLivenessCheck
 
   constructor(private readonly deps: SpecialistRegistryDeps) {
     this.watchDirectory = deps.watchDirectory ?? watchDirectory
     this.readWorkerSidecar = deps.readWorkerSidecar ?? defaultReadWorkerSidecar
+    this.isProcessAlive = deps.isProcessAlive ?? defaultIsProcessAlive
   }
 
   async list(filePath: unknown): Promise<SpecialistRosterEntry[]> {
@@ -258,9 +290,7 @@ export class SpecialistRegistry {
       if (!target) return
       const sidecar = await this.readWorkerSidecar(target.workerDir, target.sessionsRoot)
       if (sidecar && (!entry.instanceId || sidecar.instanceId === entry.instanceId)) {
-        const lifecycle = sidecar.closed && (sidecar.lifecycle === 'running' || sidecar.lifecycle === 'starting' || sidecar.lifecycle === 'retrying')
-          ? 'closed'
-          : sidecar.lifecycle
+        const lifecycle = resolveSidecarLifecycle(sidecar, this.isProcessAlive)
         const event = specialistLifecycleEvent(lifecycle, sidecar.generation)
         if (event) {
           const next = applySpecialistTransition({ status: entry.status, generation: entry.generation }, [event])
