@@ -8,6 +8,7 @@ import { useBrowserAnnotations, type BrowserAnnotationsApi } from '../../apps/de
 import type { InspectorProps } from '../../apps/desktop/src/components/Inspector'
 import { RunConfigSection } from '../../apps/desktop/src/components/inspector/RunConfigSection'
 import { SpecialistsPanel } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
+import type { Readiness } from '../../apps/desktop/src/components/inspector/readiness'
 import { SummaryPanel, type PiTodoItemSummary } from '../../apps/desktop/src/components/inspector/SummaryPanel'
 import type { EffectiveRunConfig, RuntimeInfo, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -731,6 +732,48 @@ describe('VS Code webview sub-agent inspection', () => {
     expect(container.querySelector('.apex-specialists-pane')).toBeNull()
 
     Reflect.deleteProperty(window, 'apex')
+  })
+})
+
+describe('SummaryPanel readiness', () => {
+  async function renderReadiness(readiness: Readiness) {
+    await act(async () => root.render(<SummaryPanel
+      summary={{ toolCount: 0, todos: [], specialists: [] }}
+      readiness={readiness}
+      git={{ isRepo: false, files: [] }}
+      automations={[]}
+      onOpenAutomation={vi.fn()}
+      onOpenSpecialist={vi.fn()}
+    />))
+  }
+
+  function expectFailureRow(text: string, state: 'failed' | 'stale') {
+    const row = [...container.querySelectorAll('.readiness-list > div')].find((element) => element.textContent === text)
+    expect(row, text).toBeDefined()
+    expect(row?.classList.contains(`is-${state}`)).toBe(true)
+    expect(row?.classList.contains(state === 'stale' ? 'is-failed' : 'is-stale')).toBe(false)
+    expect(row?.querySelector(`.status-mark--${state}`)).toBeTruthy()
+  }
+
+  it('downgrades a failed check after edits', async () => {
+    const render = (changesSince: number) => renderReadiness({ lastEditIndex: changesSince, checks: [{ kind: 'test', outcome: 'failed', changesSince }], reviews: [] })
+    await render(0)
+    expectFailureRow('Tests · Failed', 'failed')
+    await render(2)
+    expectFailureRow('Tests · Needs re-run · prior failure (2 later changes)', 'stale')
+  })
+
+  it('downgrades a blocking review after an edit and retains the prior verdict', async () => {
+    const render = (changesSince: number) => renderReadiness({ lastEditIndex: changesSince, checks: [], reviews: [{ agent: 'oracle', verdict: 'BLOCK', changesSince }] })
+    await render(0)
+    expectFailureRow('Oracle review · Verdict BLOCK', 'failed')
+    await render(1)
+    expectFailureRow('Oracle review · Needs re-review · prior BLOCK (1 later change)', 'stale')
+  })
+
+  it('scopes the empty readiness message to the task', async () => {
+    await renderReadiness({ lastEditIndex: -1, checks: [], reviews: [] })
+    expect(container.querySelector('.readiness-list')?.textContent).toContain('No checks detected for this task')
   })
 })
 

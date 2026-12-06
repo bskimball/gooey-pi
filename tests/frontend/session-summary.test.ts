@@ -424,7 +424,7 @@ describe('incremental inspector summary', () => {
 })
 
 describe('readiness extraction', () => {
-  const run = (id: string, command: string, text: string, extra: { isError?: boolean; details?: unknown } = {}): TranscriptMessage[] => [
+  const run = (id: string, command: string, text: string, extra: { isError?: boolean; streaming?: boolean; details?: unknown } = {}): TranscriptMessage[] => [
     message(`${id}-call`, [{ type: 'toolCall', id, name: 'bash', args: { command } }]),
     message(`${id}-result`, [{ type: 'toolResult', name: 'bash', text, ...extra }]),
   ]
@@ -435,6 +435,14 @@ describe('readiness extraction', () => {
       { type: 'toolResult', name: 'task', text },
     ])
   const outcomes = (messages: TranscriptMessage[]) => extractReadiness(messages).checks.map(({ kind, outcome }) => [kind, outcome])
+  const previousWork = () => [...run('before', 'npm test', 'exited with code 1'), task('review', 'oracle', 'Verdict: BLOCK'), edit('edit')]
+  const emptyReadiness = { checks: [], reviews: [], lastEditIndex: -1 }
+  const userMessage = (flags: Pick<TranscriptMessage, 'steerState' | 'kind'> = {}): TranscriptMessage => ({
+    id: 'user',
+    role: 'user',
+    parts: [{ type: 'text', text: 'Next request' }],
+    ...flags,
+  })
 
   it('reports nothing when no verification ran', () => {
     expect(extractReadiness([edit('e1')])).toEqual({ checks: [], reviews: [], lastEditIndex: 0 })
@@ -462,7 +470,7 @@ describe('readiness extraction', () => {
     const changesAfter = (...more: TranscriptMessage[]) => extractReadiness([...base, ...more]).checks[0].changesSince
     expect(changesAfter(...run('r', 'git status && ls && cat a.ts | head', 'x'))).toBe(0)
     expect(changesAfter(...run('lint', 'npm run lint', 'ok'))).toBe(0)
-    for (const command of ['printf hi > a.ts', 'sed -i s/a/b/ a.ts', 'rm a.ts', 'git checkout .', 'npm install', 'git commit -m x']) {
+    for (const command of ['printf hi > a.ts', 'sed -i s/a/b/ a.ts', 'rm a.ts', 'git checkout .', 'npm install']) {
       expect(changesAfter(...run('w', command, 'ok'))).toBe(1)
     }
     for (const command of ['npx eslint --fix a.ts', 'npm run lint -- --fix', 'npx eslint "--fix" a.ts']) {
@@ -538,13 +546,108 @@ describe('readiness extraction', () => {
     expect(extractReadiness([review, edit('e1')]).reviews[0].changesSince).toBe(1)
   })
 
-  it('keeps selector identity while relevant parts are unchanged', () => {
+  it.each(['new task', 'commit'])('clears checks, reviews and edits at a %s but recognizes an earlier writer when it settles', (boundary) => {
+    const start = message('start', [
+      { type: 'toolCall', name: 'task_start', args: { agent: 'machinist' } },
+      { type: 'toolResult', name: 'task_start', text: 'Worker launched', details: { worker: { id: 'task_1' } } },
+    ])
+    const boundaryMessages = boundary === 'commit' ? run('commit', 'git commit -m x', 'ok') : [userMessage()]
+    const afterBoundary = [...previousWork(), start, ...boundaryMessages]
+    expect(extractReadiness(afterBoundary)).toEqual(emptyReadiness)
+
+    const settled = message('settled', [
+      { type: 'toolCall', name: 'task_wait', args: { id: 'task_1' } },
+      { type: 'toolResult', name: 'task_wait', text: 'lifecycle: settled' },
+    ])
+    const nextCheck = run('after', 'npm test', 'ok')
+    expect(extractReadiness([...afterBoundary, ...nextCheck, settled]).checks).toEqual([{ kind: 'test', outcome: 'passed', changesSince: 1 }])
+  })
+
+  it.each([{ steerState: 'accepted' }, { steerState: 'read' }, { kind: 'steer-read-marker' }] satisfies Pick<TranscriptMessage, 'steerState' | 'kind'>[])(
+    'does not reset for a steer user message (%o)',
+    (flags) => {
+      const messages = previousWork()
+      const steer = userMessage(flags)
+      expect(extractReadiness([...messages, steer])).toEqual(extractReadiness(messages))
+      const select = createReadinessSelector()
+      const first = select(messages)
+      expect(select([...messages, steer])).toBe(first)
+    },
+  )
+
+  it('resets for a successful commit and records later simple commands in order', () => {
+    expect(extractReadiness([...previousWork(), ...run('commit', 'git commit -m x', 'ok')])).toEqual(emptyReadiness)
+    expect(extractReadiness([...previousWork(), ...run('commit', 'git add . && git commit -m "x" && npm test', 'ok')])).toEqual({
+      ...emptyReadiness,
+      checks: [{ kind: 'test', outcome: 'passed', changesSince: 0 }],
+    })
+    expect(extractReadiness([...previousWork(), ...run('commit', 'npm run lint && git commit -m x', 'ok')])).toEqual(emptyReadiness)
+  })
+
+  it.each([
+    { command: 'git commit -m x', text: 'exited with code 1' },
+    { command: 'git commit -m x', extra: { details: { exitCode: 1 } } },
+    { command: 'git commit -m x', extra: { isError: true } },
+    { command: 'git commit -m x', extra: { streaming: true } },
+    { command: 'git commit --dry-run' },
+    { command: 'git commit "--short"' },
+    { command: 'git commit --porcelain' },
+    { command: 'git commit -h' },
+    { command: 'git commit --help' },
+    { command: 'git commit -m x || true' },
+    { command: 'git commit -m x && echo done || true' },
+    { command: 'git commit -m x & wait' },
+    { command: 'echo "git commit -m x"' },
+  ])('keeps readiness for an unconfirmed commit (%o)', ({ command, text = 'ok', extra }) => {
+    const readiness = extractReadiness([...previousWork(), ...run('commit', command, text, extra)])
+    expect(readiness.checks).toMatchObject([{ kind: 'test', outcome: 'failed' }])
+    expect(readiness.reviews).toMatchObject([{ agent: 'oracle', verdict: 'BLOCK' }])
+    expect(readiness.lastEditIndex).toBeGreaterThanOrEqual(0)
+  })
+
+  it.each([
+    { name: 'powershell', args: { command: 'git commit -m x' } },
+    { name: 'codemode', args: { code: "await tools.bash({ command: 'git commit -m x' })" } },
+  ])('resets for a successful commit through $name', ({ name, args }) => {
+    const commit = message('commit', [
+      { type: 'toolCall', name, args },
+      { type: 'toolResult', name, text: 'ok' },
+    ])
+    expect(extractReadiness([...previousWork(), commit])).toEqual(emptyReadiness)
+  })
+
+  it.each([
+    { operation: 'commit', reset: true },
+    { operation: 'land', reset: true },
+    { operation: 'status', reset: false },
+    { operation: 'commit', reset: false, extra: { isError: true } },
+    { operation: 'land', reset: false, extra: { streaming: true } },
+  ])('resets only for a finished, successful shipping commit or land (%o)', ({ operation, reset, extra }) => {
+    const messages = previousWork()
+    const shipping = message('shipping', [
+      { type: 'toolCall', name: 'shipping', args: { operation } },
+      { type: 'toolResult', name: 'shipping', text: 'result', ...extra },
+    ])
     const select = createReadinessSelector()
-    const messages = run('t1', 'npm test', 'ok')
+    const first = select(messages)
+    const expected = reset ? emptyReadiness : first
+    expect(select([...messages, shipping])).toEqual(expected)
+    expect(extractReadiness([...messages, shipping])).toEqual(expected)
+  })
+
+  it('keeps selector identity on assistant chatter and resets on a new task', () => {
+    const select = createReadinessSelector()
+    const messages = previousWork()
     const first = select(messages)
     const chatter = message('chat', [{ type: 'text', text: 'hi' }])
     expect(select([...messages, chatter])).toBe(first)
     expect(select([...messages, chatter, edit('e1')])).not.toBe(first)
+    const newTask = [...messages, chatter, userMessage()]
+    const reset = select(newTask)
+    expect(reset).not.toBe(first)
+    expect(reset).toEqual(emptyReadiness)
+    expect(select([...newTask])).toBe(reset)
+    expect(select(messages)).toEqual(first)
   })
 
   it('pairs parallel bash calls, unnamed parallel results, and partial parallel runs followed by later calls', () => {

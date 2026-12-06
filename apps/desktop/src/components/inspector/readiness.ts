@@ -64,7 +64,7 @@ const SHELL_TOOLS = new Set(['bash', 'powershell'])
 const FILE_MUTATING_TOOLS = new Set(['edit', 'write', 'apply_patch', 'multi_edit'])
 const TASK_TOOLS = new Set(['task', 'task_start', 'task_wait', 'task_status', 'task_send', 'task_chain', 'async task settled', 'async-task-settled'])
 const VERDICT_TOOLS = new Set(['task', 'task_wait', 'task_status', 'async task settled', 'async-task-settled'])
-const RELEVANT_TOOLS = new Set([...SHELL_TOOLS, ...FILE_MUTATING_TOOLS, ...TASK_TOOLS, 'codemode'])
+const RELEVANT_TOOLS = new Set([...SHELL_TOOLS, ...FILE_MUTATING_TOOLS, ...TASK_TOOLS, 'codemode', 'shipping'])
 const REVIEW_AGENTS: readonly string[] = ['oracle', 'inspector']
 const WRITER_AGENTS = new Set(['machinist', 'artisan', 'stevedore', 'scribe', 'picasso'])
 const VERDICT = /^(?:outcome|verdict)\s*[:-]\s*(BLOCK|BLOCKED|PASS|ADVISORY|FAIL)\b/im
@@ -81,14 +81,14 @@ const CHECK_PATTERNS: Record<CheckKind, RegExp> = {
 }
 const READ_ONLY_COMMANDS = new Set(['cd', 'pushd', 'popd', 'ls', 'dir', 'cat', 'type', 'head', 'tail', 'grep', 'rg', 'find', 'pwd', 'echo', 'printf', 'wc', 'which', 'where', 'true', ':', 'sleep'])
 const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'rev-parse'])
+const COMMIT_PREVIEW_FLAGS = new Set(['--dry-run', '--short', '--porcelain', '-h', '--help'])
 const WRAPPER_RUNNERS = new Set(['npx', 'bunx', 'pnpx'])
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun'])
 
 interface SimpleCommand {
   words: string[]
-  /** Separators around this command, if any. */
   next: string | undefined
-  previous: string | undefined
+  redirects: boolean
 }
 
 const toolName = (name: string | undefined) => name?.toLowerCase()
@@ -115,7 +115,11 @@ function withoutQuotedText(text: string): string {
 }
 
 function parseCommand(command: string): { simple: SimpleCommand[]; opaque: boolean; redirects: boolean } {
-  const stripped = command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""')
+  const stripped = command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (quoted) => {
+    const literal = quoted.slice(1, -1)
+    // Keep preview flags recognizable without losing the marker for quoted arguments.
+    return COMMIT_PREVIEW_FLAGS.has(literal) ? `""${literal}` : '""'
+  })
   const pieces = stripped.split(/(&&|\|\||;|\||\r?\n)/)
   const simple: SimpleCommand[] = []
   for (let i = 0; i < pieces.length; i += 2) {
@@ -124,13 +128,14 @@ function parseCommand(command: string): { simple: SimpleCommand[]; opaque: boole
       .split(/\s+/)
       .map((word) => (word.includes('$(') ? word : word.replace(/^\(+|\)+$/g, '')))
       .filter(Boolean)
-    if (words.length) simple.push({ words, next: pieces[i + 1], previous: pieces[i - 1] })
+    const redirects = pieces[i].replace(/\d?>&\d|>\s*(?:\/dev\/null|nul)\b/gi, '').includes('>')
+    if (words.length) simple.push({ words, next: pieces[i + 1], redirects })
   }
   return {
     simple,
     // Command substitution and background jobs (a lone `&`) hide the exit status of what they run.
     opaque: /`|\$\(|(?:^|[^&>])&(?![&>])/.test(stripped),
-    redirects: stripped.replace(/\d?>&\d|>\s*(?:\/dev\/null|nul)\b/gi, '').includes('>'),
+    redirects: simple.some((command) => command.redirects),
   }
 }
 
@@ -176,9 +181,20 @@ function isReadOnly(words: readonly string[]): boolean {
   return READ_ONLY_COMMANDS.has(first)
 }
 
-function mayChangeWorkspace(command: string): boolean {
-  const { simple, opaque, redirects } = parseCommand(command)
-  return opaque || redirects || simple.some(({ words }) => !isReadOnly(words))
+function isGitCommit(words: readonly string[]): boolean {
+  const [first, subcommand, ...args] = invocation(words)
+  if (first !== 'git' || subcommand !== 'commit') return false
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i].replace(/^""/, '')
+    if (word === '--') break
+    if (COMMIT_PREVIEW_FLAGS.has(word)) return false
+    if (word === '-m' || word === '--message') i += 1
+  }
+  return true
+}
+
+function isTaskBoundary(message: TranscriptMessage): boolean {
+  return message.role === 'user' && message.steerState === undefined && message.kind !== 'steer-read-marker'
 }
 
 export function isReadinessPart(part: MessagePart): boolean {
@@ -255,29 +271,19 @@ function exitCodes(result: ToolResultPart): number[] {
   return codes
 }
 
-/**
- * Outcome per check kind the command invokes as a plain simple command; echo/grep/path mentions never count.
- * A pass counts only when every later command is a non-mutating check joined by `&&`; anything else could mask
- * the check's exit status or change files after it ran, so the result is unknown.
- */
-function checkOutcomes(command: string, result: ToolResultPart | undefined): Map<CheckKind, CheckOutcome> {
-  const { simple, opaque, redirects } = parseCommand(command)
-  const outcomes = new Map<CheckKind, CheckOutcome>()
-  simple.forEach(({ words }, position) => {
-    const kinds = checkKindsOf(words)
-    if (!kinds.length) return
-    let outcome: CheckOutcome
-    if (!result || result.streaming) outcome = 'running'
-    else if (result.isError || exitCodes(result).some((code) => code !== 0)) outcome = 'failed'
-    else {
-      const masked = opaque || simple.slice(position).some(({ next }) => next === '||' || next === '|')
-      const chainedWithAnd = simple.slice(position, -1).every(({ next }) => next === '&&')
-      const onlyChecksFollow = simple.slice(position + 1).every((later) => checkKindsOf(later.words).length > 0 && isReadOnly(later.words))
-      outcome = !masked && !redirects && chainedWithAnd && onlyChecksFollow ? 'passed' : 'unknown'
-    }
-    for (const kind of kinds) outcomes.set(kind, outcome)
-  })
-  return outcomes
+function shellOutcome(result: ToolResultPart | undefined): CheckOutcome {
+  if (!result || result.streaming) return 'running'
+  return result.isError || exitCodes(result).some((code) => code !== 0) ? 'failed' : 'passed'
+}
+
+/** A pass counts only when every later command is a non-mutating check joined by `&&`. */
+function checkOutcome(command: ReturnType<typeof parseCommand>, position: number, outcome: CheckOutcome): CheckOutcome {
+  if (outcome !== 'passed') return outcome
+  const { simple, opaque, redirects } = command
+  const masked = opaque || simple.slice(position).some(({ next }) => next === '||' || next === '|')
+  const chainedWithAnd = simple.slice(position, -1).every(({ next }) => next === '&&')
+  const onlyChecksFollow = simple.slice(position + 1).every((later) => checkKindsOf(later.words).length > 0 && isReadOnly(later.words))
+  return !masked && !redirects && chainedWithAnd && onlyChecksFollow ? 'passed' : 'unknown'
 }
 
 function extractCodemodeCommands(code: string): string[] {
@@ -291,7 +297,19 @@ function extractCodemodeCommands(code: string): string[] {
 }
 
 export function extractReadiness(messages: TranscriptMessage[]): Readiness {
-  return readinessFromParts(messages.flatMap((message) => (Array.isArray(message.parts) ? message.parts : [])))
+  const parts: MessagePart[] = []
+  const boundaries: number[] = []
+  for (const message of messages) {
+    if (isTaskBoundary(message)) boundaries.push(parts.length)
+    if (Array.isArray(message.parts)) for (const part of message.parts) parts.push(part)
+  }
+  return readinessFromParts(parts, boundaries)
+}
+
+function receiptWorkerId(result: ToolResultPart | undefined): string | undefined {
+  const details: unknown = result?.details
+  const worker = details && typeof details === 'object' && 'worker' in details ? details.worker : undefined
+  return worker && typeof worker === 'object' && 'id' in worker && typeof worker.id === 'string' ? worker.id : undefined
 }
 
 function settledWorkerIds(name: string, result: ToolResultPart | undefined): string[] {
@@ -299,8 +317,8 @@ function settledWorkerIds(name: string, result: ToolResultPart | undefined): str
   if (name === 'async task settled' || name === 'async-task-settled') {
     return [...result.text.matchAll(/^(task_\d+):\s*settled\b/gm)].map((match) => match[1])
   }
-  const detailsWorker = result.details && typeof result.details === 'object' ? (result.details as { worker?: { id?: unknown } }).worker?.id : undefined
-  if (typeof detailsWorker === 'string') return [detailsWorker]
+  const detailsWorker = receiptWorkerId(result)
+  if (detailsWorker !== undefined) return [detailsWorker]
   const matched = /^(task_\d+)\b/m.exec(result.text)?.[1]
   return matched ? [matched] : []
 }
@@ -320,26 +338,51 @@ function agentsOf(name: string, args: Record<string, unknown> | undefined, worke
   })
 }
 
-function readinessFromParts(parts: readonly MessagePart[]): Readiness {
+function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly number[]): Readiness {
   const pairedResults = pairResults(parts)
+  const taskBoundaries = new Set(boundaries)
   const changeIndexes: number[] = []
   const latestChecks = new Map<CheckKind, { state: SnapshotFrom<typeof checkMachine>; index: number }>()
   const latestReviews = new Map<ReviewAgent, { verdict: string; index: number }>()
   const workerAgents = new Map<string, string>()
 
-  const applyCommand = (command: string, result: ToolResultPart | undefined, index: number) => {
-    for (const [kind, outcome] of checkOutcomes(command, result)) {
-      const previous = latestChecks.get(kind)
-      const state = observeCheck(previous?.state, outcome)
-      // A suppressed run keeps the failure's position, so later changes still count against it.
-      if (state.value === outcome) latestChecks.set(kind, { state, index })
-    }
-    if (mayChangeWorkspace(command)) changeIndexes.push(index)
+  const reset = () => {
+    latestChecks.clear()
+    latestReviews.clear()
+    changeIndexes.length = 0
   }
 
-  for (let index = 0; index < parts.length; index += 1) {
+  const applyCommand = (command: string, result: ToolResultPart | undefined, index: number) => {
+    const parsed = parseCommand(command)
+    const { simple, opaque } = parsed
+    const outcome = shellOutcome(result)
+    let workspaceChanged = opaque
+    simple.forEach(({ words, redirects }, position) => {
+      if (outcome === 'passed' && !opaque && isGitCommit(words) && !simple.slice(position).some(({ next }) => next === '||')) {
+        reset()
+        workspaceChanged = false
+        return
+      }
+      const kinds = checkKindsOf(words)
+      if (kinds.length) {
+        const observed = checkOutcome(parsed, position, outcome)
+        for (const kind of kinds) {
+          const previous = latestChecks.get(kind)
+          const state = observeCheck(previous?.state, observed)
+          // A suppressed run keeps the failure's position, so later changes still count against it.
+          if (state.value === observed) latestChecks.set(kind, { state, index })
+        }
+      }
+      workspaceChanged ||= redirects || !isReadOnly(words)
+    })
+    if (workspaceChanged) changeIndexes.push(index)
+  }
+
+  // A boundary at parts.length still resets readiness, even before any new tool runs.
+  for (let index = 0; index <= parts.length; index += 1) {
+    if (taskBoundaries.has(index)) reset()
     const part = parts[index]
-    if (part.type !== 'toolCall') continue
+    if (part?.type !== 'toolCall') continue
     const name = part.name.toLowerCase()
     const args = part.args && typeof part.args === 'object' ? (part.args as Record<string, unknown>) : undefined
     if (FILE_MUTATING_TOOLS.has(name)) {
@@ -349,11 +392,14 @@ function readinessFromParts(parts: readonly MessagePart[]): Readiness {
     } else if (name === 'codemode' && typeof args?.code === 'string') {
       const found = pairedResults.get(index)
       for (const command of extractCodemodeCommands(args.code)) applyCommand(command, found?.part, index)
+    } else if (name === 'shipping' && (args?.operation === 'commit' || args?.operation === 'land')) {
+      const result = pairedResults.get(index)?.part
+      if (result && !result.streaming && !result.isError) reset()
     } else if (TASK_TOOLS.has(name)) {
       const found = pairedResults.get(index)
-      if (name === 'task_start' && typeof args?.agent === 'string') {
-        const started = found ? /\b(?:started|reused)\s+(task_\d+)\b/i.exec(found.part.text)?.[1] : undefined
-        if (started) workerAgents.set(started, args.agent.toLowerCase())
+      if (name === 'task_start' && typeof args?.agent === 'string' && found) {
+        const started = receiptWorkerId(found.part) ?? /\b(?:started|reused)\s+(task_\d+)\b/i.exec(found.part.text)?.[1]
+        if (started !== undefined) workerAgents.set(started, args.agent.toLowerCase())
       }
       const agents = agentsOf(name, args, workerAgents, found?.part)
       if (agents.some((agent) => WRITER_AGENTS.has(agent))) changeIndexes.push(found?.index ?? index)
@@ -381,15 +427,18 @@ function readinessFromParts(parts: readonly MessagePart[]): Readiness {
 
 const sameItems = <T>(left: readonly T[], right: readonly T[]) => left.length === right.length && left.every((item, index) => item === right[index])
 
-/** Per-inspector selector: only relevant tool parts are collected, and the result keeps its identity until they change. */
+/** Per-inspector selector: keeps its identity until relevant tool parts or task boundaries change. */
 export function createReadinessSelector() {
   const perMessage = new Map<string, { message: TranscriptMessage; parts: MessagePart[] }>()
   let lastParts: MessagePart[] = []
+  let lastBoundaries: number[] = []
   let readiness: Readiness = { checks: [], reviews: [], lastEditIndex: -1 }
   return (messages: TranscriptMessage[]): Readiness => {
     const next = new Map<string, { message: TranscriptMessage; parts: MessagePart[] }>()
     const collected: MessagePart[] = []
+    const boundaries: number[] = []
     for (const message of messages) {
+      if (isTaskBoundary(message)) boundaries.push(collected.length)
       const cached = perMessage.get(message.id)
       let entry = cached?.message === message ? cached : undefined
       if (!entry) {
@@ -401,9 +450,10 @@ export function createReadinessSelector() {
     }
     perMessage.clear()
     for (const [id, entry] of next) perMessage.set(id, entry)
-    if (!sameItems(lastParts, collected)) {
+    if (!sameItems(lastParts, collected) || !sameItems(lastBoundaries, boundaries)) {
       lastParts = collected
-      readiness = readinessFromParts(collected)
+      lastBoundaries = boundaries
+      readiness = readinessFromParts(collected, boundaries)
     }
     return readiness
   }

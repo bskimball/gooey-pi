@@ -186,6 +186,7 @@ export const SummaryReadiness: Story = {
         checks: [
           { kind: 'test', outcome: 'passed', changesSince: 0 },
           { kind: 'lint', outcome: 'failed', changesSince: 0 },
+          { kind: 'format', outcome: 'failed', changesSince: 2 },
           { kind: 'typecheck', outcome: 'running', changesSince: 0 },
           { kind: 'build', outcome: 'unknown', changesSince: 1 },
         ],

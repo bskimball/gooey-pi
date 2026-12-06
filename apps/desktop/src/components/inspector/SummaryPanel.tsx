@@ -16,20 +16,29 @@ export type { PiSpecialistSummary, PiTodoItemSummary, TranscriptSummary } from '
 
 const CHECK_LABELS: Record<ReadinessCheck['kind'], string> = { test: 'Tests', lint: 'Lint', typecheck: 'Typecheck', build: 'Build', format: 'Format' }
 const REVIEW_LABELS: Record<Review['agent'], string> = { oracle: 'Oracle review', inspector: 'Inspector review' }
-const staleSuffix = (changes: number) => changes > 0 ? ` · may be stale (${changes} later ${changes === 1 ? 'change' : 'changes'})` : ''
+const changeCountText = (changes: number) => `${changes} later ${changes === 1 ? 'change' : 'changes'}`
+const staleSuffix = (changes: number) => changes > 0 ? ` · may be stale (${changeCountText(changes)})` : ''
 
-function checkState({ outcome, changesSince }: ReadinessCheck): string {
-  if (outcome === 'unknown') return 'Result unverified'
-  if (outcome === 'failed') return 'Failed'
-  if (outcome === 'running') return 'Running'
-  return `Passed${staleSuffix(changesSince)}`
+type RowState = { mark: StatusMarkState; className: string; text: string }
+
+function checkState({ outcome, changesSince }: ReadinessCheck): RowState {
+  const stale = changesSince > 0
+  switch (outcome) {
+    case 'failed': return stale
+      ? { mark: 'stale', className: 'is-stale', text: `Needs re-run · prior failure (${changeCountText(changesSince)})` }
+      : { mark: 'failed', className: 'is-failed', text: 'Failed' }
+    case 'passed': return { mark: 'done', className: stale ? 'is-stale' : '', text: `Passed${staleSuffix(changesSince)}` }
+    case 'running': return { mark: 'running', className: stale ? 'is-current is-stale' : 'is-current', text: 'Running' }
+    case 'unknown': return { mark: 'stale', className: 'is-stale', text: 'Result unverified' }
+  }
 }
 
-function reviewState({ verdict, changesSince }: Review): string {
-  return `Verdict ${verdict}${staleSuffix(changesSince)}`
+function reviewState({ verdict, changesSince }: Review): RowState {
+  const isPassing = verdict === 'PASS' || verdict === 'ADVISORY'
+  if (isPassing) return { mark: 'done', className: changesSince > 0 ? 'is-stale' : '', text: `Verdict ${verdict}${staleSuffix(changesSince)}` }
+  if (changesSince > 0) return { mark: 'stale', className: 'is-stale', text: `Needs re-review · prior ${verdict} (${changeCountText(changesSince)})` }
+  return { mark: 'failed', className: 'is-failed', text: `Verdict ${verdict}` }
 }
-
-const checkMark = (outcome: ReadinessCheck['outcome']): StatusMarkState => outcome === 'passed' ? 'done' : outcome === 'failed' ? 'failed' : outcome === 'running' ? 'running' : 'stale'
 
 function deliveryLine(git: GitStatus): string {
   if (!git.isRepo) return 'Git repository not detected'
@@ -67,9 +76,15 @@ export const SummaryPanel = memo(function SummaryPanel({ summary, readiness, run
       {todos.length > 0 ? <SummaryPlan key={sessionKey} todos={todos} /> : null}
       <SummaryAgentsSection specialists={summary.specialists} onOpenSpecialist={onOpenSpecialist} />
       <section className={`summary-section ${stylex.props(inspectorStyles.summarySection).className ?? ""}`}><h3>Readiness</h3><div className={`progress-list readiness-list ${stylex.props(inspectorStyles.progressList).className ?? ""}`}>
-        {readiness.checks.length || readiness.reviews.length ? null : <div><StatusMark state="pending" size={14} /><span>No checks detected in this session</span></div>}
-        {readiness.checks.map((check) => <div key={check.kind} className={`${check.outcome === 'failed' ? 'is-failed' : check.outcome === 'running' ? 'is-current' : ''}${check.changesSince > 0 || check.outcome === 'unknown' ? ' is-stale' : ''}`}><StatusMark state={checkMark(check.outcome)} size={14} /><span>{CHECK_LABELS[check.kind]} · {checkState(check)}</span></div>)}
-        {readiness.reviews.map((review) => <div key={review.agent} className={`${review.verdict === 'PASS' || review.verdict === 'ADVISORY' ? '' : 'is-failed'}${review.changesSince > 0 ? ' is-stale' : ''}`}><StatusMark state={review.verdict === 'PASS' || review.verdict === 'ADVISORY' ? 'done' : 'failed'} size={14} /><span>{REVIEW_LABELS[review.agent]} · {reviewState(review)}</span></div>)}
+        {readiness.checks.length || readiness.reviews.length ? null : <div><StatusMark state="pending" size={14} /><span>No checks detected for this task</span></div>}
+        {readiness.checks.map((check) => {
+          const { mark, className, text } = checkState(check)
+          return <div key={check.kind} className={className}><StatusMark state={mark} size={14} /><span>{CHECK_LABELS[check.kind]} · {text}</span></div>
+        })}
+        {readiness.reviews.map((review) => {
+          const { mark, className, text } = reviewState(review)
+          return <div key={review.agent} className={className}><StatusMark state={mark} size={14} /><span>{REVIEW_LABELS[review.agent]} · {text}</span></div>
+        })}
         <div className={git.files.length ? 'is-current' : ''}><span className={`status-mark-spacer ${stylex.props(inspectorStyles.statusMarkSpacer).className ?? ""}`} aria-hidden="true" /><span>{deliveryLine(git)}</span></div>
         <div><span className={`status-mark-spacer ${stylex.props(inspectorStyles.statusMarkSpacer).className ?? ""}`} aria-hidden="true" /><span>{toolCount} tool {toolCount === 1 ? 'call' : 'calls'} recorded</span></div>
       </div></section>
