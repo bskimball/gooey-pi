@@ -77,11 +77,21 @@ export function resultImages(value: unknown): Extract<MessagePart, { type: 'imag
 }
 
 export function agentMessagePart(raw: Record<string, unknown>): Extract<MessagePart, { type: 'agentMessage' }> | undefined {
-  if (raw.customType !== 'agent_message') return undefined
-  const details = record(raw.details)
-  const from = record(details?.from)
-  const text = string(details?.message) ?? string(raw.content) ?? ''
-  return { type: 'agentMessage', text, agentName: string(from?.sessionName) }
+  if (raw.customType === 'agent_message') {
+    const details = record(raw.details)
+    const from = record(details?.from)
+    const text = string(details?.message) ?? string(raw.content) ?? ''
+    return { type: 'agentMessage', text, agentName: string(from?.sessionName) }
+  }
+  if (raw.customType === 'intercom_message') {
+    const details = record(raw.details)
+    const from = record(details?.from)
+    const text = string(details?.bodyText) ?? string(raw.content) ?? resultText(raw)
+    const rawName = string(from?.name)
+    const agentName = rawName && rawName.trim() ? rawName : string(from?.id)?.slice(0, 8)
+    return { type: 'agentMessage', text, agentName }
+  }
+  return undefined
 }
 
 export function asyncTaskSettledParts(

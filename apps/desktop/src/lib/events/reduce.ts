@@ -263,6 +263,24 @@ export function replayApexEvents(
     return true
   }
 
+  const appendAgentMessage = (source: Record<string, unknown>): boolean => {
+    const part = agentMessagePart(source)
+    if (!part) return false
+    if (source.customType === 'intercom_message' && lastStreamingAssistant < 0) {
+      copyTranscript()
+      next.push({
+        id: nextTranscriptId('agent'),
+        role: 'agent',
+        timestamp: typeof source.timestamp === 'number' && Number.isFinite(source.timestamp) ? source.timestamp : Date.now(),
+        agentName: part.agentName,
+        parts: [withPartId({ type: 'text', text: part.text })],
+      })
+      return true
+    }
+    appendNode(draftParts(assistantIndex()), withPartId(part))
+    return true
+  }
+
   for (const raw of events) {
     if (stats) stats.eventScans += 1
     const type = string(raw.type) ?? string(raw.event)
@@ -340,7 +358,7 @@ export function replayApexEvents(
     }
     if (type === 'message_end') {
       const message = record(raw.message)
-      if (message?.role === 'custom' && appendSettlementNotice(message)) continue
+      if (message?.role === 'custom' && (appendSettlementNotice(message) || appendAgentMessage(message))) continue
       if (message?.role !== 'assistant') continue
       const index = assistantIndex()
       const images = resultImages(message)
@@ -464,9 +482,7 @@ export function replayApexEvents(
       continue
     }
     if (type === 'custom_message') {
-      if (appendSettlementNotice(raw)) continue
-      const part = agentMessagePart(raw)
-      if (part) appendNode(draftParts(assistantIndex()), withPartId(part))
+      if (appendSettlementNotice(raw) || appendAgentMessage(raw)) continue
       continue
     }
     if (type === 'agent_end') {

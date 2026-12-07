@@ -643,11 +643,20 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
         activeAssistant = undefined
         continue
       }
-      const isAgentMessage = customType === 'agent_message'
+      const isAgentMessage = customType === 'agent_message' || customType === 'intercom_message'
       const isGoalSummary = customType === 'goal_context'
-      const detailMessage = typeof details?.message === 'string' ? details.message : undefined
+      const detailMessage = typeof details?.message === 'string'
+        ? details.message
+        : customType === 'intercom_message' && typeof details?.bodyText === 'string'
+          ? details.bodyText
+          : undefined
       const goalObjective = typeof details?.objective === 'string' ? details.objective : undefined
-      const agentName = typeof from?.sessionName === 'string' ? boundedString(from.sessionName, 200) : undefined
+      const rawAgentName = typeof from?.sessionName === 'string'
+        ? from.sessionName
+        : customType === 'intercom_message'
+          ? (typeof from?.name === 'string' && from.name.trim() ? from.name : typeof from?.id === 'string' ? from.id.slice(0, 8) : undefined)
+          : undefined
+      const agentName = rawAgentName ? boundedString(rawAgentName, 200) : undefined
       const readableText = isGoalSummary ? (goalObjective ?? detailMessage) : detailMessage
       const text = boundedString(readableText ?? textFromContent(entry.content), MAX_PART_TEXT_CHARS)
       const timestamp = typeof entry.timestamp === 'string' ? boundedString(entry.timestamp, 128) : undefined

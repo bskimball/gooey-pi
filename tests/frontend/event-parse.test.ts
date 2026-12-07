@@ -50,6 +50,19 @@ describe('agentMessagePart', () => {
     expect(agentMessagePart({ customType: 'agent_message', details: { from: 'Planner' } })).toEqual({ type: 'agentMessage', text: '', agentName: undefined })
   })
 
+  it('reads intercom_message bodyText and sender name or id fallback', () => {
+    expect(agentMessagePart({
+      customType: 'intercom_message',
+      content: '**From work-session** (/repo)\n\nPlease review the handoff.',
+      details: { bodyText: 'Please review the handoff.', from: { id: 'abcdef123456', name: 'work-session' } },
+    })).toEqual({ type: 'agentMessage', text: 'Please review the handoff.', agentName: 'work-session' })
+    expect(agentMessagePart({
+      customType: 'intercom_message',
+      content: 'fallback content',
+      details: { from: { id: 'abcdef123456' } },
+    })).toEqual({ type: 'agentMessage', text: 'fallback content', agentName: 'abcdef12' })
+  })
+
   it('ignores parts that are not agent messages', () => {
     expect(agentMessagePart({ customType: 'tool_call' })).toBeUndefined()
     expect(agentMessagePart({})).toBeUndefined()

@@ -768,6 +768,33 @@ describe('SessionService transcript bounds', () => {
     ])
   })
 
+  it('preserves intercom messages as agent messages with sender name and bodyText', async () => {
+    const { root, project, service } = setup()
+    const file = join(root, 'intercom-message.jsonl')
+    writeFileSync(file, [
+      JSON.stringify({ type: 'session', id: 'intercom-message', cwd: project }),
+      JSON.stringify({ type: 'message', id: 'root', parentId: null, message: { role: 'user', content: 'Stand by' } }),
+      JSON.stringify({
+        type: 'custom_message', id: 'ic-1', parentId: 'root', customType: 'intercom_message', display: true,
+        content: '**From work-hub** (C:\\Users\\bskim\\Work)\n\n_id abc_\n\nPlease apply the website updates.',
+        details: {
+          bodyText: 'Please apply the website updates.',
+          from: { id: '43c6a703-37a8-44c2', name: 'work-hub', cwd: 'C:\\Users\\bskim\\Work' },
+          message: { id: 'abc', text: 'Please apply the website updates.' },
+        },
+      }),
+      '',
+    ].join('\n'))
+
+    const transcript = await service.read(file)
+    expect(transcript.at(-1)).toMatchObject({
+      id: 'ic-1',
+      role: 'agent',
+      agentName: 'work-hub',
+      parts: [{ type: 'text', text: 'Please apply the website updates.' }],
+    })
+  })
+
   it('maps informational custom messages to tool activity instead of system errors', async () => {
     const { root, project, service } = setup()
     const file = join(root, 'ipython-state.jsonl')

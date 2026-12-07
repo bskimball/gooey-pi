@@ -44,6 +44,33 @@ describe('agent transport events', () => {
     expect(buffered.replay([streamingMessage()])[0].parts.at(-1)).toMatchObject({ type: 'agentMessage', text: 'Review complete.', agentName: 'reviewer' })
   })
 
+  it('renders live intercom_message custom events both while streaming and when idle', () => {
+    const idleEvent = {
+      type: 'message_end',
+      message: {
+        role: 'custom',
+        customType: 'intercom_message',
+        content: '**From work** (/work)\n\nExecute the handoff.',
+        details: { bodyText: 'Execute the handoff.', from: { id: '1234567890', name: 'work' } },
+      },
+    }
+    const idleResult = applyApexEvent([], idleEvent)
+    expect(idleResult).toHaveLength(1)
+    expect(idleResult[0]).toMatchObject({
+      role: 'agent',
+      agentName: 'work',
+      parts: [{ type: 'text', text: 'Execute the handoff.' }],
+    })
+
+    const streamingResult = applyApexEvent([streamingMessage()], idleEvent)
+    expect(streamingResult).toHaveLength(1)
+    expect(streamingResult[0].parts.at(-1)).toMatchObject({
+      type: 'agentMessage',
+      agentName: 'work',
+      text: 'Execute the handoff.',
+    })
+  })
+
   it('replays live events over an older transcript load result', () => {
     const pendingLoadEvents = createApexEventBuffer()
     pendingLoadEvents.push({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: ' plus live output' } })
