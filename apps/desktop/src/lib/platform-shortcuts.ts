@@ -1,4 +1,4 @@
-export type ShortcutKey = 'Primary' | 'Control' | 'Shift' | 'Enter' | 'Tab' | 'ArrowLeft' | 'ArrowRight' | 'B' | 'J' | 'K' | 'N' | 'Q' | ',' | '1' | '2' | '3' | '4' | '5'
+export type ShortcutKey = 'Primary' | 'Control' | 'Shift' | 'Enter' | 'Tab' | 'ArrowLeft' | 'ArrowRight' | 'B' | 'J' | 'K' | 'N' | 'Q' | 'U' | ',' | '1' | '2' | '3' | '4' | '5' | '6'
 
 const MAC_KEY_LABELS: Partial<Record<ShortcutKey, string>> = {
   Primary: '⌘',

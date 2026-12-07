@@ -7,6 +7,7 @@ import type {
 	AppUpdateState,
 	ApexEventEnvelope,
 	BackgroundJobEvent,
+	DesignBridgeEvent,
 	DesktopUiCommand,
 	ApexApi,
 	CoordinatorAttachment,
@@ -247,6 +248,32 @@ const api: ApexApi = {
 		onCommand: (callback) =>
 			subscribe<DesktopUiCommand>("desktop-ui:command", callback),
 		respond: (result) => invoke("desktop-ui:respond", result),
+	},
+	design: {
+		listWorkspaces: (cwd) => invoke("design:list-workspaces", cwd),
+		readWorkspace: (cwd, slug) => invoke("design:read-workspace", cwd, slug),
+		createWorkspace: (cwd, input) => invoke("design:create-workspace", cwd, input),
+		renameWorkspace: (cwd, slug, name) => invoke("design:rename-workspace", cwd, slug, name),
+		deleteWorkspace: (cwd, slug) => invoke("design:delete-workspace", cwd, slug),
+		addFrame: (cwd, slug, input) => invoke("design:add-frame", cwd, slug, input),
+		updateFrame: (cwd, slug, file, patch) => invoke("design:update-frame", cwd, slug, file, patch),
+		renameFrame: (cwd, slug, file, to) => invoke("design:rename-frame", cwd, slug, file, to),
+		duplicateFrame: (cwd, slug, file) => invoke("design:duplicate-frame", cwd, slug, file),
+		deleteFrame: (cwd, slug, file) => invoke("design:delete-frame", cwd, slug, file),
+		readBundle: (cwd, slug, file) => invoke("design:read-bundle", cwd, slug, file),
+		readImageAsset: (cwd, slug, file) => invoke("design:read-image-asset", cwd, slug, file),
+		writeHtml: (cwd, slug, file, html, expectedRevision) =>
+			expectedRevision === undefined
+				? invoke("design:write-html", cwd, slug, file, html)
+				: invoke("design:write-html", cwd, slug, file, html, expectedRevision),
+		importFiles: (cwd, slug) => invoke("design:import-files", cwd, slug),
+		importBytes: (cwd, slug, files) => invoke("design:import-bytes", cwd, slug, files),
+		importFolder: (cwd, name) => invoke("design:import-folder", cwd, name),
+		exportFrame: (cwd, slug, file, format, scale, saveAs) =>
+			invoke("design:export-frame", cwd, slug, file, format, scale, saveAs),
+		reportState: (sessionFile, state) => invoke("design:report-state", sessionFile, state),
+		watchWorkspace: (cwd, slug) => invoke("design:watch-workspace", cwd, slug),
+		onEvent: (callback) => subscribe<DesignBridgeEvent>("design:event", callback),
 	},
 	git: {
 		status: (cwd) => invoke("git:status", cwd),

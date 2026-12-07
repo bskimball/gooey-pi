@@ -3,7 +3,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
 import * as stylex from '@stylexjs/stylex'
-import { Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Robot, SidebarLeft, Terminal } from './icons'
+import { Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Palette, Robot, SidebarLeft, Terminal } from './icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HarnessId, InspectorTab, ProjectRecord, SessionRecord, WorkspaceView } from '@/types/api'
@@ -142,6 +142,7 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
       { key: 'agents', label: 'Show agents', detail: 'Specialists working in this session', shortcut: key(['Primary', '3']), icon: <Robot size={14} />, run: () => onOpenInspectorTab('specialists') },
       { key: 'files', label: 'Show files', detail: 'Browse project files', shortcut: key(['Primary', '4']), icon: <File size={14} />, run: () => onOpenInspectorTab('files') },
       { key: 'browser', label: 'Toggle browser', detail: 'Open the in-app browser', shortcut: key(['Primary', 'Shift', 'B']), icon: <BrowserGlobe size={14} />, run: onOpenBrowser },
+      { key: 'design', label: 'Show design', detail: 'Open the multi-frame Design canvas', shortcut: key(['Primary', 'Shift', 'U']), icon: <Palette size={14} />, run: () => onOpenInspectorTab('design') },
       { key: 'terminal', label: 'Toggle terminal', detail: 'Open a project shell', shortcut: key(['Primary', 'J']), icon: <Terminal size={14} />, run: onToggleTerminal },
       { key: 'sidebar', label: 'Toggle sidebar', detail: 'Show or hide project navigation', shortcut: key(['Primary', 'B']), icon: <SidebarLeft size={14} />, run: onToggleSidebar },
       { key: 'settings', label: 'Open Settings', detail: 'Configure Apex', shortcut: key(['Primary', ',']), icon: <Gear size={14} />, run: () => onNavigate('settings') },

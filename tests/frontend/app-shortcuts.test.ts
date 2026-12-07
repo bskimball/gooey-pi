@@ -5,7 +5,7 @@ import { appShortcutForKey, createAppKeydownHandler, isOverlayOpen, type AppShor
 function installHandler() {
   const calls: AppShortcutAction[] = []
   const actions = Object.fromEntries(
-    (['open-palette', 'new-session', 'open-browser', 'toggle-sidebar', 'toggle-terminal', 'open-settings', 'close-palette', 'close-settings', 'previous-session', 'inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser'] as const).map((action) => [
+    (['open-palette', 'new-session', 'open-browser', 'toggle-sidebar', 'toggle-terminal', 'open-settings', 'close-palette', 'close-settings', 'previous-session', 'inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser', 'inspector-design'] as const).map((action) => [
       action,
       () => { calls.push(action) },
     ]),
@@ -127,6 +127,7 @@ describe('app shortcut key mapping', () => {
     expect(appShortcutForKey(event({ key: 'k', metaKey: true }), false)).toBe('open-palette')
     expect(appShortcutForKey(event({ key: 'n', ctrlKey: true }), false)).toBe('new-session')
     expect(appShortcutForKey(event({ key: 'b', metaKey: true, shiftKey: true }), false)).toBe('open-browser')
+    expect(appShortcutForKey(event({ key: 'u', metaKey: true, shiftKey: true }), false)).toBe('inspector-design')
     expect(appShortcutForKey(event({ key: 'b', metaKey: true }), false)).toBe('toggle-sidebar')
     expect(appShortcutForKey(event({ key: 'j', ctrlKey: true }), false)).toBe('toggle-terminal')
     expect(appShortcutForKey(event({ key: ',', metaKey: true }), false)).toBe('open-settings')
@@ -139,10 +140,10 @@ describe('app shortcut key mapping', () => {
     expect(appShortcutForKey(event({ key: 'Tab', ctrlKey: true }), false)).toBe('previous-session')
     expect(appShortcutForKey(event({ key: 'Tab', ctrlKey: true, shiftKey: true }), false)).toBeNull()
     expect(appShortcutForKey(event({ key: 'Tab', metaKey: true }), false)).toBeNull()
-    expect(['1', '2', '3', '4', '5'].map((key) => appShortcutForKey(event({ key, metaKey: true }), false)))
-      .toEqual(['inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser'])
+    expect(['1', '2', '3', '4', '5', '6'].map((key) => appShortcutForKey(event({ key, metaKey: true }), false)))
+      .toEqual(['inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser', 'inspector-design'])
     expect(appShortcutForKey(event({ key: '2', ctrlKey: true }), false)).toBe('inspector-summary')
-    expect(appShortcutForKey(event({ key: '6', ctrlKey: true }), false)).toBeNull()
+    expect(appShortcutForKey(event({ key: '7', ctrlKey: true }), false)).toBeNull()
     expect(appShortcutForKey(event({ key: '1' }), false)).toBeNull()
     expect(appShortcutForKey(event({ key: 'Tab', ctrlKey: true }), true)).toBeNull()
   })

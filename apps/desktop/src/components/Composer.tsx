@@ -12,7 +12,9 @@ import { useComposerImages } from "@/hooks/useComposerImages";
 import { useSharedBrowserSelection } from "@/hooks/useSharedBrowserSelection";
 import { useDictation } from "@/hooks/useDictation";
 import { appendAnnotationsToPrompt, type BrowserReference } from "@/lib/browser-annotations";
+import { appendDesignPinsToPrompt } from "apex-core/design";
 import { BrowserSelectionTray } from "./BrowserSelectionTray";
+import { DesignPinTray } from "./DesignPinTray";
 import { useComposerMenu } from "@/hooks/useComposerMenu";
 import {
 	appendCapabilityRouting,
@@ -47,6 +49,7 @@ import { appendTerminalContextToPrompt } from "@/lib/terminal-context";
 import type {
 	AgentBrowserTabRecord,
 	BrowserAnnotation,
+	DesignPin,
 	CheckoutAction,
 	CheckoutCatalog,
 	HarnessId,
@@ -136,6 +139,13 @@ interface ComposerProps {
 	resumeSessions?: readonly SessionRecord[];
 	/** Browser annotations auto-attach as a composer attachment while any exist. */
 	annotations?: BrowserAnnotation[];
+	/** Design canvas pins auto-attach as a composer attachment while any exist. */
+	designPins?: DesignPin[];
+	designWorkspacePath?: string;
+	designSendSignal?: number;
+	onRemoveDesignPin?(id: string): void;
+	onClearDesignPins?(): void;
+	onFocusDesignPin?(pin: DesignPin): void;
 	/** The active thread's tab driven through the browser extension, with its pause and focus controls. */
 	extensionTab?: AgentBrowserTabRecord;
 	browserExtension?: ExtensionTabControls;
@@ -234,6 +244,12 @@ export const Composer = memo(function Composer({
 	sessions = [],
 	resumeSessions = sessions,
 	annotations = EMPTY_ANNOTATIONS,
+	designPins = [],
+	designWorkspacePath,
+	designSendSignal = 0,
+	onRemoveDesignPin = noop,
+	onClearDesignPins = noop,
+	onFocusDesignPin,
 	extensionTab,
 	browserExtension,
 	focusSignal = 0,
@@ -376,6 +392,8 @@ export const Composer = memo(function Composer({
 	}, [focusSignal, sharedSelection?.id, sharedSelection?.element.captureId]);
 	const annotationsRef = useRef(annotations);
 	annotationsRef.current = sharedSelection ? [...annotations, sharedSelection] : annotations;
+	const designPinsRef = useRef(designPins);
+	designPinsRef.current = designPins;
 	const mountedRef = useRef(true);
 	const draftKeyRef = useRef(draftKey);
 	const restoredDraftRef = useRef(false);
@@ -587,6 +605,12 @@ export const Composer = memo(function Composer({
 		lastSendSignalRef.current = sendSignal;
 		void submit();
 	}, [sendSignal]);
+	const lastDesignSendSignalRef = useRef(designSendSignal);
+	useEffect(() => {
+		if (designSendSignal === lastDesignSendSignalRef.current) return;
+		lastDesignSendSignalRef.current = designSendSignal;
+		void submit();
+	}, [designSendSignal]);
 
 	const submit = async (
 		intent: PromptDeliveryIntent = messageEnterAction,
@@ -596,6 +620,7 @@ export const Composer = memo(function Composer({
 		const currentImages = imagesRef.current;
 		const currentUnsupportedFiles = unsupportedFilesRef.current;
 		const currentAnnotations = annotationsRef.current;
+		const currentDesignPins = designPinsRef.current;
 		const currentTerminalContext = terminalSelection?.text ? terminalSelection : undefined;
 		const hasTerminalSelection = Boolean(currentTerminalContext?.text);
 		const draftValue = valueOverride ?? value;
@@ -611,12 +636,15 @@ export const Composer = memo(function Composer({
 						: "[Attached files]"
 					: currentAnnotations.length > 0
 						? "[Page annotations]"
-						: currentExcerpts.length ? "[Selected context]" : "[Terminal selection]");
+						: currentDesignPins.length > 0
+							? "[Design annotations]"
+							: currentExcerpts.length ? "[Selected context]" : "[Terminal selection]");
 		if (
 			(!draftValue.trim() &&
 				currentImages.length === 0 &&
 				currentUnsupportedFiles.length === 0 &&
 				currentAnnotations.length === 0 &&
+				currentDesignPins.length === 0 &&
 				!hasTerminalSelection && currentExcerpts.length === 0) ||
 			loading ||
 			disabled ||
@@ -735,10 +763,16 @@ export const Composer = memo(function Composer({
 			),
 		);
 		const sentAnnotations = commandDraft ? [] : currentAnnotations;
+		const sentDesignPins = commandDraft ? [] : currentDesignPins;
+		const promptWithDesignPins = appendDesignPinsToPrompt(
+			appendAnnotationsToPrompt(promptWithCapabilities, sentAnnotations, currentImages.length),
+			sentDesignPins,
+			designWorkspacePath,
+		);
 		const promptWithExistingContext = bashDraft
 			? prompt
 			: appendTerminalContextToPrompt(
-					appendAnnotationsToPrompt(promptWithCapabilities, sentAnnotations, currentImages.length),
+					promptWithDesignPins,
 					commandDraft ? undefined : currentTerminalContext,
 				);
 		const promptWithContext = appendTaskContext(promptWithExistingContext, currentExcerpts);
@@ -768,6 +802,7 @@ export const Composer = memo(function Composer({
 				clearComposerDraft(draftKeyRef.current, true);
 			// The annotations were delivered: clear the attachment and page markers.
 			if (sentAnnotations.length > 0) onClearAnnotations();
+			if (sentDesignPins.length > 0) onClearDesignPins();
 			if (currentExcerpts.length) removeExcerpts?.(currentExcerpts.map((excerpt) => excerpt.id));
 		} catch (error) {
 			if (!mountedRef.current && draftKeyRef.current) {
@@ -822,6 +857,7 @@ export const Composer = memo(function Composer({
 			images.length === 0 &&
 			unsupportedFiles.length === 0 &&
 			annotations.length === 0 &&
+			designPins.length === 0 &&
 			!sharedSelection &&
 			!terminalSelection?.text &&
 			excerpts.length === 0) ||
@@ -886,6 +922,7 @@ export const Composer = memo(function Composer({
 					</div>
 				) : null}
 				<BrowserSelectionTray annotations={sharedSelection ? [...annotations, sharedSelection] : annotations} processing={processingSelection} error={selectionError} onClear={() => { onClearAnnotations(); if (sharedSelection) consumeSharedSelection(); }} onRemove={(id) => { if (id === sharedSelection?.id) consumeSharedSelection(); else onRemoveAnnotation(id); }} onReveal={onRevealBrowserReference} />
+				<DesignPinTray pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
 				{images.length ||
 				unsupportedFiles.length ||
 				terminalSelection?.text ||

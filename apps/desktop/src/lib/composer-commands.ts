@@ -20,6 +20,7 @@ export const BUILTIN_COMPOSER_COMMANDS: readonly ComposerCommand[] = [
   { name: 'resume', description: 'Resume a different session', argumentHint: '<session>', source: 'builtin' },
   { name: 'name', description: 'Set session display name', argumentHint: '<name>', source: 'builtin' },
   { name: 'session', description: 'Show session info and stats', source: 'builtin' },
+  { name: 'design', description: 'Open Design canvas, switch workspace, or close with /design off', argumentHint: '[workspace|off]', source: 'builtin' },
   { name: 'copy', description: 'Copy last agent message to clipboard', source: 'builtin' },
   { name: 'compact', description: 'Manually compact the session context', argumentHint: '[instructions]', source: 'builtin' },
   { name: 'settings', description: 'Open settings', source: 'builtin' },
@@ -39,9 +40,9 @@ const PI_MODE_COMMANDS: readonly ComposerCommand[] = [
 ]
 
 /** Commands Apex executes itself instead of sending them to the agent. `/compact` keeps its RPC route. */
-export type LocalCommandName = 'model' | 'thinking' | 'new' | 'resume' | 'name' | 'session' | 'copy' | 'settings' | 'login' | 'logout'
+export type LocalCommandName = 'model' | 'thinking' | 'new' | 'resume' | 'name' | 'session' | 'design' | 'copy' | 'settings' | 'login' | 'logout'
 
-const LOCAL_COMMANDS: ReadonlySet<string> = new Set<LocalCommandName>(['model', 'thinking', 'new', 'resume', 'name', 'session', 'copy', 'settings', 'login', 'logout'])
+const LOCAL_COMMANDS: ReadonlySet<string> = new Set<LocalCommandName>(['model', 'thinking', 'new', 'resume', 'name', 'session', 'design', 'copy', 'settings', 'login', 'logout'])
 
 export function isLocalCommand(name: string): name is LocalCommandName {
   return LOCAL_COMMANDS.has(name)
@@ -53,6 +54,7 @@ export type ComposerCommandAction =
   | { type: 'resume'; sessionId: string }
   | { type: 'name'; title: string }
   | { type: 'session' }
+  | { type: 'design'; workspace?: string; close?: boolean }
   | { type: 'copy' }
   | { type: 'settings'; section: 'general' | 'providers' }
 
@@ -215,6 +217,14 @@ interface LocalCommandContext {
 /** Resolves a submitted local command, matching arguments the way its completion menu does. */
 export function resolveLocalCommand(name: LocalCommandName, args: string, context: LocalCommandContext): LocalCommandOutcome {
   if (name === 'new' || name === 'session' || name === 'copy') return { type: 'action', action: { type: name } }
+  if (name === 'design') {
+    const trimmed = args.trim()
+    if (!trimmed) return { type: 'action', action: { type: 'design' } }
+    if (trimmed.toLowerCase() === 'off' || trimmed.toLowerCase() === 'close') {
+      return { type: 'action', action: { type: 'design', close: true } }
+    }
+    return { type: 'action', action: { type: 'design', workspace: trimmed } }
+  }
   if (name === 'settings') return { type: 'action', action: { type: 'settings', section: 'general' } }
   if (name === 'login' || name === 'logout') return { type: 'action', action: { type: 'settings', section: 'providers' } }
   if (name === 'name') return args ? { type: 'action', action: { type: 'name', title: args } } : { type: 'error', message: 'Usage: /name <name>' }

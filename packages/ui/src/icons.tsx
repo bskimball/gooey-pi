@@ -3,6 +3,7 @@ import { styles as workbenchStyles } from './styles/workbench.stylex'
 import { Archive as PhArchive } from '@phosphor-icons/react/dist/csr/Archive'
 import { ArrowClockwise as PhArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise'
 import { ArrowCounterClockwise as PhArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise'
+import { ArrowDown as PhArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown'
 import { ArrowLeft as PhArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft'
 import { ArrowLineDown as PhArrowLineDown } from '@phosphor-icons/react/dist/csr/ArrowLineDown'
 import { ArrowRight as PhArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight'
@@ -135,6 +136,7 @@ function createPhosphorIcon(
 export const Archive = /*#__PURE__*/ createPhosphorIcon(PhArchive, 'archive')
 export const ArrowClockwise = /*#__PURE__*/ createPhosphorIcon(PhArrowClockwise, 'arrow-clockwise')
 export const ArrowCounterClockwise = /*#__PURE__*/ createPhosphorIcon(PhArrowCounterClockwise, 'arrow-counter-clockwise')
+export const ArrowDown = /*#__PURE__*/ createPhosphorIcon(PhArrowDown, 'arrow-down')
 export const ArrowLeft = /*#__PURE__*/ createPhosphorIcon(PhArrowLeft, 'arrow-left')
 export const ArrowLineDown = /*#__PURE__*/ createPhosphorIcon(PhArrowLineDown, 'arrow-line-down')
 export const ArrowRight = /*#__PURE__*/ createPhosphorIcon(PhArrowRight, 'arrow-right')

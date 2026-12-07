@@ -116,10 +116,15 @@ import {
 import { VoiceService, voiceSecretStorageStatus } from "./voice";
 import { isAllowedRendererAudioPermission } from "./voice-permissions";
 import { installInteractivePreviews, isAllowedRendererFrameUrl, prepareProjectPreviewSession, projectPreviewOrigin } from "./interactive-previews";
+import { DESIGN_FRAME_SCHEME } from "apex-core/design";
 import { INTERACTIVE_PREVIEW_SCHEME, isProjectPreviewPartition, projectPreviewUrl } from "apex-core/interactive-preview";
+import { DesignBridge } from "./design/agent-bridge";
+import { installDesignFrameProtocol } from "./design/frame-protocol";
+import { DesignStoreService } from "./design/store";
 
 protocol.registerSchemesAsPrivileged([
 	{ scheme: INTERACTIVE_PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
+	{ scheme: DESIGN_FRAME_SCHEME, privileges: { standard: true, secure: true } },
 	{
 		scheme: "prime-work",
 		privileges: { standard: true, secure: true, supportFetchAPI: true },
@@ -144,6 +149,8 @@ let desktopLink: DesktopLinkServer | null = null;
 let agentCollaborationBridge: AgentCollaborationBridge | null = null;
 let backgroundJobBridge: BackgroundJobBridge | null = null;
 let desktopUiBridge: DesktopUiBridge | null = null;
+let designStore: DesignStoreService | null = null;
+let designBridge: DesignBridge | null = null;
 let backgroundMode: MacBackgroundController | null = null;
 const shutdown = createAppShutdown();
 let trustedRendererUrl = "";
@@ -179,7 +186,7 @@ function appIconPath(): string {
 // One policy for every surface that serves renderer content: the app protocol
 // response headers and the packaged browser-session header rewrite.
 const RENDERER_CONTENT_SECURITY_POLICY =
-	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' apex-preview:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' apex-preview: apex-design:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 const rendererContentTypes: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -1240,12 +1247,31 @@ async function bootstrap(): Promise<void> {
 		},
 	});
 	desktopUiBridge = uiBridge;
+	const localDesignStore = new DesignStoreService();
+	designStore = localDesignStore;
+	const localDesignBridge = new DesignBridge({
+		store: localDesignStore,
+		emitEvent: (event) => {
+			const renderer = mainWindow?.webContents;
+			if (
+				!isShutdownStarted(shutdown) &&
+				renderer &&
+				!renderer.isDestroyed() &&
+				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
+				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
+			) {
+				renderer.send("design:event", event);
+			}
+		},
+	});
+	designBridge = localDesignBridge;
 	await Promise.all([
 		piScheduleBridge.start(),
 		browserBridge.start(),
 		collaborationBridge.start(),
 		jobsBridge.start(),
 		uiBridge.start(),
+		localDesignBridge.start(),
 	]);
 	agentScheduleBridges = [piScheduleBridge];
 	agentBrowserBridge = browserBridge;
@@ -1275,6 +1301,7 @@ async function bootstrap(): Promise<void> {
 			],
 			["background jobs", jobsBridge, environment.APEX_BACKGROUND_JOBS_TOKEN],
 			["desktop ui", uiBridge, environment.APEX_DESKTOP_UI_TOKEN],
+			["design", localDesignBridge, environment.APEX_DESIGN_TOKEN],
 		];
 		for (const [name, bridge, token] of claims) {
 			try {
@@ -1321,6 +1348,8 @@ async function bootstrap(): Promise<void> {
 			...jobsBridge.environmentFor(scope),
 			...uiBridge.environmentFor(scope),
 			APEX_DESKTOP_UI_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'desktopUi').filename, extensionPathContext),
+			...localDesignBridge.environmentFor(scope),
+			APEX_DESIGN_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'design').filename, extensionPathContext),
 			GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: piFastModeExtensionPath,
 			GOOEYPI_CUA_DRIVER_PATH: stateStore.getSettings().computerUseEnabled
 				? (cuaDriver.executable() ?? undefined)
@@ -1344,6 +1373,7 @@ async function bootstrap(): Promise<void> {
 		);
 		jobsBridge.bindSession(environment.APEX_BACKGROUND_JOBS_TOKEN, info.sessionFile);
 		uiBridge.bindSession(environment.APEX_DESKTOP_UI_TOKEN, info.sessionFile);
+		localDesignBridge.bindSession(environment.APEX_DESIGN_TOKEN, info.sessionFile, info.cwd);
 	});
 	piManager.setRuntimeEndListener((environment) =>
 		revokeRuntimeCapabilities(environment, piScheduleBridge),
@@ -1387,6 +1417,7 @@ async function bootstrap(): Promise<void> {
 			terminals,
 			backgroundJobs: jobsBridge,
 			desktopUi: uiBridge,
+			design: { store: localDesignStore, bridge: localDesignBridge },
 			git,
 			plugins: piPlugins,
 			catalog: piCatalog,
@@ -1496,6 +1527,7 @@ else
 		.whenReady()
 		.then(async () => {
 			installInteractivePreviews(session.defaultSession);
+			installDesignFrameProtocol(session.defaultSession);
 			// Parsed from the first instance's own argv only: a second-instance command
 			// line must never be able to make a running application write a marker and quit.
 			const requestedSmokeMarker = packagedSmokeMarkerPath(process.argv);
@@ -1562,7 +1594,10 @@ else
 			browserProfile.setPermissionCheckHandler(() => false);
 			if (app.isPackaged) {
 				browserSession.webRequest.onHeadersReceived((details, callback) => {
-					if (details.url.startsWith(`${INTERACTIVE_PREVIEW_SCHEME}:`)) {
+					if (
+						details.url.startsWith(`${INTERACTIVE_PREVIEW_SCHEME}:`) ||
+						details.url.startsWith(`${DESIGN_FRAME_SCHEME}:`)
+					) {
 						callback({ responseHeaders: details.responseHeaders });
 						return;
 					}
@@ -1637,6 +1672,8 @@ app.on("before-quit", (event) => {
 		agentCollaborationBridge?.stop() ?? Promise.resolve(),
 		backgroundJobBridge?.stop() ?? Promise.resolve(),
 		desktopUiBridge?.stop() ?? Promise.resolve(),
+		designBridge?.stop() ?? Promise.resolve(),
+		Promise.resolve(designStore?.dispose()),
 		automation?.stop() ?? Promise.resolve(),
 		terminals?.killAll() ?? Promise.resolve(),
 		piAgents?.stopAll() ?? Promise.resolve(),

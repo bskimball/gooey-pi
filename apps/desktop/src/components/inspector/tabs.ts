@@ -1,5 +1,5 @@
 import type { InspectorTab } from '@/types/api'
-import { Folder, GitDiff, Globe, Info, Robot } from '../icons'
+import { Folder, GitDiff, Globe, Info, Palette, Robot } from '../icons'
 
 export const inspectorTabs: Array<{ id: InspectorTab; label: string; Icon: typeof Info }> = [
   { id: 'changes', label: 'Changes', Icon: GitDiff },
@@ -7,4 +7,5 @@ export const inspectorTabs: Array<{ id: InspectorTab; label: string; Icon: typeo
   { id: 'specialists', label: 'Agents', Icon: Robot },
   { id: 'files', label: 'Files', Icon: Folder },
   { id: 'browser', label: 'Browser', Icon: Globe },
+  { id: 'design', label: 'Design', Icon: Palette },
 ]

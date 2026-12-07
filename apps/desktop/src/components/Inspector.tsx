@@ -11,6 +11,7 @@ import type {
 	StampedPointerEvent,
 } from "@/hooks/useAgentBrowserTabs";
 import type { BrowserAnnotationsApi } from "@/hooks/useBrowserAnnotations";
+import type { DesignWorkspaceApi } from "@/hooks/useDesignWorkspace";
 import type {
 	AgentBrowserTabRecord,
 	AutomationScheduleRecord,
@@ -26,6 +27,7 @@ import type { AgentSlotRect } from "./AgentBrowserLayer";
 import { ArrowsInSimple, ArrowsOutSimple, SidebarRight } from "./icons";
 import { BrowserPanel } from "./inspector/BrowserPanel";
 import { ChangesPanel } from "./inspector/ChangesPanel";
+import { DesignPanel } from "./inspector/design/DesignPanel";
 import { FilesPanel } from "./inspector/FilesPanel";
 import { SpecialistsPanel } from "./inspector/SpecialistsPanel";
 import { SummaryPanel } from "./inspector/SummaryPanel";
@@ -62,6 +64,7 @@ export interface InspectorProps {
 	browserNavigationRequest?: { id: number; url: string };
 	onBrowserNavigationRequestHandled?(id: number): void;
 	browserAnnotations: BrowserAnnotationsApi;
+	design?: DesignWorkspaceApi;
 	agentBrowserTabs: AgentBrowserTabRecord[];
 	activeAgentTabId: string | null;
 	agentPreviewSelected: boolean;
@@ -150,6 +153,7 @@ export const Inspector = memo(function Inspector({
 	browserNavigationRequest,
 	onBrowserNavigationRequestHandled,
 	browserAnnotations,
+	design,
 	agentBrowserTabs,
 	activeAgentTabId,
 	agentPreviewSelected,
@@ -304,6 +308,8 @@ export const Inspector = memo(function Inspector({
 							<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{git.files.length}</span>
 						) : tab.id === "specialists" && specialistCount ? (
 							<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{specialistCount}</span>
+						) : tab.id === "design" && design && design.pins.length ? (
+							<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{design.pins.length}</span>
 						) : null}
 						{activeTab === tab.id ? (
 							<motion.span
@@ -381,6 +387,12 @@ export const Inspector = memo(function Inspector({
 								platform={platform}
 								onOpen={handleOpenFile}
 								onReveal={onRevealPath}
+							/>
+						) : null}
+						{activeTab === "design" && design ? (
+							<DesignPanel
+								design={design}
+								onRevealPath={onRevealPath}
 							/>
 						) : null}
 					</SlidePane>

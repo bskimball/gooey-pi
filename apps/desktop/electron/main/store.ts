@@ -296,6 +296,7 @@ function parseSettings(value: unknown): AppSettings {
       value.defaultInspectorTab === 'specialists' ||
       value.defaultInspectorTab === 'changes' ||
       value.defaultInspectorTab === 'browser' ||
+      value.defaultInspectorTab === 'design' ||
       value.defaultInspectorTab === 'files' ||
       value.defaultInspectorTab === 'summary'
         ? value.defaultInspectorTab

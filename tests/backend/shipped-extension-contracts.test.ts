@@ -82,6 +82,7 @@ const expectedRegistrations: Record<string, Registration[]> = {
   ],
   'apex-visual-previews.ts': [{ kind: 'event', name: 'before_agent_start' }],
   'apex-desktop-ui.ts': [{ kind: 'tool', name: 'desktop_ui_get' }, { kind: 'tool', name: 'desktop_ui_set' }, { kind: 'event', name: 'before_agent_start' }],
+  'apex-design.ts': [{ kind: 'tool', name: 'design' }, { kind: 'event', name: 'before_agent_start' }],
 }
 
 const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly [string, string]>> = {
@@ -91,6 +92,7 @@ const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly
   schedule: ['APEX_SCHEDULE_URL', 'APEX_SCHEDULE_TOKEN'],
   collaboration: ['GOOEYPI_COLLABORATION_URL', 'GOOEYPI_COLLABORATION_TOKEN'],
   desktopUi: ['APEX_DESKTOP_UI_URL', 'APEX_DESKTOP_UI_TOKEN'],
+  design: ['APEX_DESIGN_URL', 'APEX_DESIGN_TOKEN'],
 }
 
 const UNPREFIXED_TOOLS = [
@@ -101,6 +103,7 @@ const UNPREFIXED_TOOLS = [
   'scheduled_tasks_list', 'scheduled_task_create_once', 'scheduled_task_create_recurring',
   'scheduled_task_update', 'scheduled_task_manage',
   'desktop_ui_get', 'desktop_ui_set',
+  'design',
 ]
 
 async function loadExtension(injection: ExtensionInjection, configured: boolean) {

@@ -101,6 +101,7 @@ const expectedOrder = [
   'Show agents',
   'Show files',
   'Toggle browser',
+  'Show design',
   'Toggle terminal',
   'Toggle sidebar',
   'Open Settings',

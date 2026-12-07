@@ -1,5 +1,7 @@
 import type { Session } from 'electron'
+import { DESIGN_FRAME_SCHEME } from 'apex-core/design'
 import { INTERACTIVE_PREVIEW_POLICY, INTERACTIVE_PREVIEW_SCHEME, interactivePreviewDocument, isProjectPreviewRequest } from 'apex-core/interactive-preview'
+import { isDesignFrameUrl } from './design/frame-protocol'
 
 const projectPreviewOrigins = new WeakMap<Session, string>()
 
@@ -38,7 +40,7 @@ export function isInteractivePreviewUrl(raw: string): boolean {
 }
 
 export function isAllowedRendererFrameUrl(raw: string): boolean {
-  return raw === 'about:blank' || raw === 'about:srcdoc' || isInteractivePreviewUrl(raw)
+  return raw === 'about:blank' || raw === 'about:srcdoc' || isInteractivePreviewUrl(raw) || isDesignFrameUrl(raw)
 }
 
 export function interactivePreviewResponse(request: Pick<Request, 'url' | 'method'>): Response {
@@ -65,6 +67,17 @@ export function installInteractivePreviews(session: Session): void {
     }
     const fromPreview = details.frame?.url.startsWith(`${INTERACTIVE_PREVIEW_SCHEME}:`)
       || details.referrer.startsWith(`${INTERACTIVE_PREVIEW_SCHEME}:`)
-    callback({ cancel: Boolean(fromPreview) })
+    if (fromPreview) {
+      callback({ cancel: true })
+      return
+    }
+    const fromDesign = details.frame?.url.startsWith(`${DESIGN_FRAME_SCHEME}:`)
+      || details.referrer.startsWith(`${DESIGN_FRAME_SCHEME}:`)
+    if (fromDesign) {
+      const allowedLocal = details.url.startsWith('blob:') || details.url.startsWith('data:') || isDesignFrameUrl(details.url)
+      callback({ cancel: !allowedLocal })
+      return
+    }
+    callback({ cancel: false })
   })
 }

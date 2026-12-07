@@ -1,0 +1,519 @@
+import * as stylex from '@stylexjs/stylex'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref, type WheelEvent as ReactWheelEvent } from 'react'
+import {
+  DESIGN_PRESETS,
+  type DesignAssetPayload,
+  type DesignBundle,
+  type DesignExportFormat,
+  type DesignFrameLayout,
+  type DesignPin,
+  type DesignPreset,
+  type DesignSelection,
+  type DesignWorkspaceInfo,
+} from 'apex-core/design'
+import { Copy, DotsThree, Trash } from '../../icons'
+import { DesignArtboardFrame, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
+import { designStyles } from './design.stylex'
+
+export interface DesignCanvasHandle {
+  fitAll(): void
+  selectNodeInFrame(file: string, nodeId: string | undefined, scroll?: boolean): void
+  liveText(file: string, nodeId: string, text: string): void
+  liveStyle(file: string, nodeId: string, styles: Record<string, string | null>): void
+}
+
+interface PendingPinDraft {
+  file: string
+  x: number
+  y: number
+  selection: DesignSelection
+}
+
+const IMAGE_HANDLES: Array<{ dir: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'; cursor: string; style: Record<string, string | number> }> = [
+  { dir: 'nw', cursor: 'nwse-resize', style: { top: -5, left: -5 } },
+  { dir: 'n', cursor: 'ns-resize', style: { top: -5, left: '50%', transform: 'translateX(-50%)' } },
+  { dir: 'ne', cursor: 'nesw-resize', style: { top: -5, right: -5 } },
+  { dir: 'e', cursor: 'ew-resize', style: { top: '50%', right: -5, transform: 'translateY(-50%)' } },
+  { dir: 'se', cursor: 'nwse-resize', style: { bottom: -5, right: -5 } },
+  { dir: 's', cursor: 'ns-resize', style: { bottom: -5, left: '50%', transform: 'translateX(-50%)' } },
+  { dir: 'sw', cursor: 'nesw-resize', style: { bottom: -5, left: -5 } },
+  { dir: 'w', cursor: 'ew-resize', style: { top: '50%', left: -5, transform: 'translateY(-50%)' } },
+]
+
+export interface DesignCanvasProps {
+  ref?: Ref<DesignCanvasHandle>
+  workspace: DesignWorkspaceInfo
+  activeFile: string | null
+  bundles: Record<string, DesignBundle>
+  imageAssets: Record<string, DesignAssetPayload>
+  mode: DesignToolMode
+  selection: DesignSelection | null
+  pins: DesignPin[]
+  zoom: number
+  onZoomChange(zoom: number): void
+  onSelectFrame(file: string): void
+  onUpdateFrame(file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>): void
+  onRenameFrame(file: string): void
+  onDuplicateFrame(file: string): void
+  onDeleteFrame(file: string): void
+  onExportFrame(file: string, format: DesignExportFormat, scale?: number): void
+  onSelectElement(selection: DesignSelection | null): void
+  onCommitText(file: string, nodeId: string, text: string): void
+  onCommitResize(file: string, nodeId: string, width: string, height: string): void
+  onAddPin(pin: Omit<DesignPin, 'id' | 'at' | 'workspace'>): void
+  onClickPin(pin: DesignPin): void
+  onRequestSend(): void
+  onDropFiles(files: FileList): void
+  onExternalScripts(scripts: string[]): void
+}
+
+export function DesignCanvas({
+  ref,
+  workspace,
+  activeFile,
+  bundles,
+  imageAssets,
+  mode,
+  selection,
+  pins,
+  zoom,
+  onZoomChange,
+  onSelectFrame,
+  onUpdateFrame,
+  onRenameFrame,
+  onDuplicateFrame,
+  onDeleteFrame,
+  onExportFrame,
+  onSelectElement,
+  onCommitText,
+  onCommitResize,
+  onAddPin,
+  onClickPin,
+  onRequestSend,
+  onDropFiles,
+  onExternalScripts,
+}: DesignCanvasProps) {
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const frameRefs = useRef(new Map<string, DesignFrameHandle>())
+  const [pan, setPan] = useState({ x: 32, y: 32 })
+  const [spaceDown, setSpaceDown] = useState(false)
+  const [draggingOver, setDraggingOver] = useState(false)
+  const [pendingPin, setPendingPin] = useState<PendingPinDraft | null>(null)
+  const [pinNote, setPinNote] = useState('')
+  const [imageMenuFile, setImageMenuFile] = useState<string | null>(null)
+
+  const pinIndices = useMemo(() => {
+    const map = new Map<string, number>()
+    pins.forEach((p, idx) => map.set(p.id, idx))
+    return map
+  }, [pins])
+
+  const fitAll = useCallback(() => {
+    const vp = viewportRef.current
+    if (!vp || !workspace.frames.length) {
+      setPan({ x: 32, y: 32 })
+      onZoomChange(1)
+      return
+    }
+    const vw = vp.clientWidth || 640
+    const vh = vp.clientHeight || 480
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const f of workspace.frames) {
+      minX = Math.min(minX, f.x)
+      minY = Math.min(minY, f.y - 34)
+      maxX = Math.max(maxX, f.x + f.width)
+      maxY = Math.max(maxY, f.y + f.height)
+    }
+    const contentW = Math.max(200, maxX - minX)
+    const contentH = Math.max(200, maxY - minY)
+    const pad = 48
+    const nextZoom = Math.max(0.15, Math.min(1, Math.min((vw - pad * 2) / contentW, (vh - pad * 2) / contentH)))
+    const roundedZoom = Math.round(nextZoom * 100) / 100
+    const cx = (vw - contentW * roundedZoom) / 2 - minX * roundedZoom
+    const cy = (vh - contentH * roundedZoom) / 2 - minY * roundedZoom
+    onZoomChange(roundedZoom)
+    setPan({ x: Math.round(cx), y: Math.round(cy) })
+  }, [onZoomChange, workspace.frames])
+
+  // Auto-fit when switching workspace
+  const fittedSlugRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (fittedSlugRef.current === workspace.slug) return
+    fittedSlugRef.current = workspace.slug
+    requestAnimationFrame(() => fitAll())
+  }, [workspace.slug, fitAll])
+
+  useImperativeHandle(ref, () => ({
+    fitAll,
+    selectNodeInFrame(file, nodeId, scroll) {
+      frameRefs.current.get(file)?.selectNode(nodeId, scroll)
+    },
+    liveText(file, nodeId, text) {
+      frameRefs.current.get(file)?.liveText(nodeId, text)
+    },
+    liveStyle(file, nodeId, styles) {
+      frameRefs.current.get(file)?.liveStyle(nodeId, styles)
+    },
+  }), [fitAll])
+
+  // Space-to-pan modifier
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+        setSpaceDown(true)
+      }
+    }
+    const up = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceDown(false)
+    }
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    return () => {
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!imageMenuFile) return
+    const close = () => setImageMenuFile(null)
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
+  }, [imageMenuFile])
+
+  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault()
+      const rect = e.currentTarget.getBoundingClientRect()
+      const mx = e.clientX - rect.left
+      const my = e.clientY - rect.top
+      const factor = Math.exp(-e.deltaY * 0.002)
+      const nextZoom = Math.max(0.15, Math.min(3, Math.round(zoom * factor * 100) / 100))
+      const ratio = nextZoom / zoom
+      setPan((prev) => ({
+        x: Math.round(mx - (mx - prev.x) * ratio),
+        y: Math.round(my - (my - prev.y) * ratio),
+      }))
+      onZoomChange(nextZoom)
+    } else {
+      setPan((prev) => ({
+        x: Math.round(prev.x - e.deltaX),
+        y: Math.round(prev.y - e.deltaY),
+      }))
+    }
+  }
+
+  const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.button !== 1) return
+    if (!spaceDown && e.button === 0 && (e.target as HTMLElement).closest('[data-design-frame]')) return
+    e.preventDefault()
+    setPendingPin(null)
+    const startX = e.clientX
+    const startY = e.clientY
+    const origPan = { ...pan }
+    const onMove = (ev: PointerEvent) => {
+      setPan({ x: Math.round(origPan.x + ev.clientX - startX), y: Math.round(origPan.y + ev.clientY - startY) })
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  const startImageResize = (frame: DesignFrameLayout, dir: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w', e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation()
+    e.preventDefault()
+    const startX = e.clientX
+    const startY = e.clientY
+    const orig = { x: frame.x, y: frame.y, width: frame.width, height: frame.height }
+    let latest = { ...orig }
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / zoom
+      const dy = (ev.clientY - startY) / zoom
+      const next = { ...orig }
+      if (dir.includes('e')) next.width = Math.max(120, Math.round(orig.width + dx))
+      if (dir.includes('s')) next.height = Math.max(120, Math.round(orig.height + dy))
+      if (dir.includes('w')) {
+        next.width = Math.max(120, Math.round(orig.width - dx))
+        next.x = Math.round(orig.x + (orig.width - next.width))
+      }
+      if (dir.includes('n')) {
+        next.height = Math.max(120, Math.round(orig.height - dy))
+        next.y = Math.round(orig.y + (orig.height - next.height))
+      }
+      latest = next
+      onUpdateFrame(frame.file, next)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      onUpdateFrame(frame.file, latest)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  const startImageMove = (frame: DesignFrameLayout, e: ReactPointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return
+    e.stopPropagation()
+    onSelectFrame(frame.file)
+    const startX = e.clientX
+    const startY = e.clientY
+    const origX = frame.x
+    const origY = frame.y
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / zoom
+      const dy = (ev.clientY - startY) / zoom
+      onUpdateFrame(frame.file, { x: Math.round(origX + dx), y: Math.round(origY + dy) })
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
+  const submitPin = (sendNow = false) => {
+    if (!pendingPin || !pinNote.trim()) return
+    const { file, x, y, selection: sel } = pendingPin
+    onAddPin({
+      file,
+      nodeId: sel.nodeId,
+      tag: sel.tag,
+      selector: sel.selector,
+      lines: sel.lines,
+      text: sel.text,
+      html: sel.html,
+      styles: sel.styles,
+      note: pinNote.trim(),
+      x,
+      y,
+      rect: sel.rect,
+    })
+    setPendingPin(null)
+    setPinNote('')
+    if (sendNow) onRequestSend()
+  }
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault()
+      setDraggingOver(true)
+    }
+  }
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setDraggingOver(false)
+    if (e.dataTransfer?.files?.length) onDropFiles(e.dataTransfer.files)
+  }
+
+  return (
+    <div
+      ref={viewportRef}
+      {...stylex.props(designStyles.canvasViewport)}
+      style={{
+        cursor: spaceDown ? 'grab' : 'default',
+        backgroundPosition: `${pan.x}px ${pan.y}px`,
+      }}
+      onWheel={handleWheel}
+      onPointerDown={handleCanvasPointerDown}
+      onDragOver={handleDragOver}
+      onDragLeave={() => setDraggingOver(false)}
+      onDrop={handleDrop}
+    >
+      <div
+        {...stylex.props(designStyles.canvasStage)}
+        style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+      >
+        {workspace.frames.map((frame) => {
+          const framePins = pins.filter((p) => p.file === frame.file)
+          const isActive = activeFile === frame.file
+          if (frame.kind === 'image') {
+            const asset = imageAssets[frame.file]
+            const dataSrc = asset ? `data:${asset.mime};base64,${asset.data}` : undefined
+            return (
+              <div
+                key={frame.file}
+                {...stylex.props(designStyles.frameShell)}
+                style={{ left: frame.x, top: frame.y, width: frame.width }}
+                data-design-frame={frame.file}
+              >
+                <div
+                  {...stylex.props(designStyles.frameHeader, isActive && designStyles.frameHeaderActive)}
+                  onPointerDown={(e) => startImageMove(frame, e)}
+                >
+                  <span {...stylex.props(designStyles.frameTitle)}>{frame.label || frame.file}</span>
+                  <span {...stylex.props(designStyles.frameDims)}>{frame.width}×{frame.height}</span>
+                  <div {...stylex.props(designStyles.menuAnchor)} onPointerDown={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      aria-label={`Frame actions for ${frame.file}`}
+                      {...stylex.props(designStyles.toolBtn)}
+                      style={{ height: 22, padding: '0 4px' }}
+                      onClick={() => setImageMenuFile((cur) => (cur === frame.file ? null : frame.file))}
+                    >
+                      <DotsThree size={14} />
+                    </button>
+                    {imageMenuFile === frame.file ? (
+                      <div {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
+                        <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setImageMenuFile(null); onRenameFrame(frame.file) }}>
+                          Rename…
+                        </button>
+                        <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setImageMenuFile(null); onDuplicateFrame(frame.file) }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Copy size={13} /> Duplicate</span>
+                        </button>
+                        <div {...stylex.props(designStyles.menuDivider)} />
+                        <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem, designStyles.menuItemDanger)} onClick={() => { setImageMenuFile(null); onDeleteFrame(frame.file) }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Trash size={13} /> Delete frame</span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <div
+                  {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)}
+                  style={{ width: frame.width, height: frame.height, position: 'relative' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation()
+                    onSelectFrame(frame.file)
+                    onSelectElement(null)
+                    if (mode === 'annotate') {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      const x = Math.round((e.clientX - r.left) / zoom)
+                      const y = Math.round((e.clientY - r.top) / zoom)
+                      setPendingPin({
+                        file: frame.file,
+                        x,
+                        y,
+                        selection: { file: frame.file, tag: 'img', classes: [], selector: `img[src="${frame.file}"]` },
+                      })
+                      setPinNote('')
+                    }
+                  }}
+                >
+                  {dataSrc ? (
+                    <img
+                      src={dataSrc}
+                      alt={frame.label || frame.file}
+                      draggable={false}
+                      style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                    />
+                  ) : null}
+                  {isActive ? IMAGE_HANDLES.map((h) => (
+                    <div
+                      key={h.dir}
+                      {...stylex.props(designStyles.resizeHandle)}
+                      style={{ ...h.style, cursor: h.cursor }}
+                      onPointerDown={(e) => startImageResize(frame, h.dir, e)}
+                    />
+                  )) : null}
+                  {framePins.map((pin) => {
+                    const num = (pinIndices.get(pin.id) ?? 0) + 1
+                    return (
+                      <button
+                        key={pin.id}
+                        type="button"
+                        title={`Pin #${num}: ${pin.note}`}
+                        {...stylex.props(designStyles.pinMarker)}
+                        style={{ left: pin.x, top: pin.y }}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => { e.stopPropagation(); onClickPin(pin) }}
+                      >
+                        {num}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          }
+
+          return (
+            <DesignArtboardFrame
+              key={frame.file}
+              ref={(handle) => {
+                if (handle) frameRefs.current.set(frame.file, handle)
+                else frameRefs.current.delete(frame.file)
+              }}
+              frame={frame}
+              bundle={bundles[frame.file]}
+              zoom={zoom}
+              mode={mode}
+              isActive={isActive}
+              selection={selection}
+              pins={framePins}
+              pinIndices={pinIndices}
+              onActivate={() => onSelectFrame(frame.file)}
+              onMoveFrame={(x, y, _commit) => onUpdateFrame(frame.file, { x, y })}
+              onSelectElement={onSelectElement}
+              onPinAt={(x, y, sel) => {
+                onSelectFrame(frame.file)
+                onSelectElement(sel)
+                setPendingPin({ file: frame.file, x, y, selection: sel })
+                setPinNote('')
+              }}
+              onClickPin={onClickPin}
+              onCommitText={(nodeId, text) => onCommitText(frame.file, nodeId, text)}
+              onCommitResize={(nodeId, width, height) => onCommitResize(frame.file, nodeId, width, height)}
+              onExternalScripts={onExternalScripts}
+              onRenameFrame={() => onRenameFrame(frame.file)}
+              onDuplicateFrame={() => onDuplicateFrame(frame.file)}
+              onApplyPreset={(preset: DesignPreset) => {
+                const info = DESIGN_PRESETS.find((p) => p.id === preset)
+                if (info?.width && info?.height) {
+                  onUpdateFrame(frame.file, { width: info.width, height: info.height, preset })
+                }
+              }}
+              onExportFrame={(format, scale) => onExportFrame(frame.file, format, scale)}
+              onDeleteFrame={() => onDeleteFrame(frame.file)}
+            />
+          )
+        })}
+      </div>
+
+      {/* Inline Pin creation popover */}
+      {pendingPin ? (
+        <div
+          {...stylex.props(designStyles.pinPopover)}
+          style={{ left: 16, bottom: 16 }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text)' }}>
+            Pin note on <code style={{ fontFamily: 'var(--font-family-code)', color: 'var(--apex)' }}>{pendingPin.selection.tag}</code>
+          </div>
+          <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-family-code)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {pendingPin.file}{pendingPin.selection.lines ? ` · L${pendingPin.selection.lines.start}` : ''} · {pendingPin.selection.selector}
+          </div>
+          <textarea
+            autoFocus
+            value={pinNote}
+            placeholder="Describe the change you want for this element…"
+            {...stylex.props(designStyles.pinTextarea)}
+            onChange={(e) => setPinNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { e.preventDefault(); setPendingPin(null) }
+              else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitPin(true) }
+            }}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+            <button type="button" {...stylex.props(designStyles.toolBtn)} onClick={() => setPendingPin(null)}>Cancel</button>
+            <button type="button" {...stylex.props(designStyles.toolBtn, designStyles.toolBtnOutline)} disabled={!pinNote.trim()} onClick={() => submitPin(false)}>Pin</button>
+            <button type="button" {...stylex.props(designStyles.toolBtn, designStyles.toolBtnActive)} disabled={!pinNote.trim()} onClick={() => submitPin(true)}>Pin &amp; Send</button>
+          </div>
+        </div>
+      ) : null}
+
+      {draggingOver ? (
+        <div {...stylex.props(designStyles.dropOverlay)}>
+          Drop HTML or image files to add frames to this workspace
+        </div>
+      ) : null}
+    </div>
+  )
+}

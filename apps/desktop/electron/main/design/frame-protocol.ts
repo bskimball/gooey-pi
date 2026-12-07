@@ -1,0 +1,565 @@
+import type { Session } from 'electron'
+import { DESIGN_FRAME_POLICY, DESIGN_FRAME_SCHEME, DESIGN_FRAME_URL } from 'apex-core/design'
+
+/**
+ * Self-contained sandboxed artboard frame document served at `apex-design://frame/index.html`
+ * (and usable as `srcDoc` fallback in non-Electron test environments).
+ *
+ * Security model:
+ * - Loaded inside `<iframe sandbox="allow-scripts">` (opaque origin, no `allow-same-origin`).
+ * - Strict CSP blocks all network/fetch/XHR/remote-script/frame/object/worker activity.
+ * - Captures a private `MessageChannel` port from `window.parent` on boot before any design
+ *   HTML or script runs, then removes its window message listener so design scripts can never
+ *   spoof host events or trigger file mutations.
+ */
+export function buildDesignFrameHtml(): string {
+  return String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Apex Design Frame</title>
+<style data-apex-shell="true">
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  [data-apex-editing="true"] {
+    outline: 2px solid #3b5bdb !important;
+    outline-offset: 2px !important;
+    cursor: text !important;
+  }
+</style>
+</head>
+<body>
+<script data-apex-shell="true">
+(() => {
+  let hostPort = null;
+  const tell = (msg) => { if (hostPort) hostPort.postMessage(msg); };
+
+  let currentFile = '';
+  let mode = 'select';
+  let selectedId = undefined;
+  let lastHoverId = undefined;
+  let editingEl = undefined;
+  let editingOrigText = '';
+  let pinNodeIds = [];
+  let renderSeq = 0;
+
+  let dynSeq = 0;
+  const dynByEl = new WeakMap();
+  const dynById = new Map();
+
+  const blobCache = new Map();
+  const scriptBlobUrls = [];
+
+  function idOf(el) {
+    const staticId = el.getAttribute('data-apex-id');
+    if (staticId) return { id: staticId, dynamic: false };
+    let dyn = dynByEl.get(el);
+    if (!dyn) {
+      dyn = 'dyn' + (++dynSeq);
+      dynByEl.set(el, dyn);
+      dynById.set(dyn, el);
+    }
+    return { id: dyn, dynamic: true };
+  }
+
+  function findEl(nodeId) {
+    if (!nodeId) return undefined;
+    if (nodeId.startsWith('dyn')) {
+      const el = dynById.get(nodeId);
+      return el && el.isConnected ? el : undefined;
+    }
+    try {
+      return document.querySelector('[data-apex-id="' + CSS.escape(nodeId) + '"]') || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function designTarget(raw) {
+    let cur = raw instanceof Node ? raw : null;
+    let fallback = undefined;
+    while (cur) {
+      if (cur instanceof Element) {
+        const tag = cur.tagName.toLowerCase();
+        if (tag === 'html' || tag === 'body') break;
+        if (!fallback) fallback = cur;
+        if (cur.hasAttribute('data-apex-id')) {
+          if (fallback !== cur && (cur.id === 'root' || cur.id === 'app' || cur.children.length > 0)) {
+            return fallback;
+          }
+          return cur;
+        }
+      }
+      cur = cur.parentNode;
+    }
+    return fallback;
+  }
+
+  function elementAt(x, y) {
+    const raw = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
+    return designTarget(raw);
+  }
+
+  function rectOf(el) {
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.round((r.left + window.scrollX) * 10) / 10,
+      y: Math.round((r.top + window.scrollY) * 10) / 10,
+      width: Math.round(r.width * 10) / 10,
+      height: Math.round(r.height * 10) / 10,
+    };
+  }
+
+  function selectorOf(el) {
+    const parts = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur instanceof Element && depth < 5) {
+      const tag = cur.tagName.toLowerCase();
+      if (tag === 'html' || tag === 'body') break;
+      let seg = tag;
+      if (cur.id) {
+        seg += '#' + cur.id;
+        parts.unshift(seg);
+        break;
+      }
+      const cls = Array.from(cur.classList || []).slice(0, 2);
+      if (cls.length) seg += '.' + cls.join('.');
+      parts.unshift(seg);
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return parts.join(' > ') || el.tagName.toLowerCase();
+  }
+
+  function labelOf(el, rect) {
+    const tag = el.tagName.toLowerCase();
+    const id = el.id ? '#' + el.id : '';
+    const cls = Array.from(el.classList || []).slice(0, 2).map((c) => '.' + c).join('');
+    const dims = rect ? ' ' + Math.round(rect.width) + '×' + Math.round(rect.height) : '';
+    return tag + id + cls + dims;
+  }
+
+  const STYLE_KEYS = [
+    'display', 'position', 'flex-direction', 'justify-content', 'align-items', 'gap',
+    'width', 'height', 'padding', 'margin',
+    'font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing', 'text-align',
+    'color', 'background-color', 'border', 'border-radius', 'opacity',
+  ];
+
+  function describeElement(el) {
+    const info = idOf(el);
+    const rect = rectOf(el);
+    const cs = window.getComputedStyle(el);
+    const styles = {};
+    for (const k of STYLE_KEYS) {
+      const v = cs.getPropertyValue(k);
+      if (v) styles[k] = v;
+    }
+    const attrs = {};
+    for (const a of Array.from(el.attributes || [])) {
+      if (a.name === 'data-apex-id' || a.name === 'data-apex-editing') continue;
+      attrs[a.name] = a.value;
+    }
+    const directText = Array.from(el.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => n.textContent || '')
+      .join('')
+      .trim();
+    const text = (directText || (el.textContent || '').trim()).slice(0, 500);
+    return {
+      file: currentFile,
+      nodeId: info.id,
+      dynamic: info.dynamic,
+      tag: el.tagName.toLowerCase(),
+      id: el.id || undefined,
+      classes: Array.from(el.classList || []),
+      selector: selectorOf(el),
+      label: labelOf(el, rect),
+      text: text || undefined,
+      html: (el.outerHTML || '').slice(0, 800),
+      attrs,
+      styles,
+      rect,
+    };
+  }
+
+  function measurePinRects(ids) {
+    const out = {};
+    for (const id of ids || []) {
+      const el = findEl(id);
+      if (el) out[id] = rectOf(el);
+    }
+    return out;
+  }
+
+  function emitRects() {
+    const curEl = findEl(selectedId);
+    const curRect = curEl ? rectOf(curEl) : null;
+    tell({
+      type: 'rects',
+      file: currentFile,
+      scrollWidth: document.documentElement.scrollWidth,
+      scrollHeight: document.documentElement.scrollHeight,
+      selected: curEl && curRect ? { nodeId: selectedId, rect: curRect, label: labelOf(curEl, curRect), dynamic: String(selectedId || '').startsWith('dyn') } : null,
+      pinRects: measurePinRects(pinNodeIds),
+    });
+  }
+
+  function finishInlineEdit(commit) {
+    if (!editingEl) return;
+    const el = editingEl;
+    const orig = editingOrigText;
+    editingEl = undefined;
+    editingOrigText = '';
+    el.removeAttribute('contenteditable');
+    el.removeAttribute('data-apex-editing');
+    const nextText = (el.textContent || '').trim();
+    if (!commit) {
+      el.textContent = orig;
+      return;
+    }
+    if (nextText !== orig) {
+      const info = idOf(el);
+      if (!info.dynamic) {
+        tell({ type: 'text-commit', file: currentFile, nodeId: info.id, text: nextText });
+      }
+    }
+    emitRects();
+  }
+
+  function startInlineEdit(el) {
+    if (editingEl === el) return;
+    if (editingEl) finishInlineEdit(true);
+    const hasElementChildren = Array.from(el.children || []).length > 0;
+    if (hasElementChildren) return;
+    editingEl = el;
+    editingOrigText = (el.textContent || '').trim();
+    el.setAttribute('contenteditable', 'plaintext-only');
+    el.setAttribute('data-apex-editing', 'true');
+    el.focus();
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        el.removeEventListener('keydown', onKey);
+        el.removeEventListener('blur', onBlur);
+        finishInlineEdit(false);
+      } else if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        el.removeEventListener('keydown', onKey);
+        el.removeEventListener('blur', onBlur);
+        finishInlineEdit(true);
+      }
+    };
+    const onBlur = () => {
+      el.removeEventListener('keydown', onKey);
+      el.removeEventListener('blur', onBlur);
+      finishInlineEdit(true);
+    };
+    el.addEventListener('keydown', onKey);
+    el.addEventListener('blur', onBlur);
+  }
+
+  function base64ToBlobUrl(mime, b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  }
+
+  function resolveAssetUrl(baseFile, ref, urlMap) {
+    const trimmed = (ref || '').trim();
+    if (!trimmed || /^(?:https?:|data:|blob:|mailto:|tel:|#|javascript:|\/\/)/i.test(trimmed)) return null;
+    const clean = trimmed.split(/[?#]/)[0];
+    if (!clean || clean.startsWith('/')) return null;
+    const parts = baseFile.split('/').slice(0, -1);
+    for (const seg of clean.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') { if (!parts.length) return null; parts.pop(); }
+      else parts.push(seg);
+    }
+    const key = parts.join('/');
+    return urlMap[key] || null;
+  }
+
+  function rewriteCss(css, baseFile, urlMap) {
+    return css.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, q, raw) => {
+      const mapped = resolveAssetUrl(baseFile, raw, urlMap);
+      return mapped ? 'url(' + (q || '"') + mapped + (q || '"') + ')' : full;
+    });
+  }
+
+  function syncAssets(assets) {
+    const urlMap = {};
+    const keep = new Set();
+    for (const [rel, item] of Object.entries(assets || {})) {
+      keep.add(rel);
+      const cached = blobCache.get(rel);
+      if (cached && cached.mime === item.mime && cached.data === item.data) {
+        urlMap[rel] = cached.url;
+      } else {
+        if (cached) URL.revokeObjectURL(cached.url);
+        const url = base64ToBlobUrl(item.mime, item.data);
+        blobCache.set(rel, { mime: item.mime, data: item.data, url });
+        urlMap[rel] = url;
+      }
+    }
+    for (const [rel, cached] of Array.from(blobCache.entries())) {
+      if (!keep.has(rel)) {
+        URL.revokeObjectURL(cached.url);
+        blobCache.delete(rel);
+      }
+    }
+    return urlMap;
+  }
+
+  async function renderDocument(msg) {
+    const seq = ++renderSeq;
+    finishInlineEdit(false);
+    currentFile = msg.file || '';
+    mode = msg.mode || 'select';
+    selectedId = msg.selectedId;
+    pinNodeIds = msg.pinNodeIds || [];
+    dynById.clear();
+    dynSeq = 0;
+
+    while (scriptBlobUrls.length) URL.revokeObjectURL(scriptBlobUrls.pop());
+    const urlMap = syncAssets(msg.assets || {});
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(msg.html || '', 'text/html');
+
+    // Clear previous head nodes except shell style
+    for (const child of Array.from(document.head.children)) {
+      if (child.getAttribute('data-apex-shell') === 'true') continue;
+      child.remove();
+    }
+
+    const scriptsToRun = [];
+    const externalScripts = [];
+
+    const rewriteNode = (el) => {
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'script') {
+        const src = el.getAttribute('src');
+        if (src && /^(?:https?:|\/\/)/i.test(src.trim())) {
+          externalScripts.push(src.trim());
+          el.remove();
+          return;
+        }
+        const type = el.getAttribute('type') || '';
+        const mapped = src ? resolveAssetUrl(currentFile, src, urlMap) : null;
+        scriptsToRun.push({ src: mapped, code: mapped ? null : (el.textContent || ''), type });
+        el.remove();
+        return;
+      }
+      if (tag === 'link') {
+        const rel = (el.getAttribute('rel') || '').toLowerCase();
+        const href = el.getAttribute('href') || '';
+        if (rel.includes('stylesheet')) {
+          const mapped = resolveAssetUrl(currentFile, href, urlMap);
+          if (mapped) el.setAttribute('href', mapped);
+          else if (/^(?:https?:|\/\/)/i.test(href.trim())) { el.remove(); return; }
+        }
+      }
+      if (tag === 'style' && el.textContent) {
+        el.textContent = rewriteCss(el.textContent, currentFile, urlMap);
+      }
+      for (const attrName of ['src', 'poster', 'xlink:href']) {
+        const val = el.getAttribute(attrName);
+        if (val) {
+          const mapped = resolveAssetUrl(currentFile, val, urlMap);
+          if (mapped) el.setAttribute(attrName, mapped);
+        }
+      }
+      const inlineStyle = el.getAttribute('style');
+      if (inlineStyle && inlineStyle.includes('url(')) {
+        el.setAttribute('style', rewriteCss(inlineStyle, currentFile, urlMap));
+      }
+      for (const child of Array.from(el.children)) rewriteNode(child);
+    };
+
+    for (const child of Array.from(doc.head.children)) {
+      const clone = document.importNode(child, true);
+      rewriteNode(clone);
+      if (clone.parentNode === null && clone.tagName.toLowerCase() !== 'script') {
+        document.head.appendChild(clone);
+      }
+    }
+
+    // Copy body attributes & content
+    for (const a of Array.from(document.body.attributes)) document.body.removeAttribute(a.name);
+    for (const a of Array.from(doc.body.attributes)) document.body.setAttribute(a.name, a.value);
+    document.body.innerHTML = '';
+    for (const child of Array.from(doc.body.childNodes)) {
+      const clone = document.importNode(child, true);
+      if (clone instanceof Element) rewriteNode(clone);
+      if (!(clone instanceof Element && clone.tagName.toLowerCase() === 'script')) {
+        document.body.appendChild(clone);
+      }
+    }
+
+    // Run inline/local scripts via blob URLs after DOM mount
+    for (const s of scriptsToRun) {
+      if (seq !== renderSeq) return;
+      const el = document.createElement('script');
+      if (s.type) el.type = s.type;
+      if (s.src) {
+        el.src = s.src;
+      } else if (s.code && s.code.trim()) {
+        const blobUrl = URL.createObjectURL(new Blob([s.code], { type: 'text/javascript' }));
+        scriptBlobUrls.push(blobUrl);
+        el.src = blobUrl;
+      } else {
+        continue;
+      }
+      await new Promise((res) => {
+        el.onload = res;
+        el.onerror = res;
+        document.body.appendChild(el);
+      });
+    }
+
+    if (seq !== renderSeq) return;
+    requestAnimationFrame(() => {
+      if (seq !== renderSeq) return;
+      const curEl = findEl(selectedId);
+      const curRect = curEl ? rectOf(curEl) : null;
+      tell({
+        type: 'rendered',
+        file: currentFile,
+        hasScripts: scriptsToRun.length > 0,
+        externalScripts,
+        scrollWidth: document.documentElement.scrollWidth,
+        scrollHeight: document.documentElement.scrollHeight,
+        selected: curEl && curRect ? { nodeId: selectedId, rect: curRect, label: labelOf(curEl, curRect), dynamic: String(selectedId || '').startsWith('dyn') } : null,
+        pinRects: measurePinRects(pinNodeIds),
+      });
+    });
+  }
+
+  function handleMessage(m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'render') { void renderDocument(m); return; }
+    if (m.type === 'select') {
+      selectedId = m.nodeId;
+      const el = findEl(selectedId);
+      if (el && m.scroll) el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      tell({ type: 'selected', file: currentFile, selection: el ? describeElement(el) : null, silent: true });
+      return;
+    }
+    if (m.type === 'mode') {
+      mode = m.mode;
+      if (mode !== 'select') finishInlineEdit(true);
+      return;
+    }
+    if (m.type === 'hover') {
+      if (mode === 'preview' || editingEl) return;
+      const el = elementAt(m.x, m.y);
+      const info = el ? idOf(el) : undefined;
+      const id = info ? info.id : undefined;
+      if (id === lastHoverId) return;
+      lastHoverId = id;
+      if (!el || !id || id === selectedId) { tell({ type: 'hovered', file: currentFile, target: null }); return; }
+      const rect = rectOf(el);
+      tell({ type: 'hovered', file: currentFile, target: (rect.width > 0 || rect.height > 0) ? { nodeId: id, rect, label: labelOf(el, rect), dynamic: info.dynamic } : null });
+      return;
+    }
+    if (m.type === 'hover-clear') {
+      if (lastHoverId !== undefined) { lastHoverId = undefined; tell({ type: 'hovered', file: currentFile, target: null }); }
+      return;
+    }
+    if (m.type === 'pick') {
+      if (editingEl) finishInlineEdit(true);
+      const el = elementAt(m.x, m.y);
+      if (!el) { selectedId = undefined; tell({ type: 'selected', file: currentFile, selection: null }); return; }
+      const info = describeElement(el);
+      selectedId = info.nodeId;
+      lastHoverId = undefined;
+      if (m.annotate) tell({ type: 'pin-at', file: currentFile, x: Math.round(m.x), y: Math.round(m.y), selection: info });
+      else tell({ type: 'selected', file: currentFile, selection: info });
+      return;
+    }
+    if (m.type === 'dblclick') {
+      if (mode !== 'select') return;
+      const el = elementAt(m.x, m.y);
+      if (!(el instanceof HTMLElement)) return;
+      const info = describeElement(el);
+      selectedId = info.nodeId;
+      tell({ type: 'selected', file: currentFile, selection: info, silent: true });
+      if (!info.dynamic) startInlineEdit(el);
+      return;
+    }
+    if (m.type === 'live-text') {
+      const el = findEl(m.nodeId);
+      if (!el) return;
+      el.textContent = m.text;
+      emitRects();
+      return;
+    }
+    if (m.type === 'live-style') {
+      const el = findEl(m.nodeId);
+      if (!el) return;
+      for (const [k, v] of Object.entries(m.styles || {})) {
+        if (v === null || v === '') el.style.removeProperty(k);
+        else el.style.setProperty(k, v);
+      }
+      emitRects();
+      return;
+    }
+    if (m.type === 'resize-preview') {
+      const el = findEl(m.nodeId);
+      if (!el) return;
+      if (m.width !== undefined) el.style.width = m.width;
+      if (m.height !== undefined) el.style.height = m.height;
+      emitRects();
+      return;
+    }
+    if (m.type === 'measure') {
+      if (m.selectedId !== undefined) selectedId = m.selectedId;
+      if (m.pinNodeIds) pinNodeIds = m.pinNodeIds;
+      emitRects();
+    }
+  }
+
+  const onBootstrap = (e) => {
+    if (e.source !== window.parent) return;
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'apex-design-init' && e.ports && e.ports[0]) {
+      window.removeEventListener('message', onBootstrap);
+      hostPort = e.ports[0];
+      hostPort.onmessage = (pe) => handleMessage(pe.data);
+      hostPort.start();
+      tell({ type: 'port-ready' });
+    }
+  };
+  window.addEventListener('message', onBootstrap);
+  window.parent.postMessage({ type: 'apex-design-booted' }, '*');
+})();
+</script>
+</body>
+</html>`
+}
+
+export function isDesignFrameUrl(raw: string): boolean {
+  return raw === DESIGN_FRAME_URL
+}
+
+export function designFrameResponse(request: Pick<Request, 'url' | 'method'>): Response {
+  const valid = request.method === 'GET' && isDesignFrameUrl(request.url)
+  return new Response(valid ? buildDesignFrameHtml() : 'Design frame unavailable', {
+    status: valid ? 200 : 400,
+    headers: {
+      'Content-Type': valid ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
+      'Content-Security-Policy': DESIGN_FRAME_POLICY,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+  })
+}
+
+export function installDesignFrameProtocol(targetSession: Session): void {
+  targetSession.protocol.handle(DESIGN_FRAME_SCHEME, designFrameResponse)
+}

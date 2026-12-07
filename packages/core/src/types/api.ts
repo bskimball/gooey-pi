@@ -1,5 +1,35 @@
 import type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
 export type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
+import type {
+  DesignAssetPayload,
+  DesignBridgeEvent,
+  DesignBundle,
+  DesignExportFormat,
+  DesignExportResult,
+  DesignFrameLayout,
+  DesignPreset,
+  DesignState,
+  DesignWorkspaceInfo,
+} from '../design'
+export type {
+  DesignArtboardMeta,
+  DesignAssetPayload,
+  DesignBridgeEvent,
+  DesignBundle,
+  DesignExportFormat,
+  DesignExportResult,
+  DesignFrameKind,
+  DesignFrameLayout,
+  DesignPin,
+  DesignPreset,
+  DesignPresetInfo,
+  DesignRect,
+  DesignSelection,
+  DesignState,
+  DesignToken,
+  DesignWorkspaceInfo,
+  DesignWorkspaceManifest,
+} from '../design'
 
 /**
  * Session partition shared by the in-app browser webviews. The renderer's
@@ -29,7 +59,7 @@ export interface ApexExtensionApi {
 export type ThemeMode = 'system' | 'light' | 'dark'
 export const WORKSPACE_VIEWS = ['session', 'projects', 'activity', 'scheduled', 'plugins', 'settings', 'quota'] as const
 export type WorkspaceView = (typeof WORKSPACE_VIEWS)[number]
-export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'files'] as const
+export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'design', 'files'] as const
 export type InspectorTab = (typeof INSPECTOR_TABS)[number]
 
 export interface DesktopUiLayoutSnapshot {
@@ -1163,6 +1193,28 @@ export interface ApexApi {
   desktopUi?: {
     onCommand(callback: (command: DesktopUiCommand) => void): () => void
     respond(result: DesktopUiCommandResult): Promise<void>
+  }
+  design?: {
+    listWorkspaces(cwd?: string): Promise<{ root: string; scope: 'project' | 'global'; workspaces: DesignWorkspaceInfo[] }>
+    readWorkspace(cwd: string | undefined, slug: string): Promise<DesignWorkspaceInfo | null>
+    createWorkspace(cwd: string | undefined, input: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }): Promise<DesignWorkspaceInfo>
+    renameWorkspace(cwd: string | undefined, slug: string, name: string): Promise<DesignWorkspaceInfo>
+    deleteWorkspace(cwd: string | undefined, slug: string): Promise<boolean>
+    addFrame(cwd: string | undefined, slug: string, input: { file?: string; label?: string; preset?: DesignPreset; html?: string }): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
+    updateFrame(cwd: string | undefined, slug: string, file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>): Promise<DesignWorkspaceInfo>
+    renameFrame(cwd: string | undefined, slug: string, file: string, to: string): Promise<{ workspace: DesignWorkspaceInfo; file: string }>
+    duplicateFrame(cwd: string | undefined, slug: string, file: string): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
+    deleteFrame(cwd: string | undefined, slug: string, file: string): Promise<DesignWorkspaceInfo>
+    readBundle(cwd: string | undefined, slug: string, file: string): Promise<DesignBundle>
+    readImageAsset(cwd: string | undefined, slug: string, file: string): Promise<DesignAssetPayload>
+    writeHtml(cwd: string | undefined, slug: string, file: string, html: string, expectedRevision?: string): Promise<{ mtimeMs: number; revision: string }>
+    importFiles(cwd: string | undefined, slug?: string): Promise<{ workspace: DesignWorkspaceInfo; frames: DesignFrameLayout[] } | null>
+    importBytes(cwd: string | undefined, slug: string | undefined, files: Array<{ name: string; base64: string }>): Promise<{ workspace: DesignWorkspaceInfo; frames: DesignFrameLayout[] }>
+    importFolder(cwd: string | undefined, name?: string): Promise<DesignWorkspaceInfo | null>
+    exportFrame(cwd: string | undefined, slug: string, file: string, format: DesignExportFormat, scale?: number, saveAs?: boolean): Promise<DesignExportResult | null>
+    reportState(sessionFile: string | undefined, state: DesignState): Promise<void>
+    watchWorkspace(cwd: string | undefined, slug: string | null): Promise<void>
+    onEvent(callback: (event: DesignBridgeEvent) => void): () => void
   }
   git: { status(cwd: string): Promise<GitStatus>; diff(cwd: string, path?: string, staged?: boolean): Promise<GitDiff>; stage(cwd: string, paths: string[]): Promise<boolean>; unstage(cwd: string, paths: string[]): Promise<boolean>; restore(cwd: string, paths: string[]): Promise<boolean>; commit(cwd: string, message: string): Promise<ProcessOutcome> }
   plugins: {

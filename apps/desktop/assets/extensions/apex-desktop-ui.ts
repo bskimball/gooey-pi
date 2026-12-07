@@ -50,7 +50,7 @@ export interface ApexExtensionApi {
 }
 
 export const DESKTOP_UI_PROMPT_GUIDELINES = [
-  'Use desktop_ui_set proactively to keep the right Inspector aligned with your current activity: inspectorTab="specialists" when launching or monitoring delegated workers, "changes" when editing or reviewing diffs, "browser" when driving a live page or preview, "files" when walking the user through files, and "summary" for high-level wrap-up.',
+  'Use desktop_ui_set proactively to keep the right Inspector aligned with your current activity: inspectorTab="specialists" when launching or monitoring delegated workers, "changes" when editing or reviewing diffs, "browser" when driving a live page or preview, "design" when working on visual design artboards, "files" when walking the user through files, and "summary" for high-level wrap-up.',
   'Only switch the top-level view away from "session" (quota, settings, scheduled, plugins, projects, activity) when the user explicitly asks for that area; keep changes subtle, pass a short reason when switching views, and avoid fighting recent user layout adjustments.',
 ] as const
 
@@ -118,7 +118,7 @@ async function resolveHostTypebox(): Promise<ApexTypebox> {
 interface BridgeResult { ok: boolean; result?: unknown; error?: string }
 
 const WORKSPACE_VIEWS = ['session', 'projects', 'activity', 'scheduled', 'plugins', 'settings', 'quota'] as const
-const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'files'] as const
+const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'design', 'files'] as const
 const SETTINGS_SECTIONS = ['general', 'appearance', 'agent', 'providers', 'voice', 'pets', 'browser', 'terminal', 'privacy', 'about'] as const
 
 const BRIDGE_URL = process.env.APEX_DESKTOP_UI_URL

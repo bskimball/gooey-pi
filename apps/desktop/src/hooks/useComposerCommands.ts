@@ -20,6 +20,7 @@ interface ComposerCommandsDeps {
   renameSession(session: SessionRecord, title: string): Promise<void> | void
   openSettings(section: SettingsSection): void
   openInspectorTab(tab: InspectorTab): void
+  openDesign?(workspace?: string, close?: boolean): void
   setToast(message: string): void
 }
 
@@ -54,6 +55,10 @@ export function useComposerCommands(deps: ComposerCommandsDeps) {
     switch (action.type) {
       case 'new': deps.newSession(); return
       case 'session': deps.openInspectorTab('summary'); return
+      case 'design':
+        if (deps.openDesign) deps.openDesign(action.workspace, action.close)
+        else deps.openInspectorTab('design')
+        return
       case 'settings': deps.openSettings(action.section); return
       case 'resume': {
         const session = deps.sessions.find((candidate) => candidate.id === action.sessionId)

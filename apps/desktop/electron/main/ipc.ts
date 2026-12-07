@@ -36,6 +36,9 @@ import type { QuotaMonitorService } from "./quota";
 import type { AutomationService } from "./schedules/service";
 import type { BackgroundJobBridge } from "./background-jobs";
 import type { DesktopUiBridge } from "./desktop-ui-bridge";
+import type { DesignBridge } from "./design/agent-bridge";
+import { registerDesignIpc } from "./design/ipc";
+import type { DesignStoreService } from "./design/store";
 import type { SessionHandoff } from "./session-handoff";
 import type { SessionService } from "./sessions";
 import { SpecialistRegistry, type SpecialistPush } from "./specialists";
@@ -79,6 +82,10 @@ interface Services {
 	terminals: TerminalService;
 	backgroundJobs: Pick<BackgroundJobBridge, "list" | "stopJob" | "dismissJob">;
 	desktopUi?: Pick<DesktopUiBridge, "handleResult">;
+	design?: {
+		store: DesignStoreService;
+		bridge?: Pick<DesignBridge, "reportState">;
+	};
 	git: GitService;
 	plugins: PluginService;
 	catalog: ModelCatalogProvider;
@@ -304,6 +311,7 @@ export function registerIpc(
 			() => services.projects.authorizePath(requested),
 			() => services.sessions.requireSessionPath(requested),
 			() => services.plugins.authorizeReveal(requested),
+			...(services.design ? [() => services.design!.store.authorizeGlobalPath(requested)] : []),
 		];
 		for (const authorize of authorizations) {
 			let authorized: string;
@@ -757,6 +765,35 @@ export function registerIpc(
 		services.settings.resetBrowserData(),
 	);
 
+	if (services.design) {
+		registerDesignIpc({
+			store: services.design.store,
+			bridge: services.design.bridge,
+			authorizeProjectPath: (requested) => services.projects.authorizePath(requested),
+			handle,
+		});
+	}
+
+	const unsubscribeDesignChanges = services.design?.store.onWorkspaceChanged(
+		(event) => {
+			for (const [id, contents] of authorized) {
+				if (contents.isDestroyed()) {
+					authorized.delete(id);
+					continue;
+				}
+				if (
+					isTrustedRendererUrl(contents.getURL(), expectedRendererUrl) &&
+					isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)
+				) {
+					contents.send("design:event", {
+						type: "workspace-changed",
+						...event,
+					});
+				}
+			}
+		},
+	);
+
 	handle("browser:extension-status", () =>
 		services.browser.getExtensionStatus(),
 	);
@@ -994,6 +1031,7 @@ export function registerIpc(
 			authorized.clear();
 			services.coordinator?.dispose();
 			unsubscribeExtensionStatus?.();
+			unsubscribeDesignChanges?.();
 			unsubscribeSessionChanges();
 			unsubscribeQuotaChanges?.();
 			specialists.dispose();
