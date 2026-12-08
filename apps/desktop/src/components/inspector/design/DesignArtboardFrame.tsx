@@ -1,8 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
 import {
-  DESIGN_FRAME_URL,
   DESIGN_PRESETS,
+  DESIGN_FRAME_URL,
   instrumentHtml,
   type DesignBundle,
   type DesignExportFormat,
@@ -13,6 +13,7 @@ import {
   type DesignSelection,
 } from 'apex-core/design'
 import { Copy, DotsThree, Trash } from '../../icons'
+import { InspectorWindowContext } from '../../InspectorWindow'
 import { designStyles } from './design.stylex'
 
 export type DesignToolMode = 'select' | 'annotate' | 'preview'
@@ -60,6 +61,7 @@ export interface DesignArtboardFrameProps {
   onClickPin(pin: DesignPin): void
   onCommitText(nodeId: string, text: string): void
   onCommitResize(nodeId: string, width: string, height: string): void
+  onWheelZoom?(deltaY: number, deltaMode: number, clientX: number, clientY: number): void
   onExternalScripts?(scripts: string[]): void
   onRenameFrame(): void
   onDuplicateFrame(): void
@@ -85,6 +87,7 @@ export function DesignArtboardFrame({
   onClickPin,
   onCommitText,
   onCommitResize,
+  onWheelZoom,
   onExternalScripts,
   onRenameFrame,
   onDuplicateFrame,
@@ -92,6 +95,14 @@ export function DesignArtboardFrame({
   onExportFrame,
   onDeleteFrame,
 }: DesignArtboardFrameProps) {
+  const { popup } = useContext(InspectorWindowContext)
+  const ownerWindow = popup && !popup.closed ? popup : window
+  const [settledPopup, setSettledPopup] = useState<Window | null>(popup)
+  useEffect(() => {
+    setSettledPopup(popup)
+  }, [popup])
+  const frameReady = settledPopup === popup
+
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const portRef = useRef<MessagePort | null>(null)
   const bootstrappedRef = useRef(false)
@@ -112,9 +123,11 @@ export function DesignArtboardFrame({
     onPinAt,
     onCommitText,
     onCommitResize,
+    onWheelZoom,
     onExternalScripts,
     instrumented,
     mode,
+    zoom,
     revision: bundle?.revision ?? '',
   })
   callbacksRef.current = {
@@ -122,9 +135,11 @@ export function DesignArtboardFrame({
     onPinAt,
     onCommitText,
     onCommitResize,
+    onWheelZoom,
     onExternalScripts,
     instrumented,
     mode,
+    zoom,
     revision: bundle?.revision ?? '',
   }
 
@@ -138,109 +153,127 @@ export function DesignArtboardFrame({
     }
   }, [frame.file])
 
-  // Single-use private MessageChannel handshake with the sandboxed iframe
-  useEffect(() => {
+  const bootstrapIframe = useCallback(() => {
+    const iframe = iframeRef.current
+    if (!iframe?.contentWindow) return
+    // Bootstrap is strictly single-use per iframe instance so design scripts cannot re-bootstrap.
+    if (bootstrappedRef.current) return
+    bootstrappedRef.current = true
+    portRef.current?.close()
+    const channel = new MessageChannel()
+    portRef.current = channel.port1
+    channel.port1.addEventListener('message', (pe: MessageEvent<Record<string, unknown>>) => {
+      const msg = pe.data
+      if (!msg || typeof msg !== 'object') return
+      if (msg.type === 'port-ready') {
+        setPortReady(true)
+        return
+      }
+      if (msg.type === 'wheel-zoom') {
+        const currentIframe = iframeRef.current
+        if (!currentIframe) return
+        const rect = currentIframe.getBoundingClientRect()
+        const curZoom = callbacksRef.current.zoom || 1
+        const hostClientX = rect.left + Number(msg.clientX ?? 0) * curZoom
+        const hostClientY = rect.top + Number(msg.clientY ?? 0) * curZoom
+        callbacksRef.current.onWheelZoom?.(Number(msg.deltaY ?? 0), Number(msg.deltaMode ?? 0), hostClientX, hostClientY)
+        return
+      }
+      if (msg.type === 'rendered') {
+        const ext = Array.isArray(msg.externalScripts) ? (msg.externalScripts as string[]) : []
+        callbacksRef.current.onExternalScripts?.(ext)
+        if (msg.selected && typeof msg.selected === 'object') {
+          setSelectedRect(msg.selected as { nodeId: string; rect: DesignRect; label: string; dynamic?: boolean })
+        }
+        if (msg.pinRects && typeof msg.pinRects === 'object') {
+          setPinRects(msg.pinRects as Record<string, DesignRect>)
+        }
+        return
+      }
+      if (msg.type === 'hovered') {
+        setHovered((msg.target as HoverTarget | null) ?? null)
+        return
+      }
+      if (msg.type === 'selected') {
+        const sel = msg.selection as DesignSelection | null
+        if (!sel) {
+          setSelectedRect(null)
+          if (!msg.silent) callbacksRef.current.onSelectElement(null)
+          return
+        }
+        const enriched = enrichSelection(sel)
+        if (enriched.rect && enriched.nodeId) {
+          setSelectedRect({
+            nodeId: enriched.nodeId,
+            rect: enriched.rect,
+            label: (sel as DesignSelection & { label?: string }).label || enriched.tag,
+            dynamic: enriched.dynamic,
+          })
+        }
+        if (!msg.silent) callbacksRef.current.onSelectElement(enriched)
+        return
+      }
+      if (msg.type === 'pin-at') {
+        if (callbacksRef.current.mode !== 'annotate') return
+        const sel = msg.selection as DesignSelection | null
+        if (!sel) return
+        const enriched = enrichSelection(sel)
+        callbacksRef.current.onPinAt(Number(msg.x ?? 0), Number(msg.y ?? 0), enriched)
+        return
+      }
+      if (msg.type === 'text-commit' && typeof msg.nodeId === 'string' && typeof msg.text === 'string') {
+        // Host owns commit authority: accept only when an explicit host inline-edit gesture is active
+        // in select mode for this exact file + revision and targeting a static leaf element.
+        const pending = pendingInlineEditRef.current
+        pendingInlineEditRef.current = null
+        if (
+          !pending
+          || callbacksRef.current.mode !== 'select'
+          || pending.file !== frame.file
+          || pending.revision !== callbacksRef.current.revision
+          || msg.file !== frame.file
+        ) return
+        const node = callbacksRef.current.instrumented?.parsed.byId[msg.nodeId]
+        if (!node || node.children.length > 0 || node.selfClosing) return
+        callbacksRef.current.onCommitText(msg.nodeId, msg.text)
+        return
+      }
+      if (msg.type === 'rects') {
+        if (msg.selected && typeof msg.selected === 'object') {
+          setSelectedRect(msg.selected as { nodeId: string; rect: DesignRect; label: string; dynamic?: boolean })
+        }
+        if (msg.pinRects && typeof msg.pinRects === 'object') {
+          setPinRects(msg.pinRects as Record<string, DesignRect>)
+        }
+      }
+    })
+    channel.port1.start()
+    iframe.contentWindow.postMessage({ type: 'apex-design-init' }, '*', [channel.port2])
+  }, [enrichSelection, frame.file])
+
+  // Single-use private MessageChannel handshake with the sandboxed iframe.
+  // Attached in useLayoutEffect on ownerWindow so detached popups catch apex-design-booted immediately.
+  useLayoutEffect(() => {
     bootstrappedRef.current = false
+    if (!frameReady) return
     const onWindowMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current
       if (!iframe || event.source !== iframe.contentWindow) return
       const data = event.data as { type?: string } | null
       if (!data || data.type !== 'apex-design-booted') return
-      // Bootstrap is strictly single-use per iframe instance so design scripts cannot re-bootstrap.
-      if (bootstrappedRef.current) return
-      bootstrappedRef.current = true
-      portRef.current?.close()
-      const channel = new MessageChannel()
-      portRef.current = channel.port1
-      channel.port1.addEventListener('message', (pe: MessageEvent<Record<string, unknown>>) => {
-        const msg = pe.data
-        if (!msg || typeof msg !== 'object') return
-        if (msg.type === 'port-ready') {
-          setPortReady(true)
-          return
-        }
-        if (msg.type === 'rendered') {
-          const ext = Array.isArray(msg.externalScripts) ? (msg.externalScripts as string[]) : []
-          callbacksRef.current.onExternalScripts?.(ext)
-          if (msg.selected && typeof msg.selected === 'object') {
-            setSelectedRect(msg.selected as { nodeId: string; rect: DesignRect; label: string; dynamic?: boolean })
-          }
-          if (msg.pinRects && typeof msg.pinRects === 'object') {
-            setPinRects(msg.pinRects as Record<string, DesignRect>)
-          }
-          return
-        }
-        if (msg.type === 'hovered') {
-          setHovered((msg.target as HoverTarget | null) ?? null)
-          return
-        }
-        if (msg.type === 'selected') {
-          const sel = msg.selection as DesignSelection | null
-          if (!sel) {
-            setSelectedRect(null)
-            if (!msg.silent) callbacksRef.current.onSelectElement(null)
-            return
-          }
-          const enriched = enrichSelection(sel)
-          if (enriched.rect && enriched.nodeId) {
-            setSelectedRect({
-              nodeId: enriched.nodeId,
-              rect: enriched.rect,
-              label: (sel as DesignSelection & { label?: string }).label || enriched.tag,
-              dynamic: enriched.dynamic,
-            })
-          }
-          if (!msg.silent) callbacksRef.current.onSelectElement(enriched)
-          return
-        }
-        if (msg.type === 'pin-at') {
-          if (callbacksRef.current.mode !== 'annotate') return
-          const sel = msg.selection as DesignSelection | null
-          if (!sel) return
-          const enriched = enrichSelection(sel)
-          callbacksRef.current.onPinAt(Number(msg.x ?? 0), Number(msg.y ?? 0), enriched)
-          return
-        }
-        if (msg.type === 'text-commit' && typeof msg.nodeId === 'string' && typeof msg.text === 'string') {
-          // Host owns commit authority: accept only when an explicit host inline-edit gesture is active
-          // in select mode for this exact file + revision and targeting a static leaf element.
-          const pending = pendingInlineEditRef.current
-          pendingInlineEditRef.current = null
-          if (
-            !pending
-            || callbacksRef.current.mode !== 'select'
-            || pending.file !== frame.file
-            || pending.revision !== callbacksRef.current.revision
-            || msg.file !== frame.file
-          ) return
-          const node = callbacksRef.current.instrumented?.parsed.byId[msg.nodeId]
-          if (!node || node.children.length > 0 || node.selfClosing) return
-          callbacksRef.current.onCommitText(msg.nodeId, msg.text)
-          return
-        }
-        if (msg.type === 'rects') {
-          if (msg.selected && typeof msg.selected === 'object') {
-            setSelectedRect(msg.selected as { nodeId: string; rect: DesignRect; label: string; dynamic?: boolean })
-          }
-          if (msg.pinRects && typeof msg.pinRects === 'object') {
-            setPinRects(msg.pinRects as Record<string, DesignRect>)
-          }
-        }
-      })
-      channel.port1.start()
-      iframe.contentWindow?.postMessage({ type: 'apex-design-init' }, '*', [channel.port2])
+      bootstrapIframe()
     }
 
-    window.addEventListener('message', onWindowMessage)
+    ownerWindow.addEventListener('message', onWindowMessage)
     return () => {
-      window.removeEventListener('message', onWindowMessage)
+      ownerWindow.removeEventListener('message', onWindowMessage)
       portRef.current?.close()
       portRef.current = null
       bootstrappedRef.current = false
       pendingInlineEditRef.current = null
       setPortReady(false)
     }
-  }, [enrichSelection, frame.file])
+  }, [bootstrapIframe, frameReady, ownerWindow])
 
   // Render document into iframe whenever bundle changes or port boots
   const pinNodeIds = useMemo(
@@ -289,15 +322,16 @@ export function DesignArtboardFrame({
   useEffect(() => {
     if (!menuOpen) return
     const close = () => setMenuOpen(false)
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [menuOpen])
+    ownerWindow.addEventListener('pointerdown', close)
+    return () => ownerWindow.removeEventListener('pointerdown', close)
+  }, [menuOpen, ownerWindow])
 
   // Drag frame header to reposition on canvas
   const handleHeaderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return
     e.stopPropagation()
     onActivate()
+    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
     const startX = e.clientX
     const startY = e.clientY
     const origX = frame.x
@@ -308,16 +342,16 @@ export function DesignArtboardFrame({
       onMoveFrame(Math.round(origX + dx), Math.round(origY + dy), false)
     }
     const onUp = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      win.removeEventListener('pointermove', onMove)
+      win.removeEventListener('pointerup', onUp)
       const dx = (ev.clientX - startX) / zoom
       const dy = (ev.clientY - startY) / zoom
       if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
         onMoveFrame(Math.round(origX + dx), Math.round(origY + dy), true)
       }
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    win.addEventListener('pointermove', onMove)
+    win.addEventListener('pointerup', onUp)
   }
 
   // Interactive overlay pointer mapping into iframe coordinates
@@ -333,6 +367,7 @@ export function DesignArtboardFrame({
     if (!selectedRect || selectedRect.dynamic) return
     e.stopPropagation()
     e.preventDefault()
+    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
     const startX = e.clientX
     const startY = e.clientY
     const origW = selectedRect.rect.width
@@ -356,15 +391,15 @@ export function DesignArtboardFrame({
       })
     }
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      win.removeEventListener('pointermove', onMove)
+      win.removeEventListener('pointerup', onUp)
       // Host owns the resize commit directly without relying on an iframe reply.
       if (nextW !== origW || nextH !== origH) {
         callbacksRef.current.onCommitResize(nodeId, `${Math.round(nextW)}px`, `${Math.round(nextH)}px`)
       }
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    win.addEventListener('pointermove', onMove)
+    win.addEventListener('pointerup', onUp)
   }
 
   const useProtocol = typeof window !== 'undefined' && typeof window.apex !== 'undefined'
@@ -440,15 +475,18 @@ export function DesignArtboardFrame({
         {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)}
         style={{ width: frame.width, height: frame.height }}
       >
-        <iframe
-          ref={iframeRef}
-          title={frame.label || frame.file}
-          sandbox="allow-scripts"
-          src={useProtocol ? DESIGN_FRAME_URL : undefined}
-          srcDoc={useProtocol ? undefined : (bundle?.html ?? '')}
-          {...stylex.props(designStyles.frameIframe)}
-          style={{ width: frame.width, height: frame.height }}
-        />
+        {frameReady ? (
+          <iframe
+            ref={iframeRef}
+            title={frame.label || frame.file}
+            sandbox="allow-scripts"
+            src={useProtocol ? DESIGN_FRAME_URL : undefined}
+            srcDoc={useProtocol ? undefined : (bundle?.html ?? '')}
+            onLoad={useProtocol ? bootstrapIframe : undefined}
+            {...stylex.props(designStyles.frameIframe)}
+            style={{ width: frame.width, height: frame.height }}
+          />
+        ) : null}
 
         {/* Transparent interaction layer in Select/Annotate mode */}
         <div

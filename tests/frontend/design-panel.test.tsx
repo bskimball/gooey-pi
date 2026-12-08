@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DesignPanel } from '../../apps/desktop/src/components/inspector/design/DesignPanel'
 import { DesignPinTray } from '../../apps/desktop/src/components/DesignPinTray'
+import { InspectorWindowContext } from '../../apps/desktop/src/components/InspectorWindow'
 import { resolveLocalCommand } from '../../apps/desktop/src/lib/composer-commands'
 import type { DesignWorkspaceApi } from '../../apps/desktop/src/hooks/useDesignWorkspace'
 import type { DesignPin } from '../../packages/core/src/design'
@@ -144,5 +145,172 @@ describe('DesignPanel & DesignPinTray', () => {
     expect(resolveLocalCommand('design', '', ctx)).toEqual({ type: 'action', action: { type: 'design' } })
     expect(resolveLocalCommand('design', 'hero', ctx)).toEqual({ type: 'action', action: { type: 'design', workspace: 'hero' } })
     expect(resolveLocalCommand('design', 'off', ctx)).toEqual({ type: 'action', action: { type: 'design', close: true } })
+  })
+
+  it('zooms in and out via toolbar buttons, non-passive Ctrl+Wheel, and keyboard shortcuts', () => {
+    const design = makeMockDesign({
+      activeWorkspace: {
+        slug: 'zoom-ws',
+        name: 'Zoom Test',
+        path: '/proj/.apex/designs/zoom-ws',
+        scope: 'project',
+        createdAt: 1,
+        updatedAt: 2,
+        frames: [{ file: 'hero.png', kind: 'image', label: 'Hero', x: 0, y: 0, width: 400, height: 300 }],
+      },
+      activeFile: 'hero.png',
+      imageAssets: { 'hero.png': { mime: 'image/png', data: 'iVBORw0KGgo=' } },
+    })
+
+    act(() => root.render(<DesignPanel design={design} />))
+
+    const zoomInBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    const zoomOutBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')!
+    const fitBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Fit all frames"]')!
+    expect(fitBtn.textContent).toBe('100%')
+
+    act(() => zoomInBtn.click())
+    expect(fitBtn.textContent).toBe('125%')
+
+    act(() => zoomOutBtn.click())
+    expect(fitBtn.textContent).toBe('100%')
+
+    // Non-passive Ctrl+Wheel zoom prevents default and updates zoom even on line-mode deltas
+    const viewport = container.querySelector<HTMLDivElement>('[data-testid="design-canvas-viewport"]')!
+    const wheelEvent = new WheelEvent('wheel', { deltaY: -3, deltaMode: 1, ctrlKey: true, cancelable: true, bubbles: true })
+    act(() => { viewport.dispatchEvent(wheelEvent) })
+    expect(wheelEvent.defaultPrevented).toBe(true)
+    expect(Number.parseInt(fitBtn.textContent ?? '0', 10)).toBeGreaterThan(100)
+
+    // Keyboard Ctrl+0 resets zoom back to 100%, Ctrl+- zooms out, Ctrl+= zooms in
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true, cancelable: true })) })
+    expect(fitBtn.textContent).toBe('100%')
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', ctrlKey: true, cancelable: true })) })
+    expect(fitBtn.textContent).toBe('80%')
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, cancelable: true })) })
+    expect(fitBtn.textContent).toBe('100%')
+  })
+
+  it('re-handshakes HTML artboards and preserves images across inspector detach and re-attach', async () => {
+    const prevApex = (window as unknown as { apex?: unknown }).apex
+    const prevMessageChannel = globalThis.MessageChannel
+
+    class FakePort extends EventTarget {
+      peer!: FakePort
+      posted: unknown[] = []
+      closed = false
+      start() {}
+      close() { this.closed = true }
+      postMessage(data: unknown) {
+        this.posted.push(data)
+        this.peer.dispatchEvent(new MessageEvent('message', { data }))
+      }
+    }
+    class FakeMessageChannel {
+      port1 = new FakePort()
+      port2 = new FakePort()
+      constructor() {
+        this.port1.peer = this.port2
+        this.port2.peer = this.port1
+      }
+    }
+
+    ;(window as unknown as { apex?: unknown }).apex = {}
+    ;(globalThis as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = FakeMessageChannel as unknown as typeof MessageChannel
+
+    try {
+      const html = '<!doctype html><html><body><h1>Detached Design</h1></body></html>'
+      const design = makeMockDesign({
+        activeWorkspace: {
+          slug: 'detach-ws',
+          name: 'Detach Test',
+          path: '/proj/.apex/designs/detach-ws',
+          scope: 'project',
+          createdAt: 1,
+          updatedAt: 2,
+          frames: [
+            { file: 'index.html', kind: 'html', label: 'Hero HTML', x: 0, y: 0, width: 640, height: 480 },
+            { file: 'shot.png', kind: 'image', label: 'Shot', x: 700, y: 0, width: 320, height: 240 },
+          ],
+        },
+        activeFile: 'index.html',
+        bundles: { 'index.html': { file: 'index.html', html, assets: {}, mtimeMs: 1, revision: 'r1' } },
+        imageAssets: { 'shot.png': { mime: 'image/png', data: 'iVBORw0KGgo=' } },
+      })
+
+      const handshake = (targetWindow: EventTarget) => {
+        const iframe = container.querySelector('iframe')!
+        expect(iframe).toBeTruthy()
+        let hostPort: FakePort | null = null
+        const received: unknown[] = []
+        const fakeContentWindow = {
+          postMessage: vi.fn((data: { type?: string }, _origin: string, transfer?: FakePort[]) => {
+            if (data?.type === 'apex-design-init' && transfer?.[0]) {
+              hostPort = transfer[0]
+              hostPort.addEventListener('message', (ev) => {
+                received.push((ev as MessageEvent).data)
+              })
+              hostPort.postMessage({ type: 'port-ready' })
+            }
+          }),
+        }
+        Object.defineProperty(iframe, 'contentWindow', { value: fakeContentWindow, configurable: true })
+        act(() => {
+          targetWindow.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'apex-design-booted' },
+            source: fakeContentWindow as unknown as MessageEventSource,
+          }))
+        })
+        return { fakeContentWindow, hostPort: hostPort as FakePort | null, received }
+      }
+
+      // 1. Docked initial render
+      act(() => root.render(
+        <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
+          <DesignPanel design={design} />
+        </InspectorWindowContext>,
+      ))
+      const docked = handshake(window)
+      expect(docked.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
+      expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+
+      // 2. Detach into popup window
+      const popupTarget = new EventTarget() as unknown as Window
+      Object.defineProperty(popupTarget, 'closed', { value: false, configurable: true })
+      Object.defineProperty(popupTarget, 'document', { value: document, configurable: true })
+
+      act(() => root.render(
+        <InspectorWindowContext value={{ popup: popupTarget, toggle: undefined }}>
+          <DesignPanel design={design} />
+        </InspectorWindowContext>,
+      ))
+
+      const detached = handshake(popupTarget)
+      expect(detached.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
+      expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+
+      // Forwarded wheel-zoom from preview iframe adjusts zoom in detached window
+      const fitBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Fit all frames"]')!
+      const beforeZoom = Number.parseInt(fitBtn.textContent ?? '100', 10)
+      act(() => {
+        detached.hostPort!.postMessage({ type: 'wheel-zoom', deltaY: -120, deltaMode: 0, clientX: 50, clientY: 50 })
+      })
+      expect(Number.parseInt(fitBtn.textContent ?? '0', 10)).toBeGreaterThan(beforeZoom)
+
+      // 3. Re-attach back to main window
+      act(() => root.render(
+        <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
+          <DesignPanel design={design} />
+        </InspectorWindowContext>,
+      ))
+      const reattached = handshake(window)
+      expect(reattached.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
+      expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    } finally {
+      ;(window as unknown as { apex?: unknown }).apex = prevApex
+      ;(globalThis as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = prevMessageChannel
+    }
   })
 })

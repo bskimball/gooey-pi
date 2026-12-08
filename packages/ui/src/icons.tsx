@@ -66,6 +66,7 @@ import { MagnifyingGlass as PhMagnifyingGlass } from '@phosphor-icons/react/dist
 import { Microphone as PhMicrophone } from '@phosphor-icons/react/dist/csr/Microphone'
 import { MicrophoneSlash as PhMicrophoneSlash } from '@phosphor-icons/react/dist/csr/MicrophoneSlash'
 import { MicrophoneStage as PhMicrophoneStage } from '@phosphor-icons/react/dist/csr/MicrophoneStage'
+import { Minus as PhMinus } from '@phosphor-icons/react/dist/csr/Minus'
 import { Moon as PhMoon } from '@phosphor-icons/react/dist/csr/Moon'
 import { NotePencil as PhNotePencil } from '@phosphor-icons/react/dist/csr/NotePencil'
 import { Package as PhPackage } from '@phosphor-icons/react/dist/csr/Package'
@@ -199,6 +200,7 @@ export const MagnifyingGlass = /*#__PURE__*/ createPhosphorIcon(PhMagnifyingGlas
 export const Microphone = /*#__PURE__*/ createPhosphorIcon(PhMicrophone, 'microphone')
 export const MicrophoneSlash = /*#__PURE__*/ createPhosphorIcon(PhMicrophoneSlash, 'microphone-slash')
 export const MicrophoneStage = /*#__PURE__*/ createPhosphorIcon(PhMicrophoneStage, 'microphone-stage')
+export const Minus = /*#__PURE__*/ createPhosphorIcon(PhMinus, 'minus')
 export const Moon = /*#__PURE__*/ createPhosphorIcon(PhMoon, 'moon')
 export const NotePencil = /*#__PURE__*/ createPhosphorIcon(PhNotePencil, 'note-pencil')
 export const Package = /*#__PURE__*/ createPhosphorIcon(PhPackage, 'package')

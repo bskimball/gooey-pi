@@ -267,6 +267,15 @@ describe('registerIpc verify gate', () => {
       mkdirSync(folder)
       await expect(open(event, pathToFileURL(folder).href)).resolves.toBe(true)
       expect(electronMocks.shell.openPath).toHaveBeenLastCalledWith(realpathSync(folder))
+      for (const htmlName of ['preview.html', 'report.htm']) {
+        const htmlFile = join(directory, htmlName)
+        writeFileSync(htmlFile, '<!doctype html><h1>Preview</h1>\n')
+        electronMocks.shell.openExternal.mockClear()
+        electronMocks.shell.openPath.mockClear()
+        await expect(open(event, pathToFileURL(htmlFile).href)).resolves.toBe(true)
+        expect(electronMocks.shell.openPath).toHaveBeenLastCalledWith(realpathSync(htmlFile))
+        expect(electronMocks.shell.openExternal).not.toHaveBeenCalled()
+      }
       electronMocks.shell.openPath.mockResolvedValue('No application is associated with this file')
       await expect(open(event, url)).resolves.toBe(false)
       electronMocks.shell.openPath.mockClear()

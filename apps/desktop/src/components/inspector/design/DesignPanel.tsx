@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   deleteNode,
   duplicateNode,
@@ -19,6 +19,7 @@ import {
   CaretDown,
   Crosshair,
   FolderOpen,
+  Minus,
   Palette,
   Play,
   Plus,
@@ -26,7 +27,8 @@ import {
   SlidersHorizontal,
   Trash,
 } from '../../icons'
-import { DesignCanvas, type DesignCanvasHandle } from './DesignCanvas'
+import { InspectorWindowContext } from '../../InspectorWindow'
+import { DESIGN_MAX_ZOOM, DESIGN_MIN_ZOOM, DesignCanvas, type DesignCanvasHandle } from './DesignCanvas'
 import { DesignInspectorSidebar, type DesignSidebarTab } from './DesignInspectorSidebar'
 import type { DesignToolMode } from './DesignArtboardFrame'
 import { designStyles } from './design.stylex'
@@ -36,7 +38,17 @@ export interface DesignPanelProps {
   onRevealPath?(path: string): void
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const el = target as { tagName?: string; isContentEditable?: boolean }
+  const tag = el.tagName?.toUpperCase()
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable)
+}
+
 export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
+  const { popup } = useContext(InspectorWindowContext)
+  const ownerWindow = popup && !popup.closed ? popup : window
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<DesignCanvasHandle | null>(null)
   const [mode, setMode] = useState<DesignToolMode>('select')
   const [zoom, setZoom] = useState(1)
@@ -54,27 +66,50 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   useEffect(() => {
     if (!openMenu) return
     const close = () => setOpenMenu(null)
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [openMenu])
+    ownerWindow.addEventListener('pointerdown', close)
+    return () => ownerWindow.removeEventListener('pointerdown', close)
+  }, [openMenu, ownerWindow])
 
   // Keyboard shortcuts scoped while Design panel is mounted
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target as HTMLElement)?.isContentEditable) return
+      if (isEditableTarget(e.target)) return
       const mod = e.metaKey || e.ctrlKey
-      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      const key = e.key
+      const lower = key.toLowerCase()
+      if (mod && lower === 'z' && !e.shiftKey) {
         if (design.canUndo) { e.preventDefault(); void design.undo() }
-      } else if (mod && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')) {
+      } else if (mod && ((lower === 'z' && e.shiftKey) || lower === 'y')) {
         if (design.canRedo) { e.preventDefault(); void design.redo() }
-      } else if (e.key === 'Escape') {
-        setOpenMenu(null)
-        design.setSelection(null)
+      } else if (mod && (key === '=' || key === '+')) {
+        e.preventDefault()
+        canvasRef.current?.zoomIn()
+      } else if (mod && (key === '-' || key === '_')) {
+        e.preventDefault()
+        canvasRef.current?.zoomOut()
+      } else if (mod && key === '0') {
+        e.preventDefault()
+        canvasRef.current?.resetZoom()
+      } else if (!mod && !e.altKey) {
+        const focusedInside = Boolean(rootRef.current && ownerWindow.document.activeElement && rootRef.current.contains(ownerWindow.document.activeElement))
+        if (key === 'Escape') {
+          setOpenMenu(null)
+          design.setSelection(null)
+        } else if (focusedInside && (key === '=' || key === '+')) {
+          e.preventDefault()
+          canvasRef.current?.zoomIn()
+        } else if (focusedInside && (key === '-' || key === '_')) {
+          e.preventDefault()
+          canvasRef.current?.zoomOut()
+        } else if (focusedInside && key === '0') {
+          e.preventDefault()
+          canvasRef.current?.resetZoom()
+        }
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [design])
+    ownerWindow.addEventListener('keydown', onKeyDown)
+    return () => ownerWindow.removeEventListener('keydown', onKeyDown)
+  }, [design, ownerWindow])
 
   const filteredWorkspaces = useMemo(() => {
     const q = workspaceQuery.trim().toLowerCase()
@@ -90,14 +125,15 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   }, [design])
 
   const handleRenameFrame = useCallback((file: string) => {
-    const next = window.prompt('Rename frame file:', file)
+    const next = ownerWindow.prompt('Rename frame file:', file)
     if (next && next.trim() && next.trim() !== file) {
       void design.renameFrame(file, next.trim())
     }
-  }, [design])
+  }, [design, ownerWindow])
 
   const startResizeSidebar = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault()
+    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
     const startX = e.clientX
     const origW = sidebarWidth
     const onMove = (ev: PointerEvent) => {
@@ -105,17 +141,17 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
       setSidebarWidth(next)
     }
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      win.removeEventListener('pointermove', onMove)
+      win.removeEventListener('pointerup', onUp)
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    win.addEventListener('pointermove', onMove)
+    win.addEventListener('pointerup', onUp)
   }
 
   const handlePinSelected = () => {
     const sel = design.selection
     if (!sel) return
-    const note = window.prompt(`Add design pin note for <${sel.tag}>:`, '')
+    const note = ownerWindow.prompt(`Add design pin note for <${sel.tag}>:`, '')
     if (!note || !note.trim()) return
     design.addPin({
       file: sel.file,
@@ -151,7 +187,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   }
 
   return (
-    <div {...stylex.props(designStyles.root)} data-testid="design-panel">
+    <div ref={rootRef} {...stylex.props(designStyles.root)} data-testid="design-panel">
       {/* Top Toolbar */}
       <div {...stylex.props(designStyles.toolbar)}>
         {/* Workspace Picker */}
@@ -195,7 +231,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
                     {...stylex.props(designStyles.toolBtn, designStyles.menuItemDanger)}
                     style={{ height: 24, padding: '0 5px', flexShrink: 0 }}
                     onClick={() => {
-                      if (window.confirm(`Delete design workspace "${ws.name}" and all its files?`)) {
+                      if (ownerWindow.confirm(`Delete design workspace "${ws.name}" and all its files?`)) {
                         setOpenMenu(null)
                         void design.deleteWorkspace(ws.slug)
                       }
@@ -242,7 +278,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
                 {...stylex.props(designStyles.menuItem)}
                 onClick={() => {
                   setOpenMenu(null)
-                  const name = window.prompt('New design workspace name:', 'New Design')
+                  const name = ownerWindow.prompt('New design workspace name:', 'New Design')
                   if (name !== null) void design.createWorkspace({ name: name.trim() || 'New Design' })
                 }}
               >
@@ -315,16 +351,42 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
           </button>
         </div>
 
-        {/* Zoom Fit */}
-        <button
-          type="button"
-          title="Click to fit all frames"
-          {...stylex.props(designStyles.toolBtn)}
-          style={{ fontFamily: 'var(--font-family-code)', fontSize: 11 }}
-          onClick={() => canvasRef.current?.fitAll()}
-        >
-          {Math.round(zoom * 100)}%
-        </button>
+        {/* Zoom Controls */}
+        <div {...stylex.props(designStyles.toolbarGroup)} role="group" aria-label="Zoom controls">
+          <button
+            type="button"
+            aria-label="Zoom out"
+            title="Zoom out (Ctrl/Cmd + -)"
+            disabled={!design.activeWorkspace || zoom <= DESIGN_MIN_ZOOM}
+            {...stylex.props(designStyles.toolBtn)}
+            style={{ padding: '0 6px' }}
+            onClick={() => canvasRef.current?.zoomOut()}
+          >
+            <Minus size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label="Fit all frames"
+            title="Click to fit all frames"
+            disabled={!design.activeWorkspace}
+            {...stylex.props(designStyles.toolBtn)}
+            style={{ fontFamily: 'var(--font-family-code)', fontSize: 11, minWidth: 44 }}
+            onClick={() => canvasRef.current?.fitAll()}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            title="Zoom in (Ctrl/Cmd + =)"
+            disabled={!design.activeWorkspace || zoom >= DESIGN_MAX_ZOOM}
+            {...stylex.props(designStyles.toolBtn)}
+            style={{ padding: '0 6px' }}
+            onClick={() => canvasRef.current?.zoomIn()}
+          >
+            <Plus size={12} />
+          </button>
+        </div>
 
         {/* Export Menu */}
         <div {...stylex.props(designStyles.menuAnchor)} onPointerDown={(e) => e.stopPropagation()}>

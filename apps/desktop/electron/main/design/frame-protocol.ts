@@ -522,8 +522,29 @@ export function buildDesignFrameHtml(): string {
     }
   }
 
+  function isTrustedHostSource(source) {
+    if (!source) return false;
+    if (source === window.parent) return true;
+    try {
+      if (window.parent && window.parent.opener && source === window.parent.opener) return true;
+    } catch {}
+    return false;
+  }
+
+  window.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    tell({
+      type: 'wheel-zoom',
+      deltaY: e.deltaY,
+      deltaMode: e.deltaMode,
+      clientX: e.clientX,
+      clientY: e.clientY,
+    });
+  }, { passive: false });
+
   const onBootstrap = (e) => {
-    if (e.source !== window.parent) return;
+    if (!isTrustedHostSource(e.source)) return;
     const m = e.data;
     if (!m || typeof m !== 'object') return;
     if (m.type === 'apex-design-init' && e.ports && e.ports[0]) {

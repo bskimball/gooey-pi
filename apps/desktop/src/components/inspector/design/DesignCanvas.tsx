@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref, type WheelEvent as ReactWheelEvent } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
 import {
   DESIGN_PRESETS,
   type DesignAssetPayload,
@@ -12,11 +12,30 @@ import {
   type DesignWorkspaceInfo,
 } from 'apex-core/design'
 import { Copy, DotsThree, Trash } from '../../icons'
+import { InspectorWindowContext } from '../../InspectorWindow'
 import { DesignArtboardFrame, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
 import { designStyles } from './design.stylex'
 
+export const DESIGN_MIN_ZOOM = 0.1
+export const DESIGN_MAX_ZOOM = 4
+const ZOOM_STEP = 1.25
+
+function clampZoom(value: number): number {
+  return Math.max(DESIGN_MIN_ZOOM, Math.min(DESIGN_MAX_ZOOM, Math.round(value * 10000) / 10000))
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const el = target as { tagName?: string; isContentEditable?: boolean }
+  const tag = el.tagName?.toUpperCase()
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable)
+}
+
 export interface DesignCanvasHandle {
   fitAll(): void
+  zoomIn(): void
+  zoomOut(): void
+  resetZoom(): void
   selectNodeInFrame(file: string, nodeId: string | undefined, scroll?: boolean): void
   liveText(file: string, nodeId: string, text: string): void
   liveStyle(file: string, nodeId: string, styles: Record<string, string | null>): void
@@ -93,6 +112,14 @@ export function DesignCanvas({
   onDropFiles,
   onExternalScripts,
 }: DesignCanvasProps) {
+  const { popup } = useContext(InspectorWindowContext)
+  const ownerWindow = popup && !popup.closed ? popup : window
+  const [settledPopup, setSettledPopup] = useState<Window | null>(popup)
+  useEffect(() => {
+    setSettledPopup(popup)
+  }, [popup])
+  const surfaceReady = settledPopup === popup
+
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const frameRefs = useRef(new Map<string, DesignFrameHandle>())
   const [pan, setPan] = useState({ x: 32, y: 32 })
@@ -101,6 +128,11 @@ export function DesignCanvas({
   const [pendingPin, setPendingPin] = useState<PendingPinDraft | null>(null)
   const [pinNote, setPinNote] = useState('')
   const [imageMenuFile, setImageMenuFile] = useState<string | null>(null)
+
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  const onZoomChangeRef = useRef(onZoomChange)
+  onZoomChangeRef.current = onZoomChange
 
   const pinIndices = useMemo(() => {
     const map = new Map<string, number>()
@@ -112,7 +144,8 @@ export function DesignCanvas({
     const vp = viewportRef.current
     if (!vp || !workspace.frames.length) {
       setPan({ x: 32, y: 32 })
-      onZoomChange(1)
+      zoomRef.current = 1
+      onZoomChangeRef.current(1)
       return
     }
     const vw = vp.clientWidth || 640
@@ -130,13 +163,46 @@ export function DesignCanvas({
     const contentW = Math.max(200, maxX - minX)
     const contentH = Math.max(200, maxY - minY)
     const pad = 48
-    const nextZoom = Math.max(0.15, Math.min(1, Math.min((vw - pad * 2) / contentW, (vh - pad * 2) / contentH)))
+    const nextZoom = Math.max(DESIGN_MIN_ZOOM, Math.min(1, Math.min((vw - pad * 2) / contentW, (vh - pad * 2) / contentH)))
     const roundedZoom = Math.round(nextZoom * 100) / 100
     const cx = (vw - contentW * roundedZoom) / 2 - minX * roundedZoom
     const cy = (vh - contentH * roundedZoom) / 2 - minY * roundedZoom
-    onZoomChange(roundedZoom)
+    zoomRef.current = roundedZoom
+    onZoomChangeRef.current(roundedZoom)
     setPan({ x: Math.round(cx), y: Math.round(cy) })
-  }, [onZoomChange, workspace.frames])
+  }, [workspace.frames])
+
+  const zoomAroundPoint = useCallback((nextZoomRaw: number, clientX: number, clientY: number) => {
+    const currentZoom = zoomRef.current || 1
+    const nextZoom = clampZoom(nextZoomRaw)
+    if (nextZoom === currentZoom) return
+    const rect = viewportRef.current?.getBoundingClientRect()
+    const mx = rect ? clientX - rect.left : 0
+    const my = rect ? clientY - rect.top : 0
+    const ratio = nextZoom / currentZoom
+    zoomRef.current = nextZoom
+    setPan((prev) => ({
+      x: Math.round(mx - (mx - prev.x) * ratio),
+      y: Math.round(my - (my - prev.y) * ratio),
+    }))
+    onZoomChangeRef.current(nextZoom)
+  }, [])
+
+  const zoomAroundCenter = useCallback((nextZoomRaw: number) => {
+    const rect = viewportRef.current?.getBoundingClientRect()
+    const cx = rect ? rect.left + rect.width / 2 : 0
+    const cy = rect ? rect.top + rect.height / 2 : 0
+    zoomAroundPoint(nextZoomRaw, cx, cy)
+  }, [zoomAroundPoint])
+
+  const zoomByWheel = useCallback((deltaY: number, deltaMode: number, clientX: number, clientY: number) => {
+    const unitScale = deltaMode === 1 ? 16 : deltaMode === 2 ? 240 : 1
+    const dy = deltaY * unitScale
+    if (!dy) return
+    const clamped = Math.max(-240, Math.min(240, dy))
+    const factor = Math.exp(-clamped * 0.003)
+    zoomAroundPoint(zoomRef.current * factor, clientX, clientY)
+  }, [zoomAroundPoint])
 
   // Auto-fit when switching workspace
   const fittedSlugRef = useRef<string | null>(null)
@@ -148,6 +214,15 @@ export function DesignCanvas({
 
   useImperativeHandle(ref, () => ({
     fitAll,
+    zoomIn() {
+      zoomAroundCenter(zoomRef.current * ZOOM_STEP)
+    },
+    zoomOut() {
+      zoomAroundCenter(zoomRef.current / ZOOM_STEP)
+    },
+    resetZoom() {
+      zoomAroundCenter(1)
+    },
     selectNodeInFrame(file, nodeId, scroll) {
       frameRefs.current.get(file)?.selectNode(nodeId, scroll)
     },
@@ -157,60 +232,64 @@ export function DesignCanvas({
     liveStyle(file, nodeId, styles) {
       frameRefs.current.get(file)?.liveStyle(nodeId, styles)
     },
-  }), [fitAll])
+  }), [fitAll, zoomAroundCenter])
+
+  // Native non-passive wheel listener so Ctrl/Cmd+wheel and trackpad pinch can preventDefault cleanly
+  useEffect(() => {
+    const vp = viewportRef.current
+    if (!vp) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault()
+        zoomByWheel(e.deltaY, e.deltaMode, e.clientX, e.clientY)
+      } else {
+        if (isEditableTarget(e.target)) return
+        e.preventDefault()
+        const unitScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1
+        setPan((prev) => ({
+          x: Math.round(prev.x - e.deltaX * unitScale),
+          y: Math.round(prev.y - e.deltaY * unitScale),
+        }))
+      }
+    }
+    vp.addEventListener('wheel', onWheel, { passive: false })
+    return () => vp.removeEventListener('wheel', onWheel)
+  }, [popup, zoomByWheel])
 
   // Space-to-pan modifier
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      if (e.code === 'Space' && !isEditableTarget(e.target)) {
         setSpaceDown(true)
       }
     }
     const up = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceDown(false)
     }
-    window.addEventListener('keydown', down)
-    window.addEventListener('keyup', up)
+    const blur = () => setSpaceDown(false)
+    ownerWindow.addEventListener('keydown', down)
+    ownerWindow.addEventListener('keyup', up)
+    ownerWindow.addEventListener('blur', blur)
     return () => {
-      window.removeEventListener('keydown', down)
-      window.removeEventListener('keyup', up)
+      ownerWindow.removeEventListener('keydown', down)
+      ownerWindow.removeEventListener('keyup', up)
+      ownerWindow.removeEventListener('blur', blur)
     }
-  }, [])
+  }, [ownerWindow])
 
   useEffect(() => {
     if (!imageMenuFile) return
     const close = () => setImageMenuFile(null)
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [imageMenuFile])
-
-  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault()
-      const rect = e.currentTarget.getBoundingClientRect()
-      const mx = e.clientX - rect.left
-      const my = e.clientY - rect.top
-      const factor = Math.exp(-e.deltaY * 0.002)
-      const nextZoom = Math.max(0.15, Math.min(3, Math.round(zoom * factor * 100) / 100))
-      const ratio = nextZoom / zoom
-      setPan((prev) => ({
-        x: Math.round(mx - (mx - prev.x) * ratio),
-        y: Math.round(my - (my - prev.y) * ratio),
-      }))
-      onZoomChange(nextZoom)
-    } else {
-      setPan((prev) => ({
-        x: Math.round(prev.x - e.deltaX),
-        y: Math.round(prev.y - e.deltaY),
-      }))
-    }
-  }
+    ownerWindow.addEventListener('pointerdown', close)
+    return () => ownerWindow.removeEventListener('pointerdown', close)
+  }, [imageMenuFile, ownerWindow])
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return
     if (!spaceDown && e.button === 0 && (e.target as HTMLElement).closest('[data-design-frame]')) return
     e.preventDefault()
     setPendingPin(null)
+    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
     const startX = e.clientX
     const startY = e.clientY
     const origPan = { ...pan }
@@ -218,16 +297,17 @@ export function DesignCanvas({
       setPan({ x: Math.round(origPan.x + ev.clientX - startX), y: Math.round(origPan.y + ev.clientY - startY) })
     }
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      win.removeEventListener('pointermove', onMove)
+      win.removeEventListener('pointerup', onUp)
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    win.addEventListener('pointermove', onMove)
+    win.addEventListener('pointerup', onUp)
   }
 
   const startImageResize = (frame: DesignFrameLayout, dir: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w', e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation()
     e.preventDefault()
+    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
     const startX = e.clientX
     const startY = e.clientY
     const orig = { x: frame.x, y: frame.y, width: frame.width, height: frame.height }
@@ -250,18 +330,19 @@ export function DesignCanvas({
       onUpdateFrame(frame.file, next)
     }
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      win.removeEventListener('pointermove', onMove)
+      win.removeEventListener('pointerup', onUp)
       onUpdateFrame(frame.file, latest)
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    win.addEventListener('pointermove', onMove)
+    win.addEventListener('pointerup', onUp)
   }
 
   const startImageMove = (frame: DesignFrameLayout, e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return
     e.stopPropagation()
     onSelectFrame(frame.file)
+    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
     const startX = e.clientX
     const startY = e.clientY
     const origX = frame.x
@@ -272,11 +353,11 @@ export function DesignCanvas({
       onUpdateFrame(frame.file, { x: Math.round(origX + dx), y: Math.round(origY + dy) })
     }
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      win.removeEventListener('pointermove', onMove)
+      win.removeEventListener('pointerup', onUp)
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    win.addEventListener('pointermove', onMove)
+    win.addEventListener('pointerup', onUp)
   }
 
   const submitPin = (sendNow = false) => {
@@ -316,12 +397,12 @@ export function DesignCanvas({
   return (
     <div
       ref={viewportRef}
+      data-testid="design-canvas-viewport"
       {...stylex.props(designStyles.canvasViewport)}
       style={{
         cursor: spaceDown ? 'grab' : 'default',
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
-      onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
       onDragOver={handleDragOver}
       onDragLeave={() => setDraggingOver(false)}
@@ -397,7 +478,7 @@ export function DesignCanvas({
                     }
                   }}
                 >
-                  {dataSrc ? (
+                  {surfaceReady && dataSrc ? (
                     <img
                       src={dataSrc}
                       alt={frame.label || frame.file}
@@ -461,6 +542,7 @@ export function DesignCanvas({
               onClickPin={onClickPin}
               onCommitText={(nodeId, text) => onCommitText(frame.file, nodeId, text)}
               onCommitResize={(nodeId, width, height) => onCommitResize(frame.file, nodeId, width, height)}
+              onWheelZoom={zoomByWheel}
               onExternalScripts={onExternalScripts}
               onRenameFrame={() => onRenameFrame(frame.file)}
               onDuplicateFrame={() => onDuplicateFrame(frame.file)}
