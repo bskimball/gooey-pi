@@ -1484,7 +1484,7 @@ describe("Composer sendSignal", () => {
 		});
 		expect(trigger("Sidekick thinking").textContent).toBe("Sidekick: Low");
 		expect(trigger("Lead thinking").textContent).toBe("Lead: High");
-		await choose("Lead thinking", "Lead: Extra high");
+		await choose("Lead thinking", "Lead: xhigh");
 		expect(onSend).toHaveBeenLastCalledWith(
 			"/mode fusion-set lead thinking xhigh",
 			[],
@@ -1519,14 +1519,14 @@ describe("Composer sendSignal", () => {
 		});
 		expect(trigger("Sidekick model: Lead Model")).not.toBeNull();
 		expect(trigger("Sidekick thinking").textContent).toBe(
-			"Sidekick: Extra high",
+			"Sidekick: xhigh",
 		);
 		await act(async () => {
 			trigger("Sidekick thinking").click();
 		});
 		expect(
 			listboxOptions("Sidekick thinking").map((option) => option.textContent?.trim()),
-		).toEqual(["Sidekick: High", "Sidekick: Extra high"]);
+		).toEqual(["Sidekick: High", "Sidekick: xhigh"]);
 		await act(async () => {
 			trigger("Sidekick thinking").click();
 		});

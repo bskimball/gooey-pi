@@ -49,7 +49,7 @@ import type {
   ScheduleTiming,
   SessionRecord,
 } from '@/types/api'
-import { APEX_THINKING_LEVELS } from '@/types/api'
+import { APEX_THINKING_LABELS, APEX_THINKING_LEVELS } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { HARNESS_SHORT_NAMES } from '@/lib/harness'
 import { errorMessage } from '@/lib/errors'
@@ -493,7 +493,7 @@ export function ScheduledPage({
           <legend><Gauge size={14} /> Execution</legend>
           <div className={`schedule-execution-grid ${stylex.props(pagesStyles.scheduleExecutionGrid, [responsiveStyles.scheduleExecutionGrid, responsiveLayoutStyles.scheduleExecutionGrid]).className ?? ""}`}>
             <div className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Model</span><SelectControl label="Model" value={form.model} onChange={(event) => selectModel(event.target.value)}>{!form.model ? <option value="" disabled>No model available</option> : null}{form.model && !models.some((model) => model.key === form.model && model.enabled !== false && model.available) ? <option value={form.model}>{`${form.model} (unavailable)`}</option> : null}{availableModels.map((model) => <option key={model.key} value={model.key}>{`${model.name} · ${model.provider}`}</option>)}</SelectControl></div>
-            <div className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Reasoning</span><SelectControl label="Reasoning" value={form.thinking} onChange={(event) => updateForm({ thinking: event.target.value as ScheduleForm['thinking'] })}><option value="auto">Auto</option>{THINKING_LEVELS.filter((level) => !selectedModel || selectedModel.availableThinkingLevels.includes(level) || level === form.thinking).map((level) => <option key={level} value={level}>{level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1)}</option>)}</SelectControl></div>
+            <div className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Reasoning</span><SelectControl label="Reasoning" value={form.thinking} onChange={(event) => updateForm({ thinking: event.target.value as ScheduleForm['thinking'] })}><option value="auto">Auto</option>{THINKING_LEVELS.filter((level) => !selectedModel || selectedModel.availableThinkingLevels.includes(level) || level === form.thinking).map((level) => <option key={level} value={level}>{APEX_THINKING_LABELS[level]}</option>)}</SelectControl></div>
             <CheckboxInput
               className={[`schedule-fast-toggle ${selectedModel && !selectedModel.fastModeSupported ? 'is-disabled' : ''}`, stylex.props(pagesStyles.scheduleFastToggle, (selectedModel && !selectedModel.fastModeSupported) && pagesStyles.scheduleFastToggleIsDisabled, [responsiveStyles.scheduleFastToggle, responsiveLayoutStyles.scheduleFastToggle]).className].filter(Boolean).join(' ')}
               value={form.fast}

@@ -46,6 +46,7 @@ import {
 	findSessionMentions,
 } from "@/lib/session-mentions";
 import { appendTerminalContextToPrompt } from "@/lib/terminal-context";
+import { APEX_THINKING_LABELS } from "@/types/api";
 import type {
 	AgentBrowserTabRecord,
 	BrowserAnnotation,
@@ -199,15 +200,7 @@ interface ComposerProps {
 	onDraftInserted?(id: number | string): void;
 }
 
-const reasoningLabels: Record<ApexThinkingLevel, string> = {
-	off: "Off",
-	minimal: "Minimal",
-	low: "Low",
-	medium: "Standard",
-	high: "High",
-	xhigh: "Extra high",
-	max: "Max",
-};
+const reasoningLabels = APEX_THINKING_LABELS;
 
 const MAX_IMAGE_PROMPT_BYTES = 2 * 1024 * 1024;
 

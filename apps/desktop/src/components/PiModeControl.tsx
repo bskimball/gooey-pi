@@ -5,7 +5,7 @@ import { Command, Gauge } from './icons'
 import { SelectControl } from './ui'
 import { ModelPicker } from './ModelPicker'
 import { piModeControlMachine } from './piModeControlMachine'
-import type { ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel } from '@/types/api'
+import { APEX_THINKING_LABELS, type ApexModelDescriptor, type ApexProviderDescriptor } from '@/types/api'
 import {
   fusionModelIdentity,
   isPiHydraTier,
@@ -124,9 +124,7 @@ const styles = stylex.create({
   },
 })
 
-const thinkingLabels: Record<ApexThinkingLevel, string> = {
-  off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Standard', high: 'High', xhigh: 'Extra high', max: 'Max',
-}
+const thinkingLabels = APEX_THINKING_LABELS
 
 export const chatSettingsStyles = {
   fastToggle: styles.fastToggle,

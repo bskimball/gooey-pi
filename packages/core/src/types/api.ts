@@ -329,6 +329,15 @@ export interface RuntimeInfo {
 
 export const APEX_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ApexThinkingLevel = (typeof APEX_THINKING_LEVELS)[number]
+export const APEX_THINKING_LABELS: Record<ApexThinkingLevel, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'xhigh',
+  max: 'Max',
+}
 export type ApexServiceTier = 'auto' | 'default' | 'flex' | 'scale' | 'priority' | null
 export type ProviderAuthMethod = 'oauth' | 'api_key' | 'external'
 

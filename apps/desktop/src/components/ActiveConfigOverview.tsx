@@ -1,12 +1,13 @@
 import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type {
-  ApexModelDescriptor,
-  ApexProviderDescriptor,
-  ApexThinkingLevel,
-  HarnessId,
-  RuntimeInfo,
+import {
+  APEX_THINKING_LABELS,
+  type ApexModelDescriptor,
+  type ApexProviderDescriptor,
+  type ApexThinkingLevel,
+  type HarnessId,
+  type RuntimeInfo,
 } from '@/types/api'
 import {
   fusionModelIdentity,
@@ -39,15 +40,7 @@ export interface ActiveConfigOverviewProps {
   onOpenSettings(): void
 }
 
-const THINKING_LABELS: Record<ApexThinkingLevel, string> = {
-  off: 'Off',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Standard',
-  high: 'High',
-  xhigh: 'Extra high',
-  max: 'Max',
-}
+const THINKING_LABELS = APEX_THINKING_LABELS
 
 const styles = stylex.create({
   root: {

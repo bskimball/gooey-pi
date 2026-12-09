@@ -327,8 +327,8 @@ describe('Pi Fusion pair reporting', () => {
     emit('runtime-b', status('fusion-pair', JSON.stringify(pairB)))
     expect(document.querySelector('[aria-label="Lead model: gpt-6-astra"]')).not.toBeNull()
     expect(document.querySelector('[aria-label="Sidekick model: claude-opus-5-5"]')).not.toBeNull()
-    expect(document.querySelector('[aria-label="Lead thinking"][role="combobox"]')?.textContent).toBe('Lead: Extra high')
-    expect(document.querySelector('[aria-label="Sidekick thinking"][role="combobox"]')?.textContent).toBe('Sidekick: Standard')
+    expect(document.querySelector('[aria-label="Lead thinking"][role="combobox"]')?.textContent).toBe('Lead: xhigh')
+    expect(document.querySelector('[aria-label="Sidekick thinking"][role="combobox"]')?.textContent).toBe('Sidekick: Medium')
 
     await render('runtime-b')
     expect(pairText()).toContain('claude-fable-5-1')

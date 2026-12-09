@@ -106,7 +106,7 @@ describe('ActiveConfigOverview', () => {
     const { onOpenSettings } = renderOverview()
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Active mode and models"]')!
     expect(trigger.textContent).toContain('Apex')
-    expect(trigger.textContent).toContain('Claude Sonnet 4.5 · Standard')
+    expect(trigger.textContent).toContain('Claude Sonnet 4.5 · Medium')
 
     act(() => trigger.click())
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Active mode and models"]')!
@@ -114,7 +114,7 @@ describe('ActiveConfigOverview', () => {
     expect(dialog.textContent).toContain('Active setup')
     expect(dialog.textContent).toContain('Apex')
     expect(dialog.textContent).toContain('Claude Sonnet 4.5')
-    expect(dialog.textContent).toContain('Anthropic · Thinking: Standard')
+    expect(dialog.textContent).toContain('Anthropic · Thinking: Medium')
 
     const configure = Array.from(dialog.querySelectorAll('button')).find((btn) => btn.textContent?.includes('Configure'))!
     act(() => configure.click())
@@ -149,7 +149,7 @@ describe('ActiveConfigOverview', () => {
     act(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click())
     const track = container.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Reasoning effort"]')!
     const stops = [...track.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
-    expect(stops.map((stop) => stop.getAttribute('aria-label'))).toEqual(['Off', 'Standard', 'High'])
+    expect(stops.map((stop) => stop.getAttribute('aria-label'))).toEqual(['Off', 'Medium', 'High'])
     expect(stops[1].getAttribute('aria-checked')).toBe('true')
     act(() => stops[0].click())
     expect(config.onEffortChange).toHaveBeenLastCalledWith('off')
@@ -189,14 +189,14 @@ describe('ActiveConfigOverview', () => {
 
     act(() => trigger.click())
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!
-    expect(trigger.textContent).not.toContain('Standard')
+    expect(trigger.textContent).not.toContain('Medium')
     expect(dialog.querySelector('[role="radiogroup"], [aria-haspopup="listbox"]')).toBeNull()
     expect(dialog.textContent).toContain('Lead model')
     expect(dialog.textContent).toContain('Claude Opus 4.6')
     expect(dialog.textContent).toContain('Anthropic · Thinking: High')
     expect(dialog.textContent).toContain('Sidekick model')
     expect(dialog.textContent).toContain('GPT-5.4')
-    expect(dialog.textContent).toContain('OpenAI · Thinking: Standard')
+    expect(dialog.textContent).toContain('OpenAI · Thinking: Medium')
 
     act(() => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
