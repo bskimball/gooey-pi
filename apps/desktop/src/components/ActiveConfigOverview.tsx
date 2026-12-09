@@ -226,7 +226,7 @@ const styles = stylex.create({
     display: 'grid',
     placeItems: 'center',
     borderRadius: 'var(--radius-sm)',
-    backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
+    backgroundColor: 'transparent',
     cursor: { default: 'pointer', ':disabled': 'default' },
     opacity: { default: 1, ':disabled': 0.55 },
   },
