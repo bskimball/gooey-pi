@@ -59,6 +59,8 @@ interface FakePiOptions {
   /** Initial model reported by get_state before any set_model RPC. */
   initialModel?: { provider: string; id: string; name: string }
   receipts?: boolean
+  initialLeaf?: string
+  unpersistedSession?: boolean
   noReadOnlyFlags?: boolean
 }
 
@@ -81,8 +83,24 @@ let transcript = []
 let baseline = true
 let sessionFile = process.argv.includes('--session') ? process.argv[process.argv.indexOf('--session') + 1] : process.cwd() + '/session.jsonl'
 let sessionId = 'pi-session'
+let leafId = null
+let userCount = 0
 let forkCount = 0
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n')
+const persist = () => fs.writeFileSync(sessionFile, [ { type: 'session', version: 3, id: sessionId, cwd: process.cwd(), timestamp: new Date().toISOString() }, ...transcript ].map((item) => JSON.stringify(item) + '\\n').join(''))
+if (receipts) {
+  if (fs.existsSync(sessionFile)) {
+    const [header, ...entries] = fs.readFileSync(sessionFile, 'utf8').split('\\n').filter(Boolean).map((line) => JSON.parse(line))
+    sessionId = header?.id ?? sessionId
+    transcript = entries
+  }
+  if (!transcript.length && !${Boolean(options.unpersistedSession)}) {
+    transcript.push({ type: 'custom', id: 'setup', parentId: null })
+    persist()
+  }
+  leafId = ${JSON.stringify(options.initialLeaf ?? null)} ?? transcript.at(-1)?.id ?? null
+  userCount = transcript.filter((entry) => /^user-\\d+$/.test(entry.id)).length
+}
 let currentModel = ${initialModel}
 let currentThinking = 'medium'
 send({ type: 'fake_argv', argv: process.argv.slice(2) })
@@ -91,22 +109,31 @@ send({ type: 'fake_env', env: Object.fromEntries(Object.entries(process.env).fil
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const command = JSON.parse(line)
   if (receipts && command.type === 'get_entries') {
-    const reply = () => send({ id: command.id, type: 'response', command: 'get_entries', success: true, data: { entries: transcript, leafId: transcript.length ? transcript[transcript.length - 1].id : null } })
+    const reply = () => {
+      const index = transcript.findIndex((entry) => entry.id === command.since)
+      if (command.since !== undefined && index < 0) send({ id: command.id, type: 'response', command: 'get_entries', success: false, error: 'Entry not found' })
+      else send({ id: command.id, type: 'response', command: 'get_entries', success: true, data: { entries: transcript.slice(index + 1), leafId } })
+    }
     if (baseline) { baseline = false; send({ type: 'fake_baseline_wait' }); const timer = setInterval(() => { if (fs.existsSync('allow-baseline')) { clearInterval(timer); reply() } }, 10) }
     else if (fs.existsSync('hold-post')) { fs.unlinkSync('hold-post'); send({ type: 'fake_post_wait' }); const timer = setInterval(() => { if (fs.existsSync('allow-post')) { clearInterval(timer); reply() } }, 10) }
     else reply()
   } else if (command.type === 'prompt' && command.message === 'reject me') {
     send({ id: command.id, type: 'response', command: command.type, success: false, error: 'Prompt rejected for test' })
   } else if (receipts && (command.type === 'prompt' || command.type === 'follow_up' || command.type === 'steer')) {
-    const id = 'user-' + (transcript.length + 1)
-    transcript.push({ type: 'message', id, parentId: transcript.length ? transcript[transcript.length - 1].id : null, message: { role: 'user', content: command.message } })
+    const disposition = busy ? 'queued' : 'started'
+    const id = 'user-' + (++userCount)
+    const entry = { type: 'message', id, parentId: leafId, message: { role: 'user', content: command.message } }
+    transcript.push(entry)
+    if (fs.existsSync(sessionFile)) fs.appendFileSync(sessionFile, JSON.stringify(entry) + '\\n')
+    else persist()
+    leafId = id
     busy = true
     if (command.message === 'work resumed without receipts') send({ type: 'agent_start' })
     send({ type: 'fake_prompt', message: command.message, command: command.type })
-    send({ id: command.id, type: 'response', command: command.type, success: true, data: { disposition: transcript.length === 1 ? 'started' : 'queued' } })
+    send({ id: command.id, type: 'response', command: command.type, success: true, data: { disposition } })
   } else if (command.type === 'get_state') {
     const reply = () => send({ id: command.id, type: 'response', command: 'get_state', success: true, data: {
-      sessionId, sessionFile: receipts || process.argv.includes('--session') ? sessionFile : undefined, isStreaming: busy, isCompacting: false, pendingMessageCount: 0, thinkingLevel: currentThinking,
+      sessionId, sessionFile: receipts || process.argv.includes('--session') ? sessionFile : undefined, isStreaming: busy, isCompacting: false, messageCount: transcript.filter((entry) => entry.type === 'message').length, pendingMessageCount: 0, thinkingLevel: currentThinking,
       model: currentModel,
       serviceTier: 'priority', fastModeEnabled: true,
       contextUsage: { tokens: 999999, contextWindow: 272000, percent: 99 },
@@ -121,14 +148,20 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     send({ type: 'fake_set_thinking_level', level: command.level })
     send({ id: command.id, type: 'response', command: 'set_thinking_level', success: true })
   } else if (command.type === 'get_session_stats') {
-    send({ id: command.id, type: 'response', command: 'get_session_stats', success: true, data: { contextUsage: { tokens: 12000, contextWindow: 272000, percent: 4 }, tokens: { input: 10000, output: 2000, cacheRead: 500, cacheWrite: 100, total: 12600 }, cost: 0.4321 } })
+    send({ id: command.id, type: 'response', command: 'get_session_stats', success: true, data: { sessionId, sessionFile, userMessages: transcript.filter((entry) => entry.message?.role === 'user').length, contextUsage: { tokens: 12000, contextWindow: 272000, percent: 4 }, tokens: { input: 10000, output: 2000, cacheRead: 500, cacheWrite: 100, total: 12600 }, cost: 0.4321 } })
+  } else if (receipts && command.type === 'set_session_name') {
+    const entry = { type: 'session_info', id: 'renamed', parentId: leafId, name: command.name }
+    transcript.push(entry)
+    leafId = entry.id
+    if (fs.existsSync(sessionFile)) fs.appendFileSync(sessionFile, JSON.stringify(entry) + '\\n')
+    send({ id: command.id, type: 'response', command: command.type, success: true })
   } else if (receipts && command.type === 'get_fork_messages') {
-    send({ id: command.id, type: 'response', command: command.type, success: true, data: { messages: transcript.map((item) => ({ entryId: item.id, text: item.message.content })) } })
+    send({ id: command.id, type: 'response', command: command.type, success: true, data: { messages: transcript.filter((item) => item.message?.role === 'user').map((item) => ({ entryId: item.id, text: item.message.content })) } })
   } else if (receipts && command.type === 'fork') {
     send({ type: 'fake_fork', entryId: command.entryId })
     const selected = transcript.find((item) => item.id === command.entryId)
     const cancelled = fs.existsSync('cancel-fork')
-    if (!cancelled) { if (fs.existsSync('change-on-fork')) fs.writeFileSync('work.txt', 'race'); sessionFile = process.cwd() + '/fork-' + (++forkCount) + '.jsonl'; sessionId = 'fork-session'; fs.writeFileSync(sessionFile, '') }
+    if (!cancelled) { if (fs.existsSync('change-on-fork')) fs.writeFileSync('work.txt', 'race'); sessionFile = process.cwd() + '/fork-' + (++forkCount) + '.jsonl'; sessionId = 'fork-session'; persist() }
     send({ id: command.id, type: 'response', command: command.type, success: true, data: { text: selected?.message.content, cancelled } })
   } else if (command.type === 'fork' || command.type === 'get_fork_messages') {
     send({ id: command.id, type: 'response', command: command.type, success: true, data: { received: command.type, entryId: command.entryId } })
@@ -138,6 +171,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     ${options.promptScript ?? ''}
   } else if (command.type === 'bash') {
     require('node:child_process').execSync(command.command, { cwd: process.cwd() })
+    if (receipts) {
+      const entry = { type: 'message', id: 'shell', parentId: leafId, message: { role: 'bashExecution', command: command.command } }
+      transcript.push(entry)
+      leafId = entry.id
+      if (fs.existsSync(sessionFile)) fs.appendFileSync(sessionFile, JSON.stringify(entry) + '\\n')
+    }
     send({ id: command.id, type: 'response', command: 'bash', success: true })
   } else if (command.type === 'abort') {
     busy = false
@@ -447,14 +486,20 @@ describe('run receipts', () => {
     expect(events.some((event) => event.type === 'fake_baseline_wait')).toBe(false)
   })
 
-  it('reserves initial capture, joins queued messages, and finalizes only when Pi is idle', async () => {
-    const fake = fakePiAgent({ receipts: true })
+  it('captures a run on a large branched session and finalizes queued messages only when Pi is idle', async () => {
+    const fake = fakePiAgent({ receipts: true, initialLeaf: 'old-user' })
     const init = spawnSync('git', ['init', '-q'], { cwd: fake.cwd })
     expect(init.status).toBe(0)
     writeFileSync(join(fake.cwd, '.git', 'info', 'exclude'), 'allow-baseline\nemit-end\nsettle\nhold-post\nallow-post\nsession.jsonl\n')
     const storage = mkdtempSync(join(tmpdir(), 'apex-receipts-')); dirs.push(storage)
     const session = join(fake.cwd, 'session.jsonl')
-    writeFileSync(session, '')
+    const timestamp = new Date().toISOString()
+    const largeResult = 'x'.repeat(6 * 1024 * 1024)
+    writeFileSync(session, [
+      { type: 'session', version: 3, id: 'pi-session', timestamp, cwd: fake.cwd },
+      { type: 'message', id: 'old-user', parentId: null, timestamp, message: { role: 'user', content: 'previous prompt' } },
+      ...[1, 2, 3].map((id) => ({ type: 'message', id: `tool-${id}`, parentId: id === 1 ? 'old-user' : `tool-${id - 1}`, timestamp, message: { role: 'toolResult', toolName: 'read', content: [{ type: 'text', text: largeResult }] } })),
+    ].map((entry) => `${JSON.stringify(entry)}\n`).join(''))
     writeFileSync(join(fake.cwd, 'work.txt'), 'before')
     const manager = piManager(fake.executable)
     const changes: string[] = []
@@ -498,6 +543,40 @@ describe('run receipts', () => {
     const interrupted = (await reopened.list(session)).find((item) => item.state === 'incomplete')
     expect(interrupted?.error).toMatch(/exited|interrupted/)
   }, 15_000)
+
+  it('captures the first prompt after shell output, and does not attribute it to a later stale baseline', async () => {
+    const { cwd, executable } = fakePiAgent({ receipts: true, unpersistedSession: true })
+    expect(spawnSync('git', ['init', '-q'], { cwd }).status).toBe(0)
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), 'allow-baseline\nsettle\nhold-post\nallow-post\nsession.jsonl\n')
+    writeFileSync(join(cwd, 'allow-baseline'), '')
+    const storage = mkdtempSync(join(tmpdir(), 'apex-receipts-')); dirs.push(storage)
+    let terminalCount = 0
+    const receipts = new RunReceipts(storage, async (path) => realpathSync(path), () => { terminalCount++ })
+    const manager = piManager(executable)
+    manager.setRunReceipts(receipts)
+    const events: unknown[] = []
+    manager.setEventSink(({ event }) => events.push(event.type))
+    const { runtimeId } = await manager.start({ cwd })
+    const session = join(cwd, 'session.jsonl')
+    await manager.command(runtimeId, { type: 'bash', command: 'echo before the first prompt' })
+    expect(existsSync(session)).toBe(false)
+    expect((await manager.command(runtimeId, { type: 'get_state' })).data).toMatchObject({ messageCount: 1 })
+    await manager.command(runtimeId, { type: 'prompt', message: 'first' })
+    writeFileSync(join(cwd, 'settle'), '')
+    await waitUntil(() => terminalCount === 1)
+    expect(await receipts.checkpoint(session, 'user-1')).toMatchObject({ receipt: { anchorUserEntryId: 'user-1' } })
+
+    writeFileSync(join(cwd, 'hold-post'), '')
+    const second = manager.command(runtimeId, { type: 'prompt', message: 'second' })
+    await waitUntil(() => events.includes('fake_post_wait'))
+    await manager.command(runtimeId, { type: 'set_session_name', name: 'Renamed during capture' })
+    writeFileSync(join(cwd, 'allow-post'), '')
+    expect((await second).success).toBe(true)
+    writeFileSync(join(cwd, 'settle'), '')
+    await waitUntil(() => terminalCount === 2)
+    expect((await receipts.list(session)).find((receipt) => receipt.state === 'incomplete')).toMatchObject({ memberUserEntryIds: [], error: 'Persisted session entries changed during run capture' })
+    expect(await receipts.checkpoint(session, 'user-1')).toMatchObject({ receipt: { anchorUserEntryId: 'user-1' } })
+  })
 })
 
 describe('rewind contract', () => {

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import { strictJsonLines } from 'apex-core/jsonl'
 import { canonicalSessionPath } from 'apex-core/session-paths'
 import { isRecord, requireId, requireString } from 'apex-core/validation'
 import type { RunHistoricalContent, RunHistoricalFile, RunReceipt } from '../../src/types/api'
@@ -8,31 +10,27 @@ import { CheckoutSnapshotStore, type RestorePreview, type SnapshotEntry } from '
 import { RpcCommandRejectedError, type RpcRuntime } from './agent-rpc/runtime'
 import type { RpcObject } from './agent-rpc/types'
 
-interface StoredReceipt extends RunReceipt { checkout: string; before?: string; after?: string; baselineLeaf: string | null }
+interface StoredReceipt extends RunReceipt { checkout: string; before?: string; after?: string; baselineLeaf?: string | null }
 interface OpenRun { receipt: StoredReceipt; generation: number; admissions: number; hinted: boolean; settled: boolean; retrying: boolean }
 interface RawState { sessionId: string; sessionFile?: string; idle: boolean }
+interface ReceiptEntry { parentId: string | null; user: boolean }
+interface ReceiptBranch { leafId: string | null; entries: Map<string, ReceiptEntry> }
 
 function rawState(response: RpcObject): RawState {
   const data = response.data
   if (response.success !== true || !isRecord(data) || typeof data.sessionId !== 'string' || typeof data.isStreaming !== 'boolean' || typeof data.isCompacting !== 'boolean' || typeof data.pendingMessageCount !== 'number' || !Number.isSafeInteger(data.pendingMessageCount) || data.pendingMessageCount < 0) throw new Error('Pi did not provide a complete run state')
   return { sessionId: data.sessionId, sessionFile: typeof data.sessionFile === 'string' ? data.sessionFile : undefined, idle: !data.isStreaming && !data.isCompacting && data.pendingMessageCount === 0 }
 }
-function entries(response: RpcObject): { leafId: string | null; entries: Record<string, unknown>[] } {
-  const data = response.data
-  if (response.success !== true || !isRecord(data) || !Array.isArray(data.entries) || !(data.leafId === null || typeof data.leafId === 'string') || !data.entries.every(isRecord)) throw new Error('Pi did not provide persisted session entries')
-  return { leafId: data.leafId, entries: data.entries }
-}
-function userEntries(data: ReturnType<typeof entries>, baseline: string | null): string[] {
-  const byId = new Map(data.entries.filter((entry) => typeof entry.id === 'string').map((entry) => [entry.id, entry]))
+function userEntries(branch: ReceiptBranch, baseline: string | null): string[] {
   const result: string[] = []
-  let id = data.leafId
+  let id = branch.leafId
   const seen = new Set<string>()
   while (id !== baseline) {
     if (!id || seen.has(id)) throw new Error('Unable to reconcile run transcript entries')
     seen.add(id)
-    const entry = byId.get(id)
-    if (!entry || !(entry.parentId === null || typeof entry.parentId === 'string')) throw new Error('Unable to reconcile run transcript entries')
-    if (entry.type === 'message' && isRecord(entry.message) && entry.message.role === 'user') result.push(id)
+    const entry = branch.entries.get(id)
+    if (!entry) throw new Error('Unable to reconcile run transcript entries')
+    if (entry.user) result.push(id)
     id = entry.parentId
   }
   result.reverse()
@@ -56,6 +54,44 @@ export class RunReceipts {
     this.receiptsDir = join(directory, 'receipts')
     mkdirSync(this.receiptsDir, { recursive: true, mode: 0o700 })
     this.snapshots = new CheckoutSnapshotStore(join(directory, 'snapshots'))
+  }
+  private async readBranch(runtime: RpcRuntime, state: RawState): Promise<ReceiptBranch | undefined> {
+    if (!state.sessionFile) throw new Error('Session file is unavailable')
+    const entries = new Map<string, ReceiptEntry>()
+    let file: Awaited<ReturnType<typeof open>>
+    try {
+      file = await open(await this.validateSession(state.sessionFile), 'r')
+    } catch (error) {
+      if (isRecord(error) && error.code === 'ENOENT') return undefined
+      throw error
+    }
+    let lastId: string | null = null
+    try {
+      const stat = await file.stat()
+      if (!stat.isFile() || stat.size === 0 || stat.size > 256 * 1024 * 1024) throw new Error('Session file is unavailable or too large for run capture')
+      let header = true
+      for await (const line of strictJsonLines(file.createReadStream({ end: stat.size - 1, autoClose: false }))) {
+        if (!line) continue
+        const entry: unknown = JSON.parse(line)
+        if (header) {
+          if (!isRecord(entry) || entry.type !== 'session' || entry.id !== state.sessionId) throw new Error('Session file does not match the running session')
+          header = false
+          continue
+        }
+        if (!isRecord(entry) || typeof entry.id !== 'string' || entry.id.length > 1024 || !(entry.parentId === null || (typeof entry.parentId === 'string' && entry.parentId.length <= 1024)) || entries.has(entry.id)) throw new Error('Invalid persisted session entry')
+        if (entries.size >= 200_000) throw new Error('Session file has too many entries for run capture')
+        lastId = entry.id
+        entries.set(entry.id, { parentId: entry.parentId, user: entry.type === 'message' && isRecord(entry.message) && entry.message.role === 'user' })
+      }
+      if (header) throw new Error('Session header is unavailable')
+    } finally { await file.close() }
+    if (!lastId) return undefined
+    // Navigation can move Pi's live leaf without appending to the file. Ask
+    // Pi for that pointer, using the file tail as a cursor to avoid replaying
+    // the transcript in a single RPC frame. Reject if entries appeared since the scan.
+    const { data } = await runtime.command({ type: 'get_entries', since: lastId })
+    if (!isRecord(data) || !Array.isArray(data.entries) || data.entries.length !== 0 || !(data.leafId === null || (typeof data.leafId === 'string' && entries.has(data.leafId)))) throw new Error('Persisted session entries changed during run capture')
+    return { leafId: data.leafId, entries }
   }
   private save(receipt: StoredReceipt): void {
     const file = join(this.receiptsDir, `${receipt.id}.json`)
@@ -81,16 +117,23 @@ export class RunReceipts {
       if (!run) {
         const initial = runtime.snapshot()
         const generation = this.activity.get(id) ?? 0
-        const receipt: StoredReceipt = { id: randomUUID(), sessionId: initial.sessionId ?? '', sessionFile: initial.sessionFile, checkout: initial.cwd, startedAt: new Date().toISOString(), state: 'open', memberUserEntryIds: [], inputs: [], baselineLeaf: null, attribution: 'observed-checkout' }
+        const receipt: StoredReceipt = { id: randomUUID(), sessionId: initial.sessionId ?? '', sessionFile: initial.sessionFile, checkout: initial.cwd, startedAt: new Date().toISOString(), state: 'open', memberUserEntryIds: [], inputs: [], attribution: 'observed-checkout' }
         try {
           const state = rawState(await runtime.command({ type: 'get_state' }))
           receipt.sessionId = state.sessionId
           receipt.sessionFile = state.sessionFile
           if (!state.idle) throw new Error('Run started while Pi was already busy')
-          receipt.baselineLeaf = entries(await runtime.command({ type: 'get_entries' })).leafId
+          const branch = await this.readBranch(runtime, state)
+          if (!branch) {
+            // Pi can buffer setup and shell output before persisting a session.
+            // Use the all-branch user count to prove there is no earlier prompt.
+            const { data } = await runtime.command({ type: 'get_session_stats' })
+            if (!isRecord(data) || data.sessionId !== state.sessionId || data.sessionFile !== state.sessionFile || data.userMessages !== 0) throw new Error('Cannot establish a run baseline without persisted session entries')
+          }
           receipt.before = this.snapshots.capture(receipt.checkout)
           const confirmed = rawState(await runtime.command({ type: 'get_state' }))
-          if (!confirmed.idle || confirmed.sessionId !== state.sessionId || (state.sessionFile && confirmed.sessionFile !== state.sessionFile) || (this.activity.get(id) ?? 0) !== generation) throw new Error('Session or activity changed during pre-run capture')
+          if (!confirmed.idle || confirmed.sessionId !== state.sessionId || confirmed.sessionFile !== state.sessionFile || (this.activity.get(id) ?? 0) !== generation) throw new Error('Session or activity changed during pre-run capture')
+          receipt.baselineLeaf = branch?.leafId ?? null
         } catch (error) { receipt.error = error instanceof Error ? error.message : String(error) }
         this.save(receipt)
         run = { receipt, generation: 0, admissions: 0, hinted: false, settled: false, retrying: false }
@@ -169,6 +212,8 @@ export class RunReceipts {
       if (!run || run.admissions || !run.settled) return
       run.hinted = false
       try {
+        const { baselineLeaf, before, error } = run.receipt
+        if (baselineLeaf === undefined || !before || error) throw new Error(error ?? 'Pre-run snapshot unavailable')
         const state = rawState(await runtime.command({ type: 'get_state' }))
         if (!state.idle) {
           if (!run.retrying) {
@@ -181,17 +226,20 @@ export class RunReceipts {
         if (state.sessionId !== run.receipt.sessionId) throw new Error('Session changed during run')
         const generation = run.generation
         const after = this.snapshots.capture(run.receipt.checkout)
-        const transcript = entries(await runtime.command({ type: 'get_entries' }))
+        const transcript = await this.readBranch(runtime, state)
+        if (!transcript) throw new Error('Persisted session entries are unavailable')
         const final = rawState(await runtime.command({ type: 'get_state' }))
-        if (!final.idle || final.sessionId !== state.sessionId || run.generation !== generation || run.admissions) throw new Error('Run changed during post-run capture')
+        if (!final.idle || final.sessionId !== state.sessionId || final.sessionFile !== state.sessionFile || run.generation !== generation || run.admissions) throw new Error('Run changed during post-run capture')
         if (run.receipt.sessionFile && final.sessionFile && canonicalSessionPath(run.receipt.sessionFile) !== canonicalSessionPath(final.sessionFile)) throw new Error('Session file changed during run')
-        run.receipt.sessionFile = final.sessionFile ?? state.sessionFile
+        run.receipt.sessionFile = final.sessionFile
         if (!run.receipt.sessionFile) throw new Error('Session file is unavailable')
-        run.receipt.memberUserEntryIds = userEntries(transcript, run.receipt.baselineLeaf)
-        run.receipt.anchorUserEntryId = run.receipt.memberUserEntryIds[0]
+        const members = userEntries(transcript, baselineLeaf)
+        const changes = this.snapshots.diff(before, after)
+        if (run.receipt.error) throw new Error(run.receipt.error)
+        run.receipt.memberUserEntryIds = members
+        run.receipt.anchorUserEntryId = members[0]
         run.receipt.after = after
-        if (!run.receipt.before || run.receipt.error) throw new Error(run.receipt.error ?? 'Pre-run snapshot unavailable')
-        run.receipt.changes = this.snapshots.diff(run.receipt.before, after)
+        run.receipt.changes = changes
         run.receipt.state = 'complete'
       } catch (error) {
         run.receipt.state = 'incomplete'; run.receipt.error = error instanceof Error ? error.message : String(error)
@@ -219,8 +267,8 @@ export class RunReceipts {
   }
   async checkpoint(session: string, entryId: string): Promise<{ receipt: RunReceipt; before: string } | undefined> {
     requireId(entryId, 'user entry id')
-    const receipt = (await this.forSession(session)).find((item) => item.memberUserEntryIds.includes(entryId))
-    if (!receipt || receipt.state !== 'complete' || !receipt.before || !receipt.anchorUserEntryId) return undefined
+    const receipt = (await this.forSession(session)).find((item) => item.state === 'complete' && item.memberUserEntryIds.includes(entryId))
+    if (!receipt || !receipt.before || !receipt.anchorUserEntryId) return undefined
     const { before, after: _after, checkout: _checkout, baselineLeaf: _baseline, ...publicReceipt } = receipt
     return { receipt: publicReceipt, before }
   }
@@ -233,8 +281,8 @@ export class RunReceipts {
   async file(session: string, entryId: string, path: string): Promise<RunHistoricalFile> {
     requireId(entryId, 'user entry id')
     requireString(path, 'path', { min: 1, max: 4096 })
-    const receipt = (await this.forSession(session)).find((item) => item.memberUserEntryIds.includes(entryId))
-    if (!receipt || receipt.state !== 'complete' || !receipt.before || !receipt.after || !receipt.changes?.some((change) => change.path === path)) throw new Error('Historical run file is unavailable')
+    const receipt = (await this.forSession(session)).find((item) => item.state === 'complete' && item.memberUserEntryIds.includes(entryId))
+    if (!receipt || !receipt.before || !receipt.after || !receipt.changes?.some((change) => change.path === path)) throw new Error('Historical run file is unavailable')
     return { before: content(this.snapshots.content(receipt.before, path)), after: content(this.snapshots.content(receipt.after, path)) }
   }
 }
