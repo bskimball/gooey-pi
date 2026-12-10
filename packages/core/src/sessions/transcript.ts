@@ -345,9 +345,11 @@ function partsFromMessage(message: JsonRecord): MessagePart[] {
       ? (Array.isArray(message.details.nestedCalls) ? (({ nestedCalls: _nested, ...rest }) => rest)(message.details) : message.details)
       : undefined
     const details = rawDetails ? boundedArgs(rawDetails, typeof message.toolName === 'string' ? message.toolName : undefined, true) : undefined
+    const toolCallId = typeof message.toolCallId === 'string' && message.toolCallId ? boundedString(message.toolCallId, 1_024) : undefined
     return [
       {
         type: 'toolResult',
+        ...(toolCallId ? { toolCallId } : {}),
         name: typeof message.toolName === 'string' ? boundedString(message.toolName, 512) : undefined,
         text: boundedString(text, MAX_PART_TOOL_CHARS),
         ...(images.length ? { images } : {}),

@@ -61,6 +61,22 @@ export function extractCodemodeHandleResult(text: string, handle: string): ToolR
  */
 export function pairToolCalls(flatParts: readonly MessagePart[]): Map<number, ToolResultPart> {
   const paired = new Map<number, ToolResultPart>()
+  const callIndexById = new Map<string, number>()
+  const matchedResultIndices = new Set<number>()
+
+  for (let index = 0; index < flatParts.length; index += 1) {
+    const part = flatParts[index]!
+    if (part.type === 'toolCall' && part.id && !callIndexById.has(part.id)) {
+      callIndexById.set(part.id, index)
+    } else if (part.type === 'toolResult' && part.toolCallId) {
+      const callIndex = callIndexById.get(part.toolCallId)
+      if (callIndex !== undefined) {
+        paired.set(callIndex, part)
+        matchedResultIndices.add(index)
+      }
+    }
+  }
+
   const openCallsByName = new Map<string, number[]>()
   const resultsByName = new Map<string, ToolResultPart[]>()
   const openOrder: Array<{ index: number; name: string }> = []
@@ -90,6 +106,7 @@ export function pairToolCalls(flatParts: readonly MessagePart[]): Map<number, To
   for (let index = 0; index < flatParts.length; index += 1) {
     const part = flatParts[index]!
     if (part.type === 'toolCall') {
+      if (paired.has(index)) continue
       if ((resultsByName.get(part.name)?.length ?? 0) > 0) {
         flush(part.name, true)
       }
@@ -101,6 +118,7 @@ export function pairToolCalls(flatParts: readonly MessagePart[]): Map<number, To
       calls.push(index)
       openOrder.push({ index, name: part.name })
     } else if (part.type === 'toolResult') {
+      if (matchedResultIndices.has(index)) continue
       if (part.name !== undefined) {
         if ((openCallsByName.get(part.name)?.length ?? 0) > 0) {
           let results = resultsByName.get(part.name)

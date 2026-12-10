@@ -243,6 +243,7 @@ export type MessagePart =
   | {
       type: 'toolResult'
       partId?: string
+      toolCallId?: string
       name?: string
       text: string
       images?: Array<{ type: 'image'; partId?: string; mimeType?: string; data?: string; dataTruncated?: boolean }>

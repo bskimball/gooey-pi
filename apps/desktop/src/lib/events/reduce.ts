@@ -440,7 +440,8 @@ export function replayApexEvents(
     if (type === 'tool_execution_update') {
       const index = assistantIndex()
       const name = string(raw.toolName) ?? 'Tool'
-      const id = effectiveToolId(string(raw.toolCallId), name)
+      const rawCallId = string(raw.toolCallId)
+      const id = effectiveToolId(rawCallId, name)
       upsertToolDraft(index, id, name, raw.args)
       const draft = draftParts(index)
       const call = draft.firstToolById.get(id)
@@ -449,6 +450,7 @@ export function replayApexEvents(
       if (call) {
         setToolResult(draft, call, {
           type: 'toolResult',
+          ...(rawCallId ? { toolCallId: rawCallId } : {}),
           name,
           text: resultText(raw.partialResult),
           ...(images.length ? { images } : {}),
@@ -461,13 +463,15 @@ export function replayApexEvents(
     if (type === 'tool_execution_end') {
       const index = assistantIndex()
       const name = string(raw.toolName) ?? 'Tool'
-      const id = effectiveToolId(string(raw.toolCallId), name)
+      const rawCallId = string(raw.toolCallId)
+      const id = effectiveToolId(rawCallId, name)
       const draft = draftParts(index)
       const call = draft.firstToolById.get(id)
       const details = resultDetails(raw.result)
       const images = resultImages(raw.result)
       const resultPart: MessagePart = {
         type: 'toolResult',
+        ...(rawCallId ? { toolCallId: rawCallId } : {}),
         name,
         text: resultText(raw.result),
         ...(images.length ? { images } : {}),

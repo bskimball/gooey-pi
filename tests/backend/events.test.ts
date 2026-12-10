@@ -217,4 +217,23 @@ describe('agent transport events', () => {
       expect.objectContaining({ id: 'worker:inst-1', taskId: 'task_1', status: 'done', generation: 1 }),
     ])
   })
+
+  it('pairs out-of-order parallel task_start completions by toolCallId', () => {
+    const events: Record<string, unknown>[] = [
+      { type: 'agent_start' },
+      { type: 'tool_execution_start', toolCallId: 'start-1', toolName: 'task_start', args: { agent: 'sidekick', prompt: 'Support page' } },
+      { type: 'tool_execution_start', toolCallId: 'start-2', toolName: 'task_start', args: { agent: 'sidekick', prompt: 'Resources page' } },
+      { type: 'tool_execution_start', toolCallId: 'start-3', toolName: 'task_start', args: { agent: 'sidekick', prompt: 'About page' } },
+      { type: 'tool_execution_start', toolCallId: 'start-4', toolName: 'task_start', args: { agent: 'sidekick', prompt: 'Contact page' } },
+      { type: 'tool_execution_end', toolCallId: 'start-1', toolName: 'task_start', result: { content: [{ type: 'text', text: 'started task_1' }], details: { worker: { id: 'task_1', instanceId: 'inst-1', generation: 1 } } } },
+      { type: 'tool_execution_end', toolCallId: 'start-4', toolName: 'task_start', result: { content: [{ type: 'text', text: 'started task_4' }], details: { worker: { id: 'task_4', instanceId: 'inst-4', generation: 1 } } } },
+    ]
+    const live = replayApexEvents([], events)
+    expect(extractPiSessionWidgets(live).specialists).toEqual([
+      expect.objectContaining({ id: 'worker:inst-1', taskId: 'task_1', launchCallId: 'start-1', mission: 'Support page', status: 'running' }),
+      expect.objectContaining({ id: 'start-2', launchCallId: 'start-2', mission: 'Resources page', status: 'running' }),
+      expect.objectContaining({ id: 'start-3', launchCallId: 'start-3', mission: 'About page', status: 'running' }),
+      expect.objectContaining({ id: 'worker:inst-4', taskId: 'task_4', launchCallId: 'start-4', mission: 'Contact page', status: 'running' }),
+    ])
+  })
 })
