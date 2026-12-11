@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { type AppShortcutAction, createAppKeydownHandler } from '@/lib/app-shortcuts'
-import type { SessionRecord } from '@/types/api'
+import type { SessionRecord, WorkspaceView } from '@/types/api'
 import { useStableCallback } from './useStableCallback'
 
 /** Routes the app-owned keyboard shortcuts to the latest render's actions. */
-export function useAppShortcuts(actions: Record<AppShortcutAction, () => void>, settingsOpen: boolean): void {
-  const onKeyDown = useStableCallback(createAppKeydownHandler(actions, document, settingsOpen))
+export function useAppShortcuts(actions: Record<AppShortcutAction, () => void>, view: WorkspaceView): void {
+  const onKeyDown = useStableCallback(createAppKeydownHandler(actions, document, view))
   useEffect(() => {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

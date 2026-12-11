@@ -11,7 +11,6 @@ export interface ProjectScriptRun {
   command: string
   drawerId?: string
   tabId?: string
-  ownsDrawer: boolean
 }
 
 interface Context {

@@ -1349,7 +1349,6 @@ describe('harness settings surfaces', () => {
         updateState={{ phase: 'idle' }}
         initialSection={initialSection}
         initialSectionRequestId={initialSectionRequestId}
-        onClose={noop}
         onUpdate={noop}
         onCheckForUpdates={noopAsync}
         onResetBrowser={noop}

@@ -209,6 +209,10 @@ export const styles = stylex.create({
   terminalTruncated: { marginLeft: 'auto', color: 'var(--warning)' },
   terminalText: { margin: 0, color: 'var(--text)', fontFamily: '"SFMono-Regular", Menlo, monospace', fontSize: 'var(--fs-meta)', lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   footer: { position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 10, minWidth: 0 },
+  busyFooter: {
+    gridTemplateColumns: { default: 'minmax(0, 1fr) auto', '@container (max-width: 500px)': 'minmax(0, 1fr)' },
+    rowGap: 4,
+  },
   controls: {
     display: 'flex',
     alignItems: 'center',
@@ -220,7 +224,7 @@ export const styles = stylex.create({
     transition: 'opacity var(--duration-base) var(--ease-out)',
   },
   controlsOpen: { opacity: 1 },
-  actions: { position: 'relative', display: 'flex', alignItems: 'center', minWidth: 0, gap: 7 },
+  actions: { position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minWidth: 0, gap: 7 },
   cancelDictation: {
     position: 'relative',
     width: 26.4,
@@ -279,7 +283,17 @@ export const styles = stylex.create({
   },
   stop: { zIndex: 0, color: 'white', backgroundColor: 'var(--danger)' },
   stopIcon: { width: 10, height: 10, fill: 'currentColor', stroke: 'none' },
-  steer: { ':not(:disabled)': { color: 'var(--canvas)', backgroundColor: 'var(--apex)' } },
+  followUp: {
+    width: 'auto', gap: 5, paddingInline: { default: 11, '@container (max-width: 460px)': 8 },
+    borderRadius: 'var(--radius-md)', fontSize: 'var(--fs-meta)', fontWeight: 600, lineHeight: 1,
+    whiteSpace: 'nowrap',
+  },
+  followUpSecondary: {
+    color: { default: 'var(--text-secondary)', ':disabled': 'var(--text-tertiary)' },
+    backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
+    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)',
+  },
+  enterHint: { display: { default: 'inline', '@container (max-width: 520px)': 'none' }, opacity: 0.8, fontSize: 'var(--fs-ui)' },
   menu: {
     position: 'absolute',
     zIndex: 60,

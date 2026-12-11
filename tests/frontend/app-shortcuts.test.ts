@@ -2,15 +2,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { appShortcutForKey, createAppKeydownHandler, isOverlayOpen, type AppShortcutAction } from '../../apps/desktop/src/lib/app-shortcuts'
 
-function installHandler() {
+function installHandler(view: Parameters<typeof createAppKeydownHandler>[2] = 'session') {
   const calls: AppShortcutAction[] = []
   const actions = Object.fromEntries(
-    (['open-palette', 'new-session', 'open-browser', 'toggle-sidebar', 'toggle-terminal', 'open-settings', 'close-palette', 'close-settings', 'previous-session', 'inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser', 'inspector-design'] as const).map((action) => [
+    (['open-palette', 'new-session', 'open-browser', 'toggle-sidebar', 'toggle-terminal', 'open-settings', 'close-palette', 'back-to-session', 'previous-session', 'inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser', 'inspector-design'] as const).map((action) => [
       action,
       () => { calls.push(action) },
     ]),
   ) as Record<AppShortcutAction, () => void>
-  const handler = createAppKeydownHandler(actions)
+  const handler = createAppKeydownHandler(actions, document, view)
   window.addEventListener('keydown', handler)
   return { calls, dispose: () => window.removeEventListener('keydown', handler) }
 }
@@ -107,8 +107,35 @@ describe('app keyboard shortcuts with overlays open', () => {
     }
   })
 
+  it('keeps Escape local to text entry, open menus, and dialogs, but ignores a closed menu left in the DOM', () => {
+    const { calls, dispose } = installHandler('projects')
+    try {
+      const input = document.createElement('input')
+      const trigger = document.createElement('button')
+      trigger.setAttribute('aria-haspopup', 'menu')
+      trigger.setAttribute('aria-expanded', 'true')
+      const menu = document.createElement('div')
+      menu.setAttribute('role', 'menu')
+      document.body.append(input, trigger, menu)
+      dispatchKey({ key: 'Escape' })
+      trigger.setAttribute('aria-expanded', 'false')
+      menu.hidden = true
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      dispatchKey({ key: 'Escape', isComposing: true })
+      dispatchKey({ key: 'Escape', repeat: true })
+      const palette = openPalette()
+      dispatchKey({ key: 'Escape' })
+      palette.remove()
+      expect(calls).toEqual([])
+      expect(dispatchKey({ key: 'Escape' }).defaultPrevented).toBe(true)
+      expect(calls).toEqual(['back-to-session'])
+    } finally {
+      dispose()
+    }
+  })
+
   it('does not act on a shortcut already handled by an overlay', () => {
-    const { calls, dispose } = installHandler()
+    const { calls, dispose } = installHandler('settings')
     try {
       const escapeKey = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
       escapeKey.preventDefault()
@@ -148,10 +175,15 @@ describe('app shortcut key mapping', () => {
     expect(appShortcutForKey(event({ key: 'Tab', ctrlKey: true }), true)).toBeNull()
   })
 
-  it('closes settings with Escape or the primary W shortcut', () => {
-    expect(appShortcutForKey(event({ key: 'Escape' }), false, true)).toBe('close-settings')
-    expect(appShortcutForKey(event({ key: 'w', ctrlKey: true }), false, true)).toBe('close-settings')
-    expect(appShortcutForKey(event({ key: 'w', metaKey: true }), false, true)).toBe('close-settings')
+  it('returns from workspace pages with plain Escape and keeps primary W specific to settings', () => {
+    for (const view of ['settings', 'projects', 'scheduled', 'activity', 'quota', 'plugins'] as const) {
+      expect(appShortcutForKey(event({ key: 'Escape' }), false, view)).toBe('back-to-session')
+      expect(appShortcutForKey(event({ key: 'Escape', shiftKey: true }), false, view)).toBeNull()
+      expect(appShortcutForKey(event({ key: 'Escape' }), true, view)).toBeNull()
+    }
+    expect(appShortcutForKey(event({ key: 'w', ctrlKey: true }), false, 'settings')).toBe('back-to-session')
+    expect(appShortcutForKey(event({ key: 'w', metaKey: true }), false, 'settings')).toBe('back-to-session')
+    expect(appShortcutForKey(event({ key: 'w', ctrlKey: true }), false, 'projects')).toBeNull()
     expect(appShortcutForKey(event({ key: 'w', ctrlKey: true }), false)).toBeNull()
   })
 

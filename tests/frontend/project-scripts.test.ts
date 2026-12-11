@@ -48,7 +48,7 @@ describe('project script helpers', () => {
 })
 
 describe('project script lifecycle machine', () => {
-  const run = (kind: ProjectScriptRun['kind']): ProjectScriptRun => ({ requestId: 'r1', projectId: 'project-a', harness: 'pi', kind, command: 'npm run dev', ownsDrawer: true })
+  const run = (kind: ProjectScriptRun['kind']): ProjectScriptRun => ({ requestId: 'r1', projectId: 'project-a', harness: 'pi', kind, command: 'npm run dev' })
   const fold = (events: ProjectScriptEvent[]) => events.reduce((snapshot, event) => transition(projectScriptMachine, snapshot, event)[0], initialTransition(projectScriptMachine)[0])
 
   it('records a setup terminal start failure as setupFailed with its error, and clears it on the next request', () => {

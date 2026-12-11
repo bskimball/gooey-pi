@@ -3,16 +3,19 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Badge } from '@astryxdesign/core/Badge'
+import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
-import { GitBranch, SidebarRight } from './icons'
+import { ArrowLeft, GitBranch, SidebarRight } from './icons'
 import { MorphInline, useInstantMotion } from './ContentMotion'
-import { WorkspaceTransition } from './WorkspaceTransition'
 import { IconButton } from './ui'
 import type { ProjectRecord, WorkspaceView } from '@/types/api'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import type { ReactNode } from 'react'
 
 const styles = stylex.create({
+  back: { display: 'inline-flex', flexShrink: 0, marginInlineStart: -8 },
+  backLabel: { display: { default: 'inline', '@media (max-width: 560px)': 'none' } },
+  divider: { width: 1, height: 16, flexShrink: 0, backgroundColor: 'var(--edge)' },
   branchBadge: {
     height: 22,
     paddingInline: 7,
@@ -59,17 +62,37 @@ interface TitleToolbarProps {
   inspectorOpen?: boolean
   inspectorDetached?: boolean
   onToggleInspector?(): void
+  onBackToSession?(): void
   platform?: NodeJS.Platform
 }
 
-export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, platform = 'darwin' }: TitleToolbarProps) {
+export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin' }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
   const branch = gitBranch ?? project?.gitBranch
   return (
     <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
-      <WorkspaceTransition part="workspace-title"><div className={`title-toolbar__identity ${stylex.props(workbenchStyles.titleToolbarIdentity, [responsiveStyles.titleToolbarIdentity, responsiveLayoutStyles.titleToolbarIdentity]).className ?? ""}`}>
-        <strong>{project?.name ?? (view === 'session' ? productName : t(viewTitles[view]))}</strong>
+      {view !== 'session' && onBackToSession ? (
+        <>
+          <span {...stylex.props(baseStyles.noDrag, styles.back)} title={sessionTitle ? `${t('nav.backToSession')}: ${sessionTitle}` : t('nav.backToSession')}>
+            <AstryxButton
+              label={t('nav.backToSession')}
+              aria-keyshortcuts="Escape"
+              variant="ghost"
+              size="sm"
+              icon={<ArrowLeft size={15} />}
+              xstyle={workbenchStyles.navigationAction}
+              onClick={onBackToSession}
+            >
+              <span {...stylex.props(styles.backLabel)}>{t('nav.backToSession')}</span>
+              <kbd {...stylex.props(workbenchStyles.shortcutKey)} aria-hidden="true">Esc</kbd>
+            </AstryxButton>
+          </span>
+          <span {...stylex.props(styles.divider)} aria-hidden="true" />
+        </>
+      ) : null}
+      <div className={`title-toolbar__identity ${stylex.props(workbenchStyles.titleToolbarIdentity, [responsiveStyles.titleToolbarIdentity, responsiveLayoutStyles.titleToolbarIdentity]).className ?? ""}`}>
+        <strong>{view === 'session' ? project?.name ?? productName : t(viewTitles[view])}</strong>
         {sessionTitle && view === 'session' ? (
           <>
             <span className={`title-toolbar__separator ${stylex.props(styles.separator).className ?? ''}`} aria-hidden="true">/</span>
@@ -77,7 +100,7 @@ export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant =
           </>
         ) : null}
         {branch && view === 'session' ? <Badge icon={<GitBranch size={12} />} label={branch} className="branch-pill" xstyle={[workbenchStyles.branchPill, styles.branchBadge, responsiveStyles.branchPill]} /> : null}
-      </div></WorkspaceTransition>
+      </div>
       <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
         {view === 'session' ? sessionActions : null}
         {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}

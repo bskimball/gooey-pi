@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion, useIsPresent, useReducedMotionConfig } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent, usePresenceData, useReducedMotionConfig } from 'motion/react'
 import type { ReactNode, Ref } from 'react'
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const
@@ -12,6 +12,8 @@ const styles = stylex.create({
 
 function Pane({ children, instant, ref }: { children: ReactNode; instant: boolean; ref?: Ref<HTMLDivElement> }) {
   const present = useIsPresent()
+  // An outgoing pane still has the props from its last render, not the input that replaced it.
+  const instantExit = usePresenceData() === true
   return (
     <motion.div
       ref={ref}
@@ -19,7 +21,7 @@ function Pane({ children, instant, ref }: { children: ReactNode; instant: boolea
       aria-hidden={!present || undefined}
       initial={instant ? false : { opacity: 0, y: 3 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={instant ? undefined : { opacity: 0, y: -2, transition: { duration: 0.1 } }}
+      exit={instantExit ? undefined : { opacity: 0, y: -2, transition: { duration: 0.1, ease: EASE_EXIT } }}
       transition={{ duration: instant ? 0 : 0.16, ease: EASE_OUT }}
     >
       {children}
@@ -30,7 +32,7 @@ function Pane({ children, instant, ref }: { children: ReactNode; instant: boolea
 export function SurfaceSwap({ contentKey, children, instant }: { contentKey: string; children: ReactNode; instant: boolean }) {
   return (
     <div {...stylex.props(styles.stage)}>
-      <AnimatePresence initial={false} mode="popLayout">
+      <AnimatePresence initial={false} mode="popLayout" custom={instant}>
         <Pane key={contentKey} instant={instant}>
           {children}
         </Pane>

@@ -46,6 +46,7 @@ export interface WorkspaceActionsDeps {
   setToast(toast: ToastInput): void
   setSubmitting: Dispatch<SetStateAction<boolean>>
   refreshSchedules(): Promise<void>
+  onProjectRemoved?(projectId: string): void
   resetBrowserView(): void
   clearSessionAttention(session: SessionRecord): void
   reportError(error: unknown): void
@@ -217,6 +218,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     const { bridge, projects, sessions, workspace, setProjects, setToast, reportError } = getDeps()
     try {
       if (bridge && !await bridge.projects.remove(project.id, project.harness)) throw new Error('This project could not be removed.')
+      getDeps().onProjectRemoved?.(project.id)
       setProjects((items) => items.filter((item) => item.id !== project.id))
       if (workspace.workspaceRef.current.project?.id === project.id) {
         const fallback = projects.find((item) => item.id !== project.id)
@@ -739,6 +741,8 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
   }
   const openInspectorTab = (tab: InspectorTab) => {
     const { layout, settingsState } = getDeps()
+    // A tab shortcut is an explicit open, just like pressing the inspector toggle.
+    if (layout.compactLayout && !layout.inspectorDetached) layout.setSmallestInspectorAllowed(true)
     if (layout.compactLayout && !layout.inspectorDetached && settingsState.sidebarOpen) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
     settingsState.selectInspectorTab(tab)
     if (!settingsState.inspectorOpen) persistPanel({ inspectorOpen: true })

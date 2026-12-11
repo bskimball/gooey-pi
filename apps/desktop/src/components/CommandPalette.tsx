@@ -3,7 +3,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
 import * as stylex from '@stylexjs/stylex'
-import { Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Palette, Robot, SidebarLeft, Terminal } from './icons'
+import { ArrowLeft, Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Palette, Robot, SidebarLeft, Terminal } from './icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HarnessId, InspectorTab, ProjectRecord, SessionRecord, WorkspaceView } from '@/types/api'
@@ -12,6 +12,7 @@ import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
+import { useI18n } from '@/lib/i18n'
 import { useProjectFileIndex } from '@/hooks/useProjectFileIndex'
 import { BrowserGlobe, EmptyState, useAppShellOverlay } from './ui'
 
@@ -64,6 +65,7 @@ export interface CommandPaletteProps {
   onNavigate(view: WorkspaceView): void
   onNewSession(): void
   onPreviousSession(): void
+  onBackToSession?(): void
   onToggleSidebar(): void
   onToggleTerminal(): void
   onOpenBrowser(): void
@@ -115,7 +117,8 @@ function ensurePaletteDialogMethods(dialog: HTMLDialogElement | null): void {
 }
 
 /** Command palette over commands, sessions, projects, and the active project's files. */
-export function CommandPalette({ open, platform = 'darwin', harness, projects, sessions, activeProject, activeSessionId, liveBySession = NO_LIVE, onClose, onNavigate, onNewSession, onPreviousSession, onToggleSidebar, onToggleTerminal, onOpenBrowser, onOpenInspectorTab, onSelectSession, onSelectProject, onOpenFile }: CommandPaletteProps) {
+export function CommandPalette({ open, platform = 'darwin', harness, projects, sessions, activeProject, activeSessionId, liveBySession = NO_LIVE, onClose, onNavigate, onNewSession, onPreviousSession, onBackToSession, onToggleSidebar, onToggleTerminal, onOpenBrowser, onOpenInspectorTab, onSelectSession, onSelectProject, onOpenFile }: CommandPaletteProps) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -157,10 +160,15 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
       icon: <ChatCircleText size={14} />,
       run: () => onSelectSession(session),
     })
-    const candidates = sessions.filter((session) => session.role !== 'coordinator' && !session.archived && session.depth === 0).sort((left, right) => sessionRecency(right) - sessionRecency(left))
+    const current = onBackToSession ? sessions.find((session) => session.id === activeSessionId && session.role !== 'coordinator' && !session.archived) : undefined
+    const backLabel = t('nav.backToSession')
+    const back: PaletteItem[] = onBackToSession && matchesTerms([backLabel, current?.title, current?.preview, activeProject?.name].join(' '), terms)
+      ? [{ key: 'back-to-session', group: terms.length ? 'Sessions' : 'Recent sessions', label: backLabel, detail: current?.title ?? activeProject?.name ?? '', icon: <ArrowLeft size={14} />, run: onBackToSession }]
+      : []
+    const candidates = sessions.filter((session) => session !== current && session.role !== 'coordinator' && !session.archived && session.depth === 0).sort((left, right) => sessionRecency(right) - sessionRecency(left))
     if (!terms.length) {
       const recent = candidates.filter((session) => session.id !== activeSessionId).slice(0, RECENT_SESSION_LIMIT).map(sessionItem('Recent sessions'))
-      return [...recent, ...commands]
+      return [...back, ...recent, ...commands]
     }
 
     const matchedSessions = candidates
@@ -187,8 +195,8 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
         icon: <File size={14} />,
         run: () => onOpenFile(`${fileRoot}${separator}${entry.path.split('/').join(separator)}`),
       })) : []
-    return [...matchedSessions, ...matchedProjects, ...matchedCommands, ...matchedFiles]
-  }, [activeSessionId, fileRoot, files, liveBySession, onNavigate, onNewSession, onOpenBrowser, onOpenFile, onOpenInspectorTab, onPreviousSession, onSelectProject, onSelectSession, onToggleSidebar, onToggleTerminal, platform, projects, sessions, terms])
+    return [...back, ...matchedSessions, ...matchedProjects, ...matchedCommands, ...matchedFiles]
+  }, [activeProject, activeSessionId, fileRoot, files, liveBySession, onBackToSession, onNavigate, onNewSession, onOpenBrowser, onOpenFile, onOpenInspectorTab, onPreviousSession, onSelectProject, onSelectSession, onToggleSidebar, onToggleTerminal, platform, projects, sessions, t, terms])
 
   useEffect(() => { if (open) { setQuery(''); setActive(0); requestAnimationFrame(() => inputRef.current?.focus()) } }, [open])
   useEffect(() => setActive(0), [query])

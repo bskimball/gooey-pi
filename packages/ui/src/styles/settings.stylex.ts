@@ -23,7 +23,6 @@ export const styles = stylex.create({
     borderBottom: { default: 'none', '@media (max-width: 720px)': '1px solid var(--edge)' },
     backgroundColor: 'color-mix(in srgb, var(--surface-subtle) 65%, transparent)',
   },
-  "settingsNavClose": { marginBottom: { default: 12, '@media (max-width: 720px)': 0 }, flexShrink: 0 },
   "settingsContent": { minWidth: 0, minHeight: 0, overflow: 'auto', scrollbarGutter: 'stable' },
   "settingsContentInner": {
     width: 'min(100%, 760px)',

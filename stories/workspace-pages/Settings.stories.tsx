@@ -45,7 +45,6 @@ function Settings({
       pets={loading ? { ...pets, list: pending } : failure ? { ...pets, list: fail } : pets}
       updateState={{ phase: update, version: '1.1.0', percent: 42, message: failure ? 'Offline update check failed.' : undefined }}
       onUpdate={(patch) => setSettings((current) => ({ ...current, ...patch }))}
-      onClose={noop}
       onCheckForUpdates={action}
       onResetBrowser={action}
       onOpenDocs={noop}

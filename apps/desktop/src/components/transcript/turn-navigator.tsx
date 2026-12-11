@@ -9,7 +9,6 @@ import { isOverlayOpen } from '@/lib/app-shortcuts'
 import { shortcutLabel, detectRendererPlatform } from '@/lib/platform-shortcuts'
 
 const EASE_OUT: [number, number, number, number] = [0.22, 1, 0.36, 1]
-const EASE_EXIT: [number, number, number, number] = [0.4, 0, 1, 1]
 
 const styles = stylex.create({
   inline: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, color: 'var(--text-secondary)' },
@@ -51,7 +50,7 @@ function jumpToTurn(scroller: HTMLElement, direction: -1 | 1): void {
     ? list[firstPromptAt(list, (y) => y >= top - 4) - 1]
     // Past the scroll-margin a jump leaves, so a just-reached prompt is not re-selected.
     : list[firstPromptAt(list, (y) => y > top + 24)]
-  target?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  target?.scrollIntoView({ block: 'start', behavior: 'instant' })
 }
 
 /**
@@ -122,19 +121,19 @@ export function TurnNavigator({ scrollRef, active, inline = false }: { scrollRef
           className={`${inline ? '' : 'turn-header'} ${stylex.props(inline ? styles.inline : [transcriptStyles.turnHeader, styles.noCssAnimation]).className}`}
           role="navigation"
           aria-label="Current turn"
-          initial={instant ? false : { opacity: 0, transform: 'translateY(-12px)' }}
-          animate={{ opacity: 1, transform: 'translateY(0px)' }}
-          exit={instant ? undefined : { opacity: 0, transform: 'translateY(-12px)', transition: { duration: 0.14, ease: EASE_EXIT } }}
-          transition={instant ? { duration: 0 } : { duration: 0.2, ease: EASE_OUT }}
+          initial={instant ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={instant ? undefined : { opacity: 0, transition: { duration: 0.08, ease: EASE_OUT } }}
+          transition={instant ? { duration: 0 } : { duration: 0.12, ease: EASE_OUT }}
         >
           <button
             type="button"
             className={`turn-header__jump ${stylex.props(transcriptStyles.turnHeaderJump, styles.jump).className}`}
             aria-label={`Scroll to this prompt (${jumpHint} for previous)`}
             title={`Scroll to this prompt · ${jumpHint} / ↓ steps between prompts`}
-            onClick={() => {
+            onClick={(event) => {
               const prompt = scrollRef.current ? prompts(scrollRef.current)[current.index] : undefined
-              prompt?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+              prompt?.scrollIntoView({ block: 'start', behavior: event.detail === 0 || prefersReducedMotion() ? 'instant' : 'smooth' })
             }}
           >
             <ArrowUp size={12} />

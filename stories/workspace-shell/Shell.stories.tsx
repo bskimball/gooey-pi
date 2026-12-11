@@ -106,6 +106,7 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
           project={empty ? undefined : project}
           sessionTitle={selected.title}
           view={view}
+          onBackToSession={() => setView('session')}
           inspectorOpen={inspector}
           onToggleInspector={() => setInspector(!inspector)}
           sessionActions={

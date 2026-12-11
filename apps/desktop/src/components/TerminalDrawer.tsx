@@ -17,6 +17,7 @@ import '@xterm/xterm/css/xterm.css'
 import { boundTerminalText, TERMINAL_CONTEXT_MAX_CHARS, TERMINAL_SELECTION_MAX_CHARS } from '@/lib/terminal-context'
 import { openExternalUrl } from '@/lib/desktop-actions'
 import { terminalLinkOpensExternally } from '@/lib/terminal-links'
+import { appShortcutForKey } from '@/lib/app-shortcuts'
 import type { BackgroundJob, TerminalPromptContext } from '@/types/api'
 import { IconButton } from './ui'
 import { ResizeHandle } from './ResizeHandle'
@@ -163,11 +164,12 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(function 
       if (terminalId && window.apex) window.apex.terminal.clearActiveContext(terminalId)
       return
     }
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       try { fitRef.current?.fit() } catch { /* tab is transitioning */ }
       terminalRef.current?.focus()
       scheduleActiveContext()
     })
+    return () => cancelAnimationFrame(frame)
   }, [visible, label])
 
   useEffect(() => {
@@ -204,6 +206,8 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(function 
     terminal.loadAddon(fit)
     terminal.loadAddon(webLinks)
     terminal.open(container)
+    // Let the app toggle the drawer instead of sending Ctrl+J as a newline to the shell.
+    terminal.attachCustomKeyEventHandler((event) => event.isComposing || appShortcutForKey(event, false) !== 'toggle-terminal')
     applyTerminalStyles(terminal)
     terminalRef.current = terminal
     fitRef.current = fit
@@ -330,8 +334,8 @@ export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerPro
     setClosing(prevVisible && !visible && !skip)
   }
   useEffect(() => {
-    if (instant && closing) setClosing(false)
-  }, [instant, closing])
+    if ((instant || instantProp) && closing) setClosing(false)
+  }, [instant, instantProp, closing])
   const [hiddenJobKeys, setHiddenJobKeys] = useState<ReadonlySet<string>>(() => new Set())
   const knownJobKeysRef = useRef(new Set<string>())
   const visibleJobs = jobs.filter((job) => !hiddenJobKeys.has(job.key))

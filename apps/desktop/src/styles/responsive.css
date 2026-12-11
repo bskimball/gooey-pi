@@ -14,6 +14,8 @@
 @media (max-width: 980px) {
   /* Fixed drawers sit below the Windows app menu bar (0px elsewhere). */
   .session-workspace > .resize-handle--vertical { display: none; }
+  /* A docked panel can share the canvas wash. A drawer must cover the text beneath it. */
+  .app-shell :is(.sidebar, .inspector) { background-color: var(--sidebar); }
   @keyframes sidebar-in { from { opacity: 0; transform: translateX(-8px); } }
 }
 
@@ -36,7 +38,7 @@
   .sidebar .sidebar__toggle { width: 36px; height: 36px; }
   .sidebar__titlebar .traffic-light-clearance { width: 72px; flex-basis: 72px; }
   .app-shell[data-platform='linux'] .sidebar__titlebar, .app-shell[data-platform='win32'] .sidebar__titlebar { padding-left: 6px; }
-  .inspector__tabs > button:not(.icon-button) { min-width: 44px; min-height: 44px; }
+  .inspector__tabs [role='tab'] { min-height: 44px; }
   .work-disclosure__button { min-height: 44px; }
   .composer__controls > .icon-button { width: 32px; height: 32px; }
   .composer__actions .icon-button { display: none; }

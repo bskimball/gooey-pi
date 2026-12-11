@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useInstantMotion } from '../ContentMotion'
 import { Brain, CaretRight } from '../icons'
 import type { MessagePart } from '@/types/api'
 import { StatusMark } from '../activity/StatusMark'
@@ -52,11 +53,12 @@ function pathArg(part: ToolCall): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-interface WorkSummary { label: string; running: boolean; thoughtsOnly: boolean }
+interface WorkSummary { label: string; running: boolean; failures: number; thoughtsOnly: boolean }
 
 function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean): WorkSummary {
   let thoughts = 0, searches = 0, commands = 0, tools = 0, questions = 0, messages = 0, compactions = 0
   let running = false
+  let failures = 0
   const reads = new Set<string>()
   const edits = new Set<string>()
   for (const index of steps) {
@@ -67,11 +69,13 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
       compactions += 1
       if (part.status === 'running') running = true
     } else if (part.type === 'toolResult') {
+      if (part.isError && !part.streaming) failures += 1
       tools += 1
     } else if (part.type === 'toolCall') {
       const next = parts[index + 1]
       const result = next?.type === 'toolResult' ? next : undefined
       if (streaming && (!result || result.streaming)) running = true
+      if (result?.isError && !result.streaming) failures += 1
       if (part.title) {
         tools += 1
         continue
@@ -101,7 +105,7 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
   if (messages) phrases.push(plural(messages, 'agent message'))
   if (compactions) phrases.push('compacted context')
   const sentence = phrases.join(', ') || 'worked'
-  return { label: sentence[0].toUpperCase() + sentence.slice(1), running, thoughtsOnly: thoughts > 0 && phrases.length === 1 }
+  return { label: sentence[0].toUpperCase() + sentence.slice(1), running, failures, thoughtsOnly: thoughts > 0 && phrases.length === 1 }
 }
 
 /** Index of the pending tool call that activeWorkLabel describes; mirrors its scan. */
@@ -112,14 +116,6 @@ function activeToolIndex(parts: MessagePart[]): number {
     if (part.type === 'toolCall' && !(next?.type === 'toolResult' && !next.streaming)) return index
   }
   return -1
-}
-
-function useInstantMotion(): boolean {
-  return (
-    Boolean(useReducedMotion()) ||
-    (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) ||
-    Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
-  )
 }
 
 /** A tool-only disclosure between narrative boundaries; replies never enter its scroll region. */
@@ -153,14 +149,16 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
   // Transition identity is the step, not its text: streamed args update the label in place.
   const labelKey = currentLabel !== undefined ? `tool-${activeToolIndex(parts)}` : live && latestStep !== undefined ? `step-${latestStep}` : 'settled'
   const label = currentLabel ?? (presentation === 'summary' && live && latestStep !== undefined && parts[latestStep].type === 'thinking' ? 'Thinking' : summary.label)
-  const state = summary.running || live ? 'is-running' : 'is-done'
+  // A completed command shouldn't keep pulsing while the model prepares its next step.
+  const running = summary.running || (live && latestStep !== undefined && parts[latestStep].type === 'thinking')
+  const state = running ? 'is-running' : 'is-done'
   const toolKinds = new Set(summarized.flatMap((index) => {
     const part = parts[index]
     if ((part.type === 'toolCall' || part.type === 'toolResult') && part.name) return [classifyTool(part.name)]
     return []
   }))
   const summaryKind = toolKinds.size === 1 ? [...toolKinds][0] : 'mcp'
-  const iconKey = summary.running || live ? 'running' : summary.thoughtsOnly ? 'brain' : summaryKind
+  const iconKey = running ? 'running' : summary.thoughtsOnly ? 'brain' : summaryKind
   const foldedImages = open ? [] : partImages(current === undefined ? parts : parts.slice(0, current))
 
   return <div className={[`work-group ${state}${live ? ' is-live' : ''}`, stylex.props(transcriptStyles.workGroup).className].filter(Boolean).join(' ')}>
@@ -184,7 +182,7 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
                 exit={instant ? undefined : { opacity: 0, transition: { duration: 0.08, ease: [0.2, 0, 0, 1] } }}
                 transition={instant ? { duration: 0 } : { duration: 0.15, ease: [0.23, 1, 0.32, 1] }}
               >
-                {summary.running || live ? <StatusMark state="running" size={14} /> : summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind)}
+                {running ? <StatusMark state="running" size={14} /> : summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind)}
               </motion.span>
             </AnimatePresence>
           </span>
@@ -203,6 +201,11 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
               </motion.span>
             </AnimatePresence>
           </span>
+          {summary.failures > 0 ? (
+            <span {...stylex.props(transcriptStyles.workGroupFailures)}>
+              <StatusMark state="failed" size={12} /> {summary.failures} failed
+            </span>
+          ) : null}
           <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
         </button>
       </motion.div> : null}

@@ -134,6 +134,32 @@ export const styles = stylex.create({
   "windowsAppMenu": {
     "position": "relative"
   },
+  navigationAction: {
+    flexShrink: 0,
+    height: 34,
+    width: 'max-content',
+    paddingInline: 8,
+    borderRadius: 'var(--radius-md)',
+    fontWeight: 500,
+    color: { default: 'var(--text-secondary)', ':hover': 'var(--text)' },
+    backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
+    backgroundImage: 'none',
+    boxShadow: 'none',
+  },
+  shortcutKey: {
+    display: { default: 'inline-flex', '@media (max-width: 720px)': 'none' },
+    marginInlineStart: 3,
+    paddingInline: 4,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: 'var(--border)',
+    backgroundColor: 'var(--surface-subtle)',
+    borderRadius: 'var(--radius-xs)',
+    color: 'var(--text-tertiary)',
+    fontFamily: 'inherit',
+    fontSize: 'var(--fs-micro)',
+    lineHeight: '17px',
+  },
   "titleToolbarNav": {
     "display": "flex",
     "alignItems": "center",
@@ -443,6 +469,7 @@ export const styles = stylex.create({
     "whiteSpace": "nowrap",
     "textOverflow": "ellipsis"
   },
+  hiddenWorkspace: { display: 'none' },
   workspacePage: { display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, minHeight: 0 },
   "workbenchContent": {
     "flexGrow": 1,

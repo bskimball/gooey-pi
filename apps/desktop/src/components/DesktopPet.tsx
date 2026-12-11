@@ -16,12 +16,15 @@ const BUILT_INS: PetDefinition[] = [
   { id: 'gooey-pi', petId: 'gooey-pi', displayName: 'Apex', description: 'A friendly purple jelly pet shaped like the mathematical pi symbol.', source: 'built-in', kind: 'spritesheet' },
 ]
 
-function initialPosition(): Position {
-  const fallback = { x: Math.max(16, window.innerWidth - 150), y: Math.max(70, window.innerHeight - 180) }
+function defaultPosition(): Position {
+  return { x: Math.max(16, window.innerWidth - 150), y: Math.max(70, window.innerHeight - 180) }
+}
+
+function savedPosition(): Position | undefined {
   try {
     const saved = JSON.parse(window.localStorage.getItem('gooeypi:pet-position') ?? '') as Partial<Position>
-    return typeof saved.x === 'number' && typeof saved.y === 'number' ? { x: saved.x, y: saved.y } : fallback
-  } catch { return fallback }
+    return typeof saved.x === 'number' && typeof saved.y === 'number' ? { x: saved.x, y: saved.y } : undefined
+  } catch { return undefined }
 }
 
 function constrained(position: Position, surfaceHeight: number, surfaceWidth: number): Position {
@@ -38,6 +41,8 @@ export interface DesktopPetProps {
   voiceActive: boolean
   reduceMotion: boolean
   petSize?: number
+  /** Use the rail's free space instead of floating over a full-width conversation. */
+  defaultToRail?: boolean
   voiceActivity?: PetActivity
   voiceMuted?: boolean
   voiceStatus?: string
@@ -51,13 +56,18 @@ export interface DesktopPetProps {
   children?: ReactNode
 }
 
-export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, petSize = 75, voiceActivity, voiceMuted = false, voiceStatus, voiceError, onOpenVoice, onToggleVoiceMute, onCloseVoice, onDismiss, focusVoiceControl = false, onVoiceControlFocused, children }: DesktopPetProps) {
+export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, petSize = 75, defaultToRail = false, voiceActivity, voiceMuted = false, voiceStatus, voiceError, onOpenVoice, onToggleVoiceMute, onCloseVoice, onDismiss, focusVoiceControl = false, onVoiceControlFocused, children }: DesktopPetProps) {
   const normalizedPetSize = Math.max(50, Math.min(125, Math.round(petSize)))
   const avatarSize = Math.round(96 * normalizedPetSize / 100)
   const surfaceWidth = Math.max(112, avatarSize + 24)
   const initialSurfaceHeight = avatarSize + 34
   const [available, setAvailable] = useState<PetDefinition[]>(BUILT_INS)
-  const [position, setPosition] = useState(() => constrained(initialPosition(), initialSurfaceHeight, surfaceWidth))
+  const [saved] = useState(savedPosition)
+  const [placed, setPlaced] = useState(Boolean(saved))
+  const [position, setPosition] = useState(() => constrained(saved ?? defaultPosition(), initialSurfaceHeight, surfaceWidth))
+  const inRail = defaultToRail && !placed && !voiceActive
+  const displayed = inRail ? { x: 5, y: 112 } : position
+  const displayedSize = inRail ? 32 : avatarSize
   const [surfaceHeight, setSurfaceHeight] = useState(initialSurfaceHeight)
   const [petSnapshot, sendPet, petActor] = useMachine(desktopPetMachine)
   const dragging = petSnapshot.matches('dragging')
@@ -78,10 +88,10 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
   }, [pets])
   useEffect(() => { positionRef.current = position }, [position])
   useEffect(() => {
-    const onResize = () => setPosition((current) => constrained(current, surfaceHeight, surfaceWidth))
+    const onResize = () => setPosition((current) => constrained(placed ? current : defaultPosition(), surfaceHeight, surfaceWidth))
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [surfaceHeight, surfaceWidth])
+  }, [placed, surfaceHeight, surfaceWidth])
   useLayoutEffect(() => {
     const surface = surfaceRef.current
     if (!surface) return
@@ -131,8 +141,8 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     sendPet({
       type: 'POINTER_DOWN',
       pointerId: event.pointerId,
-      dx: event.clientX - position.x,
-      dy: event.clientY - position.y,
+      dx: inRail ? surfaceWidth / 2 : event.clientX - position.x,
+      dy: inRail ? avatarSize / 2 : event.clientY - position.y,
       clientX: event.clientX,
       clientY: event.clientY,
     })
@@ -156,6 +166,8 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
       clientY: event.clientY,
       overDismiss: isOverDismissTarget(event.clientX, event.clientY),
     })
+    if (!petActor.getSnapshot().context.moved) return
+    setPlaced(true)
     const next = constrained({ x: event.clientX - dx, y: event.clientY - dy }, surfaceHeight, surfaceWidth)
     positionRef.current = next
     setPosition(next)
@@ -165,7 +177,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     if (!current.matches('dragging') || current.context.pointerId !== event.pointerId) return
     if (cancelled) {
       sendPet({ type: 'POINTER_CANCEL', pointerId: event.pointerId })
-      window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(positionRef.current))
+      if (current.context.moved) window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(positionRef.current))
       return
     }
     const overDismiss = isOverDismissTarget(event.clientX, event.clientY)
@@ -175,7 +187,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
       onDismiss?.()
       return
     }
-    window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(positionRef.current))
+    if (current.context.moved) window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(positionRef.current))
   }
   const moveByKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const movement = event.shiftKey ? 24 : 8
@@ -186,8 +198,10 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     if (delta) {
       event.preventDefault()
       sendPet({ type: 'KEYBOARD_MOVE', dx: delta.x })
+      setPlaced(true)
       setPosition((current) => {
-        const next = constrained({ x: current.x + delta.x, y: current.y + delta.y }, surfaceHeight, surfaceWidth)
+        const from = inRail ? displayed : current
+        const next = constrained({ x: from.x + delta.x, y: from.y + delta.y }, surfaceHeight, surfaceWidth)
         positionRef.current = next
         window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(next))
         return next
@@ -205,10 +219,10 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     <div
       ref={surfaceRef}
       className={[`desktop-pet desktop-pet--${activity}${voiceActive ? ' is-voice-active' : ''}${dismissArmed ? ' is-dismiss-armed' : ''}`, stylex.props(petsStyles.desktopPet, desktopPetMarker).className].filter(Boolean).join(' ')}
-      style={{ left: position.x, top: position.y, '--pet-avatar-size': `${avatarSize}px`, '--pet-surface-width': `${surfaceWidth}px`, '--pet-surface-min-height': `${initialSurfaceHeight - 8}px` } as React.CSSProperties}
+      style={{ left: displayed.x, top: displayed.y, '--pet-avatar-size': `${displayedSize}px`, '--pet-surface-width': `${inRail ? 40 : surfaceWidth}px`, '--pet-surface-min-height': `${displayedSize + 26}px` } as React.CSSProperties}
       role={voiceActive ? 'complementary' : undefined}
       aria-label={voiceActive ? 'Realtime voice session' : undefined}
-      data-horizontal-edge={position.x > window.innerWidth / 2 ? 'right' : 'left'}
+      data-horizontal-edge={displayed.x > window.innerWidth / 2 ? 'right' : 'left'}
     >
       <div
         className={`desktop-pet__drag-target ${stylex.props(petsStyles.desktopPetDragTarget, activity === 'running-left' && petContext.runningLeft, activity === 'running-right' && petContext.runningRight, dismissArmed && petContext.dismissArmed, reduceMotion && dismissArmed && petContext.noTransition).className ?? ""}`}
@@ -223,7 +237,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
         onKeyDown={moveByKeyboard}
       >
         <span className={`desktop-pet__avatar ${stylex.props(petsStyles.desktopPetAvatar).className ?? ""}`}>
-          <PetAvatar pet={pet} pets={pets} activity={activity} size={avatarSize} reduceMotion={reduceMotion} />
+          <PetAvatar pet={pet} pets={pets} activity={activity} size={displayedSize} reduceMotion={reduceMotion} />
         </span>
       </div>
       {voiceActive && voiceStatus ? <span className={`desktop-pet__voice-status ${stylex.props(petsStyles.desktopPetVoiceStatus).className ?? ""}`} role="status">{voiceStatus}</span> : null}

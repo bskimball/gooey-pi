@@ -16,7 +16,6 @@ type SidebarActions = Pick<SidebarProps,
   | 'onArchiveSession'
   | 'onContinueInVsCode'
 > & {
-  onToggleTerminal?(): void
   onOpenInVsCode?(path: string): void
 }
 
@@ -43,7 +42,6 @@ export function createSidebarActionProxy(initialActions: SidebarActions): Sideba
       onRenameSession: (session, title) => current.onRenameSession(session, title),
       onArchiveSession: (session) => current.onArchiveSession(session),
       onContinueInVsCode: (session) => current.onContinueInVsCode?.(session),
-      onToggleTerminal: () => current.onToggleTerminal?.(),
       onOpenInVsCode: (path) => current.onOpenInVsCode?.(path),
     },
     update(actions) { current = actions },

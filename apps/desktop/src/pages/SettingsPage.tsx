@@ -5,7 +5,7 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
-import { ArrowLeft, Cube, Info, LockKey, PawPrint, Robot, SlidersHorizontal, Sun, Terminal, Waveform } from '@/components/icons'
+import { Cube, Info, LockKey, PawPrint, Robot, SlidersHorizontal, Sun, Terminal, Waveform } from '@/components/icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import { errorMessage } from '@/lib/errors'
@@ -102,7 +102,6 @@ interface SettingsPageProps {
   pets: ApexApi['pets'] | null
   updateState: AppUpdateState
   onUpdate: SettingsUpdate
-  onClose(): void
   onCheckForUpdates(): Promise<void> | void
   onResetBrowser(): Promise<void> | void
   onOpenDocs(): void
@@ -117,7 +116,7 @@ interface SettingsPageProps {
   initialSectionRequestId?: number
 }
 
-export function SettingsPage({ settings, meta, providerCatalog, voice, pets, updateState, onCheckForUpdates, onClose, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onRefreshHarnesses, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
+export function SettingsPage({ settings, meta, providerCatalog, voice, pets, updateState, onCheckForUpdates, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onRefreshHarnesses, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
@@ -165,17 +164,6 @@ export function SettingsPage({ settings, meta, providerCatalog, voice, pets, upd
   return (
     <div className={`settings-page ${stylex.props(settingsStyles.settingsPage).className ?? ""}`}>
       <nav className={`settings-nav ${stylex.props(settingsStyles.settingsNav).className ?? ""}`} aria-label={t('settings.sections')}>
-        <AstryxButton
-          label="Back to session"
-          variant="ghost"
-          size="sm"
-          icon={<ArrowLeft size={14} />}
-          className="settings-nav__close"
-          xstyle={[navStyles.item, settingsStyles.settingsNavClose]}
-          onClick={onClose}
-        >
-          <span>Back to session</span>
-        </AstryxButton>
         {sections.map((item) => {
           const Icon = item.icon
           const active = section === item.id

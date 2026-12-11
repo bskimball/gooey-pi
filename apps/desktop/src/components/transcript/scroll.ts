@@ -2,14 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { TranscriptMessage } from '@/types/api'
 import { newestWindow } from '@/lib/render-bounds'
 
-function pinScrollerToBottom(scroller: HTMLDivElement, lastScrollTopRef: { current: number }): void {
-  const targetTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-  scroller.scrollTop = targetTop
-  if (typeof scroller.scrollTo === 'function') {
-    scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'auto' })
-  }
-  lastScrollTopRef.current = scroller.scrollTop
-}
+// Allow fractional layout/scroll rounding, not several lines of deliberate scrollback.
+const BOTTOM_SLOP = 4
 
 export function useTranscriptScroll(messages: TranscriptMessage[], active = false, externalScrollRef?: RefObject<HTMLDivElement | null>) {
   const localScrollRef = useRef<HTMLDivElement>(null)
@@ -18,76 +12,81 @@ export function useTranscriptScroll(messages: TranscriptMessage[], active = fals
   const previousStreamingRef = useRef(false)
   const pinnedToBottomRef = useRef(true)
   const lastScrollTopRef = useRef(0)
-  const [isPinned, setIsPinned] = useState(true)
+  const [pausedAt, setPausedAt] = useState<{ lastId?: string; live: boolean } | null>(null)
   const [visibleLimit, setVisibleLimit] = useState(250)
   const [announcement, setAnnouncement] = useState('')
   const streaming = messages.some((message) => message.streaming)
   const live = streaming || active
+  const lastId = messages.at(-1)?.id
   const visibleMessages = useMemo(() => newestWindow(messages, visibleLimit), [messages, visibleLimit])
   const hiddenCount = messages.length - visibleMessages.length
 
-  useLayoutEffect(() => {
-    const firstLoadedTranscript = previousCountRef.current === 0 && messages.length > 0
-    const appendedMessage = messages.length > previousCountRef.current
+  const pinToBottom = useCallback(() => {
     const scroller = scrollRef.current
-    if (firstLoadedTranscript) {
+    if (!scroller || !pinnedToBottomRef.current) return
+    const bottom = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+    const top = scroller.scrollTop
+    // A streamed render may land between the browser moving the viewport and its scroll event.
+    if (top < lastScrollTopRef.current && bottom - top > BOTTOM_SLOP) return
+    if (Math.abs(top - bottom) > 1) scroller.scrollTop = bottom
+    lastScrollTopRef.current = scroller.scrollTop
+  }, [scrollRef])
+
+  useLayoutEffect(() => {
+    const firstLoad = previousCountRef.current === 0 && messages.length > 0
+    if (firstLoad) {
       pinnedToBottomRef.current = true
-      setIsPinned(true)
-      if (scroller) pinScrollerToBottom(scroller, lastScrollTopRef)
-    } else if (scroller && pinnedToBottomRef.current && (live || previousStreamingRef.current || appendedMessage)) {
-      pinScrollerToBottom(scroller, lastScrollTopRef)
+      lastScrollTopRef.current = 0
+      setPausedAt(null)
     }
+    if (live || previousStreamingRef.current || messages.length > previousCountRef.current) pinToBottom()
     if (previousStreamingRef.current && !streaming) setAnnouncement('Pi response complete.')
     else if (!previousStreamingRef.current && streaming) setAnnouncement('Pi is working.')
     previousStreamingRef.current = streaming
     previousCountRef.current = messages.length
-  }, [live, messages, scrollRef, streaming])
+  }, [live, messages, pinToBottom, streaming])
 
   useEffect(() => {
-    if (!live || typeof ResizeObserver === 'undefined') return
     const scroller = scrollRef.current
-    const inner = scroller?.querySelector<HTMLElement>('.transcript__inner')
-    if (!scroller || !inner) return
-    const observer = new ResizeObserver(() => {
-      if (pinnedToBottomRef.current) {
-        pinScrollerToBottom(scroller, lastScrollTopRef)
-      }
-    })
-    observer.observe(inner)
+    if (!scroller || typeof ResizeObserver === 'undefined') return
+    // Typing, the queue and the terminal change the viewport without changing the reply.
+    const observer = new ResizeObserver(pinToBottom)
+    observer.observe(scroller)
+    const inner = scroller.querySelector('.transcript__inner')
+    if (live && inner) observer.observe(inner)
     return () => observer.disconnect()
-  }, [live, scrollRef])
+  }, [live, pinToBottom, scrollRef])
 
   const updatePinnedState = () => {
     const scroller = scrollRef.current
     if (!scroller) return
-    const currentTop = scroller.scrollTop
-    const distanceFromBottom = scroller.scrollHeight - currentTop - scroller.clientHeight
-    let nextPinned = pinnedToBottomRef.current
-    if (currentTop < lastScrollTopRef.current - 1) {
-      nextPinned = distanceFromBottom < 120
-    } else if (distanceFromBottom < 120) {
-      nextPinned = true
+    const top = scroller.scrollTop
+    const atBottom = scroller.scrollHeight - top - scroller.clientHeight <= BOTTOM_SLOP
+    if (atBottom && !pinnedToBottomRef.current) {
+      pinnedToBottomRef.current = true
+      setPausedAt(null)
+    } else if (!atBottom && pinnedToBottomRef.current && top < lastScrollTopRef.current) {
+      pinnedToBottomRef.current = false
+      setPausedAt({ lastId, live })
     }
-    pinnedToBottomRef.current = nextPinned
-    setIsPinned((prev) => (prev === nextPinned ? prev : nextPinned))
-    lastScrollTopRef.current = currentTop
+    lastScrollTopRef.current = top
   }
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+  const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const scroller = scrollRef.current
-    pinnedToBottomRef.current = true
-    setIsPinned(true)
     if (!scroller) return
-    const targetTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-    if (typeof scroller.scrollTo === 'function') {
+    // Keep a smooth jump interruptible. Scroll events resume following only on arrival.
+    if (behavior === 'smooth' && typeof scroller.scrollTo === 'function') {
       scroller.scrollTo({ top: scroller.scrollHeight, behavior })
-    } else {
-      scroller.scrollTop = targetTop
+      return
     }
-    lastScrollTopRef.current = targetTop
-  }, [scrollRef])
+    pinnedToBottomRef.current = true
+    lastScrollTopRef.current = scroller.scrollTop
+    setPausedAt(null)
+    pinToBottom()
+  }, [pinToBottom, scrollRef])
 
   const showEarlier = () => setVisibleLimit((limit) => Math.min(messages.length, limit + 250))
-
-  return { announcement, hiddenCount, isPinned, scrollRef, scrollToBottom, showEarlier, updatePinnedState, visibleMessages }
+  const newOutput = pausedAt !== null && (pausedAt.live || pausedAt.lastId !== lastId)
+  return { announcement, hiddenCount, isPinned: pausedAt === null, live, newOutput, scrollRef, scrollToBottom, showEarlier, updatePinnedState, visibleMessages }
 }

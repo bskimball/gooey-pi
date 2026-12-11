@@ -1,40 +1,34 @@
 /* Inspector */
 .inspector[hidden], .inspector__browser-panel[hidden] { display: none; }
-/* Tab geometry stays fixed on selection; labels follow available panel width. */
-.inspector__tabs > button:not(.icon-button) {
-	position: relative;
-	min-width: 34px;
-	flex: 1 0 auto;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 4px;
-	padding: 0 4px;
-	color: var(--text-tertiary);
-	background: transparent;
-	font-size: var(--fs-ui);
-	font-weight: 550;
-	transition: color var(--fast);
+/* Icons, labels, then both as the strip grows. Keep the controls outside the tablist. */
+.inspector__tabs [role='tab'] > svg { flex: none; }
+@container inspector-tabs (width < 26em) {
+	.inspector__tab-count, .inspector__browser-activity {
+		position: absolute;
+		top: 2px;
+		right: 0;
+	}
+	.inspector__tab-count {
+		height: 14px;
+		min-width: 14px;
+		padding-inline: 3px;
+		background: var(--surface-selected);
+	}
 }
-@container inspector (min-width: 390px) {
-	.inspector__tabs > button:not(.icon-button) > svg { display: none; }
-}
-@container inspector (min-width: 520px) {
-	.inspector__tabs > button:not(.icon-button) > svg { display: block; }
-}
-.inspector__tabs > button:not(.icon-button) > svg {
-	flex: 0 0 auto;
+@container inspector-tabs (26em <= width < 42em) {
+	.inspector__tabs [role='tab'] > svg { display: none; }
 }
 @media (hover: hover) and (pointer: fine) {
-	.inspector__tabs > button:not(.icon-button):hover {
+	.inspector__tabs [role='tab']:hover {
 		color: var(--text);
 	}
 }
-.inspector__tabs > button:not(.icon-button)[aria-selected="true"] {
+.inspector__tabs [role='tab'][aria-selected="true"] {
 	color: var(--interaction-accent, var(--text));
 }
 .inspector__tabs > .icon-button {
 	align-self: center;
+	flex-shrink: 0;
 }
 .summary-section h3 {
 	margin: 0 0 10px;

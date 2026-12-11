@@ -32,6 +32,21 @@ describe('DesktopPet', () => {
     expect(container.querySelector('.desktop-pet--speaking')).not.toBeNull()
   })
 
+  it('parks the default pet in the rail without overriding a user placement', async () => {
+    const props = { pets, petId: 'orb', agentBusy: true, reduceMotion: true, voiceActive: false, defaultToRail: true }
+    await act(async () => root.render(<DesktopPet {...props} />))
+    const pet = container.querySelector<HTMLElement>('.desktop-pet')!
+    expect(pet.style.getPropertyValue('--pet-surface-width')).toBe('40px')
+    expect(localStorage.getItem('gooeypi:pet-position')).toBeNull()
+    act(() => pet.querySelector('.desktop-pet__drag-target')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })))
+    expect(pet.style.getPropertyValue('--pet-surface-width')).toBe('112px')
+    const moved = pet.style.left
+    await act(async () => root.render(<DesktopPet key="remount" {...props} />))
+    const restored = container.querySelector<HTMLElement>('.desktop-pet')!
+    expect(restored.style.left).toBe(moved)
+    expect(restored.style.getPropertyValue('--pet-surface-width')).toBe('112px')
+  })
+
   it('runs in the pointer direction while being dragged', async () => {
     await act(async () => { root.render(<DesktopPet pets={pets} petId="orb" agentBusy={false} reduceMotion={false} voiceActive={false} />); await Promise.resolve() })
     const pet = container.querySelector<HTMLElement>('.desktop-pet__drag-target')!

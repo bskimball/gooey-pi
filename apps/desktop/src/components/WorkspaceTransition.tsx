@@ -1,17 +1,18 @@
 import type {} from 'react/canary'
 import { addTransitionType, startTransition, ViewTransition, type ReactElement } from 'react'
 
-export function transitionWorkspace(change: () => void) {
+export function transitionWorkspace(change: () => void, returningToSession: boolean) {
   startTransition(() => {
     addTransitionType('workspace-navigation')
+    if (returningToSession) addTransitionType('workspace-return')
     change()
   })
 }
 
-// Capture the outgoing pixels so editors, terminals and browser panes can unmount normally.
-export function WorkspaceTransition({ part, children }: { part: 'workspace-body' | 'workspace-title'; children: ReactElement }) {
+// Transition the workspace snapshot without keeping outgoing editors or browser panes interactive.
+export function WorkspaceTransition({ children }: { children: ReactElement }) {
   return (
-    <ViewTransition name={part} default="none" update={{ default: 'none', 'workspace-navigation': 'auto' }}>
+    <ViewTransition name="workspace-body" default="none" update={{ default: 'none', 'workspace-navigation': 'auto' }}>
       {children}
     </ViewTransition>
   )

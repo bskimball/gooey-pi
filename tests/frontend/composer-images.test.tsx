@@ -556,6 +556,20 @@ describe('Composer submission lifecycle', () => {
     })
   }
 
+  it.each(['queue', 'steer'] as const)('keeps both follow-up buttons explicit with %s on Enter', async (preference) => {
+    const send = renderComposer(vi.fn(async () => undefined), true, true, preference)
+    const queue = container.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')!
+    const steer = container.querySelector<HTMLButtonElement>('[aria-label="Steer this run"]')!
+    expect(queue.disabled).toBe(true)
+    expect(steer.disabled).toBe(true)
+    expect((preference === 'queue' ? queue : steer).getAttribute('aria-keyshortcuts')).toBe('Enter')
+    await setDraft('After this turn')
+    await act(async () => queue.click())
+    await setDraft('During this turn')
+    await act(async () => steer.click())
+    expect(send.mock.calls).toEqual([['After this turn', [], 'queue'], ['During this turn', [], 'steer']])
+  })
+
   it('keeps the textarea editable while a submission is starting', () => {
     act(() => root.render(<Composer
       busy={false} admitting model="provider/vision" effort="medium" modelsByProvider={modelsByProvider} providers={providers}

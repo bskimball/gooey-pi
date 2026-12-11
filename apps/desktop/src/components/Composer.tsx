@@ -73,6 +73,7 @@ import type {
 import { ActiveConfigOverview } from "./ActiveConfigOverview";
 import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPicker";
 import { ComposerQueue } from "./ComposerQueue";
+import { ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
 import { ExtensionTabPill } from "./ExtensionTabControls";
@@ -429,6 +430,8 @@ export const Composer = memo(function Composer({
 		restoredDraftRef.current = true;
 		const draft = readComposerDraft(draftKey, true);
 		if (!draft) return;
+		// Match the initial caret state so typing after Back continues the draft instead of prepending.
+		textareaRef.current?.setSelectionRange(draft.text.length, draft.text.length);
 		if (draft.model && draft.model !== model) onModelChange(draft.model);
 		if (draft.effort && draft.effort !== effort)
 			onEffortChange(draft.effort as ApexThinkingLevel);
@@ -1234,7 +1237,7 @@ export const Composer = memo(function Composer({
 								? `${images.length + unsupportedFiles.length} file${images.length + unsupportedFiles.length === 1 ? "" : "s"} attached.`
 								: ""}
 				</p>
-				<div className={`composer__footer ${stylex.props(styles.footer, [responsiveStyles.composerFooter, responsiveLayoutStyles.composerFooter]).className ?? ""}`}>
+				<div className={`composer__footer ${stylex.props(styles.footer, busy && styles.busyFooter, [responsiveStyles.composerFooter, responsiveLayoutStyles.composerFooter]).className ?? ""}`}>
 					<div className={`composer__controls ${stylex.props(styles.controls, (settingsOpen || Boolean(menu)) && styles.controlsOpen, [responsiveStyles.composerControls, responsiveLayoutStyles.composerControls]).className ?? ""}`}>
 						<IconButton
 							label="Add context"
@@ -1445,55 +1448,14 @@ export const Composer = memo(function Composer({
 								<ArrowUp size={16} />
 							</motion.button>
 						) : (
-							<>
-								<motion.button
-									type="button"
-									layout={instant ? false : "position"}
-									transition={{ layout: slideTransition, scale: { duration: 0.11, ease: "easeOut" } }}
-									whileTap={instant || submitDisabled ? undefined : { scale: 0.96 }}
-									{...stylex.props(styles.send, busy && styles.steer)}
-									aria-label={busy ? "Steer this run" : "Send message"}
-									title={busy ? "Steer this run" : undefined}
-									disabled={submitDisabled}
-									onClick={() => void submit(busy ? "steer" : "queue")}
-								>
-									<ArrowUp size={16} />
-								</motion.button>
-								<AnimatePresence mode="popLayout" initial={false} anchorX="right">
-									{busy ? (
-										<motion.button
-											key="stop-run"
-											type="button"
-											{...stylex.props(styles.send, styles.stop)}
-											aria-label="Stop Pi"
-											title="Stop this run"
-											initial={instant ? false : { opacity: 0, scale: 0.72, x: 6 }}
-											animate={{
-												opacity: 1,
-												scale: 1,
-												x: 0,
-												pointerEvents: "auto",
-												transition: instant ? { duration: 0 } : { type: "spring", duration: 0.26, bounce: 0, delay: 0.04 },
-											}}
-											exit={
-												instant
-													? undefined
-													: {
-															opacity: 0,
-															scale: 0.72,
-															x: 0,
-															pointerEvents: "none",
-															transition: { duration: 0.12, ease: [0.2, 0, 0, 1] },
-														}
-											}
-											whileTap={instant ? undefined : { scale: 0.96 }}
-											onClick={() => void onStop()}
-										>
-											<Square {...stylex.props(styles.stopIcon)} size={10} fill="currentColor" aria-hidden="true" />
-										</motion.button>
-									) : null}
-								</AnimatePresence>
-							</>
+							<ComposerSubmit
+								busy={busy}
+								disabled={Boolean(submitDisabled)}
+								instant={instant}
+								enterAction={messageEnterAction}
+								onSubmit={(intent) => void submit(intent)}
+								onStop={() => void onStop()}
+							/>
 						)}
 					</div>
 					</LayoutGroup>

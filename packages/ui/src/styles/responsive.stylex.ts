@@ -63,7 +63,6 @@ export const styles = stylex.create({
     "minWidth": { "default": null, "@media (max-width: 980px)": 0 },
     "flexBasis": { "default": null, "@media (max-width: 980px)": "auto" },
     "boxShadow": { "default": null, "@media (max-width: 980px)": "-12px 0 30px rgba(0,0,0,.14)" },
-    "left": { "default": null, "@media (max-width: 720px)": 0 },
     "maxWidth": { "default": null, "@media (max-width: 720px)": "none" },
   },
   "panelScrimInspector": { "zIndex": { "default": null, "@media (max-width: 980px)": 70 } },

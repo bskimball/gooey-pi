@@ -10,6 +10,7 @@
 /* Destinations share one icon row; the title tooltip and sr-only label carry the name. */
 /* One shared selection pill slides to the active destination; --i is its column index. */
 .sidebar__destinations:has(> .is-active)::before { opacity: 1; }
+.sidebar__destinations:not(:has(> .is-active))::before { transition: none; }
 .sidebar__destinations:has(> :nth-child(2).is-active) { --i: 1; }
 .sidebar__destinations:has(> :nth-child(3).is-active) { --i: 2; }
 .sidebar__destinations:has(> :nth-child(4).is-active) { --i: 3; }

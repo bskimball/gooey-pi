@@ -34,6 +34,20 @@ function render(messages: TranscriptMessage[], active = false, showTools = true)
 }
 
 describe('transcript rendering', () => {
+  it('counts failed tools in the collapsed summary without exposing output or hidden tools', () => {
+    const messages: TranscriptMessage[] = [{ id: 'checks', role: 'assistant', parts: [
+      { type: 'toolCall', name: 'bash', args: { command: 'npm test' } },
+      { type: 'toolResult', name: 'bash', text: 'private output', isError: true },
+      { type: 'toolCall', name: 'bash', args: { command: 'npm run lint' } },
+      { type: 'toolResult', name: 'bash', text: 'ok' },
+    ] }]
+    const summary = new DOMParser().parseFromString(render(messages), 'text/html').querySelector('.work-group__summary')
+    expect(summary?.textContent).toContain('Ran 2 commands')
+    expect(summary?.textContent).toContain('1 failed')
+    expect(summary?.textContent).not.toContain('private output')
+    expect(render(messages, false, false)).not.toContain('1 failed')
+  })
+
   it('keeps steering replies outside tool history through append, expand, and settlement', async () => {
     const messages: TranscriptMessage[] = [
       { id: 'prompt', role: 'user', parts: [{ type: 'text', text: 'Inspect the app' }] },

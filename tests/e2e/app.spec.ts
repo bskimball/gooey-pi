@@ -785,6 +785,49 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(chat).not.toContainText('Partial reply while away')
   })
 
+  test('holds a short scrollback through live output and follows the queue after jumping to latest', async () => {
+    await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
+    const composer = page.getByRole('combobox', { name: 'Message Pi' })
+    const chat = page.locator('.session-workspace .transcript')
+    const gap = () => chat.evaluate((el) => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight))
+    await composer.fill('stay busy tool until the review finishes')
+    await composer.press('Enter')
+    await expect(chat).toContainText('npm test')
+    const runtimeId = await page.evaluate(async () => (await window.apex.agent.list()).find((runtime) => runtime.isStreaming)?.runtimeId)
+    if (!runtimeId) throw new Error('Missing streaming fixture runtime')
+    const append = (delta: string) => app!.evaluate(({ BrowserWindow }, update) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('agent:event', {
+        runtimeId: update.runtimeId,
+        event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: update.delta } },
+      })
+    }, { runtimeId, delta })
+    await append(Array.from({ length: 50 }, (_, i) => `${i + 1}. Review step ${i + 1}`).join('\n') + '\n\n')
+    await expect(chat).toContainText('Review step 50')
+    await expect.poll(gap).toBeLessThan(2)
+    const anchor = await chat.evaluate((el) => { el.scrollTop -= 60; return el.scrollTop })
+    const jump = page.getByRole('button', { name: 'Jump to latest' })
+    await expect(jump).toBeVisible()
+    await append('More output while reading earlier steps.\n\n')
+    await expect(chat).toContainText('More output while reading earlier steps.')
+    expect(await chat.evaluate((el) => el.scrollTop)).toBeCloseTo(anchor, 0)
+    await jump.press('Enter')
+    await expect(jump).toBeHidden()
+    await expect.poll(gap).toBeLessThan(2)
+
+    await composer.fill('Handle this later')
+    await page.getByRole('button', { name: 'Queue message', exact: true }).click()
+    await expect(page.getByRole('region', { name: 'Queued messages' })).toContainText('Handle this later')
+    await expect.poll(gap).toBeLessThan(2)
+    await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(500, 700))
+    await expect(page.locator('.sidebar')).toBeHidden()
+    await composer.fill('Change direction now')
+    await page.getByRole('button', { name: 'Stop Pi' }).click({ trial: true })
+    await page.getByRole('button', { name: 'Steer this run' }).click()
+    const marker = join(fixtureRoot, 'steer-args.json')
+    await expect.poll(() => existsSync(marker)).toBe(true)
+    expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({ type: 'steer', message: 'Change direction now' })
+  })
+
   test('steers the active turn with Enter and queues with Ctrl+Enter', async () => {
     await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
     const composer = page.getByRole('combobox', { name: 'Message Pi' })
@@ -1155,6 +1198,55 @@ test.describe('Prime Work desktop smoke', () => {
     }
     await expect(sidebar).toBeVisible()
     await expect(sidebar.locator('.sidebar__toggle')).toHaveCount(0)
+  })
+
+  test('returns to the same draft from workspace pages, the command palette and a compact sidebar', async () => {
+    const composer = page.locator('.composer textarea')
+    const back = page.getByRole('button', { name: 'Back to session', exact: true })
+    const draft = 'Continue the current conversation'
+    await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
+    await composer.fill(draft)
+    await page.getByRole('button', { name: 'Projects', exact: true }).click()
+    await expect(back).toBeVisible()
+    await page.getByRole('button', { name: 'Commands', exact: true }).click()
+    const palette = page.getByRole('dialog', { name: 'Command palette' })
+    await expect(palette.getByRole('option', { selected: true })).toContainText('Hermetic desktop fixture')
+    await page.keyboard.press('Escape')
+    await expect(palette).toBeHidden()
+    await expect(back).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(composer).toBeFocused()
+    await expect(composer).toHaveValue(draft)
+
+    await page.getByRole('button', { name: 'Scheduled', exact: true }).click()
+    await expect(back).toBeVisible()
+    await page.keyboard.press('Control+k')
+    await expect(palette.getByRole('combobox')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(composer).toBeFocused()
+    await expect(composer).toHaveValue(draft)
+
+    await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(700, 660))
+    await expect(page.locator('.sidebar')).toBeHidden()
+    await page.keyboard.press('Control+b')
+    await expect(page.locator('.sidebar__toggle')).toBeVisible()
+    await page.getByRole('button', { name: 'Quota', exact: true }).click()
+    await expect(page.locator('.sidebar')).toBeHidden()
+    await back.click()
+    await expect(composer).toBeFocused()
+    await expect(composer).toHaveValue(draft)
+    await page.keyboard.type(' here')
+    await expect(composer).toHaveValue(draft + ' here')
+
+    await page.keyboard.press('Control+4')
+    const inspector = page.getByRole('complementary', { name: 'Session inspector' })
+    await expect(inspector.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+    const bounds = await inspector.evaluate((panel) => {
+      const { left, right } = panel.getBoundingClientRect()
+      return { left, right, railEdge: document.querySelector('.app-rail')?.getBoundingClientRect().right, viewport: innerWidth }
+    })
+    expect(bounds.left).toBeCloseTo(bounds.railEdge ?? -1, 0)
+    expect(Math.abs(bounds.right - bounds.viewport)).toBeLessThan(1)
   })
 
   test('opens General settings when the main process requests Settings', async () => {
@@ -2581,6 +2673,31 @@ test.describe('Prime Work desktop smoke', () => {
     }
   })
 
+  test('fits all six inspector tabs and window actions at default, minimum and expanded widths', async () => {
+    const strip = page.locator('.inspector__tabs')
+    const tabs = strip.getByRole('tablist', { name: 'Inspector views' })
+    const handle = page.getByRole('separator', { name: 'Resize inspector' })
+    const assertFits = async () => {
+      await expect(tabs.getByRole('tab')).toHaveCount(6)
+      await expect(strip.getByRole('button', { name: 'Detach inspector' })).toBeVisible()
+      await expect(strip.getByRole('button', { name: /Expand inspector|Restore inspector width/ })).toBeVisible()
+      await expect.poll(() => strip.evaluate((element) => {
+        const bounds = element.getBoundingClientRect()
+        return [...element.querySelectorAll('button')].every((button) => {
+          const rect = button.getBoundingClientRect()
+          return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right
+        })
+      })).toBe(true)
+    }
+    await assertFits()
+    await handle.press('Home')
+    await assertFits()
+    await tabs.getByRole('tab', { selected: true }).press('End')
+    await expect(tabs.getByRole('tab', { name: 'Design' })).toBeFocused()
+    await strip.getByRole('button', { name: 'Expand inspector' }).click()
+    await assertFits()
+  })
+
   test('resizes the inspector horizontally and terminal vertically', async () => {
     await page.getByRole('button', { name: /^New session/ }).first().click()
     await page.getByRole('tab', { name: 'Overview' }).click()
@@ -2628,6 +2745,38 @@ test.describe('Prime Work desktop smoke', () => {
     await page.keyboard.press('ArrowDown')
     expect((await drawer.boundingBox())!.height).toBeLessThan(terminalAfter!.height)
     await page.getByLabel('Close terminal', { exact: true }).click()
+  })
+
+  test('keeps terminal tabs and shell output when navigating or hiding the drawer, but not on explicit close', async () => {
+    const drawer = page.getByRole('region', { name: 'Integrated terminal' })
+    const terminal = page.getByRole('button', { name: /Toggle terminal/ })
+    const composer = page.locator('.composer textarea')
+    await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
+    await page.getByRole('button', { name: 'Projects', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible()
+    await page.keyboard.press('Control+j')
+    await expect(drawer.locator('.xterm-helper-textarea')).toBeFocused()
+    await page.keyboard.type('echo navigation-marker')
+    await page.keyboard.press('Enter')
+    await expect(drawer.locator('.xterm-rows')).toContainText('navigation-marker')
+    await drawer.getByRole('button', { name: 'New terminal' }).click()
+    await expect(drawer.locator('.xterm-helper-textarea').last()).toBeFocused()
+    await page.keyboard.press('Control+j')
+    await expect(drawer).toBeHidden()
+    await expect(composer).toBeFocused()
+    await terminal.click()
+    await expect(drawer.getByRole('tab')).toHaveCount(2)
+
+    await page.getByRole('button', { name: 'Scheduled', exact: true }).click()
+    await expect(drawer).toBeHidden()
+    await expect(terminal).toHaveAttribute('aria-pressed', 'false')
+    await page.getByRole('button', { name: 'Back to session', exact: true }).click()
+    await expect(composer).toBeFocused()
+    await expect(drawer.getByRole('tab')).toHaveCount(2)
+    await drawer.getByRole('tab').first().click()
+    await expect(drawer.locator('.xterm-rows').first()).toContainText('navigation-marker')
+    await drawer.getByRole('button', { name: 'Close terminal', exact: true }).click()
+    await expect(page.locator('.terminal-drawer')).toHaveCount(0)
   })
 
   test('shuts down cleanly with an active terminal', async () => {

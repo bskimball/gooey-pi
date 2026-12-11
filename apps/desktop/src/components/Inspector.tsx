@@ -4,7 +4,7 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { createContext, memo, type ReactNode, type Ref, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AnimationPlaybackControls, AnimatePresence, animate, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { type AnimationPlaybackControls, AnimatePresence, animate, motion, useIsPresent } from "motion/react";
 import { pathToFileUrl } from "@/lib/desktop-actions";
 import type {
 	ExtensionTabControls,
@@ -37,6 +37,7 @@ import { IconButton } from "./ui";
 import { inspectorTabs as tabs } from "./inspector/tabs";
 import { InspectorWindowButton } from "./InspectorWindow";
 import { InspectorShell } from "./InspectorShell";
+import { useInstantMotion } from "./ContentMotion";
 
 export interface InspectorProps {
 	platform?: NodeJS.Platform;
@@ -98,7 +99,7 @@ export interface InspectorProps {
 
 
 const tabIndex = (id: InspectorTab) => tabs.findIndex((tab) => tab.id === id);
-const SLIDE_TRANSITION = { duration: 0.22, ease: [0.23, 1, 0.32, 1] as const };
+const SLIDE_TRANSITION = { duration: 0.15, ease: [0.23, 1, 0.32, 1] as const };
 const slideOffset = (dir: number) => `${dir * 100}%`;
 
 const slideStyles = stylex.create({
@@ -183,8 +184,7 @@ export const Inspector = memo(function Inspector({
 }: InspectorProps) {
 	const [browserVisited, setBrowserVisited] = useState(activeTab === "browser");
 	useEffect(() => { if (activeTab === "browser") setBrowserVisited(true); }, [activeTab]);
-	const reducedMotion = Boolean(useReducedMotion()) || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT);
-	const instant = reducedMotion;
+	const reducedMotion = useInstantMotion();
 	const [shellViewport, setShellViewport] = useState<HTMLDivElement | null>(null);
 	const [shellAnimating, setShellAnimating] = useState(false);
 	const [shellSettledVisible, setShellSettledVisible] = useState(visible);
@@ -202,10 +202,10 @@ export const Inspector = memo(function Inspector({
 	const [nav, setNav] = useState<SlideNav>({ tab: activeTab, dir: 0, instant: true });
 	let slideNav = nav;
 	if (nav.tab !== activeTab) {
-		slideNav = { tab: activeTab, dir: Math.sign(tabIndex(activeTab) - tabIndex(nav.tab)) as SlideNav["dir"], instant: keyboardNavRef.current };
+		slideNav = { tab: activeTab, dir: Math.sign(tabIndex(activeTab) - tabIndex(nav.tab)) as SlideNav["dir"], instant: instantShell || keyboardNavRef.current };
 		setNav(slideNav);
 	}
-	if (instant && !slideNav.instant) slideNav = { ...slideNav, instant: true };
+	if (reducedMotion && !slideNav.instant) slideNav = { ...slideNav, instant: true };
 	// Cleared after commit (not during render) so StrictMode double renders agree.
 	useEffect(() => { keyboardNavRef.current = false; }, [nav.tab]);
 	const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
@@ -249,7 +249,7 @@ export const Inspector = memo(function Inspector({
 	}, [rawSummary, trackedSpecialists]);
 	const [selectReadiness] = useState(createReadinessSelector);
 	const readiness = useMemo(() => selectReadiness(messages), [messages, selectReadiness]);
-	const specialistCount = summary.specialists.length;
+	const counts: Partial<Record<InspectorTab, number>> = { changes: git.files.length, specialists: summary.specialists.length, design: design?.pins.length };
 	const handleOpenFile = useCallback(
 		(path: string) => onOpenExternal(pathToFileUrl(path)),
 		[onOpenExternal],
@@ -273,54 +273,49 @@ export const Inspector = memo(function Inspector({
 		<InspectorShell visible={visible} overlay={overlay} onClose={onClose} label="Session inspector" instant={instantShell} onMotionStart={startShellMotion} onMotionComplete={completeShellMotion} viewportRef={setShellViewport}>
 			<div
 				className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs]).className ?? ""}`}
-				role="tablist"
-				aria-label="Inspector views"
 			>
-				{tabs.map((tab, index) => (
-					<button
-						id={`inspector-tab-${tab.id}`}
-						type="button"
-						role="tab"
-						aria-selected={activeTab === tab.id}
-						aria-controls={`inspector-panel-${tab.id}`}
-						tabIndex={activeTab === tab.id ? 0 : -1}
-						className={[activeTab === tab.id ? "is-active" : "", stylex.props(inspectorStyles.inspectorTabButton).className].filter(Boolean).join(" ")}
-						key={tab.id}
-						onKeyDown={(event) => {
-							if (
-								["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)
-							) {
-								event.preventDefault();
-								moveTab(index, event.key, event.currentTarget.ownerDocument);
-							}
-						}}
-						title={tab.label}
-						onClick={(event) => {
-							// detail 0 = Enter/Space/assistive activation: switch instantly; pointer clicks slide.
-							keyboardNavRef.current = event.detail === 0 && tab.id !== activeTab;
-							onTabChange(tab.id);
-						}}
-					>
-						<tab.Icon size={16} aria-hidden="true" />
-						<span className={`inspector__tab-label ${stylex.props(inspectorStyles.inspectorTabLabel).className ?? ""}`}>{tab.label}</span>
-						{tab.id === "browser" && browserActive && activeTab !== "browser" ? <span className={`inspector__browser-activity ${stylex.props(inspectorStyles.inspectorBrowserActivity).className ?? ""}`} aria-label="Browser activity" /> : null}
-						{tab.id === "changes" && git.files.length ? (
-							<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{git.files.length}</span>
-						) : tab.id === "specialists" && specialistCount ? (
-							<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{specialistCount}</span>
-						) : tab.id === "design" && design && design.pins.length ? (
-							<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{design.pins.length}</span>
-						) : null}
-						{activeTab === tab.id ? (
-							<motion.span
-								layoutId="inspector-active-tab"
-								{...stylex.props(inspectorStyles.inspectorTabIndicator)}
-								transition={instant ? { duration: 0 } : { type: 'spring', duration: 0.25, bounce: 0 }}
-							/>
-						) : null}
-					</button>
-				))}
-				<span className={`inspector__tab-spacer ${stylex.props(inspectorStyles.inspectorTabSpacer).className ?? ""}`} />
+				<div role="tablist" aria-label="Inspector views" {...stylex.props(inspectorStyles.inspectorTabList)}>
+					{tabs.map((tab, index) => (
+						<button
+							id={`inspector-tab-${tab.id}`}
+							type="button"
+							role="tab"
+							aria-selected={activeTab === tab.id}
+							aria-controls={`inspector-panel-${tab.id}`}
+							tabIndex={activeTab === tab.id ? 0 : -1}
+							className={[activeTab === tab.id ? "is-active" : "", stylex.props(inspectorStyles.inspectorTabButton).className].filter(Boolean).join(" ")}
+							key={tab.id}
+							onKeyDown={(event) => {
+								if (
+									["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)
+								) {
+									event.preventDefault();
+									moveTab(index, event.key, event.currentTarget.ownerDocument);
+								}
+							}}
+							title={tab.label}
+							onClick={(event) => {
+								// detail 0 = Enter/Space/assistive activation: switch instantly; pointer clicks slide.
+								keyboardNavRef.current = event.detail === 0 && tab.id !== activeTab;
+								onTabChange(tab.id);
+							}}
+						>
+							<tab.Icon size={16} aria-hidden="true" />
+							<span className={`inspector__tab-label ${stylex.props(inspectorStyles.inspectorTabLabel).className ?? ""}`}>{tab.label}</span>
+							{tab.id === "browser" && browserActive && activeTab !== "browser" ? <span className={`inspector__browser-activity ${stylex.props(inspectorStyles.inspectorBrowserActivity).className ?? ""}`} aria-label="Browser activity" /> : null}
+							{counts[tab.id] ? (
+								<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{counts[tab.id]}</span>
+							) : null}
+							{activeTab === tab.id ? (
+								<motion.span
+									layoutId="inspector-active-tab"
+									{...stylex.props(inspectorStyles.inspectorTabIndicator)}
+									transition={slideNav.instant ? { duration: 0 } : SLIDE_TRANSITION}
+								/>
+							) : null}
+						</button>
+					))}
+				</div>
 				<InspectorWindowButton />
 				{onToggleExpanded && !overlay ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label={expanded ? "Restore inspector width" : "Expand inspector"} onClick={onToggleExpanded}>{expanded ? <ArrowsInSimple size={16} /> : <ArrowsOutSimple size={16} />}</IconButton> : null}
 				{overlay ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label="Close inspector" onClick={onClose}>

@@ -2101,6 +2101,10 @@ export const styles = stylex.create({
     "minWidth": 0, "overflowX": "hidden", "overflowY": "hidden", "color": "var(--text-tertiary)", "fontWeight": 500, "textOverflow": "ellipsis", "whiteSpace": "nowrap",
     "transition": "color 120ms ease-out",
   },
+  workGroupFailures: {
+    display: 'inline-flex', alignItems: 'center', flexShrink: 0, gap: 4,
+    color: 'var(--danger)', fontSize: 'var(--fs-meta)', fontWeight: 550, fontVariantNumeric: 'tabular-nums',
+  },
   "workGroupHistory": {
     "position": "relative",
     "maxHeight": "min(42rem, 65dvh)",

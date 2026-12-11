@@ -253,13 +253,25 @@ describe('timeline part identity', () => {
       act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
       expect(scroller.scrollTop).toBe(560)
 
-      // User scrolls up to read earlier history:
-      scroller.scrollTop = 100
+      // A short scroll is enough to pause, even within the old 120px follow threshold.
+      scroller.scrollTop = 500
+      // Simulate a resize from a streaming flush before Chromium delivers the scroll event.
+      act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
+      expect(scroller.scrollTop).toBe(500)
       act(() => { scroller.dispatchEvent(new Event('scroll')) })
 
       scrollHeight = 900
       act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
-      expect(scroller.scrollTop).toBe(100)
+      expect(scroller.scrollTop).toBe(500)
+      const jump = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Jump to latest')
+      if (!jump) throw new Error('Missing Jump to latest while reading older output')
+      expect(scroller.contains(jump)).toBe(false)
+      act(() => jump.click())
+      expect(scroller.scrollTop).toBe(700)
+      expect(container.contains(jump)).toBe(false)
+      scrollHeight = 950
+      act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
+      expect(scroller.scrollTop).toBe(750)
     } finally {
       globalThis.ResizeObserver = OriginalResizeObserver
     }
