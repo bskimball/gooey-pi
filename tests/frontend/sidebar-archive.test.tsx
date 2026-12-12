@@ -53,7 +53,7 @@ async function renderSidebar(overrides: Partial<SidebarProps> = {}) {
   await act(async () => root.render(<Sidebar
     projects={[project]} sessions={[session]} activeView="session"
     onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop}
-    onAddProject={noop} onRemoveProject={noop} onClose={noop} onOpenPalette={noop}
+    onAddProject={noop} onRemoveProject={noop} onClose={noop}
     onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
     {...overrides}
   />))
@@ -380,7 +380,7 @@ describe('sidebar project context menu', () => {
           projects={projects} sessions={[session]} activeView="session" projectSortMode="recent"
           onSetProjectSortMode={onSetProjectSortMode} onTogglePinProject={onTogglePinProject}
           onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-          onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+          onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
         />,
       )
     })
@@ -415,7 +415,7 @@ describe('sidebar project context menu', () => {
         <Sidebar
           projects={[project]} sessions={[session]} activeView="session" projectSortMode="recent"
           onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-          onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+          onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
         />,
       )
     })
@@ -434,7 +434,7 @@ describe('sidebar project context menu', () => {
         <Sidebar
           projects={[{ ...project, inferred: true }]} sessions={[session]} activeView="session"
           onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-          onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+          onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
         />,
       )
     })
@@ -450,7 +450,7 @@ describe('sidebar project context menu', () => {
         <Sidebar
           projects={[project]} sessions={[session]} activeView="session"
           onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-          onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+          onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
         />,
       )
     })
@@ -498,7 +498,6 @@ describe('sidebar project context menu', () => {
           onAddProject={noop}
           onRemoveProject={onRemoveProject}
           onClose={noop}
-          onOpenPalette={noop}
           onRenameSession={async () => undefined}
           onArchiveSession={async () => undefined}
         />,
@@ -535,7 +534,6 @@ describe('sidebar project context menu', () => {
           onAddProject={onAddProject}
           onRemoveProject={noop}
           onClose={noop}
-          onOpenPalette={noop}
           onRenameSession={async () => undefined}
           onArchiveSession={async () => undefined}
         />,
@@ -564,7 +562,6 @@ describe('sidebar project context menu', () => {
           onAddProject={noop}
           onRemoveProject={noop}
           onClose={noop}
-          onOpenPalette={noop}
           onRenameSession={async () => undefined}
           onArchiveSession={async () => undefined}
         />,
@@ -592,7 +589,6 @@ describe('sidebar archive confirmation', () => {
           onAddProject={noop}
           onRemoveProject={noop}
           onClose={noop}
-          onOpenPalette={noop}
           onRenameSession={async () => undefined}
           onArchiveSession={onArchiveSession}
         />,
@@ -635,7 +631,6 @@ describe('sidebar session notifications', () => {
       onAddProject: noop,
       onRemoveProject: noop,
       onClose: noop,
-      onOpenPalette: noop,
       onRenameSession: async () => undefined,
       onArchiveSession: async () => undefined,
     }

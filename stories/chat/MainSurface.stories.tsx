@@ -132,7 +132,6 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
             onAddProject={noop}
             onRemoveProject={noop}
             onClose={() => setSidebarOpen(false)}
-            onOpenPalette={noop}
             onRenameSession={done}
             onArchiveSession={done}
             platform="win32"

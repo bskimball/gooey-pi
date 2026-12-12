@@ -105,7 +105,7 @@ describe('sidebar sub-agent rows', () => {
         specialistRosters={{ [lead.filePath]: [agent('task_1', 'running', { model: 'anthropic/claude-haiku-5-5' }), agent('task_2', 'done')] }}
         openSpecialistId="task_2" onOpenSpecialist={onOpenSpecialist}
         onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-        onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+        onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
       />,
     ))
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand Project"]')!.click())
@@ -133,7 +133,7 @@ describe('sidebar sub-agent rows', () => {
         }}
         onOpenSpecialist={noop}
         onSelectProject={noop} onSelectSession={onSelectSession} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-        onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+        onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
       />,
     ))
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand Project"]')!.click())
@@ -161,7 +161,7 @@ describe('sidebar status with live sub-agents', () => {
   const props = {
     projects: [project], activeView: 'session', clearedAttention: {},
     onSelectProject: noop, onSelectSession: noop, onNavigate: noop, onNewSession: noop, onAddProject: noop, onRemoveProject: noop,
-    onClose: noop, onOpenPalette: noop, onRenameSession: async () => undefined, onArchiveSession: async () => undefined,
+    onClose: noop, onRenameSession: async () => undefined, onArchiveSession: async () => undefined,
   } satisfies Omit<SidebarProps, 'sessions'>
   const workingDot = '.session-row__trail > span[aria-hidden="true"]:empty'
 

@@ -825,7 +825,7 @@ export default function App() {
     onSelectProject: selectProject, onSelectSession: selectSession, onNavigate: navigate, onNewSession: newSession,
     onAddProject: () => { void addProject() }, onRemoveProject: (project) => { void removeProject(project) },
     onSetProjectSortMode: setProjectSortMode, onTogglePinProject: (project) => { void togglePinProject(project) },
-    onClose: toggleSidebar, onOpenPalette: () => setPaletteOpen(true),
+    onClose: toggleSidebar,
     onRenameSession: renameSession, onArchiveSession: (session) => setSessionArchived(session, true),
     onContinueInVsCode: (session) => { if (bridge) void bridge.sessions.continueInVsCode(session.filePath).then(() => setToast(`Opening “${session.title}” in VS Code…`), reportError) },
     onOpenInVsCode: openPathInVsCode,

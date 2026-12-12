@@ -91,7 +91,6 @@ const sidebarProps = (onNewSession: () => void): SidebarProps => ({
   onAddProject: () => undefined,
   onRemoveProject: () => undefined,
   onClose: () => undefined,
-  onOpenPalette: () => undefined,
   onRenameSession: async () => undefined,
   onArchiveSession: async () => undefined,
 })

@@ -69,7 +69,7 @@ describe('realtime voice surface', () => {
 
   it('uses Linux shortcut labels on Linux', () => {
     act(() => root.render(<>
-      <Sidebar platform="linux" projects={[]} sessions={[]} activeView="session" onSelectProject={vi.fn()} onSelectSession={vi.fn()} onNavigate={vi.fn()} onNewSession={vi.fn()} onAddProject={vi.fn()} onRemoveProject={vi.fn()} onClose={vi.fn()} onOpenPalette={vi.fn()} onRenameSession={async () => undefined} onArchiveSession={async () => undefined} />
+      <Sidebar platform="linux" projects={[]} sessions={[]} activeView="session" onSelectProject={vi.fn()} onSelectSession={vi.fn()} onNavigate={vi.fn()} onNewSession={vi.fn()} onAddProject={vi.fn()} onRemoveProject={vi.fn()} onClose={vi.fn()} onRenameSession={async () => undefined} onArchiveSession={async () => undefined} />
       <AppRail onNavigate={vi.fn()} platform="linux" onToggleTerminal={vi.fn()} view="session" sidebarOpen onToggleSidebar={vi.fn()} voiceOpen={false} onToggleVoice={vi.fn()} />
     </>))
     const toolbarLabels = [...container.querySelectorAll<HTMLButtonElement>('.app-rail__bottom button')].map((button) => button.getAttribute('aria-label'))

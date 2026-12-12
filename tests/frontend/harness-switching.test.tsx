@@ -613,7 +613,6 @@ describe('sidebar brand header', () => {
           onAddProject={noop}
           onRemoveProject={noop}
           onClose={noop}
-          onOpenPalette={noop}
           onRenameSession={async () => undefined}
           onArchiveSession={async () => undefined}
         />,

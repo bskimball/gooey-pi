@@ -1277,7 +1277,7 @@ test.describe('Prime Work desktop smoke', () => {
     await composer.fill(draft)
     await page.getByRole('button', { name: 'Projects', exact: true }).click()
     await expect(back).toBeVisible()
-    await page.getByRole('button', { name: 'Commands', exact: true }).click()
+    await page.keyboard.press('Control+k')
     const palette = page.getByRole('dialog', { name: 'Command palette' })
     await expect(palette.getByRole('option', { selected: true })).toContainText('Hermetic desktop fixture')
     await page.keyboard.press('Escape')
@@ -2148,7 +2148,6 @@ test.describe('Prime Work desktop smoke', () => {
   test('removes a project from the sidebar through its context menu', async () => {
     const projectRow = page.locator('.project-row').first()
     await expect(projectRow).toBeVisible()
-    await expect(page.locator('.sidebar__title-actions').getByRole('button', { name: 'Commands' })).toBeVisible()
     await expect(page.locator('.conversation-pane').getByRole('button', { name: /^New session/ }).locator('.ph-note-pencil')).toHaveCount(1)
     await expect(page.locator('.project-row__new-session .ph-note-pencil')).toHaveCount(1)
     await expect(page.locator('.sidebar__section-heading .ph-folder-plus')).toHaveCount(1)

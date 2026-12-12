@@ -61,7 +61,7 @@ describe('sidebar chrome', () => {
         <Sidebar
           projects={[project]} sessions={[session]} activeProjectId={project.id} activeView="session" platform="linux"
           onSelectProject={noop} onSelectSession={noop} onNavigate={onNavigate} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-          onClose={noop} onOpenPalette={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+          onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
         />
         <TitleToolbar project={project} view="session" platform="linux" onToggleInspector={noop} />
         <AppRail onNavigate={onNavigate} vscodeProject={project} terminalOpen onToggleTerminal={onToggleTerminal} onOpenInVsCode={onOpenInVsCode} view="session" sidebarOpen platform="linux" onToggleSidebar={onToggleSidebar} voiceOpen={false} onToggleVoice={onToggleVoice} />

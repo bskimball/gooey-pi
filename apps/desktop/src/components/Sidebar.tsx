@@ -1,6 +1,5 @@
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import * as stylex from '@stylexjs/stylex'
-import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
@@ -21,7 +20,6 @@ import {
   FolderPlus,
   FunnelSimple,
   Gauge,
-  Keyboard,
   MagnifyingGlass,
   NotePencil,
   Package,
@@ -50,9 +48,7 @@ import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { SidebarSubagents, sidebarSubagentRows } from './SidebarSubagents'
 
 const sidebarLayoutStyles = stylex.create({
-  titleActions: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, container: 'sidebar-actions / inline-size', flexGrow: 1, justifyContent: 'space-between' },
-  commandLabel: { display: { default: 'inline', '@container sidebar-actions (width < 150px)': 'none' } },
-  commandShortcut: { display: { default: 'inline-flex', '@container sidebar-actions (width < 195px)': 'none' } },
+  titleActions: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flexGrow: 1, justifyContent: 'flex-end' },
   instantDestination: { '::before': { transition: 'none' } },
   quotaSelected: { '--i': '4' },
   windowsOverlayTitlebar: { columnGap: 2 },
@@ -151,7 +147,6 @@ export interface SidebarProps {
   onSetProjectSortMode?(mode: ProjectSortMode): void
   onTogglePinProject?(project: ProjectRecord): void
   onClose(): void
-  onOpenPalette(): void
   onRenameSession(session: SessionRecord, title: string): Promise<void>
   onArchiveSession(session: SessionRecord): Promise<void>
   /** Sessions held by another live Apex app, keyed by session file path. */
@@ -256,7 +251,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onOpenPalette, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -437,20 +432,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
         {/* Compact navigation also provides a close button within its focus trap. */}
         {overlay ? <IconButton className={`sidebar__toggle no-drag ${stylex.props(baseStyles.noDrag).className}`}  label={`Hide sidebar (${sidebarShortcut})`} onClick={onClose}><SidebarLeft size={16} /></IconButton> : null}
         <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.titleActions).className ?? ''}`}>
-          <AstryxButton
-            label={t('nav.commands')}
-            aria-keyshortcuts={platform === 'darwin' ? 'Meta+K' : 'Control+K'}
-            aria-haspopup="dialog"
-            variant="ghost"
-            size="sm"
-            icon={<Keyboard size={16} aria-hidden="true" />}
-            className={stylex.props(baseStyles.noDrag).className}
-            xstyle={workbenchStyles.navigationAction}
-            onClick={onOpenPalette}
-          >
-            <span {...stylex.props(sidebarLayoutStyles.commandLabel)}>{t('nav.commands')}</span>
-            <kbd {...stylex.props(workbenchStyles.shortcutKey, sidebarLayoutStyles.commandShortcut)} aria-hidden="true">{shortcutLabel(platform, ['Primary', 'K'])}</kbd>
-          </AstryxButton>
           {activeView !== 'session' && projects.length > 0 ? (
             <IconButton className={stylex.props(baseStyles.noDrag).className} label={`New session (${shortcutLabel(platform, ['Primary', 'N'])})`} onClick={() => onNewSession()}><NotePencil size={16} /></IconButton>
           ) : null}
@@ -701,7 +682,6 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.onSetProjectSortMode === next.onSetProjectSortMode
     && previous.onTogglePinProject === next.onTogglePinProject
     && previous.onClose === next.onClose
-    && previous.onOpenPalette === next.onOpenPalette
     && previous.onRenameSession === next.onRenameSession
     && previous.onArchiveSession === next.onArchiveSession
     && previous.runtimeOwners === next.runtimeOwners

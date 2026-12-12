@@ -95,7 +95,6 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
             onAddProject={() => setNotice('Project picker requested')}
             onRemoveProject={() => setNotice('Project removal captured')}
             onClose={() => setSidebar(false)}
-            onOpenPalette={() => setPalette(true)}
             onRenameSession={done}
             onArchiveSession={archiveSampleSession}
             platform="win32"

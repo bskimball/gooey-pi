@@ -11,7 +11,6 @@ type SidebarActions = Pick<SidebarProps,
   | 'onSetProjectSortMode'
   | 'onTogglePinProject'
   | 'onClose'
-  | 'onOpenPalette'
   | 'onRenameSession'
   | 'onArchiveSession'
   | 'onContinueInVsCode'
@@ -38,7 +37,6 @@ export function createSidebarActionProxy(initialActions: SidebarActions): Sideba
       onSetProjectSortMode: (mode) => current.onSetProjectSortMode?.(mode),
       onTogglePinProject: (project) => current.onTogglePinProject?.(project),
       onClose: () => current.onClose(),
-      onOpenPalette: () => current.onOpenPalette(),
       onRenameSession: (session, title) => current.onRenameSession(session, title),
       onArchiveSession: (session) => current.onArchiveSession(session),
       onContinueInVsCode: (session) => current.onContinueInVsCode?.(session),
