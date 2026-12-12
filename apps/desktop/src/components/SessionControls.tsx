@@ -1,11 +1,16 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectRecord, SessionRecord } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
+import { isOverlayOpen } from '@/lib/app-shortcuts'
 import { findProjectForSession } from '@/lib/workspace'
-import { ChatCircleDots, Check, ClockCounterClockwise, NotePencil } from './icons'
+import { activityLabel, compareByLastUserMessage, matchesSession, projectSearchText, sessionGroup, type SessionGroup } from '@/lib/session-discovery'
+import type { SessionLiveMap } from '@/app/session-live'
+import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
+import { useInstantMotion } from './ContentMotion'
+import { ChatCircleDots, Check, ClockCounterClockwise, MagnifyingGlass, NotePencil } from './icons'
 import { ApexButton, IconButton } from './ui'
 
 const styles = stylex.create({
@@ -23,7 +28,7 @@ const styles = stylex.create({
     zIndex: 30,
     right: 0,
     top: 'calc(100% + 4px)',
-    width: 'min(380px, calc(100vw - 32px))',
+    width: 'min(380px, calc(100cqi - 88px))',
     maxHeight: 'min(460px, 60vh)',
     display: 'flex',
     flexDirection: 'column',
@@ -35,18 +40,38 @@ const styles = stylex.create({
     backgroundColor: 'var(--surface-raised)',
     boxShadow: 'var(--shadow-popover)',
   },
-  heading: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBlock: 7, paddingInline: 10, color: 'var(--text-tertiary)', fontSize: 'var(--fs-meta)', fontWeight: 500 },
-  count: { fontVariantNumeric: 'tabular-nums', fontSize: 'var(--fs-micro)' },
-  list: { overflowY: 'auto', minHeight: 0, display: 'grid', gap: 2 },
+  search: {
+    display: 'flex', alignItems: 'center', gap: 7, marginInline: 5, paddingInline: 6,
+    minHeight: 36, flexShrink: 0, color: 'var(--text-tertiary)',
+    borderBottomWidth: 1, borderBottomStyle: 'solid',
+    borderBottomColor: { default: 'var(--border-subtle)', ':focus-within': 'var(--focus)' },
+  },
+  input: {
+    minWidth: 0, flexGrow: 1, color: 'var(--text)', fontSize: 'var(--fs-ui)',
+    backgroundColor: 'transparent', borderWidth: 0, outlineStyle: 'none',
+  },
+  filters: { display: 'flex', alignItems: 'center', gap: 3, paddingBlock: 6, flexShrink: 0 },
+  filter: {
+    minWidth: 0, height: 28, paddingInline: 7, borderRadius: 'var(--radius-sm)',
+    fontSize: 'var(--fs-meta)', fontWeight: 500, color: 'var(--text-secondary)',
+    backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
+    backgroundImage: 'none', boxShadow: 'none',
+  },
+  activeFilter: { backgroundColor: 'var(--surface-selected)', color: 'var(--text)' },
+  count: { marginInlineStart: 4, fontVariantNumeric: 'tabular-nums', fontSize: 'var(--fs-micro)' },
+  list: { overflowY: 'auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 2 },
+  phase: { color: 'var(--interaction-accent, var(--text))' },
+  attention: { color: 'var(--warning)' },
   item: {
     width: '100%',
     height: 'auto',
-    minHeight: 64,
+    minHeight: 52,
+    flexShrink: 0,
     display: 'flex',
     justifyContent: 'flex-start',
     alignItems: 'flex-start',
     gap: 10,
-    paddingBlock: 10,
+    paddingBlock: 8,
     paddingInline: 10,
     borderWidth: 0,
     borderRadius: 'var(--radius-sm)',
@@ -72,46 +97,76 @@ const styles = stylex.create({
 interface SessionControlsProps {
   projects: ProjectRecord[]
   sessions: SessionRecord[]
+  liveBySession?: SessionLiveMap
+  specialistRosters?: SpecialistRosters
+  clearedAttention?: Readonly<Record<string, string>>
   activeSessionId?: string
   platform: NodeJS.Platform
   onNewSession(): void
   onSelectSession(session: SessionRecord): void
 }
 
-export function SessionControls({ projects, sessions, activeSessionId, platform, onNewSession, onSelectSession }: SessionControlsProps) {
+const filters = [
+  { id: 'all', label: 'All' },
+  { id: 'running', label: 'Running' },
+  { id: 'attention', label: 'Needs you' },
+] as const
+const noAttention = {}
+
+export function SessionControls({ projects, sessions, activeSessionId, liveBySession, specialistRosters, clearedAttention = noAttention, platform, onNewSession, onSelectSession }: SessionControlsProps) {
   const [open, setOpen] = useState(false)
-  const prefersReducedMotion = useReducedMotion()
-  const skipMotion = Boolean(prefersReducedMotion)
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<'all' | SessionGroup>('all')
+  const [keyboard, setKeyboard] = useState(false)
+  const skipMotion = useInstantMotion() || keyboard
+  const searchRef = useRef<HTMLInputElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
-  const history = useMemo(
-    () =>
-      sessions
-        .filter((session) => !session.archived && session.role !== 'coordinator' && findProjectForSession(projects, session))
-        .sort((left, right) => {
-          const difference = Date.parse(right.lastUserMessageAt ?? right.createdAt) - Date.parse(left.lastUserMessageAt ?? left.createdAt)
-          return difference || right.createdAt.localeCompare(left.createdAt) || left.filePath.localeCompare(right.filePath)
-        }),
-    [sessions, projects],
-  )
+  // Index and sort only while open. A live tool update or keystroke shouldn't re-sort the catalog.
+  const history = useMemo(() => {
+    if (!open) return []
+    const projectText = new Map(projects.map((project) => [project.id, projectSearchText(project)]))
+    return sessions.flatMap((session) => {
+      if (session.archived || session.role === 'coordinator') return []
+      const project = findProjectForSession(projects, session)
+      return project ? [{ session, project, projectText: projectText.get(project.id) }] : []
+    }).sort((a, b) => compareByLastUserMessage(a.session, b.session))
+  }, [open, sessions, projects])
+  const { results, counts } = useMemo(() => {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    const counts = { all: 0, running: 0, attention: 0 }
+    const results = history.flatMap(({ session, project, projectText }) => {
+      if (terms.length && !matchesSession(session, terms, projectText)) return []
+      const live = liveBySession?.[session.filePath]
+      const agents = specialistRosters?.[session.filePath]
+      const group = sessionGroup(session, live, agents, clearedAttention)
+      counts.all++
+      if (group) counts[group]++
+      if (filter !== 'all' && filter !== group) return []
+      return [{ session, project, group, phase: group && activityLabel(session, live, agents) }]
+    })
+    return { results, counts }
+  }, [history, query, filter, liveBySession, specialistRosters, clearedAttention])
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [filter, query])
 
   useEffect(() => {
     if (!open) return
-    const frame = requestAnimationFrame(() => {
-      const list = listRef.current
-      const selected = list?.querySelector<HTMLButtonElement>('button[aria-current="true"]')
-      ;(selected ?? list?.querySelector<HTMLButtonElement>('button'))?.focus()
-    })
+    const frame = requestAnimationFrame(() => searchRef.current?.focus())
     const onPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !isOverlayOpen()) {
         event.preventDefault()
+        if (searchRef.current?.value) {
+          setQuery('')
+          searchRef.current.focus()
+          return
+        }
         setOpen(false)
         triggerRef.current?.focus()
       }
@@ -128,15 +183,37 @@ export function SessionControls({ projects, sessions, activeSessionId, platform,
   return (
     <div {...stylex.props(styles.root)}>
       <div ref={rootRef} {...stylex.props(styles.picker)}>
-        <IconButton ref={triggerRef} label="Session history" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => setOpen((value) => !value)}>
+        <IconButton ref={triggerRef} label="Session history" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={(event) => {
+          setKeyboard(event.detail === 0)
+          setQuery('')
+          setFilter('all')
+          setOpen((value) => !value)
+        }}>
           <ClockCounterClockwise size={17} />
         </IconButton>
         <AnimatePresence initial={false}>
         {open ? (
           <motion.div id={listId} role="dialog" aria-label="Session history" className={stylex.props(styles.popover).className ?? ''} style={{ transformOrigin: 'top right' }} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -3 }} animate={{ opacity: 1, scale: 1, y: 0, transition: skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.10, ease: [0.2, 0, 0, 1] } }}>
-            <div {...stylex.props(styles.heading)}>
-              <span>Recent sessions</span>
-              <span {...stylex.props(styles.count)}>{history.length}</span>
+            <div {...stylex.props(styles.search)}>
+              <MagnifyingGlass size={14} aria-hidden="true" />
+              <input {...stylex.props(styles.input)} ref={searchRef} aria-label="Search session history" placeholder="Search sessions and projects" value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return
+                  const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('button')
+                  if (!buttons?.length) return
+                  event.preventDefault()
+                  if (event.key === 'Enter') buttons[0].click()
+                  else buttons[event.key === 'ArrowUp' ? buttons.length - 1 : 0].focus()
+                }} />
+            </div>
+            <div {...stylex.props(styles.filters)} role="group" aria-label="Filter session history">
+              {filters.map(({ id, label }) => (
+                <ApexButton key={id} variant="quiet" compact aria-label={label} aria-pressed={id === filter} aria-description={`${counts[id]} sessions`}
+                  xstyle={[styles.filter, id === filter && styles.activeFilter]} onClick={() => setFilter(id)}>
+                  {label}<span {...stylex.props(styles.count)}>{counts[id]}</span>
+                </ApexButton>
+              ))}
             </div>
             <div
               ref={listRef}
@@ -154,15 +231,15 @@ export function SessionControls({ projects, sessions, activeSessionId, platform,
                 buttons[next]?.focus()
               }}
             >
-              {history.length === 0 ? (
-                <div {...stylex.props(styles.empty)}>No saved sessions yet</div>
+              {results.length === 0 ? (
+                <div {...stylex.props(styles.empty)} role="status">{query.trim() ? 'No matching sessions' : filter === 'running' ? 'No running sessions' : filter === 'attention' ? 'Nothing needs your attention' : 'No saved sessions yet'}</div>
               ) : (
-                history.map((session) => {
+                results.map(({ session, project, group, phase }) => {
                   const selected = session.id === activeSessionId
-                  const project = findProjectForSession(projects, session)
                   return (
                     <ApexButton
                       key={session.filePath}
+                      title={session.title || 'Untitled session'}
                       variant="quiet"
                       aria-current={selected ? 'true' : undefined}
                       xstyle={[styles.item, selected && styles.selected]}
@@ -181,10 +258,10 @@ export function SessionControls({ projects, sessions, activeSessionId, platform,
                         {session.preview && session.preview !== session.title ? <span {...stylex.props(styles.preview)}>{session.preview}</span> : null}
                         <span {...stylex.props(styles.meta)}>
                           <span {...stylex.props(styles.project)}>
-                            {project?.name}
-                            {selected ? ' · Current session' : ''}
+                            {project.name}
+                            {selected && !phase ? ' · Current session' : ''}
                           </span>
-                          <span {...stylex.props(styles.time)}>{formatRelative(session.updatedAt)}</span>
+                          <span {...stylex.props(styles.time, group === 'running' && styles.phase, group === 'attention' && styles.attention)}>{phase ?? formatRelative(session.updatedAt)}</span>
                         </span>
                       </span>
                       </span>

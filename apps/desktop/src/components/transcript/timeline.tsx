@@ -4,6 +4,7 @@ import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion } from 'motion/react'
+import { classifyTool, type ToolKind } from '@/lib/tool-kind'
 import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import {
   Brain,
@@ -51,16 +52,7 @@ export function formatWorkedDuration(milliseconds: number): string {
   return `${hours}h${String(minutes).padStart(2, '0')}m${String(seconds).padStart(2, '0')}s`
 }
 
-export type ToolKind = 'question' | 'terminal' | 'web' | 'git' | 'file' | 'mcp'
-
-export function classifyTool(name: string): ToolKind {
-  if (/ask[_\s.-]?user|ask\s+(?:a\s+)?question|ui\.select|request[_\s.-]?input/i.test(name)) return 'question'
-  if (/bash|shell|terminal|command|exec|process/i.test(name)) return 'terminal'
-  if (/github|\bgit\b|commit|branch|pull[_\s-]?request/i.test(name)) return 'git'
-  if (/browser|web[_\s.-]?search|search[_\s.-]?web|fetch|https?|url|globe/i.test(name)) return 'web'
-  if (/read|write|edit|file|path|directory|patch/i.test(name)) return 'file'
-  return 'mcp'
-}
+export { classifyTool, type ToolKind } from '@/lib/tool-kind'
 
 export function toolIcon(kind: ToolKind): ReactNode {
   if (kind === 'question') return <ChatCircleDots size={14} />

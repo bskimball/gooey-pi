@@ -910,7 +910,7 @@ export default function App() {
           <main className={`conversation-pane ${stylex.props(workbenchStyles.conversationPane, [responsiveStyles.conversationPane, responsiveLayoutStyles.conversationPane]).className ?? ""}`}>
             <Suspense fallback={<LoadingPanel label="conversation" />}>
               <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession}>
-                <SessionControls projects={projects} sessions={chatSessions} activeSessionId={workspace.activeSessionId} platform={platform} onNewSession={newSession} onSelectSession={selectSession} />
+                <SessionControls projects={projects} sessions={chatSessions} liveBySession={liveBySession} specialistRosters={specialistRosters} clearedAttention={clearedAttention} activeSessionId={workspace.activeSessionId} platform={platform} onNewSession={newSession} onSelectSession={selectSession} />
               </TranscriptHeader>
               <SessionHistoryTransition sessionKey={historyKey} instant={panelInstant}>
                 {/* The outgoing transcript keeps its own task state during its exit. */}

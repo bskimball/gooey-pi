@@ -89,6 +89,24 @@ describe('sidebar project working set', () => {
     expect(projectNames()).toEqual(['Pinned', 'Project 0', 'Project 4', 'Project 5', 'Project 6', 'Project 7'])
   })
 
+  it('reveals the full sorted project library without dropping pins, the current project, or expansion state', async () => {
+    const projects = [...library, { ...project, pinned: true, name: 'Pinned' }]
+    await renderSidebar({ projects, activeProjectId: 'project-0', projectSortMode: 'alphabetical' })
+    const initial = projectNames()
+    await press(container.querySelector('[aria-label="Expand Project 0"]')!)
+    const toggle = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Show 3 more projects')!
+    await press(toggle)
+    expect(projectNames()).toEqual(['Pinned', ...library.map((item) => item.name)])
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    await search('Project 2')
+    expect(projectNames()).toEqual(['Project 2'])
+    await search('')
+    expect(projectNames()).toHaveLength(9)
+    await press([...container.querySelectorAll('button')].find((button) => button.textContent === 'Show fewer projects')!)
+    expect(projectNames()).toEqual(initial)
+    expect(container.querySelector('[aria-label="Collapse Project 0"]')).not.toBeNull()
+  })
+
   it('remembers explicit expansion and collapse across remounts, including collapse all', async () => {
     const second = { ...project, id: 'second', name: 'Second' }
     const props = { projects: [project, second], activeProjectId: project.id }
@@ -143,6 +161,25 @@ describe('sidebar project working set', () => {
     await press(container.querySelector('.project-row__main')!)
     expect(onSelectProject).toHaveBeenCalledWith(library[0])
     expect(container.querySelector<HTMLInputElement>('#session-search')?.value).toBe('')
+  })
+
+  it('combines project, folder, title and preview terms and finds exact session IDs outside the working set', async () => {
+    const target = { ...session, projectPath: '/project-0', title: 'Invoice export', preview: 'Fix rounding', id: '019fdf24-abcd-7000-8000-000000000010' }
+    const sessions = [target, { ...target, id: 'closed', archived: true }, { ...target, id: 'hidden', role: 'coordinator' as const }]
+    const onSelectSession = vi.fn()
+    await renderSidebar({ projects: library, sessions, onSelectSession })
+    await search('  ROUNDING   project-0 invoice ')
+    expect(container.querySelectorAll('.session-row')).toHaveLength(1)
+    expect(container.querySelector('.session-row__title')?.textContent).toBe(target.title)
+    await search('project-1 rounding')
+    expect(container.querySelector('.session-row')).toBeNull()
+    await search(target.id.toUpperCase())
+    const input = container.querySelector<HTMLInputElement>('#session-search')!
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', isComposing: true })) })
+    expect(onSelectSession).not.toHaveBeenCalled()
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })) })
+    expect(onSelectSession).toHaveBeenCalledWith(target)
+    expect(input.value).toBe('')
   })
 
   it('searches without changing collapse state, pages matches, and expands the chosen session project', async () => {
@@ -285,6 +322,36 @@ describe('sidebar project working set', () => {
     expect(projectNames()).toEqual(before)
   })
 
+  it('shows live agents on an otherwise idle session without counting settled agents', async () => {
+    await renderSidebar({ specialistRosters: { [session.filePath]: [
+      { id: 'a', agent: 'scout', mission: 'Look up', status: 'running' },
+      { id: 'b', agent: 'oracle', mission: 'Check', status: 'waiting' },
+      { id: 'c', agent: 'scout', mission: 'Finished', status: 'done' },
+    ] } })
+    expect(container.querySelector('[aria-label="Running"] .sidebar-attention__row')?.textContent).toContain('2 active agents')
+  })
+
+  it('prioritizes pending questions over running work and skips folded activity groups on the keyboard', async () => {
+    const busy = { ...session, id: 'busy', filePath: '/busy', title: 'Run the suite' }
+    const waiting = { ...session, id: 'waiting', filePath: '/waiting', title: 'Choose a plan', status: 'running' as const }
+    await renderSidebar({ sessions: [busy, waiting], liveBySession: {
+      '/busy': { runtimeId: 'a', lastEventAt: 1, phase: 'tool', currentTool: { startedAt: 1, name: 'bash', summary: 'private arguments' } },
+      '/waiting': { runtimeId: 'b', lastEventAt: 2, phase: 'thinking', pendingQuestion: { id: 'q', method: 'select', title: 'private question', runtimeId: 'b' } },
+    } })
+    const attention = container.querySelector('[aria-label="Needs you"]')!
+    const running = container.querySelector('[aria-label="Running"]')!
+    expect(attention.textContent).toContain('Needs input')
+    expect(running.textContent).toContain('Running command')
+    expect(running.textContent).not.toContain(waiting.title)
+    expect(container.textContent).not.toContain('private')
+    await press(attention.querySelector('button[aria-expanded]')!)
+    const input = container.querySelector<HTMLInputElement>('#session-search')!
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' })) })
+    expect(document.activeElement).toBe(running.querySelector('.sidebar-attention__row'))
+    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowUp' })) })
+    expect(document.activeElement).toBe(input)
+  })
+
   it('ignores invalid stored collapse data and stays usable when storage is unavailable', async () => {
     window.localStorage.setItem('prime-work.sidebar-collapsed-projects', '{broken')
     await renderSidebar({ activeProjectId: project.id })
@@ -330,6 +397,16 @@ describe('sidebar project context menu', () => {
     expect(pin).toBeDefined()
     await press(pin!)
     expect(onTogglePinProject).toHaveBeenCalledWith(projects[1])
+  })
+
+  it('exposes pinning without requiring a right click', async () => {
+    const onTogglePinProject = vi.fn()
+    await renderSidebar({ onTogglePinProject })
+    await press(container.querySelector('[aria-label="Manage project Project"]')!)
+    const pin = container.querySelector('[role="menu"] [role="menuitem"]')!
+    expect(pin.textContent).toContain('Pin project')
+    await press(pin)
+    expect(onTogglePinProject).toHaveBeenCalledWith(project)
   })
 
   it('dismisses the sort menu when adding a project', async () => {

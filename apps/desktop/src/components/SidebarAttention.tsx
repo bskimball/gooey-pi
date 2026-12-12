@@ -6,14 +6,27 @@ import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useId } from 'react'
+import { useId, useState } from 'react'
+import { activityLabel } from '@/lib/session-discovery'
 import { useInstantMotion } from './ContentMotion'
-import { Clock } from './icons'
+import { CaretDown, Clock } from './icons'
 import { SidebarPresenceRow, SidebarSelectionMark } from './SidebarMotion'
 import { StatusMark } from './activity/StatusMark'
 
 const dotStyles = stylex.create({
   attentionGroup: { display: 'flow-root' },
+  toggle: {
+    display: 'flex', alignItems: 'center', gap: 7, width: '100%', height: '100%',
+    color: { default: 'var(--text-tertiary)', ':hover': 'var(--text)' },
+    backgroundColor: 'transparent', borderWidth: 0, padding: 0,
+    font: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit', cursor: 'pointer',
+  },
+  count: { fontVariantNumeric: 'tabular-nums' },
+  caret: { marginInlineStart: 'auto' },
+  collapsed: { transform: 'rotate(-90deg)' },
+  text: { display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1, gap: 2 },
+  detail: { display: 'flex', gap: 5, alignItems: 'center', minWidth: 0, lineHeight: 1.35, fontSize: 'var(--fs-micro)', color: 'var(--text-tertiary)' },
+  phase: { flexShrink: 0, maxWidth: '58%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   workingDot: {
     width: '6px',
     height: '6px',
@@ -115,18 +128,26 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, proj
   onOpenSession(session: SessionRecord, projectId?: string): void
 }) {
   const isPresent = useIsPresent()
+  const phase = activityLabel(session, live, specialists)
   return (
     <SidebarPresenceRow skipMotion={skipMotion} index={index}>
       <button
         type="button"
+        data-sidebar-item=""
         title={session.title}
         aria-current={selected ? 'page' : undefined}
         className={[`sidebar-attention__row ${selected ? 'is-selected' : ''}`, stylex.props(sidebarStyles.sidebarAttentionRow, (selected) && sidebarStyles.sidebarAttentionRowIsSelected).className].filter(Boolean).join(' ')}
         onClick={() => { if (isPresent) onOpenSession(session, projectId) }}
       >
         {selected ? <SidebarSelectionMark scope={scope} instant={instant} /> : null}
-        <span className={`sidebar-attention__title ${stylex.props(sidebarStyles.sidebarAttentionTitle).className ?? ""}`}>{session.title}</span>
-        <span className={`sidebar-attention__project ${stylex.props(sidebarStyles.sidebarAttentionProject).className ?? ""}`}>{projectName}</span>
+        <span {...stylex.props(dotStyles.text)}>
+          <span className={`sidebar-attention__title ${stylex.props(sidebarStyles.sidebarAttentionTitle).className ?? ""}`}>{session.title}</span>
+          <span {...stylex.props(dotStyles.detail)}>
+            <span className={`sidebar-attention__project ${stylex.props(sidebarStyles.sidebarAttentionProject).className ?? ""}`} title={projectName}>{projectName}</span>
+            <span aria-hidden="true">·</span>
+            <span {...stylex.props(dotStyles.phase)}>{phase}</span>
+          </span>
+        </span>
         <SessionStatusGlyph session={session} attention={attention} live={live} specialists={specialists} />
       </button>
     </SidebarPresenceRow>
@@ -142,6 +163,7 @@ type AttentionGroupProps = Omit<SidebarAttentionGroupsProps, 'attention' | 'runn
 
 function AttentionGroup({ label, sessions, attention, skipMotion, instant = false, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession }: AttentionGroupProps) {
   const scope = useId()
+  const [collapsed, setCollapsed] = useState(false)
   const isPresent = useIsPresent()
   return (
     <motion.section
@@ -168,30 +190,37 @@ function AttentionGroup({ label, sessions, attention, skipMotion, instant = fals
         x: { duration: 0.19, ease: ROW_ENTER_EASE },
       }}
     >
-      <h2 className={`sidebar__label ${stylex.props(sidebarStyles.sidebarLabel).className ?? ""}`}>{label} <span className="n">{sessions.length}</span></h2>
-      <AnimatePresence initial={false}>
-        {sessions.map((session, index) => {
-          const project = projects.find((candidate) => candidate.path === session.projectPath || candidate.folders.includes(session.projectPath))
-          const selected = activeSessionId === session.id && activeView === 'session'
-          return (
-            <AttentionPresenceRow
-              key={session.id}
-              index={index}
-              scope={scope}
-              instant={skipMotion || instant}
-              skipMotion={skipMotion}
-              session={session}
-              projectId={project?.id}
-              projectName={project?.name ?? session.projectPath.split(/[\\/]/).pop()}
-              selected={selected}
-              attention={attention}
-              live={liveBySession?.[session.filePath]}
-              specialists={specialistRosters?.[session.filePath]}
-              onOpenSession={onOpenSession}
-            />
-          )
-        })}
-      </AnimatePresence>
+      <h2 className={`sidebar__label ${stylex.props(sidebarStyles.sidebarLabel).className ?? ""}`}>
+        <button type="button" {...stylex.props(dotStyles.toggle)} aria-expanded={!collapsed} aria-controls={scope} onClick={() => setCollapsed((value) => !value)}>
+          {label} <span {...stylex.props(dotStyles.count)}>{sessions.length}</span>
+          <CaretDown size={12} {...stylex.props(dotStyles.caret, collapsed && dotStyles.collapsed)} />
+        </button>
+      </h2>
+      <div id={scope} hidden={collapsed}>
+        <AnimatePresence initial={false}>
+          {sessions.map((session, index) => {
+            const project = projects.find((candidate) => candidate.path === session.projectPath || candidate.folders.includes(session.projectPath))
+            const selected = activeSessionId === session.id && activeView === 'session'
+            return (
+              <AttentionPresenceRow
+                key={session.id}
+                index={index}
+                scope={scope}
+                instant={skipMotion || instant}
+                skipMotion={skipMotion}
+                session={session}
+                projectId={project?.id}
+                projectName={project?.name ?? session.projectPath.split(/[\\/]/).pop()}
+                selected={selected}
+                attention={attention}
+                live={liveBySession?.[session.filePath]}
+                specialists={specialistRosters?.[session.filePath]}
+                onOpenSession={onOpenSession}
+              />
+            )
+          })}
+        </AnimatePresence>
+      </div>
     </motion.section>
   )
 }

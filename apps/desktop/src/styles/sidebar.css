@@ -22,7 +22,14 @@
 .sidebar-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; font-size: var(--fs-ui); }
 .sidebar-search button { width: 18px; height: 18px; padding: 0; color: var(--text-tertiary); background: transparent; animation: badge-in 160ms ease-out; }
 .sidebar__scroll > :first-child > .sidebar__label, .sidebar__scroll > .sidebar__section-heading:first-child { margin-top: 6px; }
-.sidebar__label .n { color: var(--text-tertiary); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.project-row.is-menu-open .row-action { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  /* The extra menu trigger should not cost a project title another 30px at rest. */
+  .project-row:not(:hover, :focus-within, .is-menu-open) .project-row__more { position: absolute; right: 36px; pointer-events: none; }
+}
+@media (hover: none) {
+  .project-row .row-action { opacity: 1; }
+}
 .sidebar__section-heading-actions:has(.is-sorted, [aria-expanded='true']) { opacity: 1; }
 @media (hover: hover) and (pointer: fine) {
   .sidebar:hover .sidebar__section-heading-actions { opacity: 1; }
@@ -30,6 +37,12 @@
 .sidebar__sort-toggle[aria-expanded='true'], .session-row__more[aria-expanded='true'] { color: var(--text); background: var(--surface-selected); }
 .sidebar__sort-menu button, .project-row__menu button, .session-row__menu button { width: 100%; min-height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 7px; border-radius: var(--radius-sm); color: var(--text-secondary); background: transparent; font-size: var(--fs-ui); font-weight: 550; text-align: left; white-space: nowrap; transition: color var(--fast), background var(--fast); }
 .sidebar__sort-menu button:hover, .sidebar__sort-menu button:focus-visible, .project-row__menu button:hover, .project-row__menu button:focus-visible, .session-row__menu button:hover, .session-row__menu button:focus-visible { color: var(--text); background: var(--surface-hover); }
+.project-row__menu, .session-row__menu { overflow-y: auto; overscroll-behavior: contain; }
+.project-row__menu[data-above], .session-row__menu[data-above] {
+  top: auto;
+  bottom: calc(100% + 3px);
+  transform-origin: bottom right;
+}
 .session-row__menu button { padding-block: 6px; white-space: normal; overflow-wrap: anywhere; }
 .session-row__menu button svg { flex: 0 0 auto; }
 .sidebar__sort-menu button.is-active { color: var(--text); font-weight: 550; background: color-mix(in srgb, var(--apex-soft) 58%, var(--surface-hover)); }
@@ -38,6 +51,14 @@
 .project-row__menu button.is-danger:not(:first-child), .project-row__menu button:last-child:not(:first-child) { margin-top: 3px; box-shadow: 0 -2px 0 -1px var(--border-subtle); }
 .project-row__menu button.is-danger:hover, .project-row__menu button.is-danger:focus-visible, .project-row__menu button:last-child:hover, .project-row__menu button:last-child:focus-visible { color: var(--danger); background: var(--danger-soft); }
 .sidebar__project-section + .sidebar__project-section { margin-top: 12px; }
+.sidebar__project-section[data-matches] .session-row:not(.session-row--empty) { height: 44px; }
+.sidebar__project-section[data-matches] .session-row__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .project-row__collapse svg { transition: transform 150ms ease; }
 .project-row__collapse[aria-expanded='false'] svg { transform: rotate(-90deg); }
 @media (prefers-reduced-motion: reduce) { .project-row__collapse svg { transition: none; } }
@@ -56,10 +77,10 @@
 /* Status glyph takes the trailing slot where the time normally sits; hover actions replace whichever is shown. */
 .session-row:has(> .session-row__trail:not(:empty)) .session-row__meta { display: none; }
 .session-row-wrap:focus-within .session-row__meta, .session-row-wrap.is-menu-open .session-row__meta,
-.session-row-wrap:focus-within .session-row__trail, .session-row-wrap.is-menu-open .session-row__trail { visibility: hidden; }
+.session-row-wrap:focus-within .session-row__trail, .session-row-wrap.is-menu-open .session-row__trail { display: none; }
 @media (hover: hover) and (pointer: fine) {
   .session-row-wrap:hover .session-row__meta,
-  .session-row-wrap:hover .session-row__trail { visibility: hidden; }
+  .session-row-wrap:hover .session-row__trail { display: none; }
 }
 .session-row-wrap:focus-within > .icon-button, .session-row-wrap.is-menu-open > .icon-button, .session-row-wrap:has(.session-row__archive.is-confirming) > .session-row__archive { opacity: 1; pointer-events: auto; }
 @media (hover: hover) and (pointer: fine) {

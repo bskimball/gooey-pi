@@ -3,10 +3,32 @@ import { motion, useIsPresent } from 'motion/react'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import type { ReactNode } from 'react'
 import { collapseMotionProps } from './ContentMotion'
+import { navigateRowMenu, placeSidebarMenu } from './sidebar-navigation'
 
 const ROW_ENTER_EASE = [0.23, 1, 0.32, 1] as const
 const ROW_EXIT_EASE = [0.23, 1, 0.32, 1] as const
 export const SIDEBAR_SELECTION_TRANSITION = { duration: 0.2, ease: [0.32, 0.72, 0, 1] } as const
+
+export function SidebarRowMenu({ kind, label, instant, children }: { kind: 'project' | 'session'; label: string; instant: boolean; children: ReactNode }) {
+  const present = useIsPresent()
+  const menuStyle = kind === 'project' ? sidebarStyles.projectRowMenu : sidebarStyles.sessionRowMenu
+  return (
+    <motion.div
+      ref={placeSidebarMenu}
+      inert={!present}
+      className={`${kind}-row__menu ${stylex.props(menuStyle).className ?? ''}`}
+      role={kind === 'project' ? 'menu' : 'group'}
+      aria-label={label}
+      onKeyDown={navigateRowMenu}
+      initial={instant ? false : { opacity: 0, scale: 0.96 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={instant ? undefined : { opacity: 0, scale: 0.96, transition: { duration: 0.1, ease: ROW_EXIT_EASE } }}
+      transition={instant ? { duration: 0 } : { duration: 0.14, ease: ROW_ENTER_EASE }}
+    >
+      {children}
+    </motion.div>
+  )
+}
 
 /** Keep exiting controls inert until their visual exit finishes. */
 export function SidebarPresenceRow({ skipMotion, index, menuOpen = false, children }: { skipMotion: boolean; index?: number; menuOpen?: boolean; children: ReactNode }) {

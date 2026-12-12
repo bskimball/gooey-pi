@@ -32,6 +32,7 @@ export function createApexStoryFixture(overrides: ApexStoryOverrides = {}, initi
       pathForFile: () => '',
       ...overrides.app,
     },
+    quota: { getOverview: unsupported('quota.getOverview'), refresh: unsupported('quota.refresh'), onChanged: channel(), ...overrides.quota },
     updates: {
       getState: async () => ({ phase: 'unsupported' }),
       check: async () => ({ phase: 'unsupported' }),

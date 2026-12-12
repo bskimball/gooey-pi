@@ -34,6 +34,8 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
+const specialistRosters = { [session.filePath]: specialists }
+
 function Workspace({ narrow = false, loading = false, empty = false }: { narrow?: boolean; loading?: boolean; empty?: boolean }) {
   const [view, setView] = useState<WorkspaceView>('session')
   const [sidebar, setSidebar] = useState(true)
@@ -84,7 +86,7 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
             activeProjectId={project.id}
             activeSessionId={selected.id}
             activeView={view}
-            specialistRosters={{ [session.filePath]: specialists }}
+            specialistRosters={specialistRosters}
             onOpenSpecialist={(_, id) => setNotice(`Selected ${id}`)}
             onSelectProject={() => setView('session')}
             onSelectSession={setSelected}
@@ -113,6 +115,7 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
             <SessionControls
               projects={empty ? [] : [project]}
               sessions={empty ? [] : storySessions}
+              specialistRosters={specialistRosters}
               activeSessionId={selected.id}
               platform="win32"
               onNewSession={addSampleSession}
