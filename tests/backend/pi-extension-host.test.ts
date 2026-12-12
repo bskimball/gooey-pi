@@ -168,7 +168,13 @@ describe('extensions on a base pi host (no injected pi.typebox)', () => {
       'gooeypi_session_steer',
       'gooeypi_session_stop',
       'gooeypi_session_wait',
+      'gooeypi_handoff_list',
+      'gooeypi_handoff_propose',
+      'gooeypi_handoff_update',
     ])
+    expect(schemaOf(tools[9]).required ?? []).toEqual([])
+    expect(schemaOf(tools[10]).required).toEqual(['assignment'])
+    expect(schemaOf(tools[11]).required).toEqual(['handoff_id', 'status'])
     // TypeBox omits required for all-optional fields; the plain fallback emits [].
     expect(schemaOf(tools[1]).required ?? []).toEqual([])
     expect(schemaOf(tools[2]).required ?? []).toEqual([])

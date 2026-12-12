@@ -11,6 +11,7 @@ import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } f
 import { requireBoolean, requireExistingDirectory, requireId, requireInteger, requireString } from 'apex-core/validation'
 import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { recentOperations, type CollaborationOperations } from './session-summary'
+import type { HandoffService } from './handoffs'
 
 const MAX_LISTED_SESSIONS = 100
 const MAX_MESSAGES = 40
@@ -60,6 +61,7 @@ export interface AgentCollaborationBridgeOptions {
   waitClock?: CollaborationWaitClock
   projects?: Pick<ProjectService, 'collaborationScope'>
   onSessionCreated?: (sourceSessionPath: string, session: SessionRecord, projectId?: string) => Promise<void>
+  handoffs?: Pick<HandoffService, 'agentAction' | 'coordinating'>
   globalCoordinatorPath?: () => string | undefined
   authorizedProjects?: () => Array<{ id: string; name: string; primaryFolder: string; readOnly?: boolean }>
 }
@@ -259,6 +261,17 @@ export class AgentCollaborationBridge extends CapabilityBridge {
 
   protected async dispatch(method: string, params: Record<string, unknown>, claim: CapabilityClaim, signal?: AbortSignal): Promise<unknown> {
     const source = await this.sourceFor(claim)
+    if (source.globalCoordinator && ['send', 'steer', 'stop', 'create'].includes(method) && await this.options.handoffs?.coordinating(source.session.id)) {
+      throw new Error('The Chief is coordinating a reviewed handoff. Propose each assignment with gooeypi_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.')
+    }
+    if (method === 'handoff_propose' || method === 'handoff_update' || method === 'handoff_list') {
+      if (!this.options.handoffs) throw new Error('Handoffs are unavailable in this runtime.')
+      const global = source.globalCoordinator
+      return this.options.handoffs.agentAction(source.session, method, params, async () => {
+        const refreshed = await this.sourceFor(claim)
+        if (refreshed.globalCoordinator !== global || signal?.aborted) throw new Error('The collaboration authority changed')
+      })
+    }
     if (method === 'list' || method === 'projects') {
       const wasGlobal = source.globalCoordinator
       const result = method === 'list' ? await this.listPeers(source, params.offset) : await this.listProjects(source)

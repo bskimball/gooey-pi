@@ -19,9 +19,10 @@ import {
   type PiHydraTier,
 } from '@/lib/harness'
 import { ModelPicker } from './ModelPicker'
-import { Lightning, SlidersHorizontal, Warning } from './icons'
+import { CaretDown, Lightning, SlidersHorizontal, Warning } from './icons'
 
 export interface ActiveConfigOverviewProps {
+  dock?: boolean
   harness: HarnessId
   conversationOnly: boolean
   mode: PiBehaviorMode
@@ -50,6 +51,16 @@ const styles = stylex.create({
     minWidth: 0,
     maxWidth: 'calc(100% - 68px)',
     flex: '0 1 auto',
+  },
+  dockRoot: {
+    paddingInlineStart: 7,
+    borderInlineStart: '1px solid var(--border)',
+    maxWidth: 'calc(100% - 76px)',
+    gap: 2,
+  },
+  dockTrigger: {
+    height: 30, fontSize: 'var(--fs-ui)', color: 'var(--text-secondary)',
+    flexShrink: 0, maxWidth: '55%',
   },
   trigger: {
     display: 'inline-flex',
@@ -106,7 +117,9 @@ const styles = stylex.create({
     position: 'absolute',
     zIndex: 60,
     left: 0,
-    bottom: 'calc(100% + 8px)',
+    bottom: 'calc(100% + var(--overview-gap, 8px))',
+    maxHeight: 'min(420px, 50dvh)',
+    overflowY: 'auto',
     width: 'min(300px, calc(100vw - 32px))',
     paddingBlock: 10,
     paddingInline: 12,
@@ -350,6 +363,7 @@ function resolveFusionChoice(
 }
 
 export function ActiveConfigOverview({
+  dock = false,
   harness,
   conversationOnly,
   mode,
@@ -430,25 +444,49 @@ export function ActiveConfigOverview({
 
   const tooltipText = modeSummary ? `${modeSummary} — ${modelSummary}` : modelSummary
 
+  const directPicker = dock && onModelChange && !(showMode && mode === 'fusion')
+  const showSummary = modeSummary && (!directPicker || mode !== 'apex')
   if (!showMode && !model) return null
 
   return (
-    <div onPointerDownCapture={(event) => { insidePress.current = event.nativeEvent }} className={`active-config-overview ${stylex.props(styles.root).className ?? ''}`}>
+    <div onPointerDownCapture={(event) => { insidePress.current = event.nativeEvent }} className={`active-config-overview ${stylex.props(styles.root, directPicker && styles.dockRoot).className ?? ''}`}>
+      {directPicker && (
+        <ModelPicker
+          value={model}
+          providers={providers}
+          modelsByProvider={modelsByProvider}
+          onChange={onModelChange}
+          onOpenSettings={onOpenSettings}
+          onOpen={() => setOpen(false)}
+          disabled={disabled}
+          unavailableLabel={activeModel.label}
+        />
+      )}
       <button
         ref={triggerRef}
         type="button"
-        className={`active-config-overview__trigger ${stylex.props(styles.trigger, open && styles.triggerOpen).className ?? ''}`}
+        className={`active-config-overview__trigger ${stylex.props(styles.trigger, directPicker && styles.dockTrigger, open && styles.triggerOpen).className ?? ''}`}
         aria-label="Active mode and models"
         aria-description={tooltipText}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
         title={tooltipText}
-        onClick={() => setOpen((current) => !current)}
+        onClick={(event) => {
+          const trigger = event.currentTarget
+          const composer = trigger.closest('.composer')
+          if (dock && composer) {
+            const { top } = composer.getBoundingClientRect()
+            const distance = top > 340 ? trigger.getBoundingClientRect().top - top + 10 : 8
+            trigger.parentElement?.style.setProperty('--overview-gap', distance + 'px')
+          }
+          setOpen((current) => !current)
+        }}
       >
-        {modeSummary ? <span {...stylex.props(styles.mode)}>{modeSummary}</span> : null}
-        {modeSummary ? <span {...stylex.props(styles.sep)} aria-hidden="true">·</span> : null}
-        <span {...stylex.props(styles.model)}>{modelSummary}</span>
+        {showSummary ? <span {...stylex.props(styles.mode)}>{modeSummary}</span> : null}
+        {showSummary ? <span {...stylex.props(styles.sep)} aria-hidden="true">·</span> : null}
+        <span {...stylex.props(styles.model)}>{directPicker ? THINKING_LABELS[effort] : modelSummary}</span>
+        {dock && <CaretDown size={11} aria-hidden="true" />}
       </button>
       <AnimatePresence initial={false}>
         {open ? (

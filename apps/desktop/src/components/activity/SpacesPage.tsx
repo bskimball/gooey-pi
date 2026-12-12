@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Folder, Globe, Plus, PencilSimple, Stack, X } from '@/components/icons'
 import { styles } from './spaces-page.stylex'
 import { ActivityCoordinator } from './ActivityCoordinator'
+import { HandoffCards, useHandoffs } from '@/components/handoffs/HandoffHub'
 import { ChiefOfStaffOpening } from './ChiefOfStaffOpening'
 import { ApexButton, IconButton, SelectControl } from '@/components/ui'
 import type { ActivityPageProps } from '@/pages/ActivityPage'
@@ -17,6 +18,9 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 export function SpacesPage({ bridge, sessions, projects, controls, showReasoning, showTools, messageEnterAction, renderInspector, contentRef, contentInert }: ActivityPageProps) {
   const instant = Boolean(useReducedMotion()) || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+  const handoffs = useHandoffs()
+  const [tracking, setTracking] = useState(false)
+  const pendingHandoffs = handoffs?.records.filter(r => r.status === 'proposed' || r.status === 'needs_user' || (r.status === 'ready' && !r.returnedAt)).length ?? 0
   const [spaces, setSpaces] = useState<SpaceRecord[]>([])
   const [selectedId, setSelectedId] = useState<string>('global')
   // The embedded Chief portals its chat actions here so they share the toolbar line.
@@ -139,6 +143,7 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
     }
   }
   const choose = (id: string) => {
+    setTracking(false)
     setSelectedId(id)
     try {
       window.localStorage.setItem('apex.activity.selected-space', id)
@@ -152,6 +157,7 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
     setError(undefined)
   }
   const startCreating = () => {
+    setTracking(false)
     setCreating(true)
     setEditing(false)
     setLinking(false)
@@ -225,21 +231,24 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
       <div ref={contentRef} inert={contentInert} className={['activity-main', stylex.props(styles.page).className].filter(Boolean).join(' ')}>
         <header {...stylex.props(styles.toolbar)}>
           <div {...stylex.props(styles.identity)}>
-            <span {...stylex.props(styles.kicker)}>Spaces</span>
-            <h2 {...stylex.props(styles.title)}>{creating ? 'New space' : space?.name ?? 'Global Chief of Staff'}</h2>
-            {!creating ? <div {...stylex.props(styles.scope)}>
+            <span {...stylex.props(styles.kicker)}>{tracking ? 'Activity' : 'Spaces'}</span>
+            <h2 {...stylex.props(styles.title)}>{tracking ? 'Handoffs' : creating ? 'New space' : space?.name ?? 'Global Chief of Staff'}</h2>
+            {!creating && !tracking ? <div {...stylex.props(styles.scope)}>
               {space ? <Folder size={13} /> : <Globe size={13} />}
               <span>{space ? 'Project: ' + (project?.name ?? 'Unavailable project') : 'All authorized projects'}</span>
             </div> : null}
           </div>
           <div {...stylex.props(styles.actions)}>
             <span ref={setChatActions} {...stylex.props(styles.chatActions)} />
+            {handoffs && !creating && <ApexButton compact variant="quiet" icon={<Stack size={14} />} aria-pressed={tracking} disabled={saving} onClick={() => setTracking(!tracking)}>
+              {tracking ? 'Back to Chief' : pendingHandoffs ? 'Handoffs (' + pendingHandoffs + ')' : 'Handoffs'}
+            </ApexButton>}
             <ApexButton variant="quiet" compact icon={<Plus size={14} />} disabled={saving} onClick={startCreating}>New space</ApexButton>
           </div>
         </header>
         {creating && error ? <Banner status="error" role="alert" title={error} /> : null}
         {listError ? <><Banner status="error" role="alert" title={`Could not load Spaces: ${listError}`} /><ApexButton compact onClick={() => setListRevision((value) => value + 1)}>Retry</ApexButton></> : null}
-        {loading ? <div {...stylex.props(styles.content)}><ChiefOfStaffOpening /></div> : listError ? null : selectedId !== 'global' && !space && !creating ? (
+        {tracking && handoffs ? <HandoffCards /> : loading ? <div {...stylex.props(styles.content)}><ChiefOfStaffOpening /></div> : listError ? null : selectedId !== 'global' && !space && !creating ? (
           <Banner status="error" role="alert" title="This Space is no longer available. Choose another Space or Global Chief." />
         ) : (
           <AnimatePresence mode="wait" initial={false}>

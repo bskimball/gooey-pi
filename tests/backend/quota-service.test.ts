@@ -142,6 +142,88 @@ const agyUsage = JSON.stringify({
   },
 })
 
+describe('Codex banked resets', () => {
+  const creditsUrl = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits'
+  const available = { status: 'available', reset_type: 'codex_rate_limits', title: 'Weekly + 5 hr' }
+  async function setupResets() {
+    const f = await fixture()
+    await f.auth()
+    let balance = 2
+    const consume = vi.fn(async () => {
+      balance--
+      return Response.json({ code: 'reset', windows_reset: 2 })
+    })
+    f.fetchImpl.mockImplementation(async (url) => {
+      if (url === openAiUrl) return Response.json({ ...openAiUsage, rate_limit_reset_credits: { available_count: balance } })
+      if (url === creditsUrl) return Response.json({ available_count: balance, credits: [
+        { ...available, id: 'expired', expires_at: iso(NOW - 1) },
+        { ...available, id: 'spent', status: 'redeemed', expires_at: iso(NOW + 1) },
+        { ...available, id: 'later', expires_at: null },
+        { ...available, id: 'first', expires_at: iso(NOW + DAY) },
+      ] })
+      if (url === `${creditsUrl}/consume`) return consume()
+      return Response.json(anthropicUsage)
+    })
+    const service = f.create()
+    await service.refresh()
+    const card = () => service.getOverview().providers.find((p) => p.id === 'openai')
+    const posts = () => f.fetchImpl.mock.calls.filter(([, init]) => init?.method === 'POST')
+    return { ...f, service, card, consume, posts }
+  }
+
+  it('keeps polling read-only, confirms a specific unexpired credit, and refreshes after one use', async () => {
+    const f = await setupResets()
+    expect(f.card()?.availableResets).toBe(2)
+    expect(f.fetchImpl.mock.calls.map(([url]) => url)).not.toContain(creditsUrl)
+    await expect(f.service.useCodexReset(async () => false)).resolves.toBe('cancelled')
+    expect(f.posts()).toHaveLength(0)
+    const confirmation = deferred<boolean>()
+    const review = vi.fn(() => confirmation.promise)
+    const attempt = f.service.useCodexReset(review)
+    await expect(f.service.useCodexReset(async () => true)).resolves.toBe('busy')
+    confirmation.resolve(true)
+    await expect(attempt).resolves.toBe('reset')
+    expect(review).toHaveBeenCalledWith(expect.stringContaining('Weekly + 5 hr'))
+    expect(f.posts()).toHaveLength(1)
+    const [url, init] = f.posts()[0]!
+    expect(url).toBe(`${creditsUrl}/consume`)
+    expect(init).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer codex-test', 'chatgpt-account-id': 'account-test' } })
+    expect(JSON.parse(String(init?.body))).toEqual({ credit_id: 'first', redeem_request_id: expect.any(String) })
+    expect(f.card()?.availableResets).toBe(1)
+    expect(JSON.stringify(f.service.getOverview())).not.toContain('codex-test')
+    expect(await readFile(f.historyPath, 'utf8')).not.toContain('availableResets')
+  })
+
+  it('rechecks identity after confirmation and never redeems cached or malformed balances', async () => {
+    const f = await setupResets()
+    const result = await f.service.useCodexReset(async () => {
+      await f.write(join(f.homeDir, '.codex', 'auth.json'), { tokens: { access_token: 'switched-account' } })
+      return true
+    })
+    expect(result).toBe('stale')
+    f.fetchImpl.mockImplementation(async () => new Response(null, { status: 503 }))
+    await f.service.refresh()
+    expect(f.card()?.probeState).toBe('cached')
+    expect(f.card()?.availableResets).toBeUndefined()
+    await expect(f.service.useCodexReset(async () => true)).resolves.toBe('stale')
+    f.fetchImpl.mockImplementation(async () => Response.json({ ...openAiUsage, rate_limit_reset_credits: { available_count: -2 } }))
+    await f.service.refresh()
+    expect(f.card()?.probeState).toBe('live')
+    expect(f.card()?.availableResets).toBeUndefined()
+    expect(f.posts()).toHaveLength(0)
+  })
+
+  it('does not retry automatically and reuses the request ID when the user retries an uncertain result', async () => {
+    const f = await setupResets()
+    f.consume.mockRejectedValueOnce(new Error('lost response')).mockResolvedValueOnce(Response.json({ code: 'already_redeemed' }))
+    await expect(f.service.useCodexReset(async () => true)).resolves.toBe('unknown')
+    expect(f.posts()).toHaveLength(1)
+    await expect(f.service.useCodexReset(async () => true)).resolves.toBe('already_redeemed')
+    expect(f.posts()).toHaveLength(2)
+    expect(f.posts()[0]?.[1]?.body).toEqual(f.posts()[1]?.[1]?.body)
+  })
+})
+
 describe('QuotaMonitorService', () => {
   it('parses native provider quota and makes only the two allowlisted HTTP requests', async () => {
     const f = await fixture()

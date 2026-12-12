@@ -7,6 +7,37 @@
 .changes-toolbar > .button { font-size: var(--fs-meta); }
 .modal:has(.extension-questionnaire) { background-image: none; }
 
+/* Quiet dock uses the same keyboard-accessible pickers as the settings page,
+   but the row is the control surface rather than a stack of boxed inputs. */
+.composer .dock-model__trigger,
+.chat-settings :is(.model-picker__trigger, .worktree-picker__trigger, .select-control__box) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.composer .dock-model__trigger { padding-inline: 6px; height: 30px; }
+.composer .dock-model__trigger:is(:hover, [aria-expanded="true"]),
+.chat-settings__field:has(:focus-visible, :enabled:hover, [aria-expanded="true"]) { background-color: var(--surface-hover); }
+.chat-settings__field { border-radius: 8px; }
+.chat-settings__field > span:first-child { padding-inline-start: 6px; color: var(--text); }
+.chat-settings__field :is(.model-picker__trigger, .worktree-picker__trigger) { justify-content: flex-end; }
+.chat-settings__field .select-control { padding-inline: 0; }
+.chat-settings__field .select-control__box > [role="combobox"] { justify-content: flex-end; text-align: right; }
+.chat-settings__field .model-picker__trigger svg:not(:last-child),
+.chat-settings__field .worktree-picker__trigger svg:not(.worktree-picker__chevron) { display: none; }
+.chat-settings__field :is(.select-control__box,.model-picker__trigger,.worktree-picker__trigger):has(:disabled),
+.chat-settings__field :is(.model-picker__trigger,.worktree-picker__trigger):disabled { opacity: .68; }
+.modal:has(.chat-settings) .modal__header { border-bottom: 0; }
+.modal:has(.chat-settings) .modal__body { padding: 3px 12px 13px; }
+.chat-settings .fast-mode-toggle { justify-content: flex-end; border: 0; background: none; }
+.chat-settings .fast-mode-toggle::after {
+  content: ''; width: 30px; height: 18px; border-radius: 10px;
+  background: radial-gradient(circle at 9px 50%, var(--surface-raised) 5px, transparent 6px), var(--text-tertiary);
+}
+.chat-settings .fast-mode-toggle[aria-pressed="true"]::after {
+  background: radial-gradient(circle at 21px 50%, var(--surface-raised) 5px, transparent 6px), var(--apex);
+}
+
 .compact-state > .empty-state { height: auto; min-height: 0; padding: 16px 10px; }
 .compact-state > .empty-state h2 { margin: 0; color: var(--text-tertiary); font-size: var(--fs-ui); font-weight: 400; overflow-wrap: anywhere; }
 

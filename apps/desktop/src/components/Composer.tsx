@@ -39,7 +39,8 @@ import {
 	takeComposerDraft,
 } from "@/lib/composer-draft";
 import { messageActionForKey } from "@/lib/message-shortcuts";
-import { detectRendererPlatform, shortcutLabel } from "@/lib/platform-shortcuts";
+import { handoffAddress } from '@/lib/handoff-address'
+import { useHandoffs } from './handoffs/HandoffHub'
 import { DEFAULT_MESSAGE_ENTER_ACTION } from "@/types/api";
 import {
 	appendSessionRouting,
@@ -73,16 +74,19 @@ import type {
 import { ActiveConfigOverview } from "./ActiveConfigOverview";
 import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPicker";
 import { ComposerQueue } from "./ComposerQueue";
-import { ComposerSubmit } from "./ComposerSubmit";
+import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
 import { ExtensionTabPill } from "./ExtensionTabControls";
 import {
 	ArrowUp,
+	Brain,
+	GitBranch,
 	CaretDown,
 	CircleNotch,
 	Gauge,
-	Gear,
+	SlidersHorizontal,
+	CaretRight,
 	Image as ImageIcon,
 	Lightning,
 	Microphone,
@@ -109,6 +113,7 @@ import { composerMarker, styles } from './composer.stylex';
 import { ComposerBusyIndicator } from './ComposerBusyIndicator';
 
 interface ComposerProps {
+	handoffSessionId?: string;
 	busy: boolean;
 	admitting?: boolean; // agent-turn isSubmissionAdmitting
 	loading?: boolean;
@@ -216,6 +221,7 @@ function resolveDroppedFilePath(file: File): string {
 
 export const Composer = memo(function Composer({
 	busy,
+	handoffSessionId,
 	admitting = false,
 	loading = false,
 	disabled,
@@ -295,10 +301,12 @@ export const Composer = memo(function Composer({
 		? { duration: 0 }
 		: { type: "spring" as const, duration: 0.26, bounce: 0 };
 	const taskWorkflow = useTaskWorkflowContext();
+	const handoffs = useHandoffs();
 	const excerpts = taskExcerpts ?? taskWorkflow?.excerpts ?? [];
 	const removeExcerpts = onRemoveTaskExcerpts ?? taskWorkflow?.remove;
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const settingsTriggerRef = useRef<HTMLButtonElement>(null);
+	const dockRef = useRef<HTMLDivElement>(null);
 	const modeController = usePiModeController(
 		(command) => onSend(command, [], "queue"),
 		Boolean(disabled || loading || busy || admitting),
@@ -311,7 +319,7 @@ export const Composer = memo(function Composer({
 	const modelControlsDisabled = Boolean(disabled || loading || (admitting && !busy));
 	const modelControls = (
 		<>
-			<ChatSettingsField label="Model">
+			<ChatSettingsField label="Model" icon={<Brain size={16} aria-hidden="true" />}>
 				<ModelPicker
 					value={model}
 					modelsByProvider={modelsByProvider}
@@ -320,12 +328,11 @@ export const Composer = memo(function Composer({
 					onChange={onModelChange}
 				/>
 			</ChatSettingsField>
-			<ChatSettingsField label="Thinking">
+			<ChatSettingsField label="Thinking effort" icon={<Gauge size={16} aria-hidden="true" />}>
 				<SelectControl
 					label="Reasoning effort"
 					compact
 					fullWidth
-					icon={<Gauge size={12} />}
 					value={effort}
 					disabled={modelControlsDisabled}
 					onChange={(event) =>
@@ -548,6 +555,21 @@ export const Composer = memo(function Composer({
 			replaceRange(start, Math.min(caret, value.length), text),
 		insert,
 		setDraft,
+		openHandoff: handoffs && handoffSessionId && !disabled && !loading ? () => {
+			setMenu(null);
+			const input = textareaRef.current;
+			const selected = input ? value.slice(input.selectionStart, input.selectionEnd) : '';
+			const text = selected || value;
+			handoffs.compose({
+				sourceSessionId: handoffSessionId,
+				...(handoffAddress(text) ?? { initialText: text.trim() }),
+				onAccepted: () => { if (!selected && textareaRef.current?.value === value) setDraft(''); },
+			});
+		} : undefined,
+		openSettings: () => {
+			setMenu(null);
+			setSettingsOpen(true);
+		},
 		openFilePicker: () => {
 			setMenu(null);
 			fileInputRef.current?.click();
@@ -620,6 +642,21 @@ export const Composer = memo(function Composer({
 		const currentTerminalContext = terminalSelection?.text ? terminalSelection : undefined;
 		const hasTerminalSelection = Boolean(currentTerminalContext?.text);
 		const draftValue = valueOverride ?? value;
+		const route = handoffAddress(draftValue);
+		if (route) {
+			if (!handoffs || !handoffSessionId || disabled || loading) {
+				setAttachmentError('Open a saved session in an authorized project to hand off work.');
+				return;
+			}
+			setMenu(null);
+			setAttachmentError('');
+			handoffs.compose({
+				sourceSessionId: handoffSessionId,
+				...route,
+				onAccepted: () => { if (textareaRef.current?.value === draftValue) setDraft(''); },
+			});
+			return;
+		}
 		const prompt =
 			draftValue.trim() ||
 			(currentImages.length > 0
@@ -880,6 +917,7 @@ export const Composer = memo(function Composer({
 				) : null}
 			</AnimatePresence>
 			<div
+				ref={dockRef}
 				className={`composer ${stylex.props(composerMarker, styles.composer, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
 				{...imageAttachments.dragHandlers}
 			>
@@ -1057,12 +1095,13 @@ export const Composer = memo(function Composer({
 								: loading
 									? "Loading session…"
 									: busy
-								? `Enter to ${messageEnterAction}, ${shortcutLabel(detectRendererPlatform(), ["Primary", "Enter"])} to ${messageEnterAction === "steer" ? "queue" : "steer"}…`
+										? "Send a follow-up…"
 										: admitting
 											? `Starting ${shortName}…`
 											: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
 						}
 						aria-label={`Message ${shortName}`}
+						aria-description={busy ? busyShortcutCopy(messageEnterAction).description : undefined}
 						role="combobox"
 						aria-autocomplete="list"
 						aria-expanded={Boolean(menu && suggestions.length)}
@@ -1160,9 +1199,7 @@ export const Composer = memo(function Composer({
 						<motion.div
 							key={menu === "add" ? "composer-menu-add" : "composer-menu-kbd"}
 							ref={menuRef}
-							id={menuId}
-							className={`composer-menu ${stylex.props(styles.menu).className}`}
-							role="listbox"
+							className={`composer-menu ${stylex.props(styles.menu, menu === "add" && styles.addMenu).className}`}
 							style={{ transformOrigin: "bottom left" }}
 							initial={instant || menu !== "add" ? false : { opacity: 0, scale: 0.95, y: 4 }}
 							animate={{
@@ -1176,37 +1213,47 @@ export const Composer = memo(function Composer({
 									? undefined
 									: { opacity: 0, scale: 0.96, y: 2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }
 							}
-							aria-label={
-								menu === "command"
-									? "Commands"
-									: menu === "argument"
-										? "Command options"
-										: menu === "mention"
-											? mentionsSkills
-												? "Skills"
-												: "Files, sessions, and capabilities"
-											: "Add context"
-							}
 						>
-							{suggestions.map((suggestion, index) => (
-								<button
-									id={`${menuId}-option-${index}`}
-									type="button"
-									role="option"
-									tabIndex={-1}
-									aria-selected={activeSuggestion === index}
-									{...stylex.props(styles.menuItem, activeSuggestion === index && styles.menuItemActive)}
-									key={suggestion.key}
-									onMouseEnter={() => setActiveSuggestion(index)}
-									onClick={suggestion.choose}
-								>
-									{suggestion.icon}
-									<span {...stylex.props(styles.menuText)}>
-										<strong {...stylex.props(styles.menuTitle)}>{suggestion.label}</strong>
-										<small {...stylex.props(styles.menuDetail)}>{suggestion.detail}</small>
-									</span>
-								</button>
-							))}
+							{menu === "add" && (
+								<div {...stylex.props(styles.menuHeading)}>
+									Add context
+									<IconButton label="Close add context" onClick={() => { setMenu(null); textareaRef.current?.focus(); }}><X size={15} /></IconButton>
+								</div>
+							)}
+							<div id={menuId} role="listbox"
+								aria-label={
+									menu === "command"
+										? "Commands"
+										: menu === "argument"
+											? "Command options"
+											: menu === "mention"
+												? mentionsSkills
+													? "Skills"
+													: "Files, sessions, and capabilities"
+												: "Add context"
+								}
+							>
+								{suggestions.map((suggestion, index) => (
+									<button
+										id={`${menuId}-option-${index}`}
+										type="button"
+										role="option"
+										tabIndex={-1}
+										aria-selected={activeSuggestion === index}
+										{...stylex.props(styles.menuItem, menu === "add" && styles.addItem, menu === "add" && suggestion.key === "settings" && styles.settingsItem, activeSuggestion === index && styles.menuItemActive)}
+										key={suggestion.key}
+										onMouseEnter={() => setActiveSuggestion(index)}
+										onClick={suggestion.choose}
+									>
+										{suggestion.icon}
+										<span {...stylex.props(styles.menuText)}>
+											<strong {...stylex.props(styles.menuTitle)}>{suggestion.label}</strong>
+											{suggestion.detail && <small {...stylex.props(styles.menuDetail)}>{suggestion.detail}</small>}
+										</span>
+										{menu === "add" && (suggestion.shortcut ? <kbd {...stylex.props(styles.shortcutKey)}>{suggestion.shortcut}</kbd> : <CaretRight size={12} />)}
+									</button>
+								))}
+							</div>
 						</motion.div>
 					) : null}
 				</AnimatePresence>
@@ -1237,7 +1284,7 @@ export const Composer = memo(function Composer({
 								? `${images.length + unsupportedFiles.length} file${images.length + unsupportedFiles.length === 1 ? "" : "s"} attached.`
 								: ""}
 				</p>
-				<div className={`composer__footer ${stylex.props(styles.footer, busy && styles.busyFooter, [responsiveStyles.composerFooter, responsiveLayoutStyles.composerFooter]).className ?? ""}`}>
+				<div className={`composer__footer ${stylex.props(styles.footer, [responsiveStyles.composerFooter, responsiveLayoutStyles.composerFooter]).className ?? ""}`}>
 					<div className={`composer__controls ${stylex.props(styles.controls, (settingsOpen || Boolean(menu)) && styles.controlsOpen, [responsiveStyles.composerControls, responsiveLayoutStyles.composerControls]).className ?? ""}`}>
 						<IconButton
 							label="Add context"
@@ -1266,8 +1313,9 @@ export const Composer = memo(function Composer({
 								void imageAttachments.ingest(files);
 							}}
 						/>
-						<IconButton ref={settingsTriggerRef} label="Chat settings" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => { setMenu(null); setSettingsOpen(true); }}><Gear size={16} /></IconButton>
+						<IconButton ref={settingsTriggerRef} label="Chat settings" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => { setMenu(null); setSettingsOpen(true); }}><SlidersHorizontal size={17} /></IconButton>
 						<ActiveConfigOverview
+							dock
 							harness={harness}
 							conversationOnly={conversationOnly}
 							mode={modeController.mode}
@@ -1293,7 +1341,7 @@ export const Composer = memo(function Composer({
 					</div>
 					<AnimatePresence initial={false}>
 						{settingsOpen ? (
-							<Modal key="composer-chat-settings" title="Chat settings" onClose={closeSettings}>
+							<Modal key="composer-chat-settings" anchor={dockRef} title="Chat settings" onClose={closeSettings}>
 								<ChatSettings>
 									{harness === "pi" && !conversationOnly ? (
 										<PiModeFields
@@ -1309,7 +1357,7 @@ export const Composer = memo(function Composer({
 									{!conversationOnly || fastSupported ? (
 										<ChatSettingsSection divider>
 											{!conversationOnly ? (
-												<ChatSettingsField label="Checkout">
+												<ChatSettingsField label="Checkout" icon={<GitBranch size={16} aria-hidden="true" />}>
 													<CheckoutPickerFields
 														controller={checkoutController}
 														catalog={checkoutCatalog}
@@ -1321,11 +1369,10 @@ export const Composer = memo(function Composer({
 												</ChatSettingsField>
 											) : null}
 											{fastSupported ? (
-												<ChatSettingsField label="Service tier">
+												<ChatSettingsField label="Service tier" icon={<Lightning size={16} aria-hidden="true" />}>
 													<ApexButton
 														variant="quiet"
 														compact
-														icon={<Lightning size={12} />}
 														label="Fast"
 														className={`fast-mode-toggle ${fast ? "is-active" : ""}`}
 														xstyle={[
@@ -1353,6 +1400,11 @@ export const Composer = memo(function Composer({
 					</AnimatePresence>
 					<LayoutGroup id={actionClusterId}>
 					<div className={`composer__actions ${stylex.props(styles.actions).className}`}>
+						<ComposerShortcutHint
+							visible={busy && dictation.state !== "recording"}
+							instant={instant}
+							enterAction={messageEnterAction}
+						/>
 						{dictation.state === "connecting" ||
 						dictation.state === "recording" ? (
 							<motion.button
@@ -1453,6 +1505,7 @@ export const Composer = memo(function Composer({
 								disabled={Boolean(submitDisabled)}
 								instant={instant}
 								enterAction={messageEnterAction}
+								slideTransition={slideTransition}
 								onSubmit={(intent) => void submit(intent)}
 								onStop={() => void onStop()}
 							/>

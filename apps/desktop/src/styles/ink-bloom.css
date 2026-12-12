@@ -1,0 +1,136 @@
+/* The shell panels already establish stacking contexts. Clip only the artwork, never
+   their interactive children, focus outlines, or popovers. */
+@layer apex-overrides {
+  .title-toolbar__appearance {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  :root[data-theme='dark'] .title-toolbar__appearance .theme-night,
+  :root:not([data-theme='dark']) .title-toolbar__appearance .theme-day {
+    display: none;
+  }
+
+  @media (max-width: 720px) {
+    .title-toolbar__appearance {
+      display: none;
+    }
+  }
+
+  .ink-bloom {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: clip;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  @media (forced-colors: none) {
+    :root:not(.ink-bloom-off) {
+      --ink-bloom-image: url('../assets/ink-bloom.webp');
+      --ink-bloom-strength: var(--ink-bloom-intensity, 0.8);
+    }
+  }
+
+  .ink-bloom-no-sidebar .sidebar,
+  .ink-bloom-no-workspace .title-toolbar,
+  .ink-bloom-no-workspace .conversation-pane,
+  .ink-bloom-no-inspector .inspector {
+    --ink-bloom-strength: 0;
+  }
+
+  .ink-bloom::before,
+  .conversation-pane::before,
+  .conversation-pane .composer::before {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    background: var(--ink-bloom-image, none) no-repeat center / contain;
+    aspect-ratio: 1420 / 810;
+    opacity: var(--ink-bloom-strength, 0);
+  }
+
+  .sidebar > .ink-bloom::before {
+    width: min(285%, 850px);
+    left: max(-120%, -358px);
+    bottom: -114px;
+    transform: rotate(22deg);
+    mask-image: linear-gradient(140deg, transparent 14%, black 54%);
+  }
+
+  /* Fade the pigment behind the actual list, leaving the space below it clear.
+     The shadow follows the last row without changing the scroller's measurements. */
+  .sidebar__scroll::after {
+    content: '';
+    display: block;
+    position: relative;
+    z-index: -1;
+    pointer-events: none;
+    box-shadow: 0 -50vh 18px 50vh var(--sidebar);
+    opacity: var(--ink-bloom-strength, 0);
+  }
+
+  .title-toolbar > .ink-bloom::before {
+    width: 770px;
+    top: -266px;
+    right: 36px;
+    transform: rotate(-8deg);
+    opacity: calc(var(--ink-bloom-strength, 0) * 0.59);
+    mask-image: linear-gradient(90deg, transparent, black 42% 69%, transparent 91%);
+  }
+
+  .inspector > .ink-bloom::before {
+    width: min(207%, 870px);
+    right: max(-98%, -412px);
+    bottom: -67px;
+    transform: rotate(-31deg);
+    mask-image: linear-gradient(121deg, transparent 26%, #0002 42%, black 62%);
+  }
+
+  /* Keep the wash below the transcript and anchored to the editor even as the
+     dock grows. The pane clips it independently of the busy ribbon and menus. */
+  .conversation-pane::before {
+    inset: auto 0 0;
+    height: min(100%, clamp(170px, 31cqw, 270px));
+    aspect-ratio: auto;
+    background-size: clamp(600px, 111%, 940px) auto;
+    background-position: left max(-17cqw, -144px) bottom clamp(-270px, -32cqw, -172px);
+    opacity: calc(var(--ink-bloom-strength, 0) * 0.71);
+    mask-image: linear-gradient(transparent 12%, #0003 48%, black 105%);
+  }
+
+  .conversation-pane .composer::before {
+    inset: 0;
+    aspect-ratio: auto;
+    border-radius: inherit;
+    background-size: 320px auto;
+    background-position: right -100px top -108px;
+    opacity: calc(var(--ink-bloom-strength, 0) * 0.52);
+    mask-image: linear-gradient(black, transparent 64px);
+  }
+
+  @media (max-height: 865px) {
+    .sidebar > .ink-bloom::before {
+      bottom: -188px;
+    }
+
+    .inspector > .ink-bloom::before {
+      bottom: -142px;
+    }
+  }
+
+  @media (max-width: 980px) {
+    .title-toolbar > .ink-bloom::before {
+      right: -120px;
+      opacity: calc(var(--ink-bloom-strength, 0) * 0.28);
+    }
+  }
+
+  @container (width < 560px) {
+    .conversation-pane .composer::before {
+      opacity: calc(var(--ink-bloom-strength, 0) * 0.24);
+    }
+  }
+}

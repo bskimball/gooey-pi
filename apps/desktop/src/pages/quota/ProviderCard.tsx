@@ -1,6 +1,7 @@
 import { Badge } from '@astryxdesign/core/Badge'
 import * as stylex from '@stylexjs/stylex'
 import { motion } from 'motion/react'
+import type { ReactNode } from 'react'
 import type { ProviderQuotaCard, QuotaWindow } from '@/types/api'
 import { s } from '../quota.stylex'
 import { clamp, compact, countdown, delta, money, paceColor, paceLabel, pct } from './format'
@@ -48,7 +49,7 @@ function Track({ window, weekly = false, instant }: { window: QuotaWindow; weekl
   )
 }
 
-export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; now: number; instant: boolean }) {
+export function ProviderCard({ card, now, instant, children }: { card: ProviderQuotaCard; now: number; instant: boolean; children?: ReactNode }) {
   const { weeklyWindow: weekly, localUsage: usage } = card
   const official = card.trackingMode === 'official_quota'
   const pace = card.limitReached ? 'exhausted' : (weekly?.paceStatus ?? 'unknown')
@@ -89,6 +90,7 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
       )}
       {official ? (
         <>
+          {children}
           {weekly ? (
             <>
               <Track window={weekly} weekly instant={instant} />
@@ -96,7 +98,7 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
                 items={[
                   ['Vs. pace', delta(weekly.deltaPercent)],
                   ['Projected end', pct(weekly.projectedEndPercent)],
-                  ['Reset in', countdown(weekly.resetAtMs, now)],
+                  ['Auto reset in', countdown(weekly.resetAtMs, now)],
                 ]}
               />
             </>
@@ -106,7 +108,7 @@ export function ProviderCard({ card, now, instant }: { card: ProviderQuotaCard; 
           {[...(card.shortWindow ? [card.shortWindow] : []), ...card.extraWindows].map((window, i) => (
             <div key={`${window.kind}:${window.label}:${i}`}>
               <Track window={window} instant={instant} />
-              {window.resetAtMs !== null && <p {...stylex.props(s.muted)}>Reset in {countdown(window.resetAtMs, now)}</p>}
+              {window.resetAtMs !== null && <p {...stylex.props(s.muted)}>Auto reset in {countdown(window.resetAtMs, now)}</p>}
             </div>
           ))}
           {card.modelGates

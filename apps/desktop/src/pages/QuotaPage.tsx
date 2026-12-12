@@ -15,6 +15,7 @@ import { s } from './quota.stylex'
 import { createQuotaPageMachine, type Metric } from './quotaPageMachine'
 import { compact, countdown, paceColor, paceLabel } from './quota/format'
 import { ProviderCard } from './quota/ProviderCard'
+import { ProviderResets } from './quota/ProviderResets'
 import { ActivityChart, PaceChart } from './quota/WeeklyCharts'
 
 const queryKey = ['quota', 'overview'] as const
@@ -39,7 +40,7 @@ function Summary({ overview, now }: { overview: QuotaOverview; now: number }) {
       ),
       detail: 'Across official quotas',
     },
-    { label: 'Next reset', value: next ? countdown(next.at, now) : 'Unknown', detail: next ? `${next.provider} · ${next.window}` : 'No upcoming reset reported' },
+    { label: 'Next automatic reset', value: next ? countdown(next.at, now) : 'Unknown', detail: next ? `${next.provider} · ${next.window}` : 'No upcoming reset reported' },
     { label: '7-day local activity', value: `${compact.format(overview.totals7d.totalTokens)} tokens`, detail: `${overview.totals7d.messages.toLocaleString()} messages` },
     { label: 'Providers tracked', value: `${official.length} official · ${overview.providers.length - official.length} local`, detail: `${overview.totals7d.activeProviders} active this week` },
   ]
@@ -56,7 +57,7 @@ function Summary({ overview, now }: { overview: QuotaOverview; now: number }) {
   )
 }
 
-export function QuotaPage({ quota }: { quota: ApexApi['quota'] | null }) {
+export function QuotaPage({ quota, onOpenExternal }: { quota: ApexApi['quota'] | null; onOpenExternal(url: string): void }) {
   const [client] = useState(createCatalogQueryClient)
   const machine = useMemo(
     () =>
@@ -106,7 +107,7 @@ export function QuotaPage({ quota }: { quota: ApexApi['quota'] | null }) {
               {overview && <time dateTime={new Date(overview.updatedAtMs).toISOString()}>Synced {formatRelative(overview.updatedAtMs)}</time>}
               <span {...stylex.props(s.inline)}>
                 <ShieldCheck size={14} />
-                ToS-safe · Native &amp; local telemetry
+                Provider quotas and local activity
               </span>
             </div>
           </div>
@@ -170,7 +171,9 @@ export function QuotaPage({ quota }: { quota: ApexApi['quota'] | null }) {
                   {providers
                     .filter((p) => activeFilter === 'all' || p.id === activeFilter)
                     .map((card) => (
-                      <ProviderCard key={card.id} card={card} instant={instant} now={now} />
+                      <ProviderCard key={card.id} card={card} instant={instant} now={now}>
+                        <ProviderResets card={card} quota={quota} refreshing={busy} onOpenExternal={onOpenExternal} />
+                      </ProviderCard>
                     ))}
                 </div>
               ) : (

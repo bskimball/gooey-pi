@@ -88,7 +88,7 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
-function createHermeticFixture(): { userData: string; home: string; project: string; piExecutable: string; cuaExecutable: string; sessionFile: string } {
+function createHermeticFixture(withHandoffTarget = false): { userData: string; home: string; project: string; piExecutable: string; cuaExecutable: string; sessionFile: string } {
   fixtureRoot = mkdtempSync(join(tmpdir(), 'apex-e2e-'))
   const userData = join(fixtureRoot, 'user-data')
   const home = join(fixtureRoot, 'home')
@@ -187,6 +187,21 @@ function createHermeticFixture(): { userData: string; home: string; project: str
       birthtimeNs: info.birthtimeNs > 0n ? info.birthtimeNs.toString() : undefined,
     }
   }
+  const handoffProjects = []
+  if (withHandoffTarget) {
+    const other = join(fixtureRoot, 'finance')
+    mkdirSync(other)
+    const cwd = realpathSync(other)
+    handoffProjects.push({
+      id: 'finance', harness: 'pi', name: 'Finance', path: cwd, folders: [cwd], primaryFolder: cwd,
+      pinned: false, createdAt: '2023-01-01T00:00:00.000Z', lastOpenedAt: '2023-01-01T00:00:00.000Z', folderIdentities: { [cwd]: identity(cwd) },
+    })
+    writeFileSync(join(piSessions, 'finance.jsonl'), [
+      JSON.stringify({ type: 'session', version: 3, id: '019fdf24-dddd-7000-8000-000000000004', timestamp: '2023-02-01T00:00:00.000Z', cwd }),
+      JSON.stringify({ type: 'message', id: 'finance-message', parentId: null, message: { role: 'user', content: 'Forecast model', timestamp: '2023-02-01T00:00:01.000Z' } }),
+      '',
+    ].join('\n'))
+  }
   writeFileSync(join(userData, process.platform === 'win32' ? CURRENT_DESKTOP_STATE_FILENAME : LEGACY_DESKTOP_STATE_FILENAME), JSON.stringify({
     version: process.platform === 'win32' ? 4 : 1,
     projects: [{
@@ -194,7 +209,7 @@ function createHermeticFixture(): { userData: string; home: string; project: str
       folders: [canonicalProject, canonicalSecondary], primaryFolder: canonicalProject,
       pinned: false, createdAt: '2025-01-01T00:00:00.000Z', lastOpenedAt: '2026-01-01T00:00:00.000Z',
       folderIdentities: { [canonicalProject]: identity(canonicalProject), [canonicalSecondary]: identity(canonicalSecondary) },
-    }],
+    }, ...handoffProjects],
     settings: { activeHarness: 'pi', browserHome: 'about:blank', telemetry: true, locale: 'en', inspectorOpen: true },
     archivedSessions: [],
     dismissedProjectPaths: [],
@@ -235,6 +250,16 @@ const barrierStarted = ${JSON.stringify(join(fixtureRoot, 'prompt-admission-barr
 const barrierAccepted = ${JSON.stringify(join(fixtureRoot, 'prompt-admission-barrier-accepted'))}
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const command = JSON.parse(line)
+  if (command.message?.includes('"reply_with":"gooeypi_handoff_update"')) {
+    const metadata = JSON.parse(command.message.split('\\n')[1])
+    setTimeout(async () => {
+      const reply = await fetch(process.env.GOOEYPI_COLLABORATION_URL, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + process.env.GOOEYPI_COLLABORATION_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: 'handoff_update', params: { handoff_id: metadata.handoff_id, status: 'ready', reply: 'Forecast verified in Finance.' } }),
+      })
+      fs.writeFileSync(${JSON.stringify(join(fixtureRoot, 'handoff-response.json'))}, await reply.text())
+    }, 550)
+  }
   if (['prompt', 'steer', 'follow_up'].includes(command.type) && command.message?.includes('fixture-intercepted-image')) {
     fs.writeFileSync(${JSON.stringify(join(fixtureRoot, 'intercepted-image-args.json'))}, JSON.stringify(command))
     send({ type: 'response', id: command.id, command: command.type, success: true, data: { disposition: 'handled' } })
@@ -481,7 +506,7 @@ test.describe('Prime Work desktop smoke', () => {
     const noHarnesses = testInfo.title === 'opens Harness settings from the no-harness recovery prompt'
     let startupError: unknown
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const fixture = createHermeticFixture()
+      const fixture = createHermeticFixture(testInfo.title.startsWith('hands off a reviewed brief'))
       currentFixture = fixture
       fixtureSessionFile = fixture.sessionFile
       if (noHarnesses) {
@@ -852,7 +877,7 @@ test.describe('Prime Work desktop smoke', () => {
     await expect.poll(gap).toBeLessThan(2)
 
     await composer.fill('Handle this later')
-    await page.getByRole('button', { name: 'Queue message', exact: true }).click()
+    await composer.press('Control+Enter')
     await expect(page.getByRole('region', { name: 'Queued messages' })).toContainText('Handle this later')
     await expect.poll(gap).toBeLessThan(2)
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(500, 700))
@@ -874,6 +899,10 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(page.getByRole('region', { name: 'Running', exact: true }).locator('.sidebar-attention__row').filter({ hasText: 'Hermetic desktop fixture' })).toBeVisible()
     await expect(page.locator('.project-group').filter({ has: page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }) }).getByRole('img', { name: 'Agent working' })).toBeVisible()
 
+    // The sidebar starts optimistically. Queue against a running fixture, not its launch.
+    await expect.poll(() => existsSync(join(fixtureRoot, 'prompt-args.json'))).toBe(true)
+    await expect(page.getByRole('button', { name: 'Steer this run' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Queue message', exact: true })).toHaveCount(0)
     await composer.fill('send this queued task now')
     await composer.press('Control+Enter')
     const queuedTray = page.getByRole('region', { name: 'Queued messages' })
@@ -1136,24 +1165,27 @@ test.describe('Prime Work desktop smoke', () => {
     const menuBounds = await dialog.getByRole('menu', { name: 'Git worktrees' }).evaluate((menu) => {
       const menuRect = menu.getBoundingClientRect()
       const dialogRect = menu.closest('dialog')!.getBoundingClientRect()
-      const probeX = Math.round(menuRect.left + Math.min(menuRect.width / 2, 120))
-      const probeY = Math.round(menuRect.bottom - 8)
+      // In an anchored dock the menu may flip above checkout and escape through
+      // the right edge instead. Hit-test the part outside the parent dialog.
+      const probeX = Math.round(menuRect.right > dialogRect.right + 8 ? menuRect.right - 8 : menuRect.left + 8)
+      const probeY = Math.round(menuRect.top < dialogRect.top - 8 ? menuRect.top + 8 : menuRect.bottom - 8)
       const hit = document.elementFromPoint(probeX, probeY)
       return {
         menuLeft: menuRect.left,
         menuRight: menuRect.right,
+        menuTop: menuRect.top,
         menuBottom: menuRect.bottom,
-        dialogBottom: dialogRect.bottom,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         inTopLayer: menu.closest('[popover]')?.matches(':popover-open') ?? false,
-        extendsPastDialog: menuRect.bottom > dialogRect.bottom,
+        extendsPastDialog: probeX < dialogRect.left || probeX > dialogRect.right || probeY < dialogRect.top || probeY > dialogRect.bottom,
         hitInsideMenu: Boolean(hit && menu.contains(hit)),
       }
     })
     expect(menuBounds.inTopLayer).toBe(true)
     expect(menuBounds.extendsPastDialog).toBe(true)
     expect(menuBounds.hitInsideMenu).toBe(true)
+    expect(menuBounds.menuTop).toBeGreaterThanOrEqual(0)
     expect(menuBounds.menuLeft).toBeGreaterThanOrEqual(0)
     expect(menuBounds.menuRight).toBeLessThanOrEqual(menuBounds.viewportWidth + 0.5)
     expect(menuBounds.menuBottom).toBeLessThanOrEqual(menuBounds.viewportHeight + 0.5)
@@ -1192,7 +1224,7 @@ test.describe('Prime Work desktop smoke', () => {
       return { type: typeof bridge, groups: Object.keys(bridge).sort(), voiceMethods: Object.keys(voice).sort() }
     })
     expect(bridge.type).toBe('object')
-    expect(bridge.groups).toEqual(['agent', 'app', 'backgroundJobs', 'browser', 'coordinator', 'git', 'pets', 'plugins', 'projects', 'providers', 'runtime', 'schedules', 'sessions', 'settings', 'terminal', 'updates', 'voice'])
+    expect(bridge.groups).toEqual(['agent', 'app', 'backgroundJobs', 'browser', 'coordinator', 'design', 'desktopUi', 'git', 'handoffs', 'pets', 'plugins', 'projects', 'providers', 'quota', 'runtime', 'schedules', 'sessions', 'settings', 'spaces', 'specialists', 'terminal', 'updates', 'voice'])
     expect(bridge.voiceMethods).toContain('testSelfHosted')
     const updateMenu = await app!.evaluate(({ Menu }) => {
       const parents = Menu.getApplicationMenu()?.items ?? []
@@ -1631,6 +1663,45 @@ test.describe('Prime Work desktop smoke', () => {
       message: { role: 'user', content: 'Move this thread now.' },
     })}\n`)
     await expect(titles.nth(0)).toHaveText('Primary workspace fixture')
+  })
+
+  test('hands off a reviewed brief between two projects and returns the scoped result', async () => {
+    await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
+    const composer = page.getByRole('combobox', { name: 'Message Pi' })
+    const dialog = page.getByRole('dialog')
+    await composer.fill('@Chief of Staff: Coordinate the forecast review.')
+    await composer.press('Enter')
+    await expect(dialog.getByRole('radio', { name: /Chief of Staff/ })).toBeChecked()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(composer).toHaveValue('@Chief of Staff: Coordinate the forecast review.')
+    await composer.fill('@Finance / Forecast model: Check the revised forecast.')
+    await composer.press('Enter')
+    await expect(dialog.getByRole('radio', { name: /Forecast model/ })).toBeChecked()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await composer.fill('Check the revised forecast.')
+    await page.getByRole('button', { name: 'Add context', exact: true }).click()
+    await page.getByRole('option', { name: /Hand off to/ }).click()
+    await dialog.getByRole('radio', { name: /Forecast model/ }).click()
+    await dialog.getByRole('button', { name: 'Review handoff' }).click()
+    await expect(dialog).toContainText('Check the revised forecast.')
+    await expect(dialog).not.toContainText('Fixture review complete')
+    expect(await page.evaluate(() => window.apex.handoffs!.list())).toEqual([])
+    await dialog.getByRole('button', { name: 'Send to Forecast model' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(composer).toHaveValue('')
+    const card = page.getByRole('region', { name: 'Session handoffs' })
+    await expect(card).toContainText('Check the revised forecast.')
+    const sent = JSON.parse(readFileSync(join(fixtureRoot, 'prompt-args.json'), 'utf8'))
+    expect(sent.message).toContain('Check the revised forecast.')
+    expect(sent.message).not.toContain('Fixture review complete')
+    await expect.poll(() => page.evaluate(async () => (await window.apex.handoffs!.list())[0]?.status)).toBe('ready')
+    await card.getByRole('button', { name: 'Return reply' }).click()
+    await expect(dialog).toContainText('Forecast verified in Finance.')
+    await dialog.getByRole('button', { name: 'Return result' }).click()
+    await expect.poll(() => page.evaluate(async () => (await window.apex.handoffs!.list())[0]?.returnedAt)).toBeTruthy()
+    await page.getByRole('button', { name: 'Activity', exact: true }).click()
+    await page.getByRole('button', { name: /^Handoffs/ }).click()
+    await expect(page.getByRole('region', { name: 'Handoffs', exact: true })).toContainText('Check the revised forecast.')
   })
 
   test('coordinates authorized projects in Activity without exposing its session or answering human approvals', async () => {

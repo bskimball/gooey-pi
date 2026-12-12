@@ -110,7 +110,7 @@ export class DesignBridge extends CapabilityBridge {
         `Designs directory (${listing.scope}): ${listing.root}`,
       ]
       if (!listing.workspaces.length) {
-        lines.push('No design workspaces yet. Create HTML files in <designs-dir>/<slug>/ or call design({ action: "open", workspace: "<slug>" }) to create one.')
+        lines.push('No design workspaces yet. Create HTML files in <designs-dir>/<slug>/ to get started.')
       } else {
         lines.push(`Workspaces (${listing.workspaces.length}):`)
         for (const ws of listing.workspaces) {

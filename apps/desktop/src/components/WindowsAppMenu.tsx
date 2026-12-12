@@ -45,7 +45,7 @@ export function WindowsAppMenu() {
             className={open ? 'is-active' : ''}
             label="Application menu"
           >
-            <PiMark size={24} />
+            <PiMark size={28} />
           </IconButton>
         )}
       />

@@ -46,7 +46,7 @@ export interface ApexDesignExtensionApi {
 export const DESIGN_PROMPT_GUIDELINES = [
   'Use the `design` tool when creating, iterating on, or inspecting visual designs, prototypes, marketing assets, decks, or multi-artboard explorations.',
   'Call `design({ action: "list" })` to find the exact designs directory (`.apex/designs/<slug>/` inside the active project, or `~/.apex/designs/<slug>/` globally). Write HTML artboards and relative assets (`./styles.css`, `./hero.png`) into a single workspace folder, define theme variables in `:root { --bg: ...; }` for the Tokens inspector, and declare artboard dimensions with `<meta name="apex-artboard" content="WxH" data-label="Label">`.',
-  'Call `design({ action: "open", workspace: "<slug>", files: [...] })` to open the workspace on the Design canvas. Call `design({ action: "status" })` to inspect the user\'s active element selection and pinned annotations, apply edits directly to the workspace files, and call `design({ action: "clear_pins" })` once resolved.',
+  'Use `design` to open or close the Design tab only when the user explicitly asks. Call `design({ action: "status" })` to inspect the user\'s active element selection and pinned annotations, apply edits directly to the workspace files, and call `design({ action: "clear_pins" })` once resolved.',
 ] as const
 
 export const DESIGN_GUIDELINE_SECTION = [
@@ -176,10 +176,10 @@ function registerTools(pi: ApexDesignExtensionApi, Type: ApexTypebox): void {
     name: 'design',
     label: 'Design workspace',
     description:
-      'Control and inspect the Apex Design view: a multi-frame infinite canvas for HTML artboards and reference images. '
-      + 'Actions: list (show designs directory and workspaces), open (open/create a workspace and display frames side by side), '
-      + 'status (read open workspace, frames, currently selected element, and pinned annotations), '
-      + 'export (render an HTML artboard offline to standalone html, png, or pdf), clear_pins (clear resolved annotations), close (close Design tab).',
+      'Control and inspect the Apex Design view: a multi-frame infinite canvas for HTML artboards and reference images. Use open and close only when the user explicitly asks. ' +
+      'Actions: list (show designs directory and workspaces), open (open/create a workspace and display frames side by side), ' +
+      'status (read open workspace, frames, currently selected element, and pinned annotations), ' +
+      'export (render an HTML artboard offline to standalone html, png, or pdf), clear_pins (clear resolved annotations), close (close Design tab).',
     promptGuidelines: [...DESIGN_PROMPT_GUIDELINES],
     parameters: Type.Object({
       action: Type.Enum(DESIGN_ACTIONS, {

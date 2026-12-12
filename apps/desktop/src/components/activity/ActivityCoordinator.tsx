@@ -7,6 +7,7 @@ import { AnimatePresence } from 'motion/react'
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Composer } from '@/components/Composer'
+import { HandoffCards } from '@/components/handoffs/HandoffHub'
 import { Transcript } from '@/components/Transcript'
 import { InteractiveChatProvider } from '@/components/InteractiveChatContext'
 import { ExtensionUiModal } from '@/components/ExtensionUiModal'
@@ -234,7 +235,9 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
           {pending?.request.method === 'questionnaire' ? (
             <ExtensionUiModal presentation="inline" request={pending.request} deadline={pending.deadline} onRespond={(response) => void respond(pending.runtimeId, response)} />
           ) : null}
+          {!spaceId && ready && <HandoffCards sessionId={state.attachment.session.id} />}
           <Composer
+            handoffSessionId={!spaceId && ready ? state.attachment.session.id : undefined}
             draftKey={`activity:${spaceId ?? 'global-chief'}`}
             isolatedDraft
             conversationOnly

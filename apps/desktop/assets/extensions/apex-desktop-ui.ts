@@ -50,8 +50,7 @@ export interface ApexExtensionApi {
 }
 
 export const DESKTOP_UI_PROMPT_GUIDELINES = [
-  'Use desktop_ui_set proactively to keep the right Inspector aligned with your current activity: inspectorTab="specialists" when launching or monitoring delegated workers, "changes" when editing or reviewing diffs, "browser" when driving a live page or preview, "design" when working on visual design artboards, "files" when walking the user through files, and "summary" for high-level wrap-up.',
-  'Only switch the top-level view away from "session" (quota, settings, scheduled, plugins, projects, activity) when the user explicitly asks for that area; keep changes subtle, pass a short reason when switching views, and avoid fighting recent user layout adjustments.',
+  'Use desktop_ui_set only when the user explicitly asks for a layout change. Change only what they requested, respect recent manual adjustments, and include a short reason when switching views.',
 ] as const
 
 export const DESKTOP_UI_GUIDELINE_SECTION = [
@@ -182,11 +181,8 @@ function registerTools(pi: ApexExtensionApi, Type: ApexTypebox): void {
     name: 'desktop_ui_set',
     label: 'Adjust desktop layout',
     description:
-      'Morph the Apex desktop workspace layout to match the current activity. '
-      + 'Use this to switch the right Inspector tab (changes for code review/diffs, files for browsing files, browser for web/UI preview, specialists for delegated workers, summary for overview), '
-      + 'toggle or expand the Inspector, collapse/show the left sidebar, or open/close the terminal drawer. '
-      + 'Only change the top-level view away from "session" (e.g. to quota, settings, scheduled, plugins, projects, activity) when the user explicitly asks to see that area. '
-      + 'Changes are session-ephemeral, only apply when this session is in the foreground, and respect recent manual user adjustments.',
+      'Change the Apex desktop layout only when the user explicitly asks. This includes the Inspector panel and tab, left sidebar, terminal drawer, and top-level view. ' +
+      'Changes are temporary, apply only to the foreground session, and respect recent manual adjustments.',
     promptGuidelines: [...DESKTOP_UI_PROMPT_GUIDELINES],
     parameters: Type.Object({
       inspectorTab: Type.Optional(Type.Enum(INSPECTOR_TABS, {

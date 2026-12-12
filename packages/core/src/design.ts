@@ -367,7 +367,7 @@ export function formatDesignStatus(
   workspaceInfo?: DesignWorkspaceInfo,
 ): string {
   if (!state.open && !workspaceInfo) {
-    return 'Design view is currently closed. Call design({ action: "list" }) to see workspaces or design({ action: "open", workspace: "<slug>" }) to open one.'
+    return 'Design view is currently closed. Call design({ action: "list" }) to see workspaces.'
   }
   const lines: string[] = []
   lines.push(`Design view: ${state.open ? 'open' : 'closed'}`)

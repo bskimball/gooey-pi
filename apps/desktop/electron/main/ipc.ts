@@ -5,6 +5,8 @@ import {
 	type IpcMainEvent,
 	type IpcMainInvokeEvent,
 	app,
+	BrowserWindow,
+	dialog,
 	ipcMain,
 	shell,
 	type WebContents,
@@ -17,6 +19,7 @@ import type {
 } from "../../src/types/api";
 import type { AgentRpcManager } from "./agent-rpc";
 import type { ActivityCoordinatorService } from "./collaboration/coordinator";
+import type { HandoffService } from "./collaboration/handoffs";
 import type { AgentBrowserService } from "./browser/agent-service";
 import { resolveBrowserSource } from "./browser/source";
 import { readWorkspaceImage } from "./workspace-image";
@@ -79,6 +82,7 @@ interface Services {
 	extensionPathContext: ExtensionPathContext;
 	agents: AgentRpcManager;
 	coordinator: ActivityCoordinatorService;
+	handoffs: HandoffService;
 	terminals: TerminalService;
 	backgroundJobs: Pick<BackgroundJobBridge, "list" | "stopJob" | "dismissJob">;
 	desktopUi?: Pick<DesktopUiBridge, "handleResult">;
@@ -370,6 +374,22 @@ export function registerIpc(
 	});
 	handle("quota:get-overview", () => services.quota.getOverview());
 	handle("quota:refresh", () => services.quota.refresh());
+	handle("quota:use-codex-reset", (event) =>
+		services.quota.useCodexReset(async (detail) => {
+			const owner = BrowserWindow.fromWebContents(event.sender);
+			if (!owner || owner.isDestroyed()) return false;
+			const { response } = await dialog.showMessageBox(owner, {
+				type: "question",
+				message: "Use one Codex reset?",
+				detail,
+				buttons: ["Cancel", "Use reset"],
+				defaultId: 0,
+				cancelId: 0,
+			});
+			verify(event);
+			return response === 1;
+		}),
+	);
 	handle("updates:get-state", () => services.updates.getState());
 	handle("updates:check", () => services.updates.check());
 	handle("updates:download-and-install", () =>
@@ -468,6 +488,11 @@ export function registerIpc(
 		await sessionsForPath(filePath);
 		return services.coordinator.followUp(filePath, message, intent);
 	});
+	handle("handoffs:list", () => services.handoffs.list());
+	handle("handoffs:destinations", (_event, source) => services.handoffs.destinations(source));
+	handle("handoffs:send", (event, source, draft, proposal) => services.handoffs.send(source, draft, proposal, () => verify(event)));
+	handle("handoffs:close", (_event, id) => services.handoffs.close(id));
+	handle("handoffs:return", (event, id) => services.handoffs.returnReply(id, () => verify(event)));
 	handle("spaces:list", () => services.coordinator.listSpaces());
 	handle("spaces:create", (_event, input) => services.coordinator.createSpace(input));
 	handle("spaces:update", (_event, id, input) => services.coordinator.updateSpace(id, input));
@@ -932,6 +957,12 @@ export function registerIpc(
 		typeof scheduleSubscription === "function"
 			? scheduleSubscription
 			: () => undefined;
+	const unsubscribeHandoffs = services.handoffs?.onChanged(() => {
+		for (const contents of authorized.values()) {
+			if (!contents.isDestroyed() && isTrustedRendererUrl(contents.getURL(), expectedRendererUrl)
+				&& isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)) contents.send("handoffs:changed");
+		}
+	});
 	const unsubscribeQuotaChanges = services.quota?.onChanged((overview) => {
 		for (const [id, contents] of authorized) {
 			if (contents.isDestroyed()) {
@@ -1033,6 +1064,7 @@ export function registerIpc(
 			unsubscribeExtensionStatus?.();
 			unsubscribeDesignChanges?.();
 			unsubscribeSessionChanges();
+			unsubscribeHandoffs?.();
 			unsubscribeQuotaChanges?.();
 			specialists.dispose();
 			if (typeof unsubscribeScheduleChanges === "function")

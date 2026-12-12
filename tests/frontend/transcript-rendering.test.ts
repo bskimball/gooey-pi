@@ -982,7 +982,7 @@ describe('transcript rendering', () => {
     expect(renderToStaticMarkup(createElement(LiveElapsed, {}))).toBe('')
   })
 
-  it('renders the Seigaiha Fin Mon welcome emblem on blank chat and no gutter mark on messages', () => {
+  it('renders the Ink bloom fin crest on blank chat and no gutter mark on messages', () => {
     const emptyHtml = renderToStaticMarkup(createElement(Transcript, {
       messages: [],
       git,
@@ -992,7 +992,8 @@ describe('transcript rendering', () => {
     }))
     expect(emptyHtml).toContain('session-welcome')
     expect(emptyHtml).toContain('pi-welcome-mark')
-    expect(emptyHtml).toContain('aria-label="Apex wave crest"')
+    expect(emptyHtml).toContain('alt="Apex wave crest"')
+    expect(emptyHtml).toContain('src="data:image/svg+xml')
 
     const replyHtml = renderToStaticMarkup(createElement(Transcript, {
       messages: [{ id: 'reply-1', role: 'assistant', timestamp: 1_000, parts: [{ type: 'text', text: 'Ready.' }] }],

@@ -7,10 +7,16 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { Check, Laptop, Moon, Sun } from '@/components/icons'
 import { SelectControl } from '@/components/ui'
 import { useRef, type KeyboardEvent } from 'react'
+import { updateInkBloom, useInkBloom } from '@/lib/ink-bloom'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import type { InterfaceFontScale, LocalePreference, ThemeMode } from '@/types/api'
 import type { SettingsSectionProps } from './contracts'
 import { SettingsToggle } from './SettingsToggle'
+
+const inkStyles = stylex.create({
+  range: { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 12, fontVariantNumeric: 'tabular-nums' },
+  slider: { accentColor: 'var(--apex)', minWidth: 0, flex: 1 },
+})
 
 const themes: Array<{ id: ThemeMode; label: MessageKey; icon: typeof Sun }> = [
   { id: 'system', label: 'appearance.theme.system', icon: Laptop },
@@ -40,6 +46,7 @@ function nextScaleIndex(key: string, current: number, count: number): number | n
 
 export function AppearanceSettings({ settings, onUpdate }: SettingsSectionProps) {
   const { t } = useI18n()
+  const inkBloom = useInkBloom()
   const keyDrivenRef = useRef(false)
   const selectedScale = Math.max(0, fontScales.findIndex((option) => option.value === settings.interfaceFontScale))
   const onScaleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -77,6 +84,27 @@ export function AppearanceSettings({ settings, onUpdate }: SettingsSectionProps)
             )
           })}
         </div>
+        <SettingsToggle
+          label={t('appearance.inkBloom.label')}
+          description={t('appearance.inkBloom.description')}
+          checked={inkBloom.enabled}
+          onChange={(enabled) => updateInkBloom({ enabled })}
+        />
+        {inkBloom.enabled && (
+          <>
+            <label className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ''}`}>
+              <strong>{t('appearance.inkBloom.intensity')}</strong>
+              <span {...stylex.props(inkStyles.range)}>
+                <input type="range" min="0" max="100" value={inkBloom.intensity} aria-label={t('appearance.inkBloom.intensity')}
+                  onChange={(event) => updateInkBloom({ intensity: event.currentTarget.valueAsNumber })} {...stylex.props(inkStyles.slider)} />
+                <output>{inkBloom.intensity}%</output>
+              </span>
+            </label>
+            {(['sidebar', 'workspace', 'inspector'] as const).map((area) => (
+              <SettingsToggle key={area} label={t(`appearance.inkBloom.${area}`)} checked={inkBloom[area]} onChange={(enabled) => updateInkBloom({ [area]: enabled })} />
+            ))}
+          </>
+        )}
       </section>
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
         <h2>{t('appearance.language.title')}</h2>

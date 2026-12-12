@@ -192,6 +192,7 @@ export function InspectorShell({
         onAnimationStart={(definition) => handleAnimationStart('overlay', definition)}
         onAnimationComplete={(definition) => handleAnimationComplete('overlay', definition)}
       >
+        <span className="ink-bloom" aria-hidden="true" />
         {children}
       </motion.aside>
     </motion.div></InspectorWindowMount>

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopUiBridge } from '../../apps/desktop/electron/main/desktop-ui-bridge'
 import {
   applyDesktopUiGuideline,
+  type ApexExtensionApi,
   DESKTOP_UI_GUIDELINE_SECTION,
   DESKTOP_UI_PROMPT_GUIDELINES,
 } from '../../apps/desktop/assets/extensions/apex-desktop-ui'
@@ -121,7 +122,7 @@ describe('apex-desktop-ui prompt guidelines', () => {
     vi.resetModules()
   })
 
-  it('registers bounded promptGuidelines on desktop_ui_set and appends under customPrompt only for lead sessions', async () => {
+  it('keeps both layout tools available and limits changes to explicit requests in stock and custom prompts', async () => {
     for (const line of DESKTOP_UI_PROMPT_GUIDELINES) {
       expect(line.length).toBeLessThanOrEqual(400)
     }
@@ -139,14 +140,22 @@ describe('apex-desktop-ui prompt guidelines', () => {
     vi.stubEnv('APEX_DESKTOP_UI_URL', 'http://127.0.0.1:1/')
     vi.stubEnv('APEX_DESKTOP_UI_TOKEN', 'test-token')
     const mod = await import('../../apps/desktop/assets/extensions/apex-desktop-ui')
-    const tools: Array<{ name: string; promptGuidelines?: readonly string[] }> = []
+    const tools: Array<Parameters<ApexExtensionApi['registerTool']>[0]> = []
     let beforeStart: ((event: { systemPromptOptions?: { customPrompt?: string; appendSystemPrompt?: string } }) => void) | undefined
     await mod.default({
       registerTool(tool) { tools.push(tool) },
       on(_event, handler) { beforeStart = handler },
     })
 
-    expect(tools.find((tool) => tool.name === 'desktop_ui_set')?.promptGuidelines).toEqual([...DESKTOP_UI_PROMPT_GUIDELINES])
+    for (const name of ['desktop_ui_get', 'desktop_ui_set']) {
+      expect(tools.find((tool) => tool.name === name)?.execute).toBeTypeOf('function')
+    }
+    const set = tools.find((tool) => tool.name === 'desktop_ui_set')
+    expect(set?.promptGuidelines).toEqual([...DESKTOP_UI_PROMPT_GUIDELINES])
+    for (const text of [set?.description, set?.promptGuidelines?.join('\n'), customEvent.systemPromptOptions.appendSystemPrompt]) {
+      expect(text).toContain('only when the user explicitly asks')
+      expect(text).not.toMatch(/proactively|current activity|delegated workers|reviewing diffs/i)
+    }
     expect(beforeStart).toBeTypeOf('function')
 
     const originalSubagent = process.env.PI_SUBAGENT

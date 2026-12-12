@@ -5,8 +5,11 @@ import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { IconContext } from "./components/icons";
 import { saveComposerDraftFromDom } from "./lib/composer-draft";
+import { restoreInkBloom } from "./lib/ink-bloom";
 import "./styles.css";
+import "./styles/ink-bloom.css";
 
+restoreInkBloom();
 const root = document.getElementById("root");
 if (!root) throw new Error("Apex root element was not found");
 

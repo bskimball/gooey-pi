@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex'
 import { usePresence, useReducedMotion } from 'motion/react'
 import { X } from './icons'
 import { IconButton, focusableSelector, useAppShellOverlay } from './ui'
-import { createContext, useCallback, useContext, useEffect, useId, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 const modalIn = stylex.keyframes({
@@ -23,6 +23,7 @@ const backdropOut = stylex.keyframes({
 })
 
 const MODAL_EXIT_MS = 130
+const ANCHORED_WIDTH = 456
 
 const styles = stylex.create({
   modalDialog: {
@@ -49,6 +50,21 @@ const styles = stylex.create({
       backgroundColor: 'rgba(6, 11, 18, 0.46)',
       backdropFilter: 'blur(4px)',
     },
+  },
+  anchored: {
+    position: 'fixed',
+    width: ANCHORED_WIDTH,
+    backgroundImage: 'none',
+    top: 'auto',
+    left: 'var(--anchor-left)',
+    bottom: 'var(--anchor-bottom)',
+    right: 'auto',
+    margin: 0,
+    maxHeight: 'calc(100dvh - var(--anchor-bottom) - 12px)',
+    maxWidth: 'calc(100vw - 24px)',
+    transformOrigin: 'bottom left',
+    borderRadius: 16,
+    '::backdrop': { backgroundColor: 'rgba(6, 11, 18, 0.12)', backdropFilter: 'none' },
   },
   modalDialogExiting: {
     pointerEvents: 'none',
@@ -137,7 +153,13 @@ function ensureDialogModalMethods(dialog: HTMLDialogElement | null): void {
 
 export const ModalContainerContext = createContext<HTMLElement | null>(null)
 
-export function Modal({ title, children, onClose, footer }: { title: string; children: ReactNode; onClose(): void; footer?: ReactNode }) {
+export function Modal({ title, children, onClose, footer, anchor }: {
+  title: string
+  children: ReactNode
+  onClose(): void
+  footer?: ReactNode
+  anchor?: RefObject<HTMLElement | null>
+}) {
   const container = useContext(ModalContainerContext)
   const titleId = useId()
   const [isPresent, safeToRemove] = usePresence()
@@ -156,9 +178,33 @@ export function Modal({ title, children, onClose, footer }: { title: string; chi
     }, MODAL_EXIT_MS)
     return () => window.clearTimeout(timer)
   }, [isPresent, instant, safeToRemove])
+  const dialog = useRef<HTMLDialogElement>(null)
   const attachDialog = useCallback((node: HTMLDialogElement | null) => {
+    dialog.current = node
     ensureDialogModalMethods(node)
   }, [])
+  useLayoutEffect(() => {
+    const node = dialog.current
+    const target = anchor?.current
+    if (!target || !node) return
+    const position = () => {
+      const { left, top } = target.getBoundingClientRect()
+      const width = node.offsetWidth || ANCHORED_WIDTH
+      // Keep nested model and checkout pickers in the dialog's top layer.
+      // On a short viewport let the settings cover the draft rather than collapse.
+      const bottom = top >= 340 ? window.innerHeight - top + 10 : 12
+      node.style.setProperty('--anchor-left', `${Math.max(12, Math.min(left + 40, window.innerWidth - width - 12))}px`)
+      node.style.setProperty('--anchor-bottom', `${Math.max(12, bottom)}px`)
+    }
+    position()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position)
+    observer?.observe(target)
+    window.addEventListener('resize', position)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', position)
+    }
+  }, [anchor])
   const headerStylex = stylex.props(styles.modalHeader)
   const titleStylex = stylex.props(styles.modalTitle)
   const bodyStylex = stylex.props(styles.modalBody)
@@ -173,12 +219,12 @@ export function Modal({ title, children, onClose, footer }: { title: string; chi
         if (!open && isPresent) onClose()
       }}
       purpose="info"
-      width={500}
+      width={anchor ? ANCHORED_WIDTH : 500}
       padding={0}
       role="dialog"
       aria-labelledby={titleId}
       className="modal"
-      xstyle={[overlaysStyles.modal, styles.modalDialog, !isPresent && styles.modalDialogExiting, instant && styles.modalDialogInstant]}
+      xstyle={[overlaysStyles.modal, styles.modalDialog, anchor && styles.anchored, !isPresent && styles.modalDialogExiting, instant && styles.modalDialogInstant]}
     >
       <div className={`modal__header ${stylex.props(overlaysStyles.modalHeader, styles.modalHeader).className ?? ""}`} style={headerStylex.style}>
         <h2 id={titleId} className={titleStylex.className} style={titleStylex.style}>{title}</h2>

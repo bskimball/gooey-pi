@@ -45,16 +45,17 @@ const styles = stylex.create({
     display: 'grid',
     gap: 10,
   },
+  fieldLabel: { display: 'inline-flex', gap: 8, alignItems: 'center', minWidth: 0 },
   field: {
     display: 'grid',
     gridTemplateColumns: {
-      default: '112px minmax(0, 1fr)',
-      '@media (max-width: 380px)': 'minmax(0, 1fr)',
+      default: '129px minmax(0, 1fr)',
+      '@media (max-width: 479px)': 'minmax(0, 1fr)',
     },
     alignItems: 'center',
     gap: {
       default: 12,
-      '@media (max-width: 380px)': 5,
+      '@media (max-width: 479px)': 5,
     },
     minWidth: 0,
     color: 'var(--text-secondary)',
@@ -155,11 +156,11 @@ export function ChatSettingsSection({ divider = false, children }: { divider?: b
   )
 }
 
-export function ChatSettingsField({ label, children }: { label: string; children: ReactNode }) {
+export function ChatSettingsField({ label, children, icon }: { label: string; children: ReactNode; icon?: ReactNode }) {
   const fieldStylex = stylex.props(styles.field)
   return (
     <div className={`chat-settings__field ${fieldStylex.className ?? ''}`.trim()} style={fieldStylex.style}>
-      <span>{label}</span>
+      <span {...stylex.props(styles.fieldLabel)}>{icon}{label}</span>
       {children}
     </div>
   )
@@ -250,8 +251,8 @@ export function PiModeFields({ controller, modelsByProvider, providers, children
   return (
     <>
       <ChatSettingsSection>
-        <ChatSettingsField label="Behavior mode">
-          <SelectControl label="Behavior mode" compact fullWidth icon={<Command size={12} />} value={mode} disabled={controlsDisabled} onChange={(event) => handleModeSelect(event.target.value)}>
+        <ChatSettingsField label="Behavior mode" icon={<Command size={16} aria-hidden="true" />}>
+          <SelectControl label="Behavior mode" compact fullWidth value={mode} disabled={controlsDisabled} onChange={(event) => handleModeSelect(event.target.value)}>
             {PI_BEHAVIOR_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value} title={option.detail}>{option.label}</option>)}
             <option value="configure" title="Choose lead and sidekick models">Configure Fusion…</option>
           </SelectControl>

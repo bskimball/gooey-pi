@@ -44,7 +44,16 @@ interface SignedMetadataV3 {
   sent_at: string
 }
 
-type SignedMetadata = SignedMetadataV1 | SignedMetadataV2 | SignedMetadataV3
+interface SignedHandoff {
+  version: 4
+  from_session_id: string
+  handoff_id: string
+  reply_with: 'gooeypi_handoff_update' | 'none'
+  nonce: string
+  sent_at: string
+}
+
+type SignedMetadata = SignedMetadataV1 | SignedMetadataV2 | SignedMetadataV3 | SignedHandoff
 
 function signature(metadata: SignedMetadata, text: string): Buffer {
   if (!signingKey) throw new Error('Apex agent-message signing is not initialized')
@@ -82,8 +91,15 @@ export function configureGooeyPiAgentMessageSigning(key: Uint8Array): void {
   signingKey = Buffer.from(key)
 }
 
-export function encodeGooeyPiAgentMessage(message: Pick<GooeyPiAgentMessage, 'fromSessionId' | 'text'>): string {
-  const unsigned: SignedMetadataV3 = {
+export function encodeGooeyPiAgentMessage(message: Pick<GooeyPiAgentMessage, 'fromSessionId' | 'text'>, handoff?: { id: string; returning: boolean }): string {
+  const unsigned: SignedMetadataV3 | SignedHandoff = handoff ? {
+    version: 4,
+    from_session_id: message.fromSessionId,
+    handoff_id: handoff.id,
+    reply_with: handoff.returning ? 'none' : 'gooeypi_handoff_update',
+    nonce: randomUUID(),
+    sent_at: new Date().toISOString(),
+  } : {
     version: 3,
     from_session_id: message.fromSessionId,
     reply_with: 'gooeypi_session_send',
@@ -105,7 +121,7 @@ export function parseGooeyPiAgentMessage(value: string): GooeyPiAgentMessage | u
   } catch {
     return undefined
   }
-  if (!isRecord(metadata) || (metadata.version !== 1 && metadata.version !== 2 && metadata.version !== 3)) return undefined
+  if (!isRecord(metadata) || (metadata.version !== 1 && metadata.version !== 2 && metadata.version !== 3 && metadata.version !== 4)) return undefined
   const fromSessionId = metadata.from_session_id
   const replyWith = metadata.reply_with
   const nonce = metadata.nonce
@@ -138,6 +154,10 @@ export function parseGooeyPiAgentMessage(value: string): GooeyPiAgentMessage | u
       nonce,
       sent_at: sentAt,
     }
+  } else if (metadata.version === 4) {
+    if (replyWith !== 'gooeypi_handoff_update' && replyWith !== 'none') return undefined
+    if (typeof metadata.handoff_id !== 'string' || !metadata.handoff_id || metadata.handoff_id.length > 128) return undefined
+    unsigned = { version: 4, from_session_id: fromSessionId, handoff_id: metadata.handoff_id, reply_with: replyWith, nonce, sent_at: sentAt }
   } else if (metadata.version === 2) {
     unsigned = { version: 2, from_session_id: fromSessionId, reply_with: 'session_send', nonce, sent_at: sentAt }
   } else {

@@ -431,6 +431,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
           ? { duration: 0 }
           : { x: SIDEBAR_DOCK_TRANSITION, opacity: SIDEBAR_OPACITY_TRANSITION }}
       >
+      <span className="ink-bloom" aria-hidden="true" />
       <div className={`sidebar__titlebar drag-region ${stylex.props(baseStyles.dragRegion, sidebarStyles.sidebarTitlebar, overlay && platform === 'win32' && sidebarLayoutStyles.windowsOverlayTitlebar).className ?? ""}`}>
         <div className={`traffic-light-clearance ${stylex.props(workbenchStyles.trafficLightClearance).className ?? ""}`} aria-hidden="true" />
         {/* Compact navigation also provides a close button within its focus trap. */}

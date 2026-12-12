@@ -266,9 +266,27 @@ describe('timeline part identity', () => {
       const jump = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Jump to latest')
       if (!jump) throw new Error('Missing Jump to latest while reading older output')
       expect(scroller.contains(jump)).toBe(false)
+
+      // Removing the jump row expands the viewport. Chromium clamps scrollTop
+      // before it delivers scroll/resize events, even if a queue opens first.
+      let queued = false
+      let top = scroller.scrollTop
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, get: () => container.contains(jump) || queued ? 200 : 238 },
+        scrollTop: {
+          configurable: true,
+          get: () => Math.min(top, scrollHeight - scroller.clientHeight),
+          set: (value: number) => { top = value },
+        },
+      })
       act(() => jump.click())
-      expect(scroller.scrollTop).toBe(700)
       expect(container.contains(jump)).toBe(false)
+      expect(scroller.scrollTop).toBe(662)
+      top = scroller.scrollTop
+      queued = true
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
+      expect(scroller.scrollTop).toBe(700)
       scrollHeight = 950
       act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
       expect(scroller.scrollTop).toBe(750)

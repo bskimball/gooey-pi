@@ -131,6 +131,7 @@ async function fixture(
   projects?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['projects'],
   global = false,
   onSessionCreated?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['onSessionCreated'],
+  handoffs?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['handoffs'],
 ) {
   const records = [source, target, foreign, child, archived]
   const apexSessions = service(records, {
@@ -143,6 +144,7 @@ async function fixture(
   const bridge = new AgentCollaborationBridge({
     extensionPath: '/app/extensions/apex-collaboration.ts',
     onSessionCreated,
+    handoffs,
     ...(global ? { globalCoordinatorPath: () => source.filePath, authorizedProjects: () => [{ id: 'a', name: 'A', primaryFolder: '/project' }, { id: 'b', name: 'B', primaryFolder: '/other' }] } : {}),
     sessions: { pi: apexSessions },
     agents: { pi: apexManager as unknown as AgentRpcManager },
@@ -212,6 +214,30 @@ describe('AgentCollaborationBridge', () => {
     expect((await setup.call('list')).body.result).toEqual(expect.arrayContaining([expect.objectContaining({ id: target.id, status: 'waiting' })]))
     expect((await setup.call('list', { offset: 100 })).body.result).toHaveLength(6)
     expect((await setup.call('list', { offset: -1 })).body.ok).toBe(false)
+  })
+
+  it('binds handoff tools to the caller, never accepts agent approvals and fences direct Chief dispatch during review', async () => {
+    const requests: string[] = []
+    const coordinating = vi.fn(async () => true)
+    const setup = await fixture(true, defaultTargetTranscript, undefined, undefined, true, undefined, {
+      coordinating,
+      agentAction: async (actor, method, _params, verify) => {
+        await verify()
+        requests.push(actor.id + ':' + method)
+        return { handoff_id: 'draft', status: 'proposed', message: 'pending' }
+      },
+    })
+    const peer = setup.bridge.environmentFor({ cwd: target.projectPath, sessionPath: target.filePath, harness: 'pi' })
+    const forged = { target_session_id: target.id, source_session_id: source.id, assignment: 'Review totals', message: 'Review totals' }
+    expect((await setup.call('handoff_propose', forged, peer.GOOEYPI_COLLABORATION_TOKEN)).status).toBe(200)
+    expect(requests).toEqual([target.id + ':handoff_propose'])
+    expect((await setup.call('handoff_send', forged)).status).not.toBe(200)
+    for (const method of ['send', 'create', 'steer', 'stop']) {
+      expect((await setup.call(method, forged)).body.error).toContain('reviewed handoff')
+    }
+    expect(setup.apexManager.command).not.toHaveBeenCalled()
+    coordinating.mockResolvedValue(false)
+    expect((await setup.call('send', forged)).status).toBe(200)
   })
 
   it('limits global operations to currently granted projects while ordinary agents remain project scoped', async () => {

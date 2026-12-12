@@ -16,6 +16,7 @@ import { safeChildEnvironment } from './process-utils'
 import { computeQuotaWindow, DAY_MS, emptyDailyUsage, emptyLocalUsage, QuotaSessionScanner, SHORT_WINDOW_MS, WEEK_MS } from './quota-analytics'
 import { quotaLifecycleMachine, type QuotaRefreshResult } from './quota-lifecycle-machine'
 import { readGrokQuota } from './quota-grok'
+import { codexHeaders, CodexResets, type ConfirmReset } from './quota-resets'
 
 export { computeQuotaWindow } from './quota-analytics'
 
@@ -33,7 +34,7 @@ const localProviders = {
   xai: { name: officialProviders.xai, note: 'Quota not reported.' },
 }
 
-type Observation = Pick<ProviderQuotaCard, 'planLabel' | 'limitReached' | 'weeklyWindow' | 'shortWindow' | 'extraWindows' | 'modelGates'> & {
+type Observation = Pick<ProviderQuotaCard, 'planLabel' | 'limitReached' | 'weeklyWindow' | 'shortWindow' | 'extraWindows' | 'modelGates' | 'availableResets'> & {
   observedAtMs: number
 }
 type Probe = { state: 'live'; observation: Observation } | { state: 'auth_expired' | 'unavailable'; note: string }
@@ -103,6 +104,7 @@ const openAiModelGate = nullableValue(
 const decodeOpenAi = decoder(
   Schema.Struct({
     plan_type: optionalField(nonBlankText),
+    rate_limit_reset_credits: optionalField(Schema.Struct({ available_count: Schema.Finite })),
     rate_limit: optionalField(
       Schema.Struct({
         limit_reached: optionalField(Schema.Boolean),
@@ -229,8 +231,10 @@ function parseOpenAi(value: unknown, nowMs: number): Observation | null {
     const at = model.available_at
     return [{ modelId, available: model.available, availableAtMs: typeof at === 'number' ? secondsToMs(at) : isoTime(at) }]
   })
-  if (!windows.length && !gates.length && !limitReached) return null
-  return makeObservation(nowMs, data.plan_type ?? null, windows, gates, limitReached)
+  const count = data.rate_limit_reset_credits?.available_count
+  const observation = makeObservation(nowMs, data.plan_type ?? null, windows, gates, limitReached)
+  if (count !== undefined && Number.isSafeInteger(count) && count >= 0) return { ...observation, availableResets: count }
+  return windows.length || gates.length || limitReached ? observation : null
 }
 
 function parseAnthropic(value: unknown, nowMs: number): Observation | null {
@@ -391,6 +395,7 @@ export class QuotaMonitorService {
   private readonly execMuse: ExecUsage
   private readonly execAgy: ExecUsage
   private readonly scanner: QuotaSessionScanner
+  private readonly resets = new CodexResets()
   private readonly listeners = new Set<(overview: QuotaOverview) => void>()
   private readonly observations = new Map<OfficialProvider, Observation>()
   private lifecycle: SnapshotFrom<typeof quotaLifecycleMachine>
@@ -456,6 +461,20 @@ export class QuotaMonitorService {
     return refresh
   }
 
+  useCodexReset(confirm: ConfirmReset) {
+    const card = this.getOverview().providers.find((p) => p.id === 'openai')
+    return this.resets.redeem({
+      isCurrent: () => card?.probeState === 'live' && Boolean(card.availableResets) && !this.getOverview().refreshing && this.getOverview().providers.includes(card),
+      readCredentials: async () => (await readJson(join(this.homeDir, '.codex', 'auth.json'), decodeCodexAuth, this.shutdown.signal))?.tokens,
+      confirm, fetch: this.fetchImpl, now: this.now, signal: this.shutdown.signal,
+      refresh: async () => {
+        // A probe started before the POST could still report the old balance.
+        await this.lifecycle.context.pending?.catch(() => undefined)
+        await this.refresh()
+      },
+    })
+  }
+
   onChanged(listener: (overview: QuotaOverview) => void): () => void {
     if (!this.lifecycle.matches('disposed')) this.listeners.add(listener)
     return () => {
@@ -502,6 +521,7 @@ export class QuotaMonitorService {
       ...emptyObservation(),
       observedAtMs: null,
       ...observation,
+      ...(probeState !== 'live' && { availableResets: undefined }),
       localUsage: emptyLocalUsage(),
     }
   }
@@ -550,10 +570,9 @@ export class QuotaMonitorService {
   private async probeOpenAi(nowMs: number, signal: AbortSignal): Promise<Probe> {
     const auth = await readJson(join(this.homeDir, '.codex', 'auth.json'), decodeCodexAuth, signal)
     if (!auth) return { state: 'unavailable', note: 'Sign in to Codex to enable live quota sync.' }
-    const { access_token: token, account_id: accountId } = auth.tokens
-    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-    if (accountId) headers['chatgpt-account-id'] = accountId
-    return this.request(OPENAI_URL, headers, parseOpenAi, nowMs, 'Codex OAuth token expired. Sign in to Codex again to resume live sync.', signal)
+    const result = await this.request(OPENAI_URL, codexHeaders(auth.tokens), parseOpenAi, nowMs, 'Codex OAuth token expired. Sign in to Codex again to resume live sync.', signal)
+    this.resets.observe(auth.tokens, result.state === 'live' ? result.observation.availableResets : undefined)
+    return result
   }
 
   private async probeAnthropic(nowMs: number, signal: AbortSignal): Promise<Probe> {

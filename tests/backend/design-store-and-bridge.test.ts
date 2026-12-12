@@ -160,6 +160,7 @@ describe('DesignStoreService & DesignBridge', () => {
       const listed = await callAs(envA, { action: 'list' })
       expect(listed.ok).toBe(true)
       expect(listed.result?.text).toContain(join(projectDir, '.apex', 'designs'))
+      expect(listed.result?.text).not.toContain('action: "open"')
 
       const opened = await callAs(envA, { action: 'open', workspace: 'pricing-cards', preset: 'desktop' })
       expect(opened.ok).toBe(true)
@@ -175,6 +176,7 @@ describe('DesignStoreService & DesignBridge', () => {
       expect(statusB.ok).toBe(true)
       expect(statusB.result?.state?.open).toBe(false)
       expect(statusB.result?.text).not.toContain('pricing-cards')
+      expect(statusB.result?.text).not.toContain('action: "open"')
 
       const cleared = await callAs(envA, { action: 'clear_pins' })
       expect(cleared.ok).toBe(true)
@@ -192,6 +194,8 @@ describe('DesignStoreService & DesignBridge', () => {
     const event = { systemPromptOptions: { customPrompt: 'base', appendSystemPrompt: '' } }
     applyDesignGuideline(event)
     expect(event.systemPromptOptions.appendSystemPrompt).toContain(DESIGN_GUIDELINE_SECTION)
+    expect(event.systemPromptOptions.appendSystemPrompt).toContain('only when the user explicitly asks')
+    expect(event.systemPromptOptions.appendSystemPrompt).not.toContain('Call `design({ action: "open"')
     const afterFirst = event.systemPromptOptions.appendSystemPrompt
     applyDesignGuideline(event)
     expect(event.systemPromptOptions.appendSystemPrompt).toBe(afterFirst)

@@ -46,6 +46,12 @@ export function useTranscriptScroll(messages: TranscriptMessage[], active = fals
     previousCountRef.current = messages.length
   }, [live, messages, pinToBottom, streaming])
 
+  useLayoutEffect(() => {
+    // Removing “Jump to latest” clamps scrollTop. Record the new bottom before
+    // a queued message can shrink the viewport and look like a scroll up.
+    if (pausedAt === null) pinToBottom()
+  }, [pausedAt, pinToBottom])
+
   useEffect(() => {
     const scroller = scrollRef.current
     if (!scroller || typeof ResizeObserver === 'undefined') return

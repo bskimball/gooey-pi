@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../../apps/desktop/src/lib/data'
 import { I18nProvider } from '../../apps/desktop/src/lib/i18n'
+import { restoreInkBloom, updateInkBloom } from '../../apps/desktop/src/lib/ink-bloom'
 import { AppearanceSettings } from '../../apps/desktop/src/pages/settings/AppearanceSettings'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,6 +22,41 @@ describe('AppearanceSettings', () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    localStorage.removeItem('apex.ink-bloom')
+    restoreInkBloom()
+  })
+
+  it('restores the artwork switch before rendering and leaves the selected theme alone', () => {
+    const update = vi.fn()
+    const render = () => act(() => root.render(<AppearanceSettings settings={DEFAULT_SETTINGS} onUpdate={update} />))
+    const artwork = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Ink bloom artwork"]')!
+    render()
+    expect(artwork().getAttribute('aria-checked')).toBe('true')
+    act(() => artwork().click())
+    expect(document.documentElement.classList.contains('ink-bloom-off')).toBe(true)
+
+    act(() => root.render(null))
+    document.documentElement.classList.remove('ink-bloom-off')
+    restoreInkBloom()
+    render()
+    expect(artwork().getAttribute('aria-checked')).toBe('false')
+    act(() => artwork().click())
+    restoreInkBloom()
+    expect(document.documentElement.classList.contains('ink-bloom-off')).toBe(false)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('keeps ink placement and intensity when hiding and restoring artwork', () => {
+    act(() => root.render(<AppearanceSettings settings={DEFAULT_SETTINGS} onUpdate={vi.fn()} />))
+    const sidebar = container.querySelector<HTMLButtonElement>('[aria-label="Sidebar artwork"]')!
+    act(() => sidebar.click())
+    expect(document.documentElement.classList.contains('ink-bloom-no-sidebar')).toBe(true)
+    act(() => updateInkBloom({ intensity: 34, enabled: false }))
+    act(() => restoreInkBloom())
+    act(() => updateInkBloom({ enabled: true }))
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Ink intensity"]')?.value).toBe('34')
+    expect(document.documentElement.style.getPropertyValue('--ink-bloom-intensity')).toBe('0.34')
+    expect(container.querySelector('[aria-label="Sidebar artwork"]')?.getAttribute('aria-checked')).toBe('false')
   })
 
   it('offers only the bounded interface text sizes and persists the selected choice', () => {

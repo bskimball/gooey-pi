@@ -1307,6 +1307,26 @@ describe("Composer sendSignal", () => {
 		expect(document.querySelector<HTMLButtonElement>('[aria-label="Behavior mode"]')!.disabled).toBe(false);
 	});
 
+	it('lets the dock choose a model directly and reach settings from both menus', async () => {
+		const onModelChange = vi.fn();
+		renderComposer({ composerProps: { onModelChange } });
+		const picker = container.querySelector<HTMLButtonElement>('[aria-label="Choose model: Vision"]')!;
+		await act(async () => picker.click());
+		expect(document.querySelector('[aria-label="Search models"]')).not.toBeNull();
+		await act(async () => document.querySelector<HTMLButtonElement>('.dock-model [role="option"]')!.click());
+		expect(onModelChange).toHaveBeenCalledWith('provider/vision');
+		await act(async () => picker.click());
+		const allSettings = [...document.querySelectorAll('button')].find(b => b.textContent === 'All chat settings');
+		await act(async () => allSettings!.click());
+		expect(document.querySelector('[role="dialog"] .chat-settings')).not.toBeNull();
+		await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click());
+		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Add context"]')!.click());
+		const settings = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(b => b.textContent === 'Chat settings');
+		await act(async () => settings!.click());
+		expect(container.querySelector('.composer-menu')).toBeNull();
+		expect(document.querySelector('[role="dialog"] .chat-settings')).not.toBeNull();
+	});
+
 	it("orders ordinary dropdowns before other controls and retains non-Pi callbacks", async () => {
 		const onModelChange = vi.fn();
 		const onEffortChange = vi.fn();
@@ -1320,7 +1340,7 @@ describe("Composer sendSignal", () => {
 			reasoningLevels: ["low", "medium"],
 		} satisfies Partial<ComponentProps<typeof Composer>>;
 		renderComposer({ composerProps });
-		expect([...document.querySelectorAll('.composer__controls button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Add context', 'Chat settings', 'Active mode and models']);
+		expect([...document.querySelectorAll('.composer__controls button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Add context', 'Chat settings', 'Choose model: Vision', 'Active mode and models']);
 		act(() => document.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
 		const container = document.body;
 		const labels = () =>

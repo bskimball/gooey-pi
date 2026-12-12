@@ -46,6 +46,7 @@ describe('sidebar chrome', () => {
       const buttons = [...container.querySelectorAll<HTMLButtonElement>('.app-rail__top button')]
       expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Application menu', 'Show sidebar (Ctrl+B)'])
     })
+    expect(container.querySelectorAll('.app-rail__top .pi-mark')).toHaveLength(1)
     expect(container.querySelector('.app-rail__bottom button:last-child')?.getAttribute('aria-label')).toBe('Settings (Ctrl+,)')
   })
 
@@ -73,7 +74,9 @@ describe('sidebar chrome', () => {
     expect(container.querySelector('.sidebar-update')).toBeNull()
     expect([...container.querySelectorAll('.title-toolbar button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Toggle inspector'])
     expect(container.querySelector('.sidebar__brand')).toBeNull()
+    expect(sidebar.querySelector('.pi-welcome-mark, .pi-mark')).toBeNull()
     const toolbar = container.querySelector('.app-rail')!
+    expect(toolbar.querySelector('.pi-mark')?.getAttribute('aria-label')).toBe('Apex')
     const settings = toolbar.querySelector<HTMLButtonElement>('[aria-label="Settings (Ctrl+,)"]')!
     expect(settings).not.toBeNull()
     expect(settings.previousElementSibling?.getAttribute('aria-label')).toBe('Open realtime voice')

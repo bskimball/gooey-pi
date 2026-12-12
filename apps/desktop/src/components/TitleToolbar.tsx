@@ -5,7 +5,8 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
-import { ArrowLeft, GitBranch, SidebarRight } from './icons'
+import { ArrowLeft, GitBranch, Moon, SidebarRight, Sun, Waves } from './icons'
+import { updateInkBloom, useInkBloom } from '@/lib/ink-bloom'
 import { MorphInline, useInstantMotion } from './ContentMotion'
 import { IconButton } from './ui'
 import type { ProjectRecord, WorkspaceView } from '@/types/api'
@@ -61,17 +62,20 @@ interface TitleToolbarProps {
   sessionActions?: ReactNode
   inspectorOpen?: boolean
   inspectorDetached?: boolean
+  onThemeChange?(theme: 'dark' | 'light'): void
   onToggleInspector?(): void
   onBackToSession?(): void
   platform?: NodeJS.Platform
 }
 
-export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin' }: TitleToolbarProps) {
+export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onThemeChange, onBackToSession, platform = 'darwin' }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
+  const inkBloom = useInkBloom()
   const branch = gitBranch ?? project?.gitBranch
   return (
     <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
+      <span className="ink-bloom" aria-hidden="true" />
       {view !== 'session' && onBackToSession ? (
         <>
           <span {...stylex.props(baseStyles.noDrag, styles.back)} title={sessionTitle ? `${t('nav.backToSession')}: ${sessionTitle}` : t('nav.backToSession')}>
@@ -103,6 +107,14 @@ export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant =
       </div>
       <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
         {view === 'session' ? sessionActions : null}
+        {view === 'session' && onThemeChange && (
+          <span className="title-toolbar__appearance">
+            <IconButton label={t('appearance.inkBloom.label')} aria-pressed={inkBloom.enabled} onClick={() => updateInkBloom({ enabled: !inkBloom.enabled })}><Waves size={16} /></IconButton>
+            <IconButton label={t('appearance.switchTheme')} onClick={() => onThemeChange(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')}>
+              <Sun className="theme-day" size={16} /><Moon className="theme-night" size={16} />
+            </IconButton>
+          </span>
+        )}
         {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}
       </div>
     </header>

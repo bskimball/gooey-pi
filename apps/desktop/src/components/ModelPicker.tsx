@@ -1,7 +1,7 @@
 import { LayerDepthProvider, layerAnimations, useLayer, useLayerDismissal } from '@astryxdesign/core/Layer'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
-import { Brain, CaretDown, Check, MagnifyingGlass } from './icons'
+import { Brain, CaretDown, Check, MagnifyingGlass, SlidersHorizontal, X } from './icons'
 import { ApexButton } from './ui'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { ApexModelDescriptor, ApexProviderDescriptor } from '@/types/api'
@@ -14,6 +14,9 @@ interface ModelPickerProps {
   label?: string
   disabled?: boolean
   unavailableLabel?: string
+  /** The composer exposes the picker directly as well as inside Chat settings. */
+  onOpenSettings?(): void
+  onOpen?(): void
 }
 
 interface ModelGroup {
@@ -62,6 +65,15 @@ const styles = stylex.create({
     fontSize: 'var(--fs-ui)',
     fontWeight: 550,
   },
+  dockRoot: { width: 'auto', minWidth: 0, flexShrink: 1 },
+  dockTrigger: {
+    borderWidth: 0, paddingInline: 6, backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
+    color: 'var(--text)', fontWeight: 560, overflow: 'hidden',
+  },
+  dockPanel: { width: 'min(340px, calc(100vw - 24px))', borderRadius: 16, padding: 8 },
+  heading: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px 8px 10px', fontWeight: 620, fontSize: 15 },
+  close: { display: 'grid', placeItems: 'center', width: 28, height: 28, cursor: 'pointer', borderRadius: 6, color: 'var(--text-secondary)', backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' } },
+  settings: { marginTop: 5, flexShrink: 0, justifyContent: 'flex-start', gap: 9, minHeight: 35 },
   triggerOpen: {
     color: 'var(--text)',
     borderColor: 'var(--border-strong)',
@@ -305,6 +317,8 @@ export const ModelPicker = memo(function ModelPicker({
   label = 'Model',
   disabled = false,
   unavailableLabel = 'No model available',
+  onOpenSettings,
+  onOpen,
 }: ModelPickerProps) {
   const [query, setQuery] = useState('')
   // null, not a string sentinel: harness catalogs are user-authored, so a
@@ -323,6 +337,18 @@ export const ModelPicker = memo(function ModelPicker({
     lazyMount: true,
   })
   const open = layer.isOpen && !disabled
+  const dock = Boolean(onOpenSettings)
+  const [offset, setOffset] = useState(6)
+  const show = () => {
+    const trigger = triggerRef.current
+    const composer = trigger?.closest('.composer')
+    if (dock && trigger && composer) {
+      const top = composer.getBoundingClientRect().top
+      setOffset(top > 280 ? Math.round(trigger.getBoundingClientRect().top - top) + 10 : 6)
+    }
+    onOpen?.()
+    layer.show()
+  }
 
   const attachTriggerRef = useCallback((node: HTMLButtonElement | null) => {
     triggerRef.current = node
@@ -434,15 +460,15 @@ export const ModelPicker = memo(function ModelPicker({
 
   const resultCount = visibleModels.length
   const displayName = `${label === 'Model' ? '' : `${label}: `}${selected?.name ?? unavailableLabel}`
-  const accessibleLabel = `${label}: ${selected?.name ?? unavailableLabel}`
-  const rootStylex = stylex.props(styles.root)
-  const popoverStylex = stylex.props(styles.popover, layerAnimations.below)
+  const accessibleLabel = `${dock ? 'Choose model' : label}: ${selected?.name ?? unavailableLabel}`
+  const rootStylex = stylex.props(styles.root, dock && styles.dockRoot)
+  const popoverStylex = stylex.props(styles.popover, dock && styles.dockPanel, dock ? layerAnimations.above : layerAnimations.below)
   const providersStylex = stylex.props(styles.providers)
   const resultsStylex = stylex.props(styles.results)
 
   return (
     <div
-      className={`model-picker ${rootStylex.className ?? ''}`.trim()}
+      className={`${dock ? 'dock-model' : 'model-picker'} ${rootStylex.className ?? ''}`.trim()}
       style={rootStylex.style}
       ref={rootRef}
       onKeyDown={(event) => {
@@ -458,8 +484,8 @@ export const ModelPicker = memo(function ModelPicker({
         label={accessibleLabel}
         ref={attachTriggerRef}
         type="button"
-        className="model-picker__trigger"
-        xstyle={[styles.trigger, open && styles.triggerOpen]}
+        className={dock ? 'dock-model__trigger' : 'model-picker__trigger'}
+        xstyle={[styles.trigger, dock && styles.dockTrigger, open && styles.triggerOpen]}
         aria-label={accessibleLabel}
         title={accessibleLabel}
         aria-haspopup="listbox"
@@ -468,17 +494,17 @@ export const ModelPicker = memo(function ModelPicker({
         disabled={disabled || !groups.length}
         onClick={() => {
           if (open) close()
-          else layer.show()
+          else show()
         }}
         onKeyDown={(event) => {
           if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
             event.preventDefault()
-            layer.show()
+            show()
           }
         }}
       >
         <span {...stylex.props(styles.triggerLead)}>
-          <Brain size={14} {...stylex.props(styles.triggerIcon)} aria-hidden="true" />
+          {!dock && <Brain size={14} {...stylex.props(styles.triggerIcon)} aria-hidden="true" />}
           <span {...stylex.props(styles.triggerText)}>{displayName}</span>
         </span>
       </ApexButton>
@@ -507,6 +533,12 @@ export const ModelPicker = memo(function ModelPicker({
                 close()
               }}
             >
+              {dock && (
+                <div {...stylex.props(styles.heading)}>
+                  Model
+                  <button type="button" aria-label="Close model picker" onClick={() => close(true)} {...stylex.props(styles.close)}><X size={15} /></button>
+                </div>
+              )}
               <div {...stylex.props(styles.searchRow)}>
                 <TextInput
                   ref={searchRef}
@@ -613,7 +645,7 @@ export const ModelPicker = memo(function ModelPicker({
                             <span {...stylex.props(styles.check)}>{isSelected ? <Check size={13} /> : null}</span>
                             <span {...stylex.props(styles.identity)}>
                               <strong {...stylex.props(styles.identityName)}>{candidate.name}</strong>
-                              {candidate.id !== candidate.name ? <small {...stylex.props(styles.identityId)}>{candidate.id}</small> : null}
+                              {!dock && candidate.id !== candidate.name ? <small {...stylex.props(styles.identityId)}>{candidate.id}</small> : null}
                             </span>
                             {!candidate.available ? <span {...stylex.props(styles.availability)}>Connect</span> : null}
                           </button>
@@ -628,10 +660,14 @@ export const ModelPicker = memo(function ModelPicker({
                   </div>
                 ) : null}
               </div>
+              {onOpenSettings && (
+                <ApexButton compact variant="quiet" icon={<SlidersHorizontal size={16} />} xstyle={styles.settings}
+                  onClick={() => { close(); onOpenSettings() }}>All chat settings</ApexButton>
+              )}
             </div>
           </LayerDepthProvider>
         ) : null,
-        { placement: 'below', alignment: 'start', offset: 6 },
+        { placement: dock ? 'above' : 'below', alignment: 'start', offset },
       )}
     </div>
   )

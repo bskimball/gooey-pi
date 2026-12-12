@@ -53,6 +53,7 @@ import { SideConversations } from "./side-conversations";
 import { FinishTaskService } from "./finish-task";
 import { WorktreeProvenance } from "./worktree-provenance";
 import { AgentCollaborationBridge } from "./collaboration/agent-bridge";
+import { HandoffService } from "./collaboration/handoffs";
 import { ActivityCoordinatorService, buildCoordinatorInstructions, linkSpaceSession } from "./collaboration/coordinator";
 import { BackgroundJobBridge } from "./background-jobs";
 import { DesktopUiBridge } from "./desktop-ui-bridge";
@@ -1206,7 +1207,19 @@ async function bootstrap(): Promise<void> {
 		extensionPath: piBrowserExtensionPath,
 		skillPath: browserSkillPath,
 	});
+	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager);
+	activityCoordinator = coordinator;
+	const handoffs = new HandoffService({
+		filePath: join(userDataPath, "handoffs.json"),
+		projects: piProjects,
+		sessions: piSessions,
+		agents: piManager,
+		coordinator,
+		globalPath: () => stateStore.snapshot().globalCoordinatorSession,
+		grants: () => stateStore.getProjects(),
+	});
 	const collaborationBridge = new AgentCollaborationBridge({
+		handoffs,
     onSessionCreated: (sourcePath, session, projectId) => linkSpaceSession(stateStore, sourcePath, session, projectId),
 		globalCoordinatorPath: () => stateStore.snapshot().globalCoordinatorSession,
 		authorizedProjects: () => stateStore.getProjects(),
@@ -1398,8 +1411,6 @@ async function bootstrap(): Promise<void> {
 		return { meta: structuredClone(meta), settings: currentSettings };
 	};
 	trustedRendererUrl = resolveRendererUrl();
-	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager);
-	activityCoordinator = coordinator;
 	ipc = registerIpc(
 		{
 			meta,
@@ -1414,6 +1425,7 @@ async function bootstrap(): Promise<void> {
 			extensionPathContext,
 			agents: piManager,
 			coordinator,
+			handoffs,
 			terminals,
 			backgroundJobs: jobsBridge,
 			desktopUi: uiBridge,

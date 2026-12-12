@@ -1040,7 +1040,11 @@ export interface ProviderLocalWeeklyUsage {
   topModels: Array<{ model: string; messages: number; totalTokens: number }>
 }
 
+export type QuotaResetOutcome = 'reset' | 'already_redeemed' | 'no_credit' | 'nothing_to_reset' | 'busy' | 'cancelled' | 'stale' | 'unavailable' | 'unknown'
+
 export interface ProviderQuotaCard {
+  /** Banked one-time resets, never inferred from a scheduled refresh or billing credits. */
+  availableResets?: number
   id: string
   name: string
   trackingMode: QuotaTrackingMode
@@ -1080,10 +1084,66 @@ export interface QuotaOverview {
   totals7d: { messages: number; totalTokens: number; estimatedCostUsd: number; activeProviders: number }
 }
 
+export interface HandoffEndpoint {
+  sessionId: string
+  projectId: string
+  projectName: string
+  title: string
+  kind: 'session' | 'chief'
+}
+
+export interface HandoffDestination extends HandoffEndpoint {
+  /** Short-lived host reference to the reviewed source and destination catalog. */
+  reviewToken?: string
+  status: 'running' | 'idle' | 'saved' | 'waiting'
+}
+
+export type HandoffStatus = 'proposed' | 'sending' | 'queued' | 'delivered' | 'working' | 'needs_user' | 'ready' | 'closed' | 'failed'
+
+export interface HandoffBrief {
+  assignment: string
+  context?: string
+  deliverable?: string
+  due?: string
+  sourceLabel?: string
+}
+
+export interface HandoffDraft extends HandoffBrief {
+  reviewToken?: string
+  targetSessionId: string
+  intent: PromptDeliveryIntent
+}
+
+export interface HandoffRecord extends HandoffBrief {
+  id: string
+  source: HandoffEndpoint
+  target: HandoffEndpoint
+  intent: PromptDeliveryIntent
+  status: HandoffStatus
+  parentId?: string
+  createdAt: string
+  updatedAt: string
+  reply?: string
+  error?: string
+  returnedAt?: string
+}
+
+/** Trusted desktop actions. Session tools may propose a draft but never call send or returnReply. */
+export interface HandoffApi {
+  destinations(sourceSessionId: string): Promise<HandoffDestination[]>
+  send(sourceSessionId: string, draft: HandoffDraft, proposalId?: string): Promise<HandoffRecord>
+  list(): Promise<HandoffRecord[]>
+  close(id: string): Promise<HandoffRecord>
+  returnReply(id: string): Promise<HandoffRecord>
+  onChanged(listener: () => void): () => void
+}
+
 export interface ApexApi {
+  handoffs?: HandoffApi
   quota: {
     getOverview(): Promise<QuotaOverview>
     refresh(): Promise<QuotaOverview>
+    useCodexReset(): Promise<QuotaResetOutcome>
     onChanged(callback: (overview: QuotaOverview) => void): () => void
   }
   spaces: {

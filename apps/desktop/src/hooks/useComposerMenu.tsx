@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { At, ChatCircleText, Command, File, Folder, Gauge, Paperclip, Sparkle } from '@/components/icons'
+import { ArrowSquareOut, At, ChatCircleText, Command, File, Folder, Gauge, Paperclip, SlidersHorizontal, Sparkle } from '@/components/icons'
 import { useProjectFileIndex } from '@/hooks/useProjectFileIndex'
 import {
   capabilitiesForMention,
@@ -20,6 +20,7 @@ export interface ComposerSuggestion {
   key: string
   label: string
   detail?: string
+  shortcut?: string
   icon: ReactNode
   choose(): void
 }
@@ -52,6 +53,8 @@ export interface ComposerMenuOptions {
   insert(text: string): void
   setDraft(text: string): void
   openFilePicker(): void
+  openSettings(): void
+  openHandoff?(): void
   rememberSession(session: SessionRecord): void
   onModelChange(value: string): void
   onEffortChange(value: ApexThinkingLevel): void
@@ -118,9 +121,11 @@ export function useComposerMenu(options: ComposerMenuOptions) {
     if (menu === 'mention' && mention) return mentionSuggestions(mention)
     if (menu === 'add') {
       return [
-        { key: 'files', label: 'Add files', detail: 'Attach images, or reference other files by path', icon: <Paperclip size={14} />, choose: options.openFilePicker },
-        { key: 'skill', label: 'Use a skill', detail: 'Invoke an enabled skill with $', icon: <Sparkle size={14} />, choose: () => options.insert('$') },
-        { key: 'mention', label: 'Reference a file, session, or capability', detail: 'Search project files, sidebar work, or enabled extensions with @', icon: <At size={14} />, choose: () => options.insert('@') },
+        { key: 'files', label: 'Add files', detail: 'Attach images or reference files by path', icon: <Paperclip size={18} />, choose: options.openFilePicker },
+        { key: 'skill', label: 'Use a skill', detail: 'Choose an enabled skill', shortcut: '$', icon: <Sparkle size={18} />, choose: () => options.insert('$') },
+        { key: 'mention', label: 'Add a reference', detail: 'Reference a file, session, or capability', shortcut: '@', icon: <At size={18} />, choose: () => options.insert('@') },
+        ...(options.openHandoff ? [{ key: 'handoff', label: 'Hand off to…', detail: 'Review a brief for another session or the Chief', icon: <ArrowSquareOut size={18} />, choose: options.openHandoff }] : []),
+        { key: 'settings', label: 'Chat settings', icon: <SlidersHorizontal size={18} />, choose: options.openSettings },
       ]
     }
     return []

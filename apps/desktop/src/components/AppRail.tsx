@@ -8,7 +8,7 @@ import { useI18n } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { availableProjectScripts } from '@/lib/project-scripts'
 import { Code, Gear, Terminal, SidebarLeft, Waveform, Play, Square } from './icons'
-import { IconButton } from './ui'
+import { IconButton, PiMark } from './ui'
 
 const WindowsAppMenu = lazy(() => import('./WindowsAppMenu'))
 
@@ -66,7 +66,7 @@ export function AppRail({ view, vscodeProject, activeProjectScriptKind, onRunPro
   return (
     <nav aria-label="App controls" className={`app-rail drag-region ${stylex.props(baseStyles.dragRegion, railStyles.rail, platform === 'darwin' && railStyles.macRail).className ?? ''}`}>
       <div className={`app-rail__top no-drag ${stylex.props(baseStyles.noDrag, railStyles.group).className ?? ''}`}>
-        {platform === 'win32' ? <Suspense fallback={null}><WindowsAppMenu /></Suspense> : null}
+        {platform === 'win32' ? <Suspense fallback={<PiMark size={28} />}><WindowsAppMenu /></Suspense> : <PiMark size={28} />}
         <IconButton xstyle={[railStyles.button, sidebarOpen && railStyles.active]} className={sidebarOpen ? 'is-active' : ''} label={`${sidebarOpen ? 'Hide' : 'Show'} sidebar (${sidebarShortcut})`} aria-pressed={sidebarOpen} onClick={onToggleSidebar}><SidebarLeft size={16} /></IconButton>
       </div>
       <div className={`app-rail__bottom no-drag ${stylex.props(baseStyles.noDrag, railStyles.group, railStyles.bottom).className ?? ''}`}>

@@ -1,37 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 172 172" width="1024" height="1024" fill="none">
-  <!-- Apex wave crest: same artwork as PiWelcomeMark in src/components/ui.tsx. -->
-  <defs>
-    <clipPath id="apex-crest-clip">
-      <circle cx="80" cy="80" r="67"/>
-    </clipPath>
-  </defs>
-  <circle cx="80" cy="80" r="74" fill="#0b1119"/>
-  <g clip-path="url(#apex-crest-clip)">
-    <circle cx="50" cy="48" r="13" fill="#38bdf8" fill-opacity="0.14"/>
-    <circle cx="50" cy="48" r="9.5" stroke="#7dd3fc" stroke-opacity="0.45" stroke-width="1.5"/>
-    <path d="M42 106 C45 68 63 38 99 20 C90 42 87 63 95 83 L86 87 L96 104 Z" fill="#f4f8fb"/>
-    <path d="M55 96 C58 68 71 44 93 26" stroke="#0b1119" stroke-width="2.6" stroke-linecap="round"/>
-    <path d="M66 78 L78 72 M63 86 L77 80 M60 94 L76 88" stroke="#0b1119" stroke-width="2.2" stroke-linecap="round"/>
-    <circle cx="34" cy="118" r="42" fill="#0b1119"/>
-    <circle cx="34" cy="118" r="42" stroke="#f4f8fb" stroke-width="2.6"/>
-    <circle cx="34" cy="118" r="33" stroke="#7dd3fc" stroke-opacity="0.85" stroke-width="2"/>
-    <circle cx="34" cy="118" r="24" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.8"/>
-    <circle cx="34" cy="118" r="15" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1.6"/>
-    <circle cx="126" cy="118" r="42" fill="#0b1119"/>
-    <circle cx="126" cy="118" r="42" stroke="#f4f8fb" stroke-width="2.6"/>
-    <circle cx="126" cy="118" r="33" stroke="#7dd3fc" stroke-opacity="0.85" stroke-width="2"/>
-    <circle cx="126" cy="118" r="24" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.8"/>
-    <circle cx="126" cy="118" r="15" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1.6"/>
-    <circle cx="80" cy="136" r="46" fill="#0b1119"/>
-    <circle cx="80" cy="136" r="46" stroke="#f4f8fb" stroke-width="3"/>
-    <circle cx="80" cy="136" r="37" stroke="#7dd3fc" stroke-opacity="0.9" stroke-width="2.2"/>
-    <circle cx="80" cy="136" r="28" stroke="#38bdf8" stroke-opacity="0.75" stroke-width="2"/>
-    <circle cx="80" cy="136" r="19" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.8"/>
-    <circle cx="80" cy="136" r="10" stroke="#f4f8fb" stroke-opacity="0.5" stroke-width="1.6"/>
-    <circle cx="105" cy="54" r="2.2" fill="#f4f8fb"/>
-    <circle cx="111" cy="62" r="1.6" fill="#7dd3fc"/>
-    <circle cx="36" cy="70" r="1.8" fill="#7dd3fc"/>
-  </g>
-  <circle cx="80" cy="80" r="73" stroke="#f4f8fb" stroke-width="3.5"/>
-  <circle cx="80" cy="80" r="67" stroke="#f4f8fb" stroke-opacity="0.32" stroke-width="1.25"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" fill="none"><defs><clipPath id="island"><circle cx="100" cy="100" r="87"/></clipPath></defs><circle cx="100" cy="100" r="95" fill="#0b1119" opacity="1" stroke="#edf1f8" stroke-width="4.5"/><circle cx="100" cy="100" r="87" fill="none" opacity="0.42" stroke="#edf1f8" stroke-width="1.4"/><g clip-path="url(#island)"><circle cx="155.9" cy="76.21" r="1.31" fill="#7eb0dc" opacity="0.65" />
+<circle cx="146.15" cy="100.09" r="1.1" fill="#7eb0dc" opacity="0.65" />
+<circle cx="121.04" cy="56.15" r="0.79" fill="#7eb0dc" opacity="0.65" />
+<circle cx="132.63" cy="97.12" r="0.6" fill="#7eb0dc" opacity="0.65" />
+<circle cx="141.96" cy="93.53" r="1.66" fill="#7eb0dc" opacity="0.65" />
+<circle cx="122.36" cy="73.66" r="1.38" fill="#7eb0dc" opacity="0.65" />
+<circle cx="148.06" cy="68.45" r="1.68" fill="#7eb0dc" opacity="0.65" />
+<circle cx="165.83" cy="58.81" r="1.16" fill="#7eb0dc" opacity="0.65" />
+<circle cx="138.68" cy="56.45" r="0.96" fill="#7eb0dc" opacity="0.65" />
+<circle cx="135.78" cy="88.91" r="0.57" fill="#7eb0dc" opacity="0.65" /><circle cx="62" cy="62" r="14" fill="#38bdf8" opacity="0.21" /><circle cx="62" cy="62" r="10" fill="none" opacity="0.96" stroke="#7dd3fc" stroke-width="1.7"/><path fill="#edf1f8" d="M46 135C50 94 75 52 123 27C110 55 109 82 121 104L112 110L125 124Z" /><path d="M61 118Q70 69 115 34" stroke="#0b1119" stroke-width="3.4" opacity="1" stroke-linecap="round"/><path fill="#0b1119" d="M77 100Q92 88 105 90Q93 92 77 100" /><path fill="#0b1119" d="M74 107Q90 96 102 98Q92 99 74 107" /><circle cx="133" cy="71" r="3.1" fill="#edf1f8" opacity="1" /><circle cx="143" cy="80" r="2.2" fill="#7dd3fc" opacity="1" /><circle cx="50" cy="91" r="2.5" fill="#38bdf8" opacity="1" /><path fill="#0b1119" d="M0 96 Q40 80 90 111 T200 95V210H0Z" /><path fill="#7dd3fc" d="M0 107Q37 82 86 114T200 93Q154 166 94 136T0 123Z" /><path fill="#38bdf8" d="M-5 146Q43 93 102 134T205 108Q159 201 84 150T0 158Z" /><path fill="#2d6595" d="M5 160Q45 112 102 153T199 142Q136 211 82 164Q45 141 5 160Z" /><path d="M15 102 C68 83 97 160 181 107" stroke="#edf1f8" stroke-width="3.1" opacity="1" /><circle cx="107.11" cy="182.52" r="1.91" fill="#edf1f8" opacity="0.73" />
+<circle cx="107.66" cy="171.83" r="0.68" fill="#edf1f8" opacity="0.61" />
+<circle cx="111.83" cy="137.72" r="0.52" fill="#edf1f8" opacity="0.78" />
+<circle cx="145.52" cy="171.71" r="0.79" fill="#edf1f8" opacity="0.9" />
+<circle cx="39.65" cy="164.88" r="2.04" fill="#edf1f8" opacity="0.72" />
+<circle cx="126.25" cy="158.76" r="1.33" fill="#edf1f8" opacity="0.56" />
+<circle cx="77.51" cy="124.03" r="1.35" fill="#edf1f8" opacity="0.56" />
+<circle cx="37.53" cy="148.03" r="0.94" fill="#edf1f8" opacity="0.9" />
+<circle cx="111.27" cy="172.12" r="1.42" fill="#edf1f8" opacity="0.84" />
+<circle cx="50.67" cy="163.8" r="1.02" fill="#edf1f8" opacity="0.6" />
+<circle cx="32.29" cy="152.67" r="2.65" fill="#edf1f8" opacity="0.74" />
+<circle cx="96.51" cy="151.2" r="0.88" fill="#edf1f8" opacity="0.84" />
+<circle cx="52.67" cy="125.35" r="0.61" fill="#edf1f8" opacity="0.47" />
+<circle cx="150.05" cy="131.88" r="1.71" fill="#edf1f8" opacity="0.55" />
+<circle cx="49.28" cy="179.64" r="0.43" fill="#edf1f8" opacity="0.47" />
+<circle cx="103.86" cy="155.55" r="1.87" fill="#edf1f8" opacity="0.64" />
+<circle cx="36.55" cy="172.45" r="0.71" fill="#edf1f8" opacity="0.25" />
+<circle cx="70.22" cy="175.72" r="1.39" fill="#edf1f8" opacity="0.32" />
+<circle cx="87.97" cy="157.75" r="1.75" fill="#edf1f8" opacity="0.63" />
+<circle cx="132.04" cy="169.21" r="0.66" fill="#edf1f8" opacity="0.4" />
+<circle cx="126.38" cy="164.16" r="1.16" fill="#edf1f8" opacity="0.33" />
+<circle cx="102.47" cy="179.87" r="1.55" fill="#edf1f8" opacity="0.76" />
+<circle cx="143" cy="152.62" r="0.41" fill="#edf1f8" opacity="0.68" />
+<circle cx="133.33" cy="158.14" r="2.07" fill="#edf1f8" opacity="0.64" />
+<circle cx="145.17" cy="153.99" r="0.69" fill="#edf1f8" opacity="0.56" />
+<circle cx="72.27" cy="172.7" r="0.42" fill="#edf1f8" opacity="0.58" />
+<circle cx="112.89" cy="138.69" r="0.42" fill="#edf1f8" opacity="0.9" />
+<circle cx="88.61" cy="162.09" r="1.16" fill="#edf1f8" opacity="0.46" />
+<circle cx="104.14" cy="130.29" r="0.77" fill="#edf1f8" opacity="0.7" />
+<circle cx="48.05" cy="186.35" r="0.59" fill="#edf1f8" opacity="0.52" />
+<circle cx="88.81" cy="179.2" r="1.12" fill="#edf1f8" opacity="0.58" />
+<circle cx="156.05" cy="154.64" r="2.02" fill="#edf1f8" opacity="0.47" />
+<circle cx="71.57" cy="132.21" r="0.51" fill="#edf1f8" opacity="0.61" />
+<circle cx="69.95" cy="180.83" r="1.21" fill="#edf1f8" opacity="0.25" />
+<circle cx="83.3" cy="158.21" r="0.47" fill="#edf1f8" opacity="0.9" />
+<circle cx="119.91" cy="159.18" r="1.12" fill="#edf1f8" opacity="0.27" />
+<circle cx="41.46" cy="173.72" r="1.52" fill="#edf1f8" opacity="0.5" />
+<circle cx="158.54" cy="159.92" r="1.53" fill="#edf1f8" opacity="0.56" />
+<circle cx="39.04" cy="152.6" r="0.74" fill="#edf1f8" opacity="0.46" />
+<circle cx="99.28" cy="172.9" r="2.11" fill="#edf1f8" opacity="0.73" />
+<circle cx="82.36" cy="167.6" r="1.44" fill="#edf1f8" opacity="0.44" />
+<circle cx="43.6" cy="159.22" r="0.56" fill="#edf1f8" opacity="0.25" />
+<circle cx="117.6" cy="164.04" r="1.95" fill="#edf1f8" opacity="0.85" />
+<circle cx="136.82" cy="154.83" r="1.19" fill="#edf1f8" opacity="0.81" />
+<circle cx="66.06" cy="169.43" r="0.95" fill="#edf1f8" opacity="0.56" />
+<circle cx="152.85" cy="170.17" r="0.96" fill="#edf1f8" opacity="0.32" />
+<circle cx="148.19" cy="171.05" r="2.35" fill="#edf1f8" opacity="0.82" />
+<circle cx="67.51" cy="141.78" r="2.28" fill="#edf1f8" opacity="0.44" />
+<circle cx="96.37" cy="173.62" r="1.16" fill="#edf1f8" opacity="0.64" />
+<circle cx="80.73" cy="127.98" r="1.37" fill="#edf1f8" opacity="0.88" />
+<circle cx="56.4" cy="180.92" r="0.91" fill="#edf1f8" opacity="0.52" />
+<circle cx="87.41" cy="172.4" r="2.01" fill="#edf1f8" opacity="0.76" />
+<circle cx="97.84" cy="165.39" r="2.6" fill="#edf1f8" opacity="0.26" /></g></svg>

@@ -556,18 +556,69 @@ describe('Composer submission lifecycle', () => {
     })
   }
 
-  it.each(['queue', 'steer'] as const)('keeps both follow-up buttons explicit with %s on Enter', async (preference) => {
-    const send = renderComposer(vi.fn(async () => undefined), true, true, preference)
-    const queue = container.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')!
-    const steer = container.querySelector<HTMLButtonElement>('[aria-label="Steer this run"]')!
-    expect(queue.disabled).toBe(true)
-    expect(steer.disabled).toBe(true)
-    expect((preference === 'queue' ? queue : steer).getAttribute('aria-keyshortcuts')).toBe('Enter')
-    await setDraft('After this turn')
-    await act(async () => queue.click())
+  it('shows a single primary submit action, Stop control, and readable alternate-shortcut hint while busy', async () => {
+    const send = renderComposer(vi.fn(async () => undefined), true, true)
+    const steer = container.querySelector<HTMLButtonElement>('[aria-label="Steer this run"]')
+    const queue = container.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Stop Pi"]')
+    const hint = container.querySelector<HTMLElement>('.composer__shortcut-hint')
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    expect(steer).not.toBeNull()
+    expect(queue).toBeNull()
+    expect(stop).not.toBeNull()
+    expect(steer!.disabled).toBe(true)
+    expect(steer!.getAttribute('aria-keyshortcuts')).toBe('Enter')
+    expect(textarea.placeholder).toBe('Send a follow-up…')
+    expect(textarea.getAttribute('aria-description')).toBe('Enter to steer, Ctrl+Enter to queue.')
+    expect(hint?.textContent).toBe('Ctrl+Enter to queue')
+
     await setDraft('During this turn')
-    await act(async () => steer.click())
-    expect(send.mock.calls).toEqual([['After this turn', [], 'queue'], ['During this turn', [], 'steer']])
+    expect(steer!.disabled).toBe(false)
+    expect(container.querySelector('.composer__shortcut-hint')?.textContent).toBe('Ctrl+Enter to queue')
+    await act(async () => steer!.click())
+    expect(send).toHaveBeenCalledWith('During this turn', [], 'steer')
+  })
+
+  it('reverses the single busy action and hint when Enter is configured to queue', async () => {
+    const send = renderComposer(vi.fn(async () => undefined), true, true, 'queue')
+    const queue = container.querySelector<HTMLButtonElement>('[aria-label="Queue message"]')
+    const steer = container.querySelector<HTMLButtonElement>('[aria-label="Steer this run"]')
+    const hint = container.querySelector<HTMLElement>('.composer__shortcut-hint')
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    expect(queue).not.toBeNull()
+    expect(steer).toBeNull()
+    expect(queue!.disabled).toBe(true)
+    expect(queue!.getAttribute('aria-keyshortcuts')).toBe('Enter')
+    expect(textarea.getAttribute('aria-description')).toBe('Enter to queue, Ctrl+Enter to steer.')
+    expect(hint?.textContent).toBe('Ctrl+Enter to steer')
+
+    await setDraft('After this turn')
+    await act(async () => queue!.click())
+    expect(send).toHaveBeenCalledWith('After this turn', [], 'queue')
+  })
+
+  it('uses the macOS primary modifier in the busy shortcut hint and hides the hint when idle', () => {
+    const ownPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    const ownUserAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' })
+    try {
+      renderComposer(vi.fn(), true, true, 'steer')
+      expect(container.querySelector('.composer__shortcut-hint')?.textContent).toBe('⌘↩ to queue')
+      expect(container.querySelector('textarea')?.getAttribute('aria-description')).toBe('Enter to steer, ⌘↩ to queue.')
+
+      renderComposer(vi.fn(), true, false, 'steer')
+      expect(container.querySelector('.composer__shortcut-hint')).toBeNull()
+      expect(container.querySelector('[aria-label="Stop Pi"]')).toBeNull()
+      expect(container.querySelector('[aria-label="Send message"]')).not.toBeNull()
+    } finally {
+      if (ownPlatform) Object.defineProperty(navigator, 'platform', ownPlatform)
+      else Reflect.deleteProperty(navigator, 'platform')
+      if (ownUserAgent) Object.defineProperty(navigator, 'userAgent', ownUserAgent)
+      else Reflect.deleteProperty(navigator, 'userAgent')
+    }
   })
 
   it('keeps the textarea editable while a submission is starting', () => {
@@ -618,7 +669,7 @@ describe('Composer context usage and stop control', () => {
 
   it('allows stopping a busy run without allowing an empty steer', () => {
     const onStop = vi.fn()
-    const onSend = renderComposer(vi.fn(), true, true, 'queue', { onStop })
+    const onSend = renderComposer(vi.fn(), true, true, undefined, { onStop })
     const stop = container.querySelector<HTMLButtonElement>('button[aria-label="Stop Pi"]')!
     const steer = container.querySelector<HTMLButtonElement>('button[aria-label="Steer this run"]')!
 

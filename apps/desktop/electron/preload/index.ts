@@ -90,9 +90,18 @@ const api: ApexApi = {
 			return webUtils.getPathForFile(file);
 		},
 	},
+	handoffs: {
+		destinations: (source) => invoke("handoffs:destinations", source),
+		list: () => invoke("handoffs:list"),
+		send: (source, draft, proposal) => invoke("handoffs:send", source, draft, proposal),
+		close: (id) => invoke("handoffs:close", id),
+		returnReply: (id) => invoke("handoffs:return", id),
+		onChanged: (listener) => subscribeSignal("handoffs:changed", listener),
+	},
 	quota: {
 		getOverview: () => invoke("quota:get-overview"),
 		refresh: () => invoke("quota:refresh"),
+		useCodexReset: () => invoke("quota:use-codex-reset"),
 		onChanged: (callback) => subscribe<QuotaOverview>("quota:changed", callback),
 	},
 	updates: {

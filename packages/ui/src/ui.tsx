@@ -15,7 +15,6 @@ import {
   isValidElement,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -851,93 +850,18 @@ export function useAppShellOverlay(active: boolean): void {
 }
 
 export function PiMark({ size = 24 }: { size?: number }) {
-  // Option 2 ("The Apex Fang"): a razor-edged shark-tooth "A" silhouette with
-  // a rolling wave-trough crossbar and under-crest accent.
+  // The two Ink bloom variants differ only in the fin, which follows the theme's text color.
   return (
-    <span className={`pi-mark ${stylex.props(workbenchStyles.piMark).className ?? ""}`} style={{ width: size, height: size }} role="img" aria-label="Pi">
-      <svg viewBox="0 0 100 100" fill="none" focusable="false" aria-hidden="true" {...stylex.props(logosStyles.markSvg)}>
-        <path
-          fillRule="evenodd"
-          clipRule="evenodd"
-          d="M50 8 C60 24 74 51 86 81 C87.6 85 84 88.8 80 86.8 L67 80 C61 68 55.5 64 50 64 C44.5 64 39 68 33 80 L20 86.8 C16 88.8 12.4 85 14 81 C26 51 40 24 50 8 Z M50 27 C45 37 40.5 46 37.5 54.5 C45 49.5 55 49.5 62.5 54.5 C59.5 46 55 37 50 27 Z"
-          fill="currentColor"
-        />
-        <path
-          d="M27 89 C37 78 46 76 54 81.5 C60.5 85.8 66.5 84.5 73 79.5 C66.5 90 56.5 92.5 47 87.8 C39.5 84 33.5 85.2 27 89 Z"
-          fill="#38bdf8"
-        />
-      </svg>
-    </span>
+    <svg className={`pi-mark ${stylex.props(logosStyles.mark).className ?? ''}`} width={size} height={size} viewBox="0 0 128 128" role="img" aria-label="Apex" focusable="false">
+      <path fill="currentColor" d="M3 114C10 77 35 33 78 7C73 63 91 88 125 114H87C71 96 63 76 59 52C44 68 35 89 31 114Z" />
+      <path fill="#38bdf8" d="M3 110Q29 70 63 82Q96 93 121 74Q102 107 68 101C43 95 30 94 3 110Z" />
+      <circle cx="100" cy="57" r="7.2" fill="#7dd3fc" />
+    </svg>
   )
 }
 
-export function PiWelcomeMark({ size = 88 }: { size?: number }) {
-  // Option 3 ("Seigaiha Fin Mon"): Japanese circular kamon crest with layered
-  // concentric Seigaiha ocean waves and a swept shark dorsal fin slicing upward.
-  const clipId = useId()
-  return (
-    <span className={`pi-welcome-mark ${stylex.props(workbenchStyles.piWelcomeMark).className ?? ""}`} style={{ width: size, height: size }} role="img" aria-label="Apex wave crest">
-      <svg viewBox="0 0 160 160" fill="none" focusable="false" aria-hidden="true" {...stylex.props(logosStyles.welcomeSvg)}>
-        <defs>
-          <clipPath id={clipId}>
-            <circle cx="80" cy="80" r="67" {...stylex.props(logosStyles.shape)} />
-          </clipPath>
-        </defs>
-        <circle cx="80" cy="80" r="74" fill="#0b1119" {...stylex.props(logosStyles.shape)} />
-        <g clipPath={`url(#${clipId})`} {...stylex.props(logosStyles.shape)}>
-          <g className={`pi-welcome-mark__moon ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkMoon).className ?? ""}`}>
-            <circle cx="50" cy="48" r="13" fill="#38bdf8" fillOpacity="0.14" {...stylex.props(logosStyles.shape)} />
-            <circle cx="50" cy="48" r="9.5" stroke="#7dd3fc" strokeOpacity="0.45" strokeWidth="1.5" {...stylex.props(logosStyles.shape)} />
-          </g>
-          <g className={`pi-welcome-mark__fin ${stylex.props(logosStyles.shape, logosStyles.fin).className ?? ""}`}>
-            <path
-              d="M42 106 C45 68 63 38 99 20 C90 42 87 63 95 83 L86 87 L96 104 Z"
-              fill="currentColor"
-            />
-            <path
-              d="M55 96 C58 68 71 44 93 26"
-              stroke="#0b1119"
-              strokeWidth="2.6"
-              strokeLinecap="round"
-            />
-            <path
-              d="M66 78 L78 72 M63 86 L77 80 M60 94 L76 88"
-              stroke="#0b1119"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-            />
-          </g>
-          <g className={`pi-welcome-mark__wave pi-welcome-mark__wave--left ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkWaveLeft).className ?? ""}`}>
-            <circle cx="34" cy="118" r="42" fill="#0b1119" {...stylex.props(logosStyles.shape)} />
-            <circle cx="34" cy="118" r="42" stroke="currentColor" strokeWidth="2.6" {...stylex.props(logosStyles.shape)} />
-            <circle cx="34" cy="118" r="33" stroke="#7dd3fc" strokeOpacity="0.85" strokeWidth="2" {...stylex.props(logosStyles.shape)} />
-            <circle cx="34" cy="118" r="24" stroke="#38bdf8" strokeOpacity="0.7" strokeWidth="1.8" {...stylex.props(logosStyles.shape)} />
-            <circle cx="34" cy="118" r="15" stroke="#38bdf8" strokeOpacity="0.5" strokeWidth="1.6" {...stylex.props(logosStyles.shape)} />
-          </g>
-          <g className={`pi-welcome-mark__wave pi-welcome-mark__wave--right ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkWaveRight).className ?? ""}`}>
-            <circle cx="126" cy="118" r="42" fill="#0b1119" {...stylex.props(logosStyles.shape)} />
-            <circle cx="126" cy="118" r="42" stroke="currentColor" strokeWidth="2.6" {...stylex.props(logosStyles.shape)} />
-            <circle cx="126" cy="118" r="33" stroke="#7dd3fc" strokeOpacity="0.85" strokeWidth="2" {...stylex.props(logosStyles.shape)} />
-            <circle cx="126" cy="118" r="24" stroke="#38bdf8" strokeOpacity="0.7" strokeWidth="1.8" {...stylex.props(logosStyles.shape)} />
-            <circle cx="126" cy="118" r="15" stroke="#38bdf8" strokeOpacity="0.5" strokeWidth="1.6" {...stylex.props(logosStyles.shape)} />
-          </g>
-          <g className={`pi-welcome-mark__wave pi-welcome-mark__wave--front ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkWaveFront).className ?? ""}`}>
-            <circle cx="80" cy="136" r="46" fill="#0b1119" {...stylex.props(logosStyles.shape)} />
-            <circle cx="80" cy="136" r="46" stroke="currentColor" strokeWidth="3" {...stylex.props(logosStyles.shape)} />
-            <circle cx="80" cy="136" r="37" stroke="#7dd3fc" strokeOpacity="0.9" strokeWidth="2.2" {...stylex.props(logosStyles.shape)} />
-            <circle cx="80" cy="136" r="28" stroke="#38bdf8" strokeOpacity="0.75" strokeWidth="2" {...stylex.props(logosStyles.shape)} />
-            <circle cx="80" cy="136" r="19" stroke="#38bdf8" strokeOpacity="0.6" strokeWidth="1.8" {...stylex.props(logosStyles.shape)} />
-            <circle cx="80" cy="136" r="10" stroke="currentColor" strokeOpacity="0.5" strokeWidth="1.6" {...stylex.props(logosStyles.shape)} />
-          </g>
-          <circle className={`pi-welcome-mark__spray ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkSpray).className ?? ""}`} cx="105" cy="54" r="2.2" fill="currentColor" />
-          <circle className={`pi-welcome-mark__spray pi-welcome-mark__spray--late ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkSpray, workbenchStyles.piWelcomeMarkSprayLate).className ?? ""}`} cx="111" cy="62" r="1.6" fill="#7dd3fc" />
-          <circle className={`pi-welcome-mark__spray pi-welcome-mark__spray--later ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkSpray, workbenchStyles.piWelcomeMarkSprayLater).className ?? ""}`} cx="36" cy="70" r="1.8" fill="#7dd3fc" />
-        </g>
-        <circle cx="80" cy="80" r="73" stroke="currentColor" strokeWidth="3.5" {...stylex.props(logosStyles.shape)} />
-        <circle className={`pi-welcome-mark__ring ${stylex.props(logosStyles.shape, workbenchStyles.piWelcomeMarkRing).className ?? ""}`} cx="80" cy="80" r="67" stroke="currentColor" strokeOpacity="0.32" strokeWidth="1.25" />
-      </svg>
-    </span>
-  )
+export function PiWelcomeMark({ src, size = 88 }: { src: string; size?: number }) {
+  return <img className={`pi-welcome-mark ${stylex.props(logosStyles.mark).className ?? ''}`} src={src} width={size} height={size} alt="Apex wave crest" draggable={false} />
 }
 
 export function GooeyPiMark({ size = 24 }: { size?: number }) {
