@@ -8,7 +8,8 @@ import * as stylex from '@stylexjs/stylex'
 import { Cube, Info, LockKey, PawPrint, Robot, SlidersHorizontal, Sun, Terminal, Waveform } from '@/components/icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { errorMessage } from '@/lib/errors'
+import { useMachine } from '@xstate/react'
+import { browserResetMachine } from './browserResetMachine'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import { detectRendererPlatform } from '@/lib/platform-shortcuts'
 import { ApexButton, BrowserGlobe, Modal } from '@/components/ui'
@@ -118,9 +119,10 @@ interface SettingsPageProps {
 
 export function SettingsPage({ settings, meta, providerCatalog, voice, pets, updateState, onCheckForUpdates, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onRefreshHarnesses, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection)
-  const [confirmReset, setConfirmReset] = useState(false)
-  const [resetting, setResetting] = useState(false)
-  const [resetError, setResetError] = useState('')
+  const [resetState, sendReset] = useMachine(browserResetMachine)
+  const confirmReset = !resetState.matches('idle')
+  const resetting = resetState.matches('resetting')
+  const { resetError } = resetState.context
   const { t } = useI18n()
   const platform = meta?.platform ?? detectRendererPlatform()
   const instant = useInstantMotion()
@@ -133,19 +135,6 @@ export function SettingsPage({ settings, meta, providerCatalog, voice, pets, upd
 
   useEffect(() => { setSection(initialSection) }, [initialSection, initialSectionRequestId])
 
-  const resetBrowser = async () => {
-    setResetting(true)
-    setResetError('')
-    try {
-      await onResetBrowser()
-      setConfirmReset(false)
-    } catch (error) {
-      setResetError(errorMessage(error))
-    } finally {
-      setResetting(false)
-    }
-  }
-
   const content = (() => {
     switch (section) {
       case 'general': return <GeneralSettings settings={settings} onUpdate={onUpdate} platform={platform} />
@@ -154,7 +143,7 @@ export function SettingsPage({ settings, meta, providerCatalog, voice, pets, upd
       case 'providers': return <ProvidersSettings harness={settings.activeHarness} catalog={providerCatalog} onRefresh={onRefreshProviders} onSetEnabled={onSetProviderEnabled} onSetAllEnabled={onSetAllProvidersEnabled} onSetAllDisabled={onSetAllProvidersDisabled} onSetModelEnabled={onSetModelEnabled} onOpenDocs={onOpenDocs} />
       case 'voice': return <VoiceSettings settings={settings} onUpdate={onUpdate} voice={voice} platform={platform} />
       case 'pets': return <PetsSettings settings={settings} onUpdate={onUpdate} pets={pets} />
-      case 'browser': return <BrowserSettings settings={settings} onUpdate={onUpdate} onRequestReset={() => { setResetError(''); setConfirmReset(true) }} />
+      case 'browser': return <BrowserSettings settings={settings} onUpdate={onUpdate} onRequestReset={() => sendReset({ type: 'REQUEST' })} />
       case 'terminal': return <TerminalSettings settings={settings} onUpdate={onUpdate} platform={platform} />
       case 'privacy': return <PrivacySettings settings={settings} onUpdate={onUpdate} />
       case 'about': return <AboutSettings meta={meta} updateState={updateState} onCheckForUpdates={onCheckForUpdates} onOpenDocs={onOpenDocs} />
@@ -204,11 +193,11 @@ export function SettingsPage({ settings, meta, providerCatalog, voice, pets, upd
           <Modal
             key="confirm-browser-reset"
             title="Clear browser data?"
-            onClose={() => { if (!resetting) setConfirmReset(false) }}
+            onClose={() => sendReset({ type: 'CANCEL' })}
             footer={(
               <>
-                <ApexButton variant="quiet" disabled={resetting} onClick={() => setConfirmReset(false)}>Cancel</ApexButton>
-                <ApexButton variant="danger" disabled={resetting} onClick={() => { void resetBrowser() }}>{resetting ? 'Clearing…' : 'Clear browsing data'}</ApexButton>
+                <ApexButton variant="quiet" disabled={resetting} onClick={() => sendReset({ type: 'CANCEL' })}>Cancel</ApexButton>
+                <ApexButton variant="danger" disabled={resetting} onClick={() => sendReset({ type: 'CONFIRM', reset: onResetBrowser })}>{resetting ? 'Clearing…' : 'Clear browsing data'}</ApexButton>
               </>
             )}
           >

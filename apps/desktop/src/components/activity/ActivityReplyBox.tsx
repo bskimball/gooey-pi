@@ -1,14 +1,8 @@
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
-} from 'react'
+import { useEffect, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { useMachine } from '@xstate/react'
+import { TextArea } from '@astryxdesign/core/TextArea'
 import { ArrowUp, Check, CircleNotch, WarningCircle } from '@/components/icons'
 import * as stylex from '@stylexjs/stylex'
 import { ApexButton } from '@/components/ui'
@@ -34,7 +28,7 @@ const replyInputStyles = stylex.create({
   },
 })
 
-const replyInputStyleProps = stylex.props(replyInputStyles.input)
+const inputClasses = stylex.props(activityStyles.activityReplyInput, replyInputStyles.input).className?.split(' ').filter(Boolean) ?? []
 
 export interface ActivityReplyBoxProps {
   session: SessionRecord
@@ -45,19 +39,10 @@ export interface ActivityReplyBoxProps {
   onSend?(session: SessionRecord, text: string, mode: 'steer' | 'follow-up', runtimeId?: string): Promise<void>
 }
 
-export function ActivityReplyBox({
-  session,
-  runtimeId,
-  isRunning,
-  canFollowUp,
-  textareaRef,
-  onSend,
-}: ActivityReplyBoxProps) {
+export function ActivityReplyBox({ session, runtimeId, isRunning, canFollowUp, textareaRef, onSend }: ActivityReplyBoxProps) {
   const [snapshot, send] = useMachine(activityReplyMachine)
   const { draft } = snapshot.context
-  const feedback: ReplyFeedbackState = snapshot.matches('sending') ? 'sending'
-    : snapshot.matches('sent') ? 'sent'
-      : snapshot.matches('failed') ? 'failed' : 'idle'
+  const feedback: ReplyFeedbackState = snapshot.matches('sending') ? 'sending' : snapshot.matches('sent') ? 'sent' : snapshot.matches('failed') ? 'failed' : 'idle'
   const internalRef = useRef<HTMLTextAreaElement | null>(null)
 
   const mode: 'steer' | 'follow-up' = isRunning ? 'steer' : 'follow-up'
@@ -74,7 +59,14 @@ export function ActivityReplyBox({
     el.style.height = `${Math.min(128, Math.max(36, el.scrollHeight))}px`
   }, [draft])
 
+  const disabled = !enabled || feedback === 'sending'
+  const label = !enabled ? 'Open session to continue' : isRunning ? 'Steer message' : 'Follow-up message'
   const assignRef = (node: HTMLTextAreaElement | null) => {
+    // Astryx styles the wrapper and uses aria-disabled. Keep the native input contract.
+    if (node) {
+      node.classList.add('activity-reply__input', ...inputClasses)
+      node.disabled = disabled
+    }
     internalRef.current = node
     if (textareaRef) {
       textareaRef.current = node
@@ -108,34 +100,33 @@ export function ActivityReplyBox({
     submitReply()
   }
 
-  const placeholder = !enabled
-    ? 'Open session to continue'
-    : isRunning
-      ? 'Steer this run…'
-      : 'Follow up in this session…'
+  const placeholder = !enabled ? 'Open session to continue' : isRunning ? 'Steer this run…' : 'Follow up in this session…'
 
   return (
     <form
-      className={[`activity-reply ${!enabled ? 'activity-reply--disabled' : ''} ${feedback !== 'idle' ? `activity-reply--${feedback}` : ''}`, stylex.props(activityStyles.activityReply).className].filter(Boolean).join(' ')}
+      className={[`activity-reply ${!enabled ? 'activity-reply--disabled' : ''} ${feedback !== 'idle' ? `activity-reply--${feedback}` : ''}`, stylex.props(activityStyles.activityReply).className]
+        .filter(Boolean)
+        .join(' ')}
       aria-label={isRunning ? 'Steer session' : 'Reply to session'}
       onSubmit={handleFormSubmit}
     >
-      <div className={`activity-reply__box ${stylex.props(activityStyles.activityReplyBox).className ?? ""}`}>
-        <textarea
-          {...replyInputStyleProps}
+      <div className={`activity-reply__box ${stylex.props(activityStyles.activityReplyBox).className ?? ''}`}>
+        <TextArea
           ref={assignRef}
           rows={1}
-          className={`activity-reply__input ${stylex.props(activityStyles.activityReplyInput, replyInputStyles.input).className ?? ""}`}
+          label={label}
+          isLabelHidden
+          containerStyle={{ flex: 1, minWidth: 0 }}
+          controlStyle={{ border: 0, background: 'transparent', boxShadow: 'none' }}
           value={draft}
-          disabled={!enabled || feedback === 'sending'}
+          isDisabled={disabled}
           placeholder={placeholder}
-          aria-label={!enabled ? 'Open session to continue' : isRunning ? 'Steer message' : 'Follow-up message'}
-          onChange={(event) => {
-            send({ type: 'EDIT', draft: event.target.value })
-          }}
+          aria-label={label}
+          onChange={(draft) => send({ type: 'EDIT', draft })}
           onKeyDown={handleKeyDown}
         />
-        <ApexButton xstyle={[activityStyles.activityReplySend]}
+        <ApexButton
+          xstyle={[activityStyles.activityReplySend]}
           type="submit"
           variant="primary"
           compact
@@ -143,30 +134,32 @@ export function ActivityReplyBox({
           disabled={!enabled || feedback === 'sending' || !draft.trim()}
           aria-label={isRunning ? 'Send steer' : 'Send follow-up'}
         >
-          {feedback === 'sending' ? (
-            <CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={12} />
-          ) : (
-            <ArrowUp size={12} weight="bold" />
-          )}
+          {feedback === 'sending' ? <CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ''}`} size={12} /> : <ArrowUp size={12} weight="bold" />}
           <span>{isRunning ? 'Steer' : 'Send'}</span>
         </ApexButton>
       </div>
 
-      <div className={`activity-reply__footer ${stylex.props(activityStyles.activityReplyFooter).className ?? ""}`}>
+      <div className={`activity-reply__footer ${stylex.props(activityStyles.activityReplyFooter).className ?? ''}`}>
         {feedback === 'sent' ? (
-          <span className={`activity-reply__status activity-reply__status--sent ${stylex.props(activityStyles.activityReplyStatus, activityStyles.activityReplyStatusSent).className ?? ""}`} role="status">
+          <span
+            className={`activity-reply__status activity-reply__status--sent ${stylex.props(activityStyles.activityReplyStatus, activityStyles.activityReplyStatusSent).className ?? ''}`}
+            role="status"
+          >
             <Check size={11} />
             <span>{isRunning ? 'Steer sent' : 'Follow-up queued'}</span>
           </span>
         ) : feedback === 'failed' ? (
-          <span className={`activity-reply__status activity-reply__status--failed ${stylex.props(activityStyles.activityReplyStatus, activityStyles.activityReplyStatusFailed).className ?? ""}`} role="status">
+          <span
+            className={`activity-reply__status activity-reply__status--failed ${stylex.props(activityStyles.activityReplyStatus, activityStyles.activityReplyStatusFailed).className ?? ''}`}
+            role="status"
+          >
             <WarningCircle size={11} />
             <span>Delivery failed — draft preserved</span>
           </span>
         ) : !enabled ? (
-          <span className={`activity-reply__hint ${stylex.props(activityStyles.activityReplyHint).className ?? ""}`}>Open session to continue</span>
+          <span className={`activity-reply__hint ${stylex.props(activityStyles.activityReplyHint).className ?? ''}`}>Open session to continue</span>
         ) : (
-          <span className={`activity-reply__hint ${stylex.props(activityStyles.activityReplyHint).className ?? ""}`}>
+          <span className={`activity-reply__hint ${stylex.props(activityStyles.activityReplyHint).className ?? ''}`}>
             <kbd>Enter</kbd> {isRunning ? 'steer' : 'send'} · <kbd>Shift+Enter</kbd> newline
           </span>
         )}

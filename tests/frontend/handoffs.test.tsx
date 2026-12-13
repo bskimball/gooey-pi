@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HandoffDialog, HandoffList } from '../../apps/desktop/src/components/handoffs/Handoffs'
+import { HandoffHub, useHandoffs } from '../../apps/desktop/src/components/handoffs/HandoffHub'
 import type { HandoffApi, HandoffDestination, HandoffEndpoint, HandoffRecord } from '../../apps/desktop/src/types/api'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -140,6 +141,42 @@ function findButtonByText(rootNode: ParentNode, text: string | RegExp): HTMLButt
   }
   return match
 }
+
+it('discards in-flight lists and closes confirmation when the handoff grant changes', async () => {
+  let finishOldList: (records: HandoffRecord[]) => void = () => {}
+  const oldList = new Promise<HandoffRecord[]>((resolve) => {
+    finishOldList = resolve
+  })
+  const previous = makeRecord({ id: 'previous', status: 'ready' })
+  const next = makeRecord({ id: 'next', status: 'ready' })
+  const api = createApiMock({ list: vi.fn().mockResolvedValueOnce([previous]).mockReturnValueOnce(oldList).mockResolvedValue([next]) })
+  function Consumer() {
+    const hub = useHandoffs()
+    return (
+      <button
+        onClick={() => {
+          hub?.refresh()
+          hub?.confirm({ type: 'close', record: previous })
+        }}
+      >
+        {hub?.records[0]?.id}
+      </button>
+    )
+  }
+  const render = (grantKey: string) =>
+    root.render(
+      <HandoffHub grantKey={grantKey} api={api} open={vi.fn()} notify={vi.fn()}>
+        <Consumer />
+      </HandoffHub>,
+    )
+  await act(async () => render('previous'))
+  await click(findButtonByText(container, 'previous'))
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  await act(async () => render('next'))
+  await act(async () => finishOldList([previous]))
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(container.textContent).toBe('next')
+})
 
 describe('HandoffDialog', () => {
   it('seeds only initialText, groups live/saved destinations + virtual Chief, and requires explicit Review before Send', async () => {

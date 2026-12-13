@@ -2,6 +2,8 @@ import * as stylex from '@stylexjs/stylex'
 import { createElement, useEffect, useState } from 'react'
 import { PROJECT_PREVIEW_PARTITION_PREFIX, type ProjectPreview as ProjectPreviewSpec } from 'apex-core/interactive-preview'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
+import { useMachine } from '@xstate/react'
+import { previewGuestMachine, projectPreviewMachine } from './projectPreviewMachine'
 import { ApexButton } from './ui'
 import { useInteractiveChat } from './InteractiveChatContext'
 
@@ -19,14 +21,14 @@ const styles = stylex.create({
 function PreviewGuest({ preview, enlarged, collapsed }: { preview: ProjectPreviewSpec; enlarged: boolean; collapsed: boolean }) {
   const [partition] = useState(() => `${PROJECT_PREVIEW_PARTITION_PREFIX}${crypto.randomUUID()}`)
   const [view, setView] = useState<HTMLElement | null>(null)
-  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [{ value: status }, send] = useMachine(previewGuestMachine)
   useEffect(() => {
     if (!view) return
-    const ready = () => setStatus('ready')
+    const ready = () => send({ type: 'READY' })
     const failed = (event: Event) => {
       if ('isMainFrame' in event && event.isMainFrame === false) return
       if ('errorCode' in event && event.errorCode === -3) return
-      setStatus('failed')
+      send({ type: 'FAILED' })
     }
     view.addEventListener('did-finish-load', ready)
     view.addEventListener('did-fail-load', failed)
@@ -36,7 +38,7 @@ function PreviewGuest({ preview, enlarged, collapsed }: { preview: ProjectPrevie
       view.removeEventListener('did-fail-load', failed)
       view.removeEventListener('render-process-gone', failed)
     }
-  }, [view])
+  }, [view, send])
   return <div {...stylex.props(collapsed && styles.hidden)}>
     {status === 'loading' ? <p {...stylex.props(styles.note)} role="status">Loading project preview…</p> : null}
     {status === 'failed' ? <p {...stylex.props(styles.note)} role="alert">Preview unavailable. Check that the project server is running at the address above, then reload.</p> : null}
@@ -58,20 +60,19 @@ export function ProjectPreview({ preview }: { preview: ProjectPreviewSpec }) {
 }
 
 function ProjectPreviewCard({ preview }: { preview: ProjectPreviewSpec }) {
-  const [running, setRunning] = useState(false)
-  const [collapsed, setCollapsed] = useState(false)
-  const [enlarged, setEnlarged] = useState(false)
-  const [revision, setRevision] = useState(0)
+  const [state, send] = useMachine(projectPreviewMachine)
+  const running = state.matches('running')
+  const { collapsed, enlarged, revision } = state.context
   const desktop = typeof window !== 'undefined' && Boolean(window.apex)
   return <figure {...stylex.props(transcriptStyles.htmlPreview, styles.card)} aria-label={`Project preview: ${preview.title}`}>
     <figcaption {...stylex.props(styles.header)}>
       <span {...stylex.props(styles.title)}>{preview.title}</span>
       {running ? <>
-        <ApexButton onClick={() => setCollapsed((value) => !value)} aria-expanded={!collapsed}>{collapsed ? 'Expand' : 'Collapse'}</ApexButton>
-        <ApexButton onClick={() => setEnlarged((value) => !value)} aria-pressed={enlarged}>{enlarged ? 'Fit in chat' : 'Enlarge'}</ApexButton>
-        <ApexButton onClick={() => setRevision((value) => value + 1)}>Reload preview</ApexButton>
-        <ApexButton onClick={() => setRunning(false)}>Stop preview</ApexButton>
-      </> : <ApexButton disabled={!desktop} onClick={() => { setCollapsed(false); setRunning(true) }}>Load preview</ApexButton>}
+        <ApexButton onClick={() => send({ type: 'COLLAPSE' })} aria-expanded={!collapsed}>{collapsed ? 'Expand' : 'Collapse'}</ApexButton>
+        <ApexButton onClick={() => send({ type: 'ENLARGE' })} aria-pressed={enlarged}>{enlarged ? 'Fit in chat' : 'Enlarge'}</ApexButton>
+        <ApexButton onClick={() => send({ type: 'RELOAD' })}>Reload preview</ApexButton>
+        <ApexButton onClick={() => send({ type: 'STOP' })}>Stop preview</ApexButton>
+      </> : <ApexButton disabled={!desktop} onClick={() => send({ type: 'START' })}>Load preview</ApexButton>}
     </figcaption>
     <code {...stylex.props(styles.address)}>{preview.url}</code>
     {running ? <PreviewGuest key={`${preview.url}:${revision}`} preview={preview} enlarged={enlarged} collapsed={collapsed} />

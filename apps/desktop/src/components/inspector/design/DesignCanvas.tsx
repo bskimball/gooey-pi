@@ -1,3 +1,5 @@
+import { Button } from '@astryxdesign/core/Button'
+import { TextArea } from '@astryxdesign/core/TextArea'
 import * as stylex from '@stylexjs/stylex'
 import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
 import {
@@ -11,6 +13,7 @@ import {
   type DesignSelection,
   type DesignWorkspaceInfo,
 } from 'apex-core/design'
+import { ApexButton, IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
 import { DesignArtboardFrame, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
@@ -19,6 +22,11 @@ import { designStyles } from './design.stylex'
 export const DESIGN_MIN_ZOOM = 0.1
 export const DESIGN_MAX_ZOOM = 4
 const ZOOM_STEP = 1.25
+
+const styles = stylex.create({
+  // The native textarea inside the control already supplies padding and vertical resize.
+  pinControl: { padding: 0, resize: 'none', '--text-body-size': '12px' },
+})
 
 function clampZoom(value: number): number {
   return Math.max(DESIGN_MIN_ZOOM, Math.min(DESIGN_MAX_ZOOM, Math.round(value * 10000) / 10000))
@@ -188,21 +196,27 @@ export function DesignCanvas({
     onZoomChangeRef.current(nextZoom)
   }, [])
 
-  const zoomAroundCenter = useCallback((nextZoomRaw: number) => {
-    const rect = viewportRef.current?.getBoundingClientRect()
-    const cx = rect ? rect.left + rect.width / 2 : 0
-    const cy = rect ? rect.top + rect.height / 2 : 0
-    zoomAroundPoint(nextZoomRaw, cx, cy)
-  }, [zoomAroundPoint])
+  const zoomAroundCenter = useCallback(
+    (nextZoomRaw: number) => {
+      const rect = viewportRef.current?.getBoundingClientRect()
+      const cx = rect ? rect.left + rect.width / 2 : 0
+      const cy = rect ? rect.top + rect.height / 2 : 0
+      zoomAroundPoint(nextZoomRaw, cx, cy)
+    },
+    [zoomAroundPoint],
+  )
 
-  const zoomByWheel = useCallback((deltaY: number, deltaMode: number, clientX: number, clientY: number) => {
-    const unitScale = deltaMode === 1 ? 16 : deltaMode === 2 ? 240 : 1
-    const dy = deltaY * unitScale
-    if (!dy) return
-    const clamped = Math.max(-240, Math.min(240, dy))
-    const factor = Math.exp(-clamped * 0.003)
-    zoomAroundPoint(zoomRef.current * factor, clientX, clientY)
-  }, [zoomAroundPoint])
+  const zoomByWheel = useCallback(
+    (deltaY: number, deltaMode: number, clientX: number, clientY: number) => {
+      const unitScale = deltaMode === 1 ? 16 : deltaMode === 2 ? 240 : 1
+      const dy = deltaY * unitScale
+      if (!dy) return
+      const clamped = Math.max(-240, Math.min(240, dy))
+      const factor = Math.exp(-clamped * 0.003)
+      zoomAroundPoint(zoomRef.current * factor, clientX, clientY)
+    },
+    [zoomAroundPoint],
+  )
 
   // Auto-fit when switching workspace
   const fittedSlugRef = useRef<string | null>(null)
@@ -212,27 +226,31 @@ export function DesignCanvas({
     requestAnimationFrame(() => fitAll())
   }, [workspace.slug, fitAll])
 
-  useImperativeHandle(ref, () => ({
-    fitAll,
-    zoomIn() {
-      zoomAroundCenter(zoomRef.current * ZOOM_STEP)
-    },
-    zoomOut() {
-      zoomAroundCenter(zoomRef.current / ZOOM_STEP)
-    },
-    resetZoom() {
-      zoomAroundCenter(1)
-    },
-    selectNodeInFrame(file, nodeId, scroll) {
-      frameRefs.current.get(file)?.selectNode(nodeId, scroll)
-    },
-    liveText(file, nodeId, text) {
-      frameRefs.current.get(file)?.liveText(nodeId, text)
-    },
-    liveStyle(file, nodeId, styles) {
-      frameRefs.current.get(file)?.liveStyle(nodeId, styles)
-    },
-  }), [fitAll, zoomAroundCenter])
+  useImperativeHandle(
+    ref,
+    () => ({
+      fitAll,
+      zoomIn() {
+        zoomAroundCenter(zoomRef.current * ZOOM_STEP)
+      },
+      zoomOut() {
+        zoomAroundCenter(zoomRef.current / ZOOM_STEP)
+      },
+      resetZoom() {
+        zoomAroundCenter(1)
+      },
+      selectNodeInFrame(file, nodeId, scroll) {
+        frameRefs.current.get(file)?.selectNode(nodeId, scroll)
+      },
+      liveText(file, nodeId, text) {
+        frameRefs.current.get(file)?.liveText(nodeId, text)
+      },
+      liveStyle(file, nodeId, styles) {
+        frameRefs.current.get(file)?.liveStyle(nodeId, styles)
+      },
+    }),
+    [fitAll, zoomAroundCenter],
+  )
 
   // Native non-passive wheel listener so Ctrl/Cmd+wheel and trackpad pinch can preventDefault cleanly
   useEffect(() => {
@@ -408,10 +426,7 @@ export function DesignCanvas({
       onDragLeave={() => setDraggingOver(false)}
       onDrop={handleDrop}
     >
-      <div
-        {...stylex.props(designStyles.canvasStage)}
-        style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
-      >
+      <div {...stylex.props(designStyles.canvasStage)} style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
         {workspace.frames.map((frame) => {
           const framePins = pins.filter((p) => p.file === frame.file)
           const isActive = activeFile === frame.file
@@ -419,40 +434,66 @@ export function DesignCanvas({
             const asset = imageAssets[frame.file]
             const dataSrc = asset ? `data:${asset.mime};base64,${asset.data}` : undefined
             return (
-              <div
-                key={frame.file}
-                {...stylex.props(designStyles.frameShell)}
-                style={{ left: frame.x, top: frame.y, width: frame.width }}
-                data-design-frame={frame.file}
-              >
-                <div
-                  {...stylex.props(designStyles.frameHeader, isActive && designStyles.frameHeaderActive)}
-                  onPointerDown={(e) => startImageMove(frame, e)}
-                >
+              <div key={frame.file} {...stylex.props(designStyles.frameShell)} style={{ left: frame.x, top: frame.y, width: frame.width }} data-design-frame={frame.file}>
+                <div {...stylex.props(designStyles.frameHeader, isActive && designStyles.frameHeaderActive)} onPointerDown={(e) => startImageMove(frame, e)}>
                   <span {...stylex.props(designStyles.frameTitle)}>{frame.label || frame.file}</span>
-                  <span {...stylex.props(designStyles.frameDims)}>{frame.width}×{frame.height}</span>
+                  <span {...stylex.props(designStyles.frameDims)}>
+                    {frame.width}×{frame.height}
+                  </span>
                   <div {...stylex.props(designStyles.menuAnchor)} onPointerDown={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      aria-label={`Frame actions for ${frame.file}`}
-                      {...stylex.props(designStyles.toolBtn)}
-                      style={{ height: 22, padding: '0 4px' }}
+                    <IconButton
+                      size="small"
+                      label={`Frame actions for ${frame.file}`}
+                      xstyle={designStyles.toolBtn}
+                      style={{ height: 22, width: 24, padding: 0 }}
                       onClick={() => setImageMenuFile((cur) => (cur === frame.file ? null : frame.file))}
                     >
                       <DotsThree size={14} />
-                    </button>
+                    </IconButton>
                     {imageMenuFile === frame.file ? (
                       <div {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
-                        <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setImageMenuFile(null); onRenameFrame(frame.file) }}>
-                          Rename…
-                        </button>
-                        <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setImageMenuFile(null); onDuplicateFrame(frame.file) }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Copy size={13} /> Duplicate</span>
-                        </button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          role="menuitem"
+                          label="Rename…"
+                          xstyle={designStyles.menuItem}
+                          onClick={() => {
+                            setImageMenuFile(null)
+                            onRenameFrame(frame.file)
+                          }}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          role="menuitem"
+                          label="Duplicate"
+                          xstyle={designStyles.menuItem}
+                          onClick={() => {
+                            setImageMenuFile(null)
+                            onDuplicateFrame(frame.file)
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <Copy size={13} /> Duplicate
+                          </span>
+                        </Button>
                         <div {...stylex.props(designStyles.menuDivider)} />
-                        <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem, designStyles.menuItemDanger)} onClick={() => { setImageMenuFile(null); onDeleteFrame(frame.file) }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Trash size={13} /> Delete frame</span>
-                        </button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          role="menuitem"
+                          label="Delete frame"
+                          xstyle={[designStyles.menuItem, designStyles.menuItemDanger]}
+                          onClick={() => {
+                            setImageMenuFile(null)
+                            onDeleteFrame(frame.file)
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <Trash size={13} /> Delete frame
+                          </span>
+                        </Button>
                       </div>
                     ) : null}
                   </div>
@@ -479,21 +520,14 @@ export function DesignCanvas({
                   }}
                 >
                   {surfaceReady && dataSrc ? (
-                    <img
-                      src={dataSrc}
-                      alt={frame.label || frame.file}
-                      draggable={false}
-                      style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-                    />
+                    <img src={dataSrc} alt={frame.label || frame.file} draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
                   ) : null}
-                  {isActive ? IMAGE_HANDLES.map((h) => (
-                    <div
-                      key={h.dir}
-                      {...stylex.props(designStyles.resizeHandle)}
-                      style={{ ...h.style, cursor: h.cursor }}
-                      onPointerDown={(e) => startImageResize(frame, h.dir, e)}
-                    />
-                  )) : null}
+                  {isActive
+                    ? IMAGE_HANDLES.map((h) => (
+                        <div key={h.dir} {...stylex.props(designStyles.resizeHandle)} style={{ ...h.style, cursor: h.cursor }} onPointerDown={(e) => startImageResize(frame, h.dir, e)} />
+                      ))
+                    : null}
+                  {/* Native markers keep their exact canvas hit area and translate transform at every zoom. */}
                   {framePins.map((pin) => {
                     const num = (pinIndices.get(pin.id) ?? 0) + 1
                     return (
@@ -504,7 +538,10 @@ export function DesignCanvas({
                         {...stylex.props(designStyles.pinMarker)}
                         style={{ left: pin.x, top: pin.y }}
                         onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => { e.stopPropagation(); onClickPin(pin) }}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onClickPin(pin)
+                        }}
                       >
                         {num}
                       </button>
@@ -561,41 +598,49 @@ export function DesignCanvas({
 
       {/* Inline Pin creation popover */}
       {pendingPin ? (
-        <div
-          {...stylex.props(designStyles.pinPopover)}
-          style={{ left: 16, bottom: 16 }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
+        <div {...stylex.props(designStyles.pinPopover)} style={{ left: 16, bottom: 16 }} onPointerDown={(e) => e.stopPropagation()}>
           <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text)' }}>
             Pin note on <code style={{ fontFamily: 'var(--font-family-code)', color: 'var(--apex)' }}>{pendingPin.selection.tag}</code>
           </div>
           <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-family-code)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {pendingPin.file}{pendingPin.selection.lines ? ` · L${pendingPin.selection.lines.start}` : ''} · {pendingPin.selection.selector}
+            {pendingPin.file}
+            {pendingPin.selection.lines ? ` · L${pendingPin.selection.lines.start}` : ''} · {pendingPin.selection.selector}
           </div>
-          <textarea
-            autoFocus
+          <TextArea
+            label="Pin note"
+            isLabelHidden
+            hasAutoFocus
+            size="sm"
+            rows={2}
             value={pinNote}
             placeholder="Describe the change you want for this element…"
-            {...stylex.props(designStyles.pinTextarea)}
-            onChange={(e) => setPinNote(e.target.value)}
+            controlXstyle={[designStyles.pinTextarea, styles.pinControl]}
+            onChange={setPinNote}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') { e.preventDefault(); setPendingPin(null) }
-              else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitPin(true) }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setPendingPin(null)
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault()
+                submitPin(true)
+              }
             }}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-            <button type="button" {...stylex.props(designStyles.toolBtn)} onClick={() => setPendingPin(null)}>Cancel</button>
-            <button type="button" {...stylex.props(designStyles.toolBtn, designStyles.toolBtnOutline)} disabled={!pinNote.trim()} onClick={() => submitPin(false)}>Pin</button>
-            <button type="button" {...stylex.props(designStyles.toolBtn, designStyles.toolBtnActive)} disabled={!pinNote.trim()} onClick={() => submitPin(true)}>Pin &amp; Send</button>
+            <ApexButton compact variant="quiet" xstyle={designStyles.toolBtn} onClick={() => setPendingPin(null)}>
+              Cancel
+            </ApexButton>
+            <ApexButton compact variant="quiet" xstyle={[designStyles.toolBtn, designStyles.toolBtnOutline]} disabled={!pinNote.trim()} onClick={() => submitPin(false)}>
+              Pin
+            </ApexButton>
+            <ApexButton compact variant="quiet" xstyle={[designStyles.toolBtn, designStyles.toolBtnActive]} disabled={!pinNote.trim()} onClick={() => submitPin(true)}>
+              Pin &amp; Send
+            </ApexButton>
           </div>
         </div>
       ) : null}
 
-      {draggingOver ? (
-        <div {...stylex.props(designStyles.dropOverlay)}>
-          Drop HTML or image files to add frames to this workspace
-        </div>
-      ) : null}
+      {draggingOver ? <div {...stylex.props(designStyles.dropOverlay)}>Drop HTML or image files to add frames to this workspace</div> : null}
     </div>
   )
 }

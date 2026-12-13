@@ -4,6 +4,7 @@ import { styles as settingsStyles } from 'apex-ui/styles/settings.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
+import { Slider } from '@astryxdesign/core/Slider'
 import { Check, Laptop, Moon, Sun } from '@/components/icons'
 import { SelectControl } from '@/components/ui'
 import { useRef, type KeyboardEvent } from 'react'
@@ -14,8 +15,8 @@ import type { SettingsSectionProps } from './contracts'
 import { SettingsToggle } from './SettingsToggle'
 
 const inkStyles = stylex.create({
-  range: { display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 12, fontVariantNumeric: 'tabular-nums' },
-  slider: { accentColor: 'var(--apex)', minWidth: 0, flex: 1 },
+  range: { display: 'flex', minWidth: 0, width: 180, alignItems: 'center', gap: 12, fontVariantNumeric: 'tabular-nums' },
+  slider: { minWidth: 0, flex: 1 },
 })
 
 const themes: Array<{ id: ThemeMode; label: MessageKey; icon: typeof Sun }> = [
@@ -92,14 +93,15 @@ export function AppearanceSettings({ settings, onUpdate }: SettingsSectionProps)
         />
         {inkBloom.enabled && (
           <>
-            <label className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ''}`}>
+            <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ''}`}>
               <strong>{t('appearance.inkBloom.intensity')}</strong>
-              <span {...stylex.props(inkStyles.range)}>
-                <input type="range" min="0" max="100" value={inkBloom.intensity} aria-label={t('appearance.inkBloom.intensity')}
-                  onChange={(event) => updateInkBloom({ intensity: event.currentTarget.valueAsNumber })} {...stylex.props(inkStyles.slider)} />
-                <output>{inkBloom.intensity}%</output>
-              </span>
-            </label>
+              <div {...stylex.props(inkStyles.range)}>
+                <Slider id="ink-intensity" label={t('appearance.inkBloom.intensity')} isLabelHidden valueDisplay="none"
+                  min={0} max={100} step={1} value={inkBloom.intensity} containerXstyle={inkStyles.slider}
+                  onChange={(intensity: number) => updateInkBloom({ intensity })} />
+                <output htmlFor="ink-intensity">{inkBloom.intensity}%</output>
+              </div>
+            </div>
             {(['sidebar', 'workspace', 'inspector'] as const).map((area) => (
               <SettingsToggle key={area} label={t(`appearance.inkBloom.${area}`)} checked={inkBloom[area]} onChange={(enabled) => updateInkBloom({ [area]: enabled })} />
             ))}

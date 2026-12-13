@@ -3,7 +3,9 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as markdownStyles } from 'apex-ui/styles/markdown.stylex'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useMachine } from '@xstate/react'
+import { htmlFenceMachine } from './htmlFenceMachine'
 import { ApexButton } from './ui'
 import { interactivePreviewUrl } from 'apex-core/interactive-preview'
 import { useInteractiveChat, type InteractiveChatContextValue } from './InteractiveChatContext'
@@ -47,93 +49,50 @@ export function htmlPreviewDocument(source: string): string {
 
 type Props = { source: string; xstyle?: stylex.StyleXStyles; sourceXstyle?: stylex.StyleXStyles }
 
-function readDraft(key: string | null): { text: string; revision: string } | null {
-  try {
-    const value: unknown = key ? JSON.parse(sessionStorage.getItem(key) ?? 'null') : null
-    return value && typeof value === 'object' && 'text' in value && typeof value.text === 'string'
-      && 'revision' in value && typeof value.revision === 'string' ? { text: value.text, revision: value.revision } : null
-  } catch { return null }
-}
-
-function saveDraft(key: string | null, text: string): string | null {
-  try {
-    if (!key) return null
-    const revision = crypto.randomUUID()
-    sessionStorage.setItem(key, JSON.stringify({ text, revision }))
-    return revision
-  } catch { return null }
-}
-
 export function HtmlFence(props: Props) {
   const chat = useInteractiveChat()
   return <HtmlFenceCard key={JSON.stringify([chat?.sessionKey, props.source])} {...props} chat={chat} />
 }
 
 function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: InteractiveChatContextValue | null }) {
-  const [showSource, setShowSource] = useState(false)
-  const [expanded, setExpanded] = useState(true)
-  const [revision, setRevision] = useState(0)
-  const [enlarged, setEnlarged] = useState(false)
-  const [frameLoaded, setFrameLoaded] = useState(() => typeof window === 'undefined')
   const desktopPreview = typeof window !== 'undefined' && Boolean(window.apex)
   const draftKey = chat ? `interactive-html-feedback:${JSON.stringify([chat.sessionKey, source])}` : null
-  const [initialDraft] = useState(() => readDraft(draftKey))
-  const [draft, setDraft] = useState(initialDraft?.text ?? '')
-  const draftRevision = useRef(initialDraft?.revision ?? null)
-  const [status, setStatus] = useState<'idle' | 'prepared' | 'sending' | 'sent' | 'failed'>('idle')
+  const [state, send] = useMachine(htmlFenceMachine, { input: { draftKey } })
+  const { showSource, expanded, revision, enlarged, frameLoaded, draft } = state.context
+  const status = state.value.feedback
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const userEdited = useRef(Boolean(draft))
-  const sendingRef = useRef(false)
   const feedbackEnabled = desktopPreview && Boolean(chat && !chat.disabled)
   const frameVisible = expanded && !showSource
   useEffect(() => {
     if (!frameVisible || frameLoaded) return
-    const timer = window.setTimeout(() => setFrameLoaded(true), 350)
+    const timer = window.setTimeout(() => send({ type: 'FRAME_LOADED' }), 350)
     return () => window.clearTimeout(timer)
-  }, [frameVisible, frameLoaded, revision])
+  }, [frameVisible, frameLoaded, revision, send])
   useEffect(() => {
     if (!feedbackEnabled) return
     const receive = (event: MessageEvent<unknown>) => {
       const frameWindow = frameRef.current?.contentWindow
-      if (!frameWindow || event.source !== frameWindow || sendingRef.current || userEdited.current) return
+      if (!frameWindow || event.source !== frameWindow) return
       const data = event.data
       if (!data || typeof data !== 'object' || !('type' in data) || data.type !== 'apex:feedback'
         || !('text' in data) || typeof data.text !== 'string' || !data.text.trim() || data.text.length > 4000) return
-      setDraft(data.text)
-      setStatus('prepared')
-      draftRevision.current = saveDraft(draftKey, data.text)
+      send({ type: 'PREPARE', text: data.text })
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
-  }, [feedbackEnabled, draftKey])
+  }, [feedbackEnabled, send])
   if (source.length > PREVIEW_LIMIT) {
     return <pre className={`html-preview__source ${stylex.props(transcriptStyles.htmlPreviewSource, sourceXstyle, xstyle).className ?? ''}`} dir="ltr"><code {...stylex.props(markdownStyles.code, markdownStyles.blockCode)}>{source}</code></pre>
   }
-  async function sendFeedback() {
-    if (!chat || chat.disabled || !draft.trim() || sendingRef.current) return
-    const text = draft.trim()
-    const submittedRevision = draftRevision.current
-    sendingRef.current = true
-    setStatus('sending')
-    try {
-      await chat.onSendFeedback(text)
-      setDraft('')
-      userEdited.current = false
-      try { if (draftKey && submittedRevision && readDraft(draftKey)?.revision === submittedRevision) sessionStorage.removeItem(draftKey) } catch { /* Storage is optional. */ }
-      setStatus('sent')
-    } catch {
-      userEdited.current = true
-      setStatus('failed')
-    } finally {
-      sendingRef.current = false
-    }
+  function sendFeedback() {
+    if (chat && !chat.disabled) send({ type: 'SUBMIT', deliver: chat.onSendFeedback })
   }
   return <figure className={`html-preview ${stylex.props(transcriptStyles.htmlPreview, xstyle).className ?? ''}`}>
     <div {...stylex.props(cardStyles.controls)}>
-      <ApexButton onClick={() => setExpanded((open) => { if (!open) setFrameLoaded(false); return !open })} aria-expanded={expanded}>{expanded ? 'Collapse' : 'Expand'}</ApexButton>
-      <ApexButton onClick={() => setShowSource((open) => { if (open) setFrameLoaded(false); return !open })}>{showSource ? 'Preview' : 'Source'}</ApexButton>
-      <ApexButton onClick={() => setEnlarged((value) => !value)} aria-pressed={enlarged}>{enlarged ? 'Fit in chat' : 'Enlarge'}</ApexButton>
-      <ApexButton onClick={() => { setFrameLoaded(false); setRevision((value) => value + 1) }}>Reset preview</ApexButton>
+      <ApexButton onClick={() => send({ type: 'TOGGLE_EXPANDED' })} aria-expanded={expanded}>{expanded ? 'Collapse' : 'Expand'}</ApexButton>
+      <ApexButton onClick={() => send({ type: 'TOGGLE_SOURCE' })}>{showSource ? 'Preview' : 'Source'}</ApexButton>
+      <ApexButton onClick={() => send({ type: 'TOGGLE_SIZE' })} aria-pressed={enlarged}>{enlarged ? 'Fit in chat' : 'Enlarge'}</ApexButton>
+      <ApexButton onClick={() => send({ type: 'RESET_FRAME' })}>Reset preview</ApexButton>
     </div>
     {frameVisible ? <div {...stylex.props(cardStyles.frameShell, enlarged && cardStyles.enlarged)}><iframe
       ref={frameRef}
@@ -143,7 +102,7 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
       referrerPolicy="no-referrer"
       src={desktopPreview ? interactivePreviewUrl(source) : undefined}
       srcDoc={desktopPreview ? undefined : htmlPreviewDocument(source)}
-      onLoad={() => setFrameLoaded(true)}
+      onLoad={() => send({ type: 'FRAME_LOADED' })}
       title="Interactive HTML preview"
     /></div> : null}
     {expanded && showSource ? <pre className={`html-preview__source ${stylex.props(transcriptStyles.htmlPreviewSource, sourceXstyle).className ?? ''}`} dir="ltr"><code {...stylex.props(markdownStyles.code, markdownStyles.blockCode)}>{source}</code></pre> : null}
@@ -154,15 +113,10 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
         value={draft}
         maxLength={4000}
         isDisabled={status === 'sending'}
-        onChange={(value) => {
-          userEdited.current = Boolean(value)
-          setDraft(value)
-          setStatus('idle')
-          draftRevision.current = saveDraft(draftKey, value)
-        }}
+        onChange={(text) => send({ type: 'EDIT', text })}
         placeholder="Describe your choice or changes"
       />
-      <ApexButton xstyle={cardStyles.submit} disabled={chat.disabled || status === 'sending' || !draft.trim()} onClick={() => void sendFeedback()}>{status === 'sending' ? 'Sending…' : 'Send feedback'}</ApexButton>
+      <ApexButton xstyle={cardStyles.submit} disabled={chat.disabled || status === 'sending' || !draft.trim()} onClick={sendFeedback}>{status === 'sending' ? 'Sending…' : 'Send feedback'}</ApexButton>
       {status === 'prepared' ? <span role="status">Preview choice prepared. Review it before sending.</span> : null}
       {status === 'sent' ? <span role="status">Sent to this conversation</span> : null}
       {status === 'failed' ? <Banner status="error" role="alert" title="Could not send feedback. Try again." /> : null}

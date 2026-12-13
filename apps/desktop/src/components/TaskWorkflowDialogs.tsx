@@ -2,11 +2,12 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { AnimatePresence } from 'motion/react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
+import { useMachine } from '@xstate/react'
 import * as stylex from '@stylexjs/stylex'
-import type { FinishReview, RunHistoricalContent, RunHistoricalFile } from '@/types/api'
+import type { FinishReview, RunHistoricalContent } from '@/types/api'
 import type { useTaskWorkflows } from '@/hooks/useTaskWorkflows'
-import { errorMessage } from '@/lib/errors'
+import { runFilePreviewMachine } from './runFilePreviewMachine'
 import { boundLines } from '@/lib/render-bounds'
 import { ApexButton, Modal } from './ui'
 import { ContextExcerpt } from './ContextExcerpt'
@@ -113,26 +114,21 @@ function HistoricalContent({ content, path, version, runId }: { content: RunHist
 }
 
 function TaskWorkflowDialogBody({ dialog, workflow }: { dialog: NonNullable<Workflow['dialog']>; workflow: Workflow }) {
-  const [restore, setRestore] = useState(false)
-  const [path, setPath] = useState('')
-  const [file, setFile] = useState<RunHistoricalFile>()
-  const [fileError, setFileError] = useState('')
-  const [loading, setLoading] = useState(false)
-  useEffect(() => { setRestore(false); setPath(''); setFile(undefined); setFileError('') }, [dialog])
-  useEffect(() => {
-    if (dialog.kind !== 'history' || !path || !dialog.receipt.anchorUserEntryId) return
-    let current = true
-    setLoading(true); setFile(undefined); setFileError('')
-    void window.apex.sessions.readRunFile(dialog.sessionFile, dialog.receipt.anchorUserEntryId, path).then((value) => { if (current) setFile(value) }, (reason: unknown) => { if (current) setFileError(errorMessage(reason)) }).finally(() => { if (current) setLoading(false) })
-    return () => { current = false }
-  }, [dialog, path])
+  const [state, send] = useMachine(runFilePreviewMachine)
+  const { restore, path, file, fileError } = state.context
+  const loading = state.matches('loading')
+  useEffect(() => { send({ type: 'RESET' }) }, [dialog, send])
+  const selectPath = (path: string) => {
+    if (dialog.kind !== 'history' || !dialog.receipt.anchorUserEntryId) return
+    send({ type: 'SELECT', sessionFile: dialog.sessionFile, anchor: dialog.receipt.anchorUserEntryId, path })
+  }
   if (dialog.kind === 'history') return <Modal title="Changes observed during this run" onClose={workflow.close} footer={<ApexButton onClick={workflow.close}>Close</ApexButton>}>
     <div className={`task-review ${stylex.props(taskWorkflowsStyles.taskReview).className ?? ""}`}>
       <p>Saved checkout snapshots, not current Git changes. These can include your edits and other processes, not only the agent's work.</p>
       <p>{new Date(dialog.receipt.startedAt).toLocaleString()} · {dialog.receipt.state}</p>
       {dialog.receipt.state === 'incomplete' ? <Banner status="error" role="alert" title={`Incomplete snapshot: ${dialog.receipt.error ?? 'The run did not finish recording its checkout.'}`} /> : null}
       {!dialog.receipt.changes?.length ? <p>{dialog.receipt.state === 'complete' ? 'No file changes observed.' : 'No saved changes available.'}</p> : null}
-      <ul>{dialog.receipt.changes?.map((change) => <li key={change.path}><ApexButton compact disabled={!dialog.receipt.anchorUserEntryId} onClick={() => setPath(change.path)}>{change.path} · {change.kind}</ApexButton></li>)}</ul>
+      <ul>{dialog.receipt.changes?.map((change) => <li key={change.path}><ApexButton compact disabled={!dialog.receipt.anchorUserEntryId} onClick={() => selectPath(change.path)}>{change.path} · {change.kind}</ApexButton></li>)}</ul>
       {path ? <h3>{path}</h3> : null}
       {loading ? <p role="status">Loading saved file…</p> : null}
       {fileError ? <Banner status="error" role="alert" title={fileError} /> : null}
@@ -152,7 +148,7 @@ function TaskWorkflowDialogBody({ dialog, workflow }: { dialog: NonNullable<Work
           <CheckboxInput
             className={`task-review__checkbox ${stylex.props(taskWorkflowsStyles.taskReviewCheckbox).className ?? ""}`}
             value={restore}
-            onChange={setRestore}
+            onChange={(restore) => send({ type: 'RESTORE', restore })}
             label="Restore files to the run start"
           />
         ) : <p>Restore unavailable: {dialog.preview.restore.reason ?? 'No restore checkpoint is available.'}</p>}

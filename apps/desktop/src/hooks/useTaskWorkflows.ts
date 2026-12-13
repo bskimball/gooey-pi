@@ -1,17 +1,15 @@
-import { replaceEqualDeep } from '@tanstack/react-query'
+import { useMachine } from '@xstate/react'
+import { taskWorkflowsMachine } from './taskWorkflowsMachine'
 import { useStableCallback } from './useStableCallback'
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import type { ApexApi, FinishedTask, FinishReview, RewindPreview, RunReceipt, RuntimeInfo, SessionRecord, SideConversation } from '@/types/api'
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react'
+import type { ApexApi, RuntimeInfo, SessionRecord } from '@/types/api'
 import { errorMessage } from '@/lib/errors'
 import { startWorkspaceRuntime } from '@/lib/runtime-start'
 import { EXCERPT_LIMIT, type TaskExcerpt, type TaskWorkflowContextValue } from '@/lib/task-context'
 
 const EMPTY_EXCERPTS: TaskExcerpt[] = []
-const NO_RECEIPTS: RunReceipt[] = []
-const NO_CHILDREN: SideConversation[] = []
-const NO_USER_IDS: ReadonlySet<string> = new Set()
 
-export type TaskDialog = { kind: 'rewind'; preview: RewindPreview; runtimeId: string; sessionFile: string } | { kind: 'finish'; review: FinishReview; runtimeId: string; sessionFile: string } | { kind: 'history'; receipt: RunReceipt; sessionFile: string }
+export type { TaskDialog } from './taskWorkflowsMachine'
 
 export function useTaskWorkflows({ bridge, session, runtime, busy, loading = false, setSessions, selectSession, reportError }: {
   bridge: ApexApi | null; session?: SessionRecord; runtime: RuntimeInfo | null; busy: boolean; loading?: boolean
@@ -20,20 +18,11 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
   reportError(error: unknown): void
 }) {
   const sessionFile = session?.filePath
-  const [receipts, setReceipts] = useState(NO_RECEIPTS)
-  const [persistedUserIds, setPersistedUserIds] = useState(NO_USER_IDS)
-  const [finishedTasks, setFinishedTasks] = useState<FinishedTask[]>([])
-  const [side, setSide] = useState<SideConversation | null>(null)
-  const [children, setChildren] = useState(NO_CHILDREN)
-  const [contexts, setContexts] = useState<Record<string, TaskExcerpt[]>>({})
-  const [draft, setDraft] = useState<{ sessionFile: string; id: number; text: string }>()
-  const [dialog, setDialog] = useState<TaskDialog | null>(null)
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState<{ sessionFile?: string; message: string }>()
+  const [state, send, actor] = useMachine(taskWorkflowsMachine)
+  const { receipts, persistedUserIds, finishedTasks, side, children, contexts, draft, dialog, failure } = state.context
+  const pending = state.matches({ operation: 'confirming' })
   const error = failure?.sessionFile === sessionFile ? failure?.message ?? '' : ''
-  const setError = useCallback((message: string) => setFailure({ sessionFile, message }), [sessionFile])
-  const active = useRef(sessionFile)
-  active.current = sessionFile
+  const setError = useCallback((message: string) => send({ type: 'FAILURE', failure: { sessionFile, message } }), [sessionFile, send])
   // Saved sessions can be resumed for review without admitting a prompt.
   const idle = Boolean(bridge && sessionFile && session?.harness === 'pi' && !busy && !loading
     && !(runtime?.sessionFile === sessionFile && (runtime?.isStreaming || runtime?.isCompacting)))
@@ -41,33 +30,30 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
   if (selection.current.file !== sessionFile) selection.current.revision += 1
   selection.current.file = sessionFile
   selection.current.idle = idle
-  const lock = useRef(false)
-  const refreshSequence = useRef(0)
   const refresh = useCallback(async () => {
     if (!bridge) return
-    const sequence = ++refreshSequence.current
+    send({ type: 'REFRESH' })
+    const sequence = actor.getSnapshot().context.refreshSequence
     try {
       const markers = await bridge.sessions.listFinishedTasks()
-      if (sequence !== refreshSequence.current) return
-      setFinishedTasks((current) => replaceEqualDeep(current, markers))
+      if (sequence !== actor.getSnapshot().context.refreshSequence) return
+      send({ type: 'MARKERS', sequence, markers, hasSession: Boolean(sessionFile) })
       if (!sessionFile) return
       const [runs, saved, relation, descendants] = await Promise.all([
         bridge.sessions.listRunReceipts(sessionFile), bridge.sessions.read(sessionFile),
         bridge.sessions.getSideConversation(sessionFile), bridge.sessions.listSideConversations(sessionFile),
       ])
-      if (sequence !== refreshSequence.current || active.current !== sessionFile) return
-      setReceipts((current) => replaceEqualDeep(current, runs))
+      if (sequence !== actor.getSnapshot().context.refreshSequence || selection.current.file !== sessionFile) return
       const userIds = new Set(saved.filter((message) => message.role === 'user' && !message.id.startsWith('desktop-user-')).map((message) => message.id))
-      setPersistedUserIds((current) => current.size === userIds.size && [...userIds].every((id) => current.has(id)) ? current : userIds)
-      setSide((current) => replaceEqualDeep(current, relation))
-      setChildren((current) => replaceEqualDeep(current, descendants))
-    } catch (reason) { if (sequence === refreshSequence.current) setError(errorMessage(reason)) }
-  }, [bridge, sessionFile, setError])
+      send({ type: 'REFRESHED', sequence, data: { receipts: runs, persistedUserIds: userIds, side: relation, children: descendants } })
+    } catch (reason) {
+      send({ type: 'REFRESH_FAILED', sequence, failure: { sessionFile, message: errorMessage(reason) } })
+    }
+  }, [bridge, sessionFile, send, actor])
   useEffect(() => {
-    setReceipts(NO_RECEIPTS); setPersistedUserIds(NO_USER_IDS); setSide(null); setChildren(NO_CHILDREN); setDialog(null)
-    setFailure((current) => current?.sessionFile === sessionFile ? current : undefined)
-    return () => { refreshSequence.current += 1 }
-  }, [refresh, sessionFile])
+    send({ type: 'SESSION', sessionFile })
+    return () => send({ type: 'INVALIDATE' })
+  }, [refresh, sessionFile, send])
   useEffect(() => { void refresh() }, [busy, runtime?.runtimeId, refresh])
   useEffect(() => {
     if (!bridge) return
@@ -78,13 +64,13 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
     return () => { offSession(); offAgent() }
   }, [bridge, refresh])
   const run = async (action: () => Promise<void>) => {
-    if (lock.current) return
+    if (!actor.getSnapshot().can({ type: 'RUN', sessionFile })) return
     const revision = selection.current.revision
-    lock.current = true; setPending(true); setError('')
+    send({ type: 'RUN', sessionFile })
     try { await action() } catch (reason) {
       if (selection.current.revision === revision) { setError(errorMessage(reason)); reportError(reason) }
     }
-    finally { lock.current = false; setPending(false) }
+    finally { send({ type: 'END' }) }
   }
   const guardSelection = (requireIdle: boolean) => {
     const revision = selection.current.revision
@@ -129,8 +115,8 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
   const attachTo = useCallback((target: string, excerpt: Omit<TaskExcerpt, 'id'>) => {
     if (!excerpt.text.trim()) return
     if (excerpt.text.length > EXCERPT_LIMIT) throw new Error('Select at most 32,768 characters.')
-    setContexts((current) => ({ ...current, [target]: [...(current[target] ?? []), { ...excerpt, id: crypto.randomUUID() }] }))
-  }, [])
+    send({ type: 'ATTACH', target, excerpt: { ...excerpt, id: crypto.randomUUID() } })
+  }, [send])
   const createSide = useStableCallback((excerpt?: string) => {
     void run(async () => {
       if (!bridge || !sessionFile) return
@@ -159,7 +145,7 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
       guard()
       const preview = await bridge.sessions.previewRewind(owner.runtimeId, sessionFile, userEntryId)
       guard()
-      setDialog({ kind: 'rewind', preview, runtimeId: owner.runtimeId, sessionFile })
+      send({ type: 'DIALOG', dialog: { kind: 'rewind', preview, runtimeId: owner.runtimeId, sessionFile } })
     })
   })
   const excerpts = (sessionFile && contexts[sessionFile]) || EMPTY_EXCERPTS
@@ -167,9 +153,9 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
   const context = useMemo<TaskWorkflowContextValue>(() => ({
     sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, bringBack, edit, isSide: Boolean(side),
     attach: (excerpt) => { if (sessionFile) { try { attachTo(sessionFile, excerpt) } catch (reason) { setError(errorMessage(reason)) } } },
-    remove: (ids) => { if (sessionFile) setContexts((current) => ({ ...current, [sessionFile]: (current[sessionFile] ?? []).filter((excerpt) => !ids.includes(excerpt.id)) })) },
-    review: (receipt) => { if (sessionFile) setDialog({ kind: 'history', receipt, sessionFile }) },
-  }), [sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, bringBack, edit, side, attachTo, setError])
+    remove: (ids) => { if (sessionFile) send({ type: 'REMOVE', target: sessionFile, ids }) },
+    review: (receipt) => { if (sessionFile) send({ type: 'DIALOG', dialog: { kind: 'history', receipt, sessionFile } }) },
+  }), [sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, bringBack, edit, side, attachTo, setError, send])
   const reviewFinish = () => { void run(async () => {
     if (!idle || !bridge || !sessionFile) return
     const guard = guardSelection(true)
@@ -177,7 +163,7 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
     guard()
     const review = await bridge.sessions.reviewFinish(owner.runtimeId, sessionFile)
     guard()
-    setDialog({ kind: 'finish', review, runtimeId: owner.runtimeId, sessionFile })
+    send({ type: 'DIALOG', dialog: { kind: 'finish', review, runtimeId: owner.runtimeId, sessionFile } })
   }) }
   const confirm = (restoreFiles: boolean) => { void run(async () => {
     if (!bridge || !dialog || dialog.kind === 'history' || !idle || dialog.sessionFile !== sessionFile) return
@@ -189,8 +175,7 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
     if (dialog.kind === 'finish') {
       const finished = await bridge.sessions.finishTask(dialog.runtimeId, dialog.sessionFile, dialog.review.token, 'finish')
       guard()
-      setFinishedTasks((current) => [...current.filter((item) => item.sessionFile !== finished.sessionFile), finished])
-      setDialog(null)
+      send({ type: 'FINISHED', task: finished })
       return
     }
     const { preview } = dialog
@@ -198,20 +183,19 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
     const result = await bridge.sessions.rewind(dialog.runtimeId, dialog.sessionFile, preview.token, restoreFiles && preview.restore.fingerprint
       ? { restoreFiles: true, confirmation: 'restore', fingerprint: preview.restore.fingerprint } : { restoreFiles: false })
     guard()
-    if (result.kind === 'cancelled') { setDialog(null); return }
-    setDraft({ sessionFile: result.sessionFile, id: Date.now(), text: result.prompt })
-    setDialog(null)
+    if (result.kind === 'cancelled') { send({ type: 'DIALOG', dialog: null }); return }
+    send({ type: 'DRAFT', draft: { sessionFile: result.sessionFile, id: Date.now(), text: result.prompt } })
     await navigate(result.sessionFile, guard)
     if (result.kind === 'restore-failed') {
       const message = `Conversation forked, but file restore failed: ${result.error}. ${result.filesMayBePartial ? 'Files may be partially restored. Inspect the checkout before continuing.' : 'Files were not restored.'} The recovered prompt has not been sent.`
-      setFailure({ sessionFile: result.sessionFile, message }); reportError(message)
+      send({ type: 'FAILURE', failure: { sessionFile: result.sessionFile, message } }); reportError(message)
     }
   }) }
   const openConversation = useStableCallback((file: string) => { void run(() => navigate(file)) })
   return { context, side, children, dialog, pending, error, idle, createSide, reviewFinish, confirm,
     navigate: openConversation,
-    close: () => { if (!pending) setDialog(null) },
+    close: () => { if (!pending) send({ type: 'DIALOG', dialog: null }) },
     insertDraft: draft?.sessionFile === sessionFile ? draft : undefined,
-    draftInserted: (id: number) => setDraft((current) => current?.id === id ? undefined : current),
+    draftInserted: (id: number) => send({ type: 'INSERTED', id }),
   }
 }

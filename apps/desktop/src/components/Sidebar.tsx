@@ -1,5 +1,6 @@
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import * as stylex from '@stylexjs/stylex'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
@@ -54,6 +55,7 @@ const sidebarLayoutStyles = stylex.create({
   topPrimary: { paddingTop: 8 },
   searchRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
   searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+  searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   instantDestination: { '::before': { transition: 'none' } },
   quotaSelected: { '--i': '4' },
   windowsOverlayTitlebar: { columnGap: 2 },
@@ -455,8 +457,10 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
               <div {...stylex.props(sidebarLayoutStyles.searchRow)}>
                 <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch, sidebarLayoutStyles.searchField).className ?? ""}`}>
                   <MagnifyingGlass size={13} />
-                  <input id="session-search" ref={searchRef} value={query}
-                    onChange={(event) => { setQuery(event.target.value); setSearchLimits({}) }}
+                  <TextInput id="session-search" ref={searchRef} value={query}
+                    size="sm" label="Search projects and sessions" isLabelHidden
+                    containerXstyle={sidebarLayoutStyles.searchField} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
+                    onChange={(value) => { setQuery(value); setSearchLimits({}) }}
                     placeholder="Search projects and sessions" aria-label="Search projects and sessions"
                     aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
                   {query ? <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton> : null}
@@ -574,14 +578,16 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         commitInlineRename()
                                       }}
                                     >
-                                      <input
+                                      <TextInput
                                         ref={renameInputRef}
-                                        type="text"
+                                        label="Rename session" isLabelHidden size="sm"
                                         aria-label="Rename session"
-                                        className={`session-row__rename-input ${stylex.props(sidebarLayoutStyles.inlineRenameInput).className ?? ""}`}
+                                        containerXstyle={sidebarLayoutStyles.searchField}
+                                        controlClassName="session-row__rename-input text-input--embedded"
+                                        controlXstyle={sidebarLayoutStyles.inlineRenameInput}
                                         value={renameValue}
-                                        maxLength={200}
-                                        onChange={(event) => setRenameValue(event.currentTarget.value.slice(0, 200))}
+                                        {...{ maxLength: 200 }}
+                                        onChange={(value) => setRenameValue(value.slice(0, 200))}
                                         onKeyDown={(event) => {
                                           if (event.key === 'Escape') {
                                             event.preventDefault()
@@ -596,26 +602,22 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                           commitInlineRename()
                                         }}
                                       />
-                                      <button
-                                        type="submit"
-                                        aria-label="Save session name"
-                                        title="Save session name"
+                                      <IconButton
+                                        type="submit" size="small" label="Save session name"
                                         disabled={!renameValue.trim()}
-                                        className={stylex.props(sidebarLayoutStyles.inlineRenameAction).className ?? ''}
+                                        xstyle={sidebarLayoutStyles.inlineRenameAction}
                                         onMouseDown={() => { renameActionRef.current = true }}
                                       >
                                         <Check size={12} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        aria-label="Cancel rename"
-                                        title="Cancel rename"
-                                        className={stylex.props(sidebarLayoutStyles.inlineRenameAction).className ?? ''}
+                                      </IconButton>
+                                      <IconButton
+                                        size="small" label="Cancel rename"
+                                        xstyle={sidebarLayoutStyles.inlineRenameAction}
                                         onMouseDown={() => { renameActionRef.current = true }}
                                         onClick={cancelInlineRename}
                                       >
                                         <X size={12} />
-                                      </button>
+                                      </IconButton>
                                     </form>
                                   ) : (
                                     <>
@@ -624,10 +626,10 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
                                         <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
                                       </button>
-                                      <button type="button"
-                                        className={`icon-button icon-button--small session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowArchive, (archiveTarget?.id === session.id) && sidebarStyles.sessionRowArchiveIsConfirming).className ?? ""}`}
-                                        aria-label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
-                                        title={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
+                                      <IconButton size="small"
+                                        className={`session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''}`}
+                                        xstyle={[sidebarStyles.rowIconButton, sidebarStyles.sessionRowArchive, archiveTarget?.id === session.id && sidebarStyles.sessionRowArchiveIsConfirming]}
+                                        label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
                                         data-archive-confirming={archiveTarget?.id === session.id}
                                         onClick={() => {
                                           setSessionMenu(null)
@@ -635,8 +637,12 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                           setArchiveTarget(null)
                                           void onArchiveSession(session)
                                         }}
-                                      >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</button>
-                                      <button type="button" className={`icon-button icon-button--small session-row__more ${stylex.props(sidebarStyles.rowIconButton, sidebarStyles.sessionRowMore).className ?? ""}`} aria-expanded={menuOpen} aria-label={`Session options for ${session.title}`} title={`Session options for ${session.title}`} onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}><DotsThree size={13}/></button>
+                                      >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</IconButton>
+                                      <IconButton size="small" className="session-row__more" xstyle={[sidebarStyles.rowIconButton, sidebarStyles.sessionRowMore]}
+                                        aria-expanded={menuOpen} label={`Session options for ${session.title}`}
+                                        onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}>
+                                        <DotsThree size={13} />
+                                      </IconButton>
                                       <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu key="session-menu" kind="session" label="Session options" instant={skipEnter}>
                                         <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
                                         <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>

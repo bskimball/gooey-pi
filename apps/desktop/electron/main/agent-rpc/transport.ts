@@ -3,6 +3,7 @@ import { RPC_READ_FRAME_LIMIT_BYTES } from 'apex-core/jsonl-limits'
 import { StrictJsonlDecoder } from 'apex-core/jsonl'
 import { errorMessage } from 'apex-core/validation'
 import { MAX_RPC_WRITE_FRAME_BYTES } from './limits'
+import { startRpcWrite } from './rpcWriteMachine'
 
 export interface QueuedRpcWrite {
   /** Settles when the line has been flushed to the child (or failed). */
@@ -33,14 +34,20 @@ export class FramedRpcTransport {
   ) {
     this.decoder = new StrictJsonlDecoder(onLine, RPC_READ_FRAME_LIMIT_BYTES)
     this.child.stdout.on('data', (chunk: Buffer) => {
-      try { this.decoder.push(chunk) } catch (error) {
+      try {
+        this.decoder.push(chunk)
+      } catch (error) {
         this.frameFailed = true
         onFatalTransportError(error)
       }
     })
     this.child.stdout.on('end', () => {
       if (this.frameFailed) return
-      try { this.decoder.end() } catch (error) { onFatalTransportError(error) }
+      try {
+        this.decoder.end()
+      } catch (error) {
+        onFatalTransportError(error)
+      }
     })
     this.child.stderr.on('data', (chunk: Buffer) => {
       this.recentStderr += chunk.toString('utf8')
@@ -56,7 +63,9 @@ export class FramedRpcTransport {
     this.child.stderr.on('error', failPipe)
   }
 
-  writable(): boolean { return this.isAvailable() && this.child.stdin.writable }
+  writable(): boolean {
+    return this.isAvailable() && this.child.stdin.writable
+  }
 
   enqueue(line: string): QueuedRpcWrite {
     const rejected = (error: Error): QueuedRpcWrite => ({ done: Promise.reject(error), cancel: () => 'cancelled' })
@@ -65,53 +74,63 @@ export class FramedRpcTransport {
     if (bytes > MAX_RPC_WRITE_FRAME_BYTES) return rejected(new Error('RPC write exceeded the per-message byte limit'))
     if (this.queuedWriteBytes + bytes > 32 * 1024 * 1024) return rejected(new Error('RPC write queue byte budget exceeded'))
     this.queuedWriteBytes += bytes
-    let state: 'queued' | 'writing' | 'settled' | 'cancelled' = 'queued'
-    let released = false
-    const release = () => {
-      if (released) return
-      released = true
+    const { actor, release, cancel } = startRpcWrite(() => {
       this.queuedWriteBytes = Math.max(0, this.queuedWriteBytes - bytes)
-    }
-    const operation = this.writeQueue.catch(() => undefined).then(() => new Promise<void>((resolveWrite, rejectWrite) => {
-      if (state === 'cancelled') { rejectWrite(new Error('RPC write was cancelled before it was sent')); return }
-      if (!this.writable()) { state = 'settled'; rejectWrite(new Error('Runtime is not available')); return }
-      state = 'writing'
-      let settled = false
-      const finish = (error?: Error | null) => {
-        if (settled) return
-        settled = true
-        state = 'settled'
-        clearTimeout(deadline)
-        if (error) rejectWrite(error)
-        else resolveWrite()
-      }
-      // A child that stops reading stdin must fail the transport rather than
-      // pin the write queue (and its byte budget) forever.
-      const deadline = setTimeout(() => {
-        const stall = new Error('Pi stopped reading RPC input')
-        finish(stall)
-        this.onFatalTransportError(stall)
-      }, this.writeDeadlineMs)
-      deadline.unref()
-      try { this.child.stdin.write(line, finish) } catch (error) { finish(error instanceof Error ? error : new Error(errorMessage(error))) }
-    }))
+    })
+    const operation = this.writeQueue
+      .catch(() => undefined)
+      .then(
+        () =>
+          new Promise<void>((resolveWrite, rejectWrite) => {
+            if (actor.getSnapshot().matches('cancelled')) {
+              rejectWrite(new Error('RPC write was cancelled before it was sent'))
+              return
+            }
+            if (!this.writable()) {
+              actor.send({ type: 'UNAVAILABLE' })
+              rejectWrite(new Error('Runtime is not available'))
+              return
+            }
+            actor.send({ type: 'START' })
+            const finish = (error?: Error | null) =>
+              actor.send({
+                type: 'FINISH',
+                settle: () => {
+                  clearTimeout(deadline)
+                  if (error) rejectWrite(error)
+                  else resolveWrite()
+                },
+              })
+            // A child that stops reading stdin must fail the transport rather than
+            // pin the write queue (and its byte budget) forever.
+            const deadline = setTimeout(() => {
+              const stall = new Error('Pi stopped reading RPC input')
+              finish(stall)
+              this.onFatalTransportError(stall)
+            }, this.writeDeadlineMs)
+            deadline.unref()
+            try {
+              this.child.stdin.write(line, finish)
+            } catch (error) {
+              finish(error instanceof Error ? error : new Error(errorMessage(error)))
+            }
+          }),
+      )
     const tracked = operation.finally(release)
     this.writeQueue = tracked.catch(() => undefined)
-    return {
-      done: tracked,
-      cancel: () => {
-        if (state === 'queued' || state === 'cancelled') {
-          state = 'cancelled'
-          release()
-          return 'cancelled'
-        }
-        return 'flushed'
-      },
-    }
+    return { done: tracked, cancel }
   }
 
-  endInput(): void { this.child.stdin.end() }
-  destroyInput(): void { this.child.stdin.destroy() }
-  pauseOutput(): void { this.child.stdout.pause() }
-  stderrTail(): string { return this.recentStderr }
+  endInput(): void {
+    this.child.stdin.end()
+  }
+  destroyInput(): void {
+    this.child.stdin.destroy()
+  }
+  pauseOutput(): void {
+    this.child.stdout.pause()
+  }
+  stderrTail(): string {
+    return this.recentStderr
+  }
 }

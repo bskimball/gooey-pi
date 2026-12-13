@@ -6,8 +6,9 @@ import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { Banner } from '@astryxdesign/core/Banner'
+import { Slider } from '@astryxdesign/core/Slider'
 import { ArrowsClockwise, PawPrint } from '@/components/icons'
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { PetAvatar } from '@/components/PetAvatar'
 import { ApexButton } from '@/components/ui'
 import type { PetDefinition, ApexApi } from '@/types/api'
@@ -50,9 +51,10 @@ export function PetsSettings({ settings, onUpdate, pets }: SettingsSectionProps 
         <h2>Companion</h2>
         <SettingsToggle checked={settings.petEnabled} onChange={(petEnabled) => { void onUpdate({ petEnabled }) }} label="Show desktop pet" description="Keep your selected companion floating above the workspace." />
         <div className={`settings-row pet-size-row ${stylex.props(petsStyles.petSizeRow, settingsStyles.settingsRow).className ?? ""}`}>
-          <span><label htmlFor="pet-size"><strong>Pet size</strong></label><small>Adjust the size of the floating pet.</small></span>
+          <span><strong>Pet size</strong><small>Adjust the size of the floating pet.</small></span>
           <div className={`pet-size-control ${stylex.props(petsStyles.petSizeControl).className ?? ""}`}>
-            <input {...stylex.props(petContext.sizeInput, petContext.sizeTrack, petContext.sizeThumb)} id="pet-size" type="range" min="50" max="125" step="5" value={settings.petSize} style={{ '--pet-size-progress': `${(settings.petSize - 50) / .75}%` } as CSSProperties} onChange={(event) => { void onUpdate({ petSize: Number(event.target.value) }) }} />
+            <Slider id="pet-size" label="Pet size" isLabelHidden valueDisplay="none" min={50} max={125} step={5}
+              value={settings.petSize} onChange={(petSize: number) => { void onUpdate({ petSize }) }} />
             <output {...stylex.props(petContext.sizeOutput)} htmlFor="pet-size">{settings.petSize}%</output>
           </div>
         </div>

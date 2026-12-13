@@ -1,6 +1,8 @@
 import { Banner } from '@astryxdesign/core/Banner'
 import * as stylex from '@stylexjs/stylex'
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, type ReactNode } from 'react'
+import { useMachine } from '@xstate/react'
+import { handoffHubMachine, type Draft, type Confirmation } from './handoffHubMachine'
 import { ApexButton, Modal } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
 import type { HandoffApi, HandoffEndpoint, HandoffRecord } from '@/types/api'
@@ -12,22 +14,13 @@ const styles = stylex.create({
   reply: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '40dvh', overflowY: 'auto', color: 'var(--text)' },
 })
 
-interface Draft {
-  sourceSessionId: string
-  initialText: string
-  initialTargetSessionId?: string
-  initialSearch?: string
-  proposal?: HandoffRecord
-  onAccepted?(): void
-}
-
 interface Hub {
   records: HandoffRecord[]
   failure?: string
   refresh(): void
   compose(draft: Draft): void
   open(endpoint: HandoffEndpoint): void
-  confirm(action: { type: 'close' | 'return'; record: HandoffRecord }): void
+  confirm(action: Confirmation): void
 }
 const Context = createContext<Hub | null>(null)
 export const useHandoffs = () => useContext(Context)
@@ -41,52 +34,28 @@ interface Props {
 }
 
 export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
-  const [revision, setRevision] = useState(0)
-  const [records, setRecords] = useState<HandoffRecord[]>([])
-  const [failure, setFailure] = useState<string>()
-  const [draft, compose] = useState<Draft>()
-  const [action, confirm] = useState<Parameters<Hub['confirm']>[0]>()
-  const [pending, setPending] = useState(false)
-  const refresh = useCallback(() => setRevision((v) => v + 1), [])
+  const [snapshot, send, actor] = useMachine(handoffHubMachine)
+  const { records, failure, draft, action } = snapshot.context
+  const pending = snapshot.matches({ modal: 'submitting' })
+  const refresh = useCallback(() => send({ type: 'REFRESH' }), [send])
+  const compose = useCallback((draft: Draft) => send({ type: 'COMPOSE', draft }), [send])
+  const confirm = useCallback((action: Confirmation) => send({ type: 'CONFIRM', action }), [send])
+  const dismiss = () => send({ type: 'DISMISS' })
   useEffect(() => api?.onChanged(refresh), [api, refresh])
   useEffect(() => {
-    setRecords([])
-    compose(undefined)
-    confirm(undefined)
-  }, [api, grantKey])
-  useEffect(() => {
-    if (!api) return
-    let current = true
-    api.list().then(
-      (rows) => {
-        if (!current) return
-        setRecords(rows)
-        setFailure(undefined)
-      },
-      (error) => {
-        if (current) {
-          setRecords([])
-          setFailure(errorMessage(error))
-        }
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [api, grantKey, revision])
-  const context = useMemo(() => (api ? { records, failure, refresh, compose, open, confirm } : null), [api, records, failure, refresh, open])
+    send({ type: 'RESET', api })
+  }, [api, grantKey, send])
+  const context = useMemo(() => (api ? { records, failure, refresh, compose, open, confirm } : null), [api, records, failure, refresh, compose, open, confirm])
   const finish = async () => {
-    if (!action || !api || pending) return
-    setPending(true)
+    if (!action || !api || !actor.getSnapshot().matches({ modal: 'confirming' })) return
+    send({ type: 'SUBMIT' })
     try {
       const result = action.type === 'return' ? await api.returnReply(action.record.id) : await api.close(action.record.id)
       notify(result.error && result.status === 'failed' ? result.error : action.type === 'return' ? 'Result returned to the source session.' : 'Handoff closed.')
-      confirm(undefined)
-      refresh()
+      if (actor.getSnapshot().context.action === action) send({ type: 'FINISHED' })
     } catch (error) {
       notify(errorMessage(error))
-    } finally {
-      setPending(false)
+      if (actor.getSnapshot().context.action === action) send({ type: 'FAILED' })
     }
   }
   return (
@@ -97,11 +66,10 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
           <Dialog
             api={api}
             {...draft}
-            onClose={() => compose(undefined)}
+            onClose={dismiss}
             onSent={(record) => {
               if (record.status === 'queued' || record.status === 'delivered') draft.onAccepted?.()
-              compose(undefined)
-              refresh()
+              send({ type: 'FINISHED' })
               notify(record.status === 'failed' ? (record.error ?? 'Delivery could not be confirmed.') : `${record.status === 'queued' ? 'Queued for' : 'Sent to'} ${record.target.title}.`)
             }}
           />
@@ -110,12 +78,10 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
       {api && action && (
         <Modal
           title={action.type === 'return' ? 'Return result to source?' : 'Close handoff?'}
-          onClose={() => {
-            if (!pending) confirm(undefined)
-          }}
+          onClose={dismiss}
           footer={
             <>
-              <ApexButton variant="quiet" disabled={pending} onClick={() => confirm(undefined)}>
+              <ApexButton variant="quiet" disabled={pending} onClick={dismiss}>
                 Cancel
               </ApexButton>
               <ApexButton variant="primary" disabled={pending} onClick={() => void finish()}>

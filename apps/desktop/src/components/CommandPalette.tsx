@@ -2,6 +2,7 @@ import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowLeft, Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Palette, Robot, SidebarLeft, Terminal } from './icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
@@ -38,6 +39,8 @@ const styles = stylex.create({
       animationName: 'none',
     },
   },
+  searchField: { flex: 1, minWidth: 0 },
+  searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   closeButton: {
     minHeight: 0,
     height: 'auto',
@@ -228,7 +231,11 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
     >
       <div className={`command-search ${stylex.props(overlaysStyles.commandSearch).className ?? ""}`}>
         <MagnifyingGlass size={16} />
-        <input ref={inputRef} data-autofocus="" value={query} role="combobox" aria-expanded="true" aria-controls="command-results" aria-activedescendant={items[activeIndex] ? `command-option-${activeIndex}` : undefined} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} onKeyDown={onKeyDown} />
+        <TextInput ref={inputRef} hasAutoFocus label={placeholder} isLabelHidden
+          containerXstyle={styles.searchField} controlXstyle={styles.searchControl} controlClassName="text-input--embedded"
+          role="combobox" aria-expanded="true" aria-controls="command-results"
+          aria-activedescendant={items[activeIndex] ? `command-option-${activeIndex}` : undefined}
+          value={query} onChange={setQuery} placeholder={placeholder} onKeyDown={onKeyDown} />
         <AstryxButton label="Close command palette" variant="ghost" size="sm" xstyle={styles.closeButton} onClick={onClose}><kbd>esc</kbd></AstryxButton>
       </div>
       <div id="command-results" className={`command-results ${stylex.props(overlaysStyles.commandResults).className ?? ""}`} role="listbox" aria-label="Results">

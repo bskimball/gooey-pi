@@ -2,7 +2,9 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo } from 'react'
+import { useMachine } from '@xstate/react'
+import { handoffDialogMachine } from './handoffDialogMachine'
 import { ArrowLeft, ArrowRight, CalendarDots, CaretDown, CaretRight, Check, Folder, MagnifyingGlass, ShieldCheck, Sparkle } from '@/components/icons'
 import { ApexButton, Modal, Segmented } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
@@ -51,111 +53,25 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
   const searchId = useId()
   const optionalPanelId = useId()
 
-  const [step, setStep] = useState<'compose' | 'review'>('compose')
-  const [assignment, setAssignment] = useState(() => proposal?.assignment ?? initialText)
-  const [context, setContext] = useState(() => proposal?.context ?? '')
-  const [deliverable, setDeliverable] = useState(() => proposal?.deliverable ?? '')
-  const [due, setDue] = useState(() => proposal?.due ?? '')
-  const [sourceLabel, setSourceLabel] = useState(() => proposal?.sourceLabel ?? '')
-  const [intent, setIntent] = useState<PromptDeliveryIntent>(() => proposal?.intent ?? 'queue')
-  const [showOptional, setShowOptional] = useState(() => Boolean(proposal?.context || proposal?.deliverable || proposal?.due || proposal?.sourceLabel))
-
-  const [destinations, setDestinations] = useState<HandoffDestination[]>([])
-  const [loadingDestinations, setLoadingDestinations] = useState(true)
-  const [destinationsError, setDestinationsError] = useState('')
-  const [destinationQuery, setDestinationQuery] = useState(() => (proposal ? '' : (initialSearch ?? '')))
-  const [selectedTargetId, setSelectedTargetId] = useState(() => proposal?.target.sessionId ?? initialTargetSessionId ?? '')
-
-  const [sending, setSending] = useState(false)
-  const [sendError, setSendError] = useState('')
-  const sendingRef = useRef(false)
-  const proposalId = proposal?.id
-
-  // Reset form state when switching proposals, source session, or initial target hints.
-  // Proposals and preselected targets always start in 'compose' so manual Review -> Send is retained.
-  useEffect(() => {
-    setStep('compose')
-    setAssignment(proposal?.assignment ?? initialText)
-    setContext(proposal?.context ?? '')
-    setDeliverable(proposal?.deliverable ?? '')
-    setDue(proposal?.due ?? '')
-    setSourceLabel(proposal?.sourceLabel ?? '')
-    setIntent(proposal?.intent ?? 'queue')
-    setShowOptional(Boolean(proposal?.context || proposal?.deliverable || proposal?.due || proposal?.sourceLabel))
-    setSelectedTargetId(proposal?.target.sessionId ?? initialTargetSessionId ?? '')
-    setDestinationQuery(proposal ? '' : (initialSearch ?? ''))
-    setSendError('')
-  }, [proposalId, sourceSessionId, initialTargetSessionId, initialSearch])
-
-  const loadDestinations = useCallback(async () => {
-    setLoadingDestinations(true)
-    setDestinationsError('')
-    return api.destinations(sourceSessionId)
-  }, [api, sourceSessionId])
-
-  const applyResolvedSelection = useCallback(
-    (list: HandoffDestination[]) => {
-      const targetForProposal = proposal ? resolveDestinationSessionId(list, proposal.target.sessionId, proposal.target.kind) : ''
-      const targetForInitial = !proposal && initialTargetSessionId ? resolveDestinationSessionId(list, initialTargetSessionId, initialTargetSessionId === 'chief' ? 'chief' : undefined) : ''
-      setSelectedTargetId((current) => {
-        if (current && list.some((item) => item.sessionId === current)) return current
-        if (proposal) return targetForProposal
-        if (initialTargetSessionId) return targetForInitial
-        if (initialSearch?.trim()) {
-          const matches = list.filter((item) => [item.projectName, item.title].join(' ').toLowerCase() === initialSearch.trim().toLowerCase())
-          return matches.length === 1 ? matches[0].sessionId : ''
-        }
-        if (list.length === 1 && !isWaitingDestination(list[0].status)) {
-          return list[0].sessionId
-        }
-        return ''
-      })
-      if (!proposal && initialTargetSessionId && targetForInitial) {
-        setDestinationQuery('')
-      }
-    },
-    [initialSearch, initialTargetSessionId, proposal],
-  )
+  const [snapshot, send, actor] = useMachine(handoffDialogMachine, { input: { api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch } })
+  const { assignment, context, deliverable, due, sourceLabel, intent, showOptional, destinations, destinationsError, destinationQuery, selectedTargetId, sendError } = snapshot.context
+  const loadingDestinations = snapshot.matches({ destinations: 'loading' })
+  const sending = snapshot.matches({ flow: 'sending' })
+  const step = snapshot.matches({ flow: 'compose' }) ? 'compose' : 'review'
+  const retryLoadDestinations = () => send({ type: 'RETRY' })
 
   useEffect(() => {
-    let active = true
-    setLoadingDestinations(true)
-    setDestinationsError('')
-    void loadDestinations().then(
-      (list) => {
-        if (!active) return
-        setDestinations(list)
-        setLoadingDestinations(false)
-        applyResolvedSelection(list)
-      },
-      (error: unknown) => {
-        if (!active) return
-        setDestinations([])
-        setDestinationsError(errorMessage(error))
-        setLoadingDestinations(false)
-      },
+    const previous = actor.getSnapshot().context.input
+    if (
+      previous.api === api &&
+      previous.sourceSessionId === sourceSessionId &&
+      previous.proposal === proposal &&
+      previous.initialTargetSessionId === initialTargetSessionId &&
+      previous.initialSearch === initialSearch
     )
-    return () => {
-      active = false
-    }
-  }, [applyResolvedSelection, loadDestinations])
-
-  const retryLoadDestinations = useCallback(() => {
-    setLoadingDestinations(true)
-    setDestinationsError('')
-    void loadDestinations().then(
-      (list) => {
-        setDestinations(list)
-        setLoadingDestinations(false)
-        applyResolvedSelection(list)
-      },
-      (error: unknown) => {
-        setDestinations([])
-        setDestinationsError(errorMessage(error))
-        setLoadingDestinations(false)
-      },
-    )
-  }, [applyResolvedSelection, loadDestinations])
+      return
+    send({ type: 'LOAD', input: { api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch } })
+  }, [actor, api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, send])
 
   const groupedDestinations = useMemo(() => groupDestinations(destinations, destinationQuery), [destinations, destinationQuery])
 
@@ -186,36 +102,30 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
 
   useEffect(() => {
     if (fieldErrors.context || fieldErrors.deliverable || fieldErrors.due || fieldErrors.sourceLabel) {
-      setShowOptional(true)
+      send({ type: 'CHANGE', fields: { showOptional: true } })
     }
-  }, [fieldErrors.context, fieldErrors.deliverable, fieldErrors.due, fieldErrors.sourceLabel])
+  }, [fieldErrors.context, fieldErrors.deliverable, fieldErrors.due, fieldErrors.sourceLabel, send])
 
   const canReview = Boolean(!loadingDestinations && !destinationsError && selectedDestination && !selectedIsWaiting && draft.assignment.length > 0 && !hasLimitErrors)
 
-  const handleOpenReview = useCallback(() => {
-    if (!canReview) return
-    setSendError('')
-    setStep('review')
-  }, [canReview])
+  const handleOpenReview = () => {
+    if (canReview) send({ type: 'REVIEW' })
+  }
 
-  const handleConfirmSend = useCallback(async () => {
-    if (!selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors || sendingRef.current) return
-    sendingRef.current = true
-    setSending(true)
-    setSendError('')
+  const handleConfirmSend = async () => {
+    if (!selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors || !actor.getSnapshot().matches({ flow: 'review' })) return
+    send({ type: 'SEND' })
     try {
       // A returned record with status 'failed' is already persisted by the host;
       // always forward it to onSent(record) so the host closes the dialog and reports status.
       const token = selectedDestination.reviewToken
       const record = await api.send(sourceSessionId, token ? { ...draft, reviewToken: token } : draft, proposal?.id)
       onSent(record)
+      send({ type: 'SENT' })
     } catch (error) {
-      setSendError(errorMessage(error))
-    } finally {
-      sendingRef.current = false
-      setSending(false)
+      send({ type: 'SEND_FAILED', error: errorMessage(error) })
     }
-  }, [api, draft, hasLimitErrors, onSent, proposal?.id, selectedDestination, selectedIsWaiting, sourceSessionId])
+  }
 
   const modalTitle = step === 'review' ? (proposal ? 'Review proposed handoff' : 'Review handoff') : proposal ? 'Approve handoff proposal' : 'Send handoff brief'
 
@@ -241,8 +151,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
           icon={<ArrowLeft size={14} />}
           onClick={() => {
             if (sendError) retryLoadDestinations()
-            setSendError('')
-            setStep('compose')
+            send({ type: 'EDIT' })
           }}
         >
           Edit brief
@@ -262,7 +171,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
     <Modal
       title={modalTitle}
       onClose={() => {
-        if (!sendingRef.current) onClose()
+        if (!actor.getSnapshot().matches({ flow: 'sending' })) onClose()
       }}
       footer={footer}
     >
@@ -302,16 +211,22 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
               ) : (
                 <>
                   <div {...stylex.props(styles.searchRow)}>
-                    <MagnifyingGlass size={14} {...stylex.props(styles.searchIcon)} />
-                    <input
+                    <TextInput
+                      size="sm"
+                      label="Search authorized destinations"
+                      isLabelHidden
+                      startIcon={<MagnifyingGlass size={14} />}
+                      containerStyle={{ flex: 1, minWidth: 0 }}
                       id={searchId}
                       type="search"
                       value={destinationQuery}
-                      onChange={(event) => setDestinationQuery(event.target.value)}
+                      onChange={(destinationQuery) => send({ type: 'CHANGE', fields: { destinationQuery } })}
                       placeholder="Filter projects, sessions, or Chief of Staff…"
                       aria-label="Search authorized destinations"
-                      disabled={loadingDestinations}
-                      {...stylex.props(styles.searchInput)}
+                      isDisabled={loadingDestinations}
+                      ref={(node) => {
+                        if (node) node.disabled = loadingDestinations
+                      }}
                     />
                   </div>
 
@@ -379,7 +294,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                                 type="button"
                                 role="radio"
                                 aria-checked={selected}
-                                onClick={() => setSelectedTargetId(item.sessionId)}
+                                onClick={() => send({ type: 'CHANGE', fields: { selectedTargetId: item.sessionId } })}
                                 {...stylex.props(
                                   styles.destinationOption,
                                   waiting && styles.destinationOptionWaiting,
@@ -416,12 +331,18 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                 maxLength={HANDOFF_FIELD_LIMITS.assignment}
                 status={fieldErrors.assignment ? { type: 'error', message: fieldErrors.assignment } : undefined}
                 value={assignment}
-                onChange={setAssignment}
+                onChange={(assignment) => send({ type: 'CHANGE', fields: { assignment } })}
                 placeholder="Write the minimal approved brief to send across projects…"
                 containerClassName="field"
               />
 
-              <button type="button" aria-expanded={showOptional} aria-controls={optionalPanelId} onClick={() => setShowOptional((prev) => !prev)} {...stylex.props(styles.optionalToggle)}>
+              <button
+                type="button"
+                aria-expanded={showOptional}
+                aria-controls={optionalPanelId}
+                onClick={() => send({ type: 'CHANGE', fields: { showOptional: !showOptional } })}
+                {...stylex.props(styles.optionalToggle)}
+              >
                 {showOptional ? <CaretDown size={12} /> : <CaretRight size={12} />}
                 <span>
                   Optional brief fields
@@ -437,7 +358,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                     maxLength={HANDOFF_FIELD_LIMITS.context}
                     status={fieldErrors.context ? { type: 'error', message: fieldErrors.context } : undefined}
                     value={context}
-                    onChange={setContext}
+                    onChange={(context) => send({ type: 'CHANGE', fields: { context } })}
                     placeholder="Only include sanitized facts the destination needs…"
                     containerClassName="field"
                   />
@@ -447,7 +368,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                         label="Deliverable"
                         status={fieldErrors.deliverable ? { type: 'error', message: fieldErrors.deliverable } : undefined}
                         value={deliverable}
-                        onChange={setDeliverable}
+                        onChange={(deliverable) => send({ type: 'CHANGE', fields: { deliverable } })}
                         placeholder="e.g. Architecture recommendation"
                         containerClassName="field"
                       />
@@ -462,7 +383,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                         label="Due"
                         status={fieldErrors.due ? { type: 'error', message: fieldErrors.due } : undefined}
                         value={due}
-                        onChange={setDue}
+                        onChange={(due) => send({ type: 'CHANGE', fields: { due } })}
                         placeholder="e.g. Friday 2pm"
                         containerClassName="field"
                       />
@@ -478,7 +399,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                       label="Source label"
                       status={fieldErrors.sourceLabel ? { type: 'error', message: fieldErrors.sourceLabel } : undefined}
                       value={sourceLabel}
-                      onChange={setSourceLabel}
+                      onChange={(sourceLabel) => send({ type: 'CHANGE', fields: { sourceLabel } })}
                       placeholder="e.g. Work brief (Teams/email excluded)"
                       containerClassName="field"
                     />
@@ -503,7 +424,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
                 <>
                   <div {...stylex.props(styles.intentRow)}>
                     <span {...stylex.props(styles.sectionLabel)}>Delivery timing</span>
-                    <Segmented<PromptDeliveryIntent> label="Delivery timing" value={intent} options={INTENT_OPTIONS} onChange={setIntent} />
+                    <Segmented<PromptDeliveryIntent> label="Delivery timing" value={intent} options={INTENT_OPTIONS} onChange={(intent) => send({ type: 'CHANGE', fields: { intent } })} />
                   </div>
                   <p
                     role="note"

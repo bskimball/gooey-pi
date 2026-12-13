@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, assert, expect, it, vi } from 'vitest'
 import { ProviderResets } from '../../apps/desktop/src/pages/quota/ProviderResets'
 
 const mount = (card: ComponentProps<typeof ProviderResets>['card'], refreshing = false) => {
@@ -23,6 +23,22 @@ it('only requests redemption from a deliberate click and reports the result', as
   const redeem = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.includes('Use reset'))
   await act(async () => redeem?.click())
   expect(view.useCodexReset).toHaveBeenCalledTimes(1)
+  expect(view.container.querySelector('[role=status]')?.textContent).toContain('applied one banked reset')
+  view.unmount()
+})
+
+it('blocks duplicate requests while pending and allows a fresh review after a rejected request', async () => {
+  const view = mount({ id: 'openai', probeState: 'live', availableResets: 1 })
+  view.useCodexReset.mockRejectedValueOnce(new Error('IPC failed'))
+  const button = view.container.querySelector('button')
+  assert(button)
+  act(() => button.click())
+  expect(button.disabled).toBe(true)
+  await act(async () => button.click())
+  expect(view.useCodexReset).toHaveBeenCalledTimes(1)
+  expect(view.container.querySelector('[role=status]')?.textContent).toContain('Could not confirm the result')
+  await act(async () => button.click())
+  expect(view.useCodexReset).toHaveBeenCalledTimes(2)
   expect(view.container.querySelector('[role=status]')?.textContent).toContain('applied one banked reset')
   view.unmount()
 })

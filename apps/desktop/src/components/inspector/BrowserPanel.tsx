@@ -9,52 +9,28 @@ import type {
 } from "@/hooks/useAgentBrowserTabs";
 import type { BrowserAnnotationsApi } from "@/hooks/useBrowserAnnotations";
 import { captureBrowserSelection } from "@/lib/capture-browser-selection";
-import {
-	annotationMarkersScript,
-	annotationPickerScript,
-	annotationTakeScript,
-} from "@/lib/annotation-picker";
-import {
-	MAX_BROWSER_ANNOTATIONS,
-	sanitizeCapturedElement,
-} from "@/lib/browser-annotations";
-import {
-	detectRendererPlatform,
-} from "@/lib/platform-shortcuts";
-import {
-	type AgentBrowserTabRecord,
-	BROWSER_PARTITION,
-	type BrowserSourceResult,
-} from "@/types/api";
+import { annotationMarkersScript, annotationPickerScript, annotationTakeScript } from "@/lib/annotation-picker";
+import { MAX_BROWSER_ANNOTATIONS, sanitizeCapturedElement } from "@/lib/browser-annotations";
+import { detectRendererPlatform } from "@/lib/platform-shortcuts";
+import { type AgentBrowserTabRecord, BROWSER_PARTITION, type BrowserSourceResult } from "@/types/api";
 import { AgentCursorOverlay, type AgentSlotRect } from "../AgentBrowserLayer";
 import { InspectorWindowContext } from "../InspectorWindow";
+import { ExtensionStatusIndicator, ExtensionTabCard } from "../ExtensionTabControls";
 import {
-	ExtensionStatusIndicator,
-	ExtensionTabCard,
-} from "../ExtensionTabControls";
-import {
-	ArrowLeft,
-	ArrowRight,
-	ArrowSquareOut,
-	ArrowsClockwise,
-	ChatCircleText,
-	ClockCounterClockwise,
-	Crosshair,
-	Globe,
-	Robot,
-	ShieldCheck,
-	X,
+	ArrowLeft, ArrowRight, ArrowSquareOut, ArrowsClockwise, ChatCircleText,
+	ClockCounterClockwise, Crosshair, Globe, Robot, ShieldCheck, X,
 } from "../icons";
 import { Banner } from "@astryxdesign/core/Banner";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import { ApexButton, IconButton } from "../ui";
 import { BrowserAnnotationPopover } from "./BrowserAnnotationPopover";
 import { browserAnnotationMachine } from "./browserAnnotationMachine";
-import {
-	browserPreviewMachine,
-	normalizeUrl,
-	runInPage,
-	type WebviewElement,
-} from "./browserPreviewMachine";
+import { browserPreviewMachine, normalizeUrl, runInPage, type WebviewElement } from "./browserPreviewMachine";
+
+const addressStyles = stylex.create({
+	field: { flex: 1, minWidth: 0 },
+	control: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
+});
 
 interface BrowserPanelProps {
 	cwd?: string;
@@ -118,29 +94,11 @@ function agentTabLabel(tab: AgentBrowserTabRecord): string {
 }
 
 export function BrowserPanel({
-	home,
-	cwd,
-	navigationRequest,
-	onNavigationRequestHandled,
-	onOpenExternal,
-	annotations,
-	agentTabs = [],
-	activeAgentTabId = null,
-	previewSelected = true,
-	onSelectAgentTab,
-	onCloseAgentTab,
-	onShowPreview,
-	onAgentSlotRect,
-	agentSessionKey,
-	onPreviewContext,
-	previewPointerEvent = null,
-	onNavigateAgentTab,
-	extension,
-	pollIntervalMs = 350,
-	visible = true,
-	sliding = false,
-	slideViewport = null,
-	shellViewport = null,
+	home, cwd, navigationRequest, onNavigationRequestHandled, onOpenExternal, annotations,
+	agentTabs = [], activeAgentTabId = null, previewSelected = true,
+	onSelectAgentTab, onCloseAgentTab, onShowPreview, onAgentSlotRect, agentSessionKey,
+	onPreviewContext, previewPointerEvent = null, onNavigateAgentTab, extension,
+	pollIntervalMs = 350, visible = true, sliding = false, slideViewport = null, shellViewport = null,
 	platform = detectRendererPlatform(),
 }: BrowserPanelProps) {
 	const webviewRef = useRef<WebviewElement | null>(null);
@@ -611,16 +569,10 @@ export function BrowserPanel({
 						}}
 					>
 						<ShieldCheck size={12} />
-						<input
-							value={address}
-							onChange={(event) =>
-								previewActorRef.send({
-									type: "SET_ADDRESS",
-									address: event.target.value,
-								})
-							}
-							aria-label="Browser address"
-							spellCheck={false}
+						<TextInput
+							label="Browser address" isLabelHidden aria-label="Browser address" size="sm" hasSpellCheck={false}
+							containerXstyle={addressStyles.field} controlXstyle={addressStyles.control} controlClassName="text-input--embedded"
+							value={address} onChange={(value) => previewActorRef.send({ type: "SET_ADDRESS", address: value })}
 						/>
 						<IconButton
 							size="small"
@@ -754,17 +706,12 @@ export function BrowserPanel({
 							}}
 						>
 							<Robot size={12} aria-hidden />
-							<input
+							<TextInput
+								label="Agent tab address" isLabelHidden aria-label="Agent tab address" size="sm" hasSpellCheck={false}
+								containerXstyle={addressStyles.field} controlXstyle={addressStyles.control} controlClassName="text-input--embedded"
 								value={agentAddress}
-								onChange={(event) => {
-									agentAddressEditingRef.current = true;
-									setAgentAddress(event.target.value);
-								}}
-								onBlur={() => {
-									agentAddressEditingRef.current = false;
-								}}
-								aria-label="Agent tab address"
-								spellCheck={false}
+								onChange={(value) => { agentAddressEditingRef.current = true; setAgentAddress(value) }}
+								onBlur={() => { agentAddressEditingRef.current = false }}
 							/>
 						</form>
 						{!activeAgentTab.attached ? <em>connecting…</em> : null}

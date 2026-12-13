@@ -586,21 +586,21 @@ export function ExtensionUiModal({ request, onRespond, platform = 'darwin', dead
         <div className="extension-question">
           <p className={`modal-intro ${stylex.props(overlaysStyles.modalIntro).className ?? ""}`}>Choose an option to let the agent continue.</p>
           {searchable ? (
-            <label className={`field extension-question__search ${stylex.props(overlaysStyles.field, overlaysStyles.extensionQuestionSearch).className ?? ""}`}>
-              <span>Search {selectRequest.options.length} options</span>
-              <input
-                ref={searchInputRef}
-                role="combobox"
-                aria-expanded="true"
-                aria-autocomplete="list"
-                aria-controls={selectListId}
-                aria-activedescendant={highlighted ? `${selectListId}-${highlighted.index}` : undefined}
-                value={query}
-                placeholder="Type to filter"
-                onChange={(event) => { setQuery(event.target.value); setSelected(0) }}
-                onKeyDown={handleSearchKeyDown}
-              />
-            </label>
+            <TextInput
+              ref={searchInputRef}
+              label={`Search ${selectRequest.options.length} options`}
+              containerClassName="field extension-question__search"
+              containerXstyle={[overlaysStyles.field, overlaysStyles.extensionQuestionSearch]}
+              role="combobox"
+              aria-expanded="true"
+              aria-autocomplete="list"
+              aria-controls={selectListId}
+              aria-activedescendant={highlighted ? `${selectListId}-${highlighted.index}` : undefined}
+              value={query}
+              placeholder="Type to filter"
+              onChange={(text) => { setQuery(text); setSelected(0) }}
+              onKeyDown={handleSearchKeyDown}
+            />
           ) : null}
           {selectOptions.length ? (
             <div id={selectListId} className={`extension-question__options ${stylex.props(overlaysStyles.extensionQuestionOptions).className ?? ""}`} role="listbox" aria-label={selectRequest.title} onKeyDown={handleOptionsKeyDown}>

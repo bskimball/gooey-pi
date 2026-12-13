@@ -29,6 +29,11 @@ import {
 } from '@/components/icons'
 import { Banner } from '@astryxdesign/core/Banner'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
+import { DateInput } from '@astryxdesign/core/DateInput'
+import { NumberInput } from '@astryxdesign/core/NumberInput'
+import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList'
+import { TimeInput } from '@astryxdesign/core/TimeInput'
+import { createISOTimeString, dateToISO, parseDateInput } from '@astryxdesign/core/utils'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { AnimatePresence, motion } from 'motion/react'
@@ -81,6 +86,19 @@ interface ScheduledPageProps {
   onPreview(timing: ScheduleTiming): Promise<SchedulePreview>
   onOpenSession(sessionFile: string): void
 }
+
+const fieldStyles = stylex.create({
+  choice: {
+    minWidth: 0, minHeight: { default: 55, '@media (max-width: 720px)': 60 }, padding: 9, borderRadius: 'var(--radius-md)',
+    border: '1px solid var(--border)', backgroundColor: 'var(--surface-subtle)',
+  },
+  selected: { borderColor: 'color-mix(in srgb, var(--apex) 55%, var(--border))', backgroundColor: 'var(--apex-soft)' },
+  weekday: {
+    position: 'relative', borderRadius: 'var(--radius-sm)',
+    outline: { default: 'none', ':focus-within': '2px solid var(--focus)' }, outlineOffset: 2,
+  },
+  compact: { minWidth: 0 },
+})
 
 const DEVICE_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const WEEKDAYS = [
@@ -204,6 +222,11 @@ function validTimeZone(timeZone: string) {
   }
 }
 
+function validInterval(interval: string) {
+  const value = Number(interval)
+  return interval === '' || (Number.isInteger(value) && value >= 1 && value <= 999)
+}
+
 function timingFromForm(form: ScheduleForm): ScheduleTiming | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date) || !/^\d{2}:\d{2}$/.test(form.time)) return null
   if (form.timingKind === 'once') {
@@ -213,7 +236,8 @@ function timingFromForm(form: ScheduleForm): ScheduleTiming | null {
   if (!validTimeZone(form.timeZone.trim())) return null
   let rrule = form.advancedRrule.trim().replace(/^RRULE:/i, '')
   if (form.frequency !== 'advanced') {
-    const interval = Math.max(1, Number.parseInt(form.interval, 10) || 1)
+    if (!validInterval(form.interval)) return null
+    const interval = Number(form.interval) || 1
     rrule = `FREQ=${form.frequency.toUpperCase()};INTERVAL=${interval}`
     if (form.frequency === 'weekly') {
       if (!form.weekdays.length) return null
@@ -326,6 +350,7 @@ export function ScheduledPage({
     return project ? sessions.filter((session) => session.projectPath === project.path && !session.archived) : []
   }, [form.projectId, projects, sessions])
   const selectedModel = models.find((model) => model.key === form.model)
+  const date = editorOpen ? parseDateInput(form.date) : null
   const availableModels = models.filter((model) => model.enabled !== false && model.available)
   const currentTiming = useMemo(() => timingFromForm(form), [
     form.timingKind, form.date, form.time, form.timeZone, form.frequency,
@@ -395,6 +420,7 @@ export function ScheduledPage({
     if (form.targetKind === 'session' && !eligibleSessions.some((session) => session.id === form.sessionId)) return 'Choose an authorized session.'
     if (!currentTiming) {
       if (form.timingKind === 'recurring' && !validTimeZone(form.timeZone.trim())) return 'Enter a valid IANA timezone.'
+      if (form.timingKind === 'recurring' && form.frequency !== 'advanced' && !validInterval(form.interval)) return 'Choose a whole number from 1 to 999.'
       if (form.frequency === 'weekly' && !form.weekdays.length) return 'Choose at least one weekday.'
       return form.frequency === 'advanced' ? 'Enter a valid RRULE containing FREQ.' : 'Choose a valid date and time.'
     }
@@ -458,10 +484,12 @@ export function ScheduledPage({
         <div className={`schedule-editor__grid ${stylex.props(pagesStyles.scheduleEditorGrid, [responsiveStyles.scheduleEditorGrid, responsiveLayoutStyles.scheduleEditorGrid]).className ?? ""}`}>
           <fieldset className={`schedule-fieldset ${stylex.props(pagesStyles.scheduleFieldset).className ?? ""}`}>
             <legend><Kanban size={14} /> Destination</legend>
-            <div className={`schedule-radio-grid ${stylex.props(pagesStyles.scheduleRadioGrid).className ?? ""}`}>
-              <label className={form.targetKind === 'project' ? 'is-selected' : ''}><input type="radio" name="target" checked={form.targetKind === 'project'} onChange={() => updateForm({ targetKind: 'project' })} /><span><strong>New session</strong><small>Start fresh in a project</small></span></label>
-              <label className={form.targetKind === 'session' ? 'is-selected' : ''}><input type="radio" name="target" checked={form.targetKind === 'session'} onChange={() => updateForm({ targetKind: 'session' })} /><span><strong>Existing session</strong><small>Continue a thread</small></span></label>
-            </div>
+            <RadioList label="Destination" isLabelHidden htmlName="target" orientation="horizontal" size="sm"
+              controlXstyle={pagesStyles.scheduleRadioGrid} value={form.targetKind}
+              onChange={(targetKind) => { if (targetKind === 'project' || targetKind === 'session') updateForm({ targetKind }) }}>
+              <RadioListItem value="project" label="New session" description="Start fresh in a project" xstyle={[fieldStyles.choice, form.targetKind === 'project' && fieldStyles.selected]} />
+              <RadioListItem value="session" label="Existing session" description="Continue a thread" xstyle={[fieldStyles.choice, form.targetKind === 'session' && fieldStyles.selected]} />
+            </RadioList>
             <div className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Authorized project</span><SelectControl label="Authorized project" value={form.projectId} disabled={saving || !authorizedProjects.length} onChange={(event) => setProject(event.target.value)}><option value="">Choose a project</option>{authorizedProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</SelectControl></div>
             {form.targetKind === 'session' ? <div className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Session</span><SelectControl label="Session" value={form.sessionId} disabled={saving || !eligibleSessions.length} onChange={(event) => updateForm({ sessionId: event.target.value })}><option value="">Choose a session</option>{eligibleSessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}</SelectControl></div> : null}
             {!authorizedProjects.length ? <p className={`schedule-field-note schedule-field-note--warning ${stylex.props(pagesStyles.scheduleFieldNote, pagesStyles.scheduleFieldNoteWarning).className ?? ""}`}><Warning size={13} /> Add or authorize a project before scheduling work.</p> : <p className={`schedule-field-note ${stylex.props(pagesStyles.scheduleFieldNote).className ?? ""}`}>{selectedProject?.primaryFolder}</p>}
@@ -469,23 +497,59 @@ export function ScheduledPage({
 
           <fieldset className={`schedule-fieldset ${stylex.props(pagesStyles.scheduleFieldset).className ?? ""}`}>
             <legend><CalendarDots size={14} /> Timing</legend>
-            <div className={`schedule-radio-grid schedule-radio-grid--timing ${stylex.props(pagesStyles.scheduleRadioGrid).className ?? ""}`}>
-              <label className={form.timingKind === 'once' ? 'is-selected' : ''}><input type="radio" name="timing" checked={form.timingKind === 'once'} onChange={() => updateForm({ timingKind: 'once' })} /><span><strong>Once</strong><small>One future run</small></span></label>
-              <label className={form.timingKind === 'recurring' ? 'is-selected' : ''}><input type="radio" name="timing" checked={form.timingKind === 'recurring'} onChange={() => updateForm({ timingKind: 'recurring' })} /><span><strong>Recurring</strong><small>Repeat on a cadence</small></span></label>
-            </div>
+            <RadioList label="Timing" isLabelHidden htmlName="timing" orientation="horizontal" size="sm"
+              controlXstyle={pagesStyles.scheduleRadioGrid} value={form.timingKind}
+              onChange={(timingKind) => { if (timingKind === 'once' || timingKind === 'recurring') updateForm({ timingKind }) }}>
+              <RadioListItem value="once" label="Once" description="One future run" xstyle={[fieldStyles.choice, form.timingKind === 'once' && fieldStyles.selected]} />
+              <RadioListItem value="recurring" label="Recurring" description="Repeat on a cadence" xstyle={[fieldStyles.choice, form.timingKind === 'recurring' && fieldStyles.selected]} />
+            </RadioList>
             {form.timingKind === 'recurring' ? <>
               <Segmented value={form.frequency} options={FREQUENCIES} label="Recurrence frequency" onChange={(frequency) => updateForm({ frequency })} />
               {form.frequency !== 'advanced' ? <div className={`schedule-inline-fields ${stylex.props(pagesStyles.scheduleInlineFields).className ?? ""}`}>
-                <label className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Every</span><input type="number" min="1" max="999" value={form.interval} onChange={(event) => updateForm({ interval: event.target.value })} /></label>
+                <NumberInput label="Every" containerClassName="field" min={1} max={999} step={1} isIntegerOnly hasClear
+                  value={form.interval === '' ? null : Number(form.interval)}
+                  onChange={(value) => {
+                    // Don't silently schedule a different cadence when NumberInput clamps a draft on blur.
+                    if (value === null || validInterval(form.interval)) updateForm({ interval: value === null ? '' : String(value) })
+                  }}
+                  onInput={(event) => {
+                    // Update the preview while typing, before NumberInput commits on blur or Enter.
+                    const input = event.currentTarget
+                    if (input instanceof HTMLInputElement && Number.isFinite(Number(input.value))) updateForm({ interval: input.value })
+                  }} />
                 <span>{form.frequency === 'hourly' ? 'hour(s)' : form.frequency === 'daily' ? 'day(s)' : form.frequency === 'weekly' ? 'week(s)' : 'month(s)'}</span>
               </div> : <TextArea label="RRULE" containerClassName="field" containerXstyle={overlaysStyles.field} controlClassName={`schedule-rrule ${stylex.props(pagesStyles.scheduleRrule).className ?? ""}`} rows={3} hasSpellCheck={false} value={form.advancedRrule} placeholder="FREQ=WEEKLY;BYDAY=MO,WE,FR" onChange={(value) => updateForm({ advancedRrule: value })} />}
-              {form.frequency === 'weekly' ? <fieldset className={`weekday-fieldset ${stylex.props(pagesStyles.weekdayFieldset).className ?? ""}`}><legend>On days</legend><div className={`weekday-chips ${stylex.props(pagesStyles.weekdayChips).className ?? ""}`}>{WEEKDAYS.map((day) => { const active = form.weekdays.includes(day.value); return <label key={day.value} className={active ? 'is-active' : ''} title={day.long}><input type="checkbox" checked={active} onChange={() => updateForm({ weekdays: active ? form.weekdays.filter((value) => value !== day.value) : [...form.weekdays, day.value] })} /><span>{day.label}</span></label> })}</div></fieldset> : null}
+              {form.frequency === 'weekly' ? (
+                <fieldset className={`weekday-fieldset ${stylex.props(pagesStyles.weekdayFieldset).className ?? ""}`}>
+                  <legend>On days</legend>
+                  <div className={`weekday-chips ${stylex.props(pagesStyles.weekdayChips).className ?? ""}`}>
+                    {WEEKDAYS.map((day) => {
+                      const active = form.weekdays.includes(day.value)
+                      const id = `schedule-weekday-${day.value}`
+                      return (
+                        <div key={day.value} {...stylex.props(fieldStyles.weekday)}>
+                          <CheckboxInput id={id} label={day.long} isLabelHidden aria-label={day.long} xstyle={baseStyles.srOnly}
+                            value={active} onChange={(checked) => updateForm({ weekdays: checked ? [...form.weekdays, day.value] : form.weekdays.filter((value) => value !== day.value) })} />
+                          <label htmlFor={id} className={active ? 'is-active' : ''} title={day.long}>{day.label}</label>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </fieldset>
+              ) : null}
             </> : null}
             <div className={`schedule-date-fields ${stylex.props(pagesStyles.scheduleDateFields, [responsiveStyles.scheduleDateFields, responsiveLayoutStyles.scheduleDateFields]).className ?? ""}`}>
-              <label className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>{form.timingKind === 'once' ? 'Date' : 'Starts'}</span><input type="date" value={form.date} onChange={(event) => updateForm({ date: event.target.value })} /></label>
-              <label className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>Local time</span><input type="time" value={form.time} onChange={(event) => updateForm({ time: event.target.value })} /></label>
+              <DateInput label={form.timingKind === 'once' ? 'Date' : 'Starts'} presentation="native"
+                containerClassName="field" controlXstyle={fieldStyles.compact} value={date ? dateToISO(date) : undefined}
+                onChange={(value) => updateForm({ date: value ?? '' })} />
+              <TimeInput label="Local time" presentation="native" containerClassName="field" controlXstyle={fieldStyles.compact}
+                value={createISOTimeString(form.time) ?? undefined} onChange={(value) => updateForm({ time: value ?? '' })} />
             </div>
-            {form.timingKind === 'recurring' ? <label className={`field ${stylex.props(overlaysStyles.field).className ?? ""}`}><span>IANA timezone</span><input list="schedule-time-zones" value={form.timeZone} spellCheck={false} onChange={(event) => updateForm({ timeZone: event.target.value })} /><datalist id="schedule-time-zones"><option value={DEVICE_TIME_ZONE} /><option value="UTC" /><option value="America/Los_Angeles" /><option value="America/New_York" /><option value="Europe/London" /><option value="Asia/Tokyo" /></datalist></label> : <p className={`schedule-field-note ${stylex.props(pagesStyles.scheduleFieldNote).className ?? ""}`}>Uses this device’s timezone: {DEVICE_TIME_ZONE}</p>}
+            {form.timingKind === 'recurring' ? <>
+              <TextInput label="IANA timezone" containerClassName="field" {...{ list: 'schedule-time-zones' }}
+                value={form.timeZone} hasSpellCheck={false} onChange={(timeZone) => updateForm({ timeZone })} />
+              <datalist id="schedule-time-zones"><option value={DEVICE_TIME_ZONE} /><option value="UTC" /><option value="America/Los_Angeles" /><option value="America/New_York" /><option value="Europe/London" /><option value="Asia/Tokyo" /></datalist>
+            </> : <p className={`schedule-field-note ${stylex.props(pagesStyles.scheduleFieldNote).className ?? ""}`}>Uses this device’s timezone: {DEVICE_TIME_ZONE}</p>}
           </fieldset>
         </div>
 

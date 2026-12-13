@@ -45,7 +45,8 @@ Keep handwritten production files `<= 750` lines when practical; split by cohesi
 
 ## Astryx (`@astryxdesign/core`)
 
-- Prefer `@astryxdesign/core` primitives (`Button`, `Badge`, `Banner`, `Dialog`, `TabList`, `TextInput`, `TextArea`, `Selector`, `EmptyState`).
+- Default to `@astryxdesign/core` primitives (or shared wrappers in `packages/ui/src/ui.tsx`) for buttons, form inputs, feedback, navigation, and overlays: `Button`, `IconButton`, `Badge`, `Banner`, `Dialog`, `DropdownMenu`, `TabList`, `SegmentedControl`, `TextInput`, `TextArea`, `NumberInput`, `DateInput`, `TimeInput`, `CheckboxInput`, `RadioList`, `Selector`, `Slider`, `EmptyState`.
+- Do not introduce raw `<button>`, `<input>`, `<textarea>`, `<select>`, or `<dialog>` elements unless Astryx has no matching primitive for that native control or specialized interaction (such as `<input type="file">`, `<input type="color">`, or caret/mention-managed composer inputs).
 - Theme `apex` is defined/registered in `packages/ui/src/ui.tsx` (`data-astryx-theme="apex"`).
 - Import `@astryxdesign/core/astryx.css` before `apps/desktop/src/styles/astryx-tokens.css` (`layer(astryx-theme)`).
 
@@ -54,12 +55,14 @@ Keep handwritten production files `<= 750` lines when practical; split by cohesi
 - Compiled via `stylex.vite({ runtimeInjection: false, ... })` in `electron.vite.config.ts`.
 - Cascade order in `apps/desktop/src/styles.css`:
   `reset, apex-base, astryx-base, astryx-theme, apex, stylex, apex-overrides, apex-sidebar, apex-responsive`.
-- Author styles with `stylex.create(...)` and apply with `stylex.props(...)`; keep contextual/sidebar/responsive overrides in their higher layers rather than fighting StyleX specificity.
+- Author all new component and page styles with `stylex.create(...)` (or shared `*.stylex.ts` modules) and apply them with `stylex.props(...)`.
+- Do not add new legacy component stylesheets under `layer(apex)` or static inline `style={{...}}` objects. Reserve inline `style` for runtime-computed values (coordinates, zoom, measured sizes) and higher CSS layers (`apex-overrides`, `apex-sidebar`, `apex-responsive`) for contextual overrides rather than fighting StyleX specificity.
 
 ## Motion (`motion`)
 
 - Import React components and hooks (`motion`, `AnimatePresence`, `LayoutGroup`, `useReducedMotion`) from `motion/react` (not `framer-motion` or bare `motion`).
-- Pair `motion.*` elements with `stylex.props(...)` for UI transitions, layout animations, and exit presence, and respect reduced-motion preferences.
+- Animate mounting, unmounting, expanding/collapsing, and view-swapping UI elements smoothly in and out with `motion.*` + `AnimatePresence` (with `initial={false}` so initial mount does not replay) and `stylex.props(...)`, reusing shared helpers in `apps/desktop/src/components/ContentMotion.tsx` (`SurfaceSwap`, `collapseMotionProps`, `arrivalMotionProps`, `useInstantMotion`).
+- Keep transitions fast, interruptible, and thoughtful: prefer compositor-friendly `opacity`/`transform` (start scale enters around `0.95`, never `0`), custom ease-out curves (`[0.23, 1, 0.32, 1]` enter, faster asymmetric `[0.2, 0, 0, 1]` exit) under `300ms` (never `ease-in` or `transition: all`), skip animation on high-frequency keyboard shortcuts (e.g. command palette) and respect reduced-motion preferences via `useInstantMotion()`.
 
 ## TanStack Query (`@tanstack/react-query`)
 
@@ -73,11 +76,13 @@ Keep handwritten production files `<= 750` lines when practical; split by cohesi
 
 ## Effect (`effect`)
 
-- Used selectively for typed boundary validation (`effect/Schema` in `packages/core/src/validation.ts`) and cancellable async IPC (`effect/Effect` + `AbortController` in `apps/desktop/electron/main/effective-config-ipc.ts`).
+- Use `effect/Schema` for new external, IPC, network, and persisted-JSON boundary decoding instead of hand-rolled `typeof`/`require*` validation chains or unvalidated `JSON.parse` (see `packages/core/src/validation.ts` and `apps/desktop/electron/main/collaboration/handoff-ledger.ts`).
+- Use `effect/Effect` with `AbortController` for cancellable async IPC pipelines (see `apps/desktop/electron/main/effective-config-ipc.ts`).
 - Do not introduce Effect as a global app runtime; XState owns application lifecycle.
 
 ## XState (`xstate`, `@xstate/react`)
 
-- v5 API: `setup`, `assign`, `initialTransition`, `transition`, `createActor`.
-- Use pure `initialTransition` / `transition` for deterministic state reducers (e.g. `apps/desktop/src/App.tsx`, `packages/core/src/browser/extension-bridge.ts`, `packages/vscode/src/pi-rpc.ts`).
-- Use `useMachine` / `useActorRef` / `useSelector` from `@xstate/react` for stateful UI/hooks.
+- v5 API: `setup`, `assign`, `fromPromise`, `initialTransition`, `transition`, `createActor`.
+- Model every non-trivial lifecycle, async request/mutation flow, multi-step workflow, confirmation/modal sequence, polling/retry loop, or set of correlated status/phase/loading/error flags as an explicit XState v5 machine.
+- Do not add implicit state machines built from ad-hoc `status`/`phase`/`step` unions, coordinated boolean flags (`loading`/`saving`/`error`/`busy`), or ref mutexes; keep plain `useState` for independent local values (such as a standalone search string or single disclosure toggle).
+- Use pure `initialTransition` / `transition` for deterministic reducers and persisted-record transitions (e.g. `apps/desktop/src/App.tsx`, `packages/core/src/browser/extension-bridge.ts`, `packages/vscode/src/pi-rpc.ts`), `createActor` for main-process/service lifecycles, and `useMachine` / `useActorRef` / `useSelector` from `@xstate/react` for stateful UI and hooks.

@@ -1,17 +1,60 @@
+import { Button } from '@astryxdesign/core/Button'
+import { TextArea } from '@astryxdesign/core/TextArea'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useMemo, useState } from 'react'
-import {
-  extractTokens,
-  getNodeEditableText,
-  parseHtmlSource,
-  type DesignPin,
-  type DesignSelection,
-  type HtmlNode,
-} from 'apex-core/design'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { extractTokens, getNodeEditableText, parseHtmlSource, type DesignPin, type DesignSelection, type HtmlNode } from 'apex-core/design'
+import { IconButton } from '@/components/ui'
 import { ArrowDown, ArrowUp, Copy, PushPin, Trash } from '../../icons'
 import { designStyles } from './design.stylex'
 
 export type DesignSidebarTab = 'style' | 'tokens' | 'layers' | 'pins'
+
+const styles = stylex.create({
+  field: {
+    minWidth: 0,
+    '--text-label-size': '11px',
+    '--text-label-leading': 'normal',
+    '--font-weight-medium': '400',
+  },
+  input: {
+    minWidth: 0,
+    '--font-family-body': 'var(--font-family-code)',
+    '--text-body-size': '12px',
+    ':focus-within': { borderColor: 'var(--apex)' },
+  },
+  textarea: {
+    '--text-body-size': '12px',
+    padding: 0,
+    resize: 'none',
+  },
+  tab: { paddingInline: 0, minWidth: 0 },
+  layer: { justifyContent: 'flex-start', height: 'auto', fontWeight: 400 },
+  layerLabel: { display: 'flex', alignItems: 'center', gap: 6 },
+  nodeAction: { width: 22, height: 22, padding: 0 },
+})
+
+function TokenInput({ name, value, onPatchToken }: { name: string; value: string; onPatchToken: DesignInspectorSidebarProps['onPatchToken'] }) {
+  const [draft, setDraft] = useState(value)
+  const commit = () => {
+    if (draft.trim() && draft !== value) onPatchToken(name, draft)
+  }
+  return (
+    <TextInput
+      label={name}
+      isLabelHidden
+      width="100%"
+      size="sm"
+      value={draft}
+      controlXstyle={[designStyles.fieldInput, styles.input]}
+      onChange={setDraft}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit()
+      }}
+    />
+  )
+}
 
 function toHexColor(raw: string | undefined): string {
   if (!raw) return '#000000'
@@ -22,7 +65,13 @@ function toHexColor(raw: string | undefined): string {
   }
   const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed)
   if (rgb) {
-    const hex = [rgb[1], rgb[2], rgb[3]].map((n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0')).join('')
+    const hex = [rgb[1], rgb[2], rgb[3]]
+      .map((n) =>
+        Math.max(0, Math.min(255, Number(n)))
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')
     return `#${hex}`
   }
   return '#000000'
@@ -88,12 +137,11 @@ export function DesignInspectorSidebar({
   const nodeId = selection?.nodeId ?? ''
 
   // Leaf-only full-text lookup from HTML source (never truncated preview text or non-leaf markup).
-  const leafText = useMemo(
-    () => (canMutateNode && html && nodeId ? getNodeEditableText(html, nodeId) : { editable: false, text: '' }),
-    [canMutateNode, html, nodeId],
-  )
+  const leafText = useMemo(() => (canMutateNode && html && nodeId ? getNodeEditableText(html, nodeId) : { editable: false, text: '' }), [canMutateNode, html, nodeId])
   const [textDraft, setTextDraft] = useState(leafText.text)
-  useEffect(() => { setTextDraft(leafText.text) }, [nodeId, selection?.file, leafText.text])
+  useEffect(() => {
+    setTextDraft(leafText.text)
+  }, [nodeId, selection?.file, leafText.text])
 
   const bodyLayers = useMemo(() => {
     if (!parsed) return [] as Array<{ node: HtmlNode; depth: number }>
@@ -113,40 +161,57 @@ export function DesignInspectorSidebar({
     return flat
   }, [parsed])
 
+  // Astryx uses aria-disabled and readOnly. Keep non-editable nodes out of native focus and pointer interactions too.
+  const syncDisabled = (input: HTMLInputElement | null) => {
+    if (input) input.disabled = !canMutateNode
+  }
   const styleVal = (prop: string) => selection?.styles?.[prop] ?? ''
   const attrVal = (name: string) => selection?.attrs?.[name] ?? ''
 
   const StyleInput = ({ label, prop, placeholder }: { label: string; prop: string; placeholder?: string }) => {
     const [val, setVal] = useState(styleVal(prop))
-    useEffect(() => { setVal(styleVal(prop)) }, [nodeId, selection?.styles?.[prop]])
+    useEffect(() => {
+      setVal(styleVal(prop))
+    }, [nodeId, selection?.styles?.[prop]])
     return (
-      <label {...stylex.props(designStyles.fieldRow)}>
-        <span {...stylex.props(designStyles.fieldLabel)}>{label}</span>
-        <input
-          type="text"
-          value={val}
-          disabled={!canMutateNode}
-          placeholder={placeholder}
-          {...stylex.props(designStyles.fieldInput)}
-          onChange={(e) => {
-            setVal(e.target.value)
-            if (canMutateNode) onLiveStyle(nodeId, { [prop]: e.target.value })
-          }}
-          onBlur={() => { if (canMutateNode) onCommitStyle(nodeId, { [prop]: val }) }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && canMutateNode) onCommitStyle(nodeId, { [prop]: val }) }}
-        />
-      </label>
+      <TextInput
+        label={label}
+        size="sm"
+        value={val}
+        isDisabled={!canMutateNode}
+        ref={syncDisabled}
+        placeholder={placeholder}
+        containerXstyle={[designStyles.fieldRow, styles.field]}
+        controlXstyle={[designStyles.fieldInput, styles.input]}
+        onChange={(next) => {
+          setVal(next)
+          if (canMutateNode) onLiveStyle(nodeId, { [prop]: next })
+        }}
+        onBlur={() => {
+          if (canMutateNode) onCommitStyle(nodeId, { [prop]: val })
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && canMutateNode) onCommitStyle(nodeId, { [prop]: val })
+        }}
+      />
     )
   }
 
   const ColorInput = ({ label, prop }: { label: string; prop: string }) => {
+    const swatchId = useId()
     const [val, setVal] = useState(styleVal(prop))
-    useEffect(() => { setVal(styleVal(prop)) }, [nodeId, selection?.styles?.[prop]])
+    useEffect(() => {
+      setVal(styleVal(prop))
+    }, [nodeId, selection?.styles?.[prop]])
     return (
-      <label {...stylex.props(designStyles.fieldRow)}>
-        <span {...stylex.props(designStyles.fieldLabel)}>{label}</span>
+      <div {...stylex.props(designStyles.fieldRow)}>
+        <label htmlFor={swatchId} {...stylex.props(designStyles.fieldLabel)}>
+          {label}
+        </label>
         <div {...stylex.props(designStyles.colorRow)}>
+          {/* Keep the platform color picker alongside the editable CSS value. */}
           <input
+            id={swatchId}
             type="color"
             value={toHexColor(val)}
             disabled={!canMutateNode}
@@ -159,61 +224,77 @@ export function DesignInspectorSidebar({
               }
             }}
           />
-          <input
-            type="text"
+          <TextInput
+            label={label}
+            isLabelHidden
+            size="sm"
             value={val}
-            disabled={!canMutateNode}
-            {...stylex.props(designStyles.fieldInput)}
-            onChange={(e) => {
-              setVal(e.target.value)
-              if (canMutateNode) onLiveStyle(nodeId, { [prop]: e.target.value })
+            isDisabled={!canMutateNode}
+            ref={syncDisabled}
+            width="100%"
+            controlXstyle={[designStyles.fieldInput, styles.input]}
+            onChange={(next) => {
+              setVal(next)
+              if (canMutateNode) onLiveStyle(nodeId, { [prop]: next })
             }}
-            onBlur={() => { if (canMutateNode) onCommitStyle(nodeId, { [prop]: val }) }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && canMutateNode) onCommitStyle(nodeId, { [prop]: val }) }}
+            onBlur={() => {
+              if (canMutateNode) onCommitStyle(nodeId, { [prop]: val })
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && canMutateNode) onCommitStyle(nodeId, { [prop]: val })
+            }}
           />
         </div>
-      </label>
+      </div>
     )
   }
 
   const AttrInput = ({ label, name }: { label: string; name: string }) => {
     const [val, setVal] = useState(attrVal(name))
-    useEffect(() => { setVal(attrVal(name)) }, [nodeId, selection?.attrs?.[name]])
+    useEffect(() => {
+      setVal(attrVal(name))
+    }, [nodeId, selection?.attrs?.[name]])
     return (
-      <label {...stylex.props(designStyles.fieldRow)}>
-        <span {...stylex.props(designStyles.fieldLabel)}>{label}</span>
-        <input
-          type="text"
-          value={val}
-          disabled={!canMutateNode}
-          {...stylex.props(designStyles.fieldInput)}
-          onChange={(e) => setVal(e.target.value)}
-          onBlur={() => { if (canMutateNode) onCommitAttr(nodeId, { [name]: val }) }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && canMutateNode) onCommitAttr(nodeId, { [name]: val }) }}
-        />
-      </label>
+      <TextInput
+        label={label}
+        size="sm"
+        value={val}
+        isDisabled={!canMutateNode}
+        ref={syncDisabled}
+        containerXstyle={[designStyles.fieldRow, styles.field]}
+        controlXstyle={[designStyles.fieldInput, styles.input]}
+        onChange={setVal}
+        onBlur={() => {
+          if (canMutateNode) onCommitAttr(nodeId, { [name]: val })
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && canMutateNode) onCommitAttr(nodeId, { [name]: val })
+        }}
+      />
     )
   }
 
   return (
     <aside {...stylex.props(designStyles.sidebar)} style={{ width }} aria-label="Design inspector">
       <div {...stylex.props(designStyles.sidebarTabs)} role="tablist">
-        {([
-          ['style', 'Style'],
-          ['tokens', `Tokens${tokens.length ? ` (${tokens.length})` : ''}`],
-          ['layers', 'Layers'],
-          ['pins', `Pins${pins.length ? ` (${pins.length})` : ''}`],
-        ] as Array<[DesignSidebarTab, string]>).map(([id, label]) => (
-          <button
+        {(
+          [
+            ['style', 'Style'],
+            ['tokens', `Tokens${tokens.length ? ` (${tokens.length})` : ''}`],
+            ['layers', 'Layers'],
+            ['pins', `Pins${pins.length ? ` (${pins.length})` : ''}`],
+          ] as Array<[DesignSidebarTab, string]>
+        ).map(([id, label]) => (
+          <Button
             key={id}
-            type="button"
+            variant="ghost"
+            size="sm"
+            label={label}
             role="tab"
             aria-selected={activeTab === id}
-            {...stylex.props(designStyles.sidebarTab, activeTab === id && designStyles.sidebarTabActive)}
+            xstyle={[designStyles.sidebarTab, styles.tab, activeTab === id && designStyles.sidebarTabActive]}
             onClick={() => onTabChange(id)}
-          >
-            {label}
-          </button>
+          />
         ))}
       </div>
 
@@ -227,38 +308,45 @@ export function DesignInspectorSidebar({
                     &lt;{selection.tag}&gt;{selection.lines ? ` L${selection.lines.start}` : ''}
                   </code>
                   <div style={{ display: 'flex', gap: 2 }}>
-                    <button type="button" title="Pin note on element" {...stylex.props(designStyles.toolBtn)} style={{ height: 22, padding: '0 5px' }} onClick={onPinSelected}><PushPin size={12} /></button>
+                    <IconButton size="small" label="Pin note on element" xstyle={[designStyles.toolBtn, styles.nodeAction]} style={{ width: 24 }} onClick={onPinSelected}>
+                      <PushPin size={12} />
+                    </IconButton>
                     {canMutateNode ? (
                       <>
-                        <button type="button" title="Move up" {...stylex.props(designStyles.toolBtn)} style={{ height: 22, padding: '0 4px' }} onClick={() => onReorderNode(nodeId, -1)}><ArrowUp size={12} /></button>
-                        <button type="button" title="Move down" {...stylex.props(designStyles.toolBtn)} style={{ height: 22, padding: '0 4px' }} onClick={() => onReorderNode(nodeId, 1)}><ArrowDown size={12} /></button>
-                        <button type="button" title="Duplicate element" {...stylex.props(designStyles.toolBtn)} style={{ height: 22, padding: '0 4px' }} onClick={() => onDuplicateNode(nodeId)}><Copy size={12} /></button>
-                        <button type="button" title="Delete element" {...stylex.props(designStyles.toolBtn, designStyles.menuItemDanger)} style={{ height: 22, padding: '0 4px' }} onClick={() => onDeleteNode(nodeId)}><Trash size={12} /></button>
+                        <IconButton size="small" label="Move up" xstyle={[designStyles.toolBtn, styles.nodeAction]} onClick={() => onReorderNode(nodeId, -1)}>
+                          <ArrowUp size={12} />
+                        </IconButton>
+                        <IconButton size="small" label="Move down" xstyle={[designStyles.toolBtn, styles.nodeAction]} onClick={() => onReorderNode(nodeId, 1)}>
+                          <ArrowDown size={12} />
+                        </IconButton>
+                        <IconButton size="small" label="Duplicate element" xstyle={[designStyles.toolBtn, styles.nodeAction]} onClick={() => onDuplicateNode(nodeId)}>
+                          <Copy size={12} />
+                        </IconButton>
+                        <IconButton size="small" label="Delete element" xstyle={[designStyles.toolBtn, styles.nodeAction, designStyles.menuItemDanger]} onClick={() => onDeleteNode(nodeId)}>
+                          <Trash size={12} />
+                        </IconButton>
                       </>
                     ) : null}
                   </div>
                 </div>
-                <div style={{ fontSize: 10, fontFamily: 'var(--font-family-code)', color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>
-                  {selection.selector}
-                </div>
-                {selection.dynamic ? (
-                  <div style={{ fontSize: 11, color: 'var(--warning)' }}>
-                    JS-rendered element (inspect &amp; pin to ask agent to edit its script).
-                  </div>
-                ) : null}
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-family-code)', color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>{selection.selector}</div>
+                {selection.dynamic ? <div style={{ fontSize: 11, color: 'var(--warning)' }}>JS-rendered element (inspect &amp; pin to ask agent to edit its script).</div> : null}
               </div>
 
               {leafText.editable ? (
                 <div {...stylex.props(designStyles.section)}>
                   <div {...stylex.props(designStyles.sectionTitle)}>Text</div>
-                  <textarea
+                  <TextArea
+                    label="Text"
+                    isLabelHidden
+                    size="sm"
                     value={textDraft}
                     rows={2}
-                    {...stylex.props(designStyles.pinTextarea)}
-                    style={{ minHeight: 46 }}
-                    onChange={(e) => {
-                      setTextDraft(e.target.value)
-                      onLiveText(nodeId, e.target.value)
+                    controlXstyle={[designStyles.pinTextarea, styles.textarea]}
+                    controlStyle={{ minHeight: 46 }}
+                    onChange={(next) => {
+                      setTextDraft(next)
+                      onLiveText(nodeId, next)
                     }}
                     onBlur={() => {
                       if (textDraft !== leafText.text) onCommitText(nodeId, textDraft)
@@ -330,28 +418,13 @@ export function DesignInspectorSidebar({
                     {isColorLike(tok.value) ? (
                       <input
                         type="color"
+                        aria-label={`${tok.name} color`}
                         value={toHexColor(tok.value)}
                         {...stylex.props(designStyles.colorSwatch)}
                         onChange={(e) => onPatchToken(tok.name, e.target.value)}
                       />
                     ) : null}
-                    <input
-                      type="text"
-                      defaultValue={tok.value}
-                      key={`${tok.name}:${tok.value}`}
-                      {...stylex.props(designStyles.fieldInput)}
-                      onBlur={(e) => {
-                        if (e.target.value.trim() && e.target.value !== tok.value) {
-                          onPatchToken(tok.name, e.target.value)
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          const v = (e.target as HTMLInputElement).value
-                          if (v.trim() && v !== tok.value) onPatchToken(tok.name, v)
-                        }
-                      }}
-                    />
+                    <TokenInput key={`${tok.name}:${tok.value}`} name={tok.name} value={tok.value} onPatchToken={onPatchToken} />
                   </div>
                 </div>
               ))}
@@ -372,24 +445,26 @@ export function DesignInspectorSidebar({
                 const firstCls = clsAttr ? `.${clsAttr.trim().split(/\s+/)[0]}` : ''
                 const isSelected = selection?.nodeId === node.nodeId && selection?.file === activeFile
                 return (
-                  <button
+                  <Button
                     key={node.nodeId}
-                    type="button"
-                    {...stylex.props(designStyles.layerItem, isSelected && designStyles.layerItemActive)}
+                    variant="ghost"
+                    size="sm"
+                    label={[`<${node.tag}>`, idAttr && `#${idAttr}`, firstCls].filter(Boolean).join(' ')}
+                    xstyle={[designStyles.layerItem, styles.layer, isSelected && designStyles.layerItemActive]}
                     style={{ paddingLeft: 6 + Math.min(depth, 8) * 12 }}
                     onClick={() => onSelectLayer(node.nodeId)}
                   >
-                    <span>&lt;{node.tag}&gt;</span>
-                    {idAttr ? <span style={{ color: 'var(--apex)' }}>#{idAttr}</span> : null}
-                    {firstCls ? <span style={{ color: 'var(--text-tertiary)' }}>{firstCls}</span> : null}
-                  </button>
+                    <span {...stylex.props(styles.layerLabel)}>
+                      <span>&lt;{node.tag}&gt;</span>
+                      {idAttr ? <span style={{ color: 'var(--apex)' }}>#{idAttr}</span> : null}
+                      {firstCls ? <span style={{ color: 'var(--text-tertiary)' }}>{firstCls}</span> : null}
+                    </span>
+                  </Button>
                 )
               })}
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '16px 4px' }}>
-              Select an HTML artboard to inspect its DOM layers.
-            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '16px 4px' }}>Select an HTML artboard to inspect its DOM layers.</div>
           )
         ) : null}
 
@@ -397,10 +472,12 @@ export function DesignInspectorSidebar({
           pins.length ? (
             <div {...stylex.props(designStyles.section)}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span {...stylex.props(designStyles.sectionTitle)}>{pins.length} Pinned Note{pins.length === 1 ? '' : 's'}</span>
+                <span {...stylex.props(designStyles.sectionTitle)}>
+                  {pins.length} Pinned Note{pins.length === 1 ? '' : 's'}
+                </span>
                 <div style={{ display: 'flex', gap: 4 }}>
-                  <button type="button" {...stylex.props(designStyles.toolBtn)} style={{ height: 22 }} onClick={onClearPins}>Clear</button>
-                  <button type="button" {...stylex.props(designStyles.toolBtn, designStyles.toolBtnActive)} style={{ height: 22 }} onClick={onSendPinsToChat}>Send to chat</button>
+                  <Button variant="ghost" size="sm" label="Clear" xstyle={designStyles.toolBtn} style={{ height: 22 }} onClick={onClearPins} />
+                  <Button variant="ghost" size="sm" label="Send to chat" xstyle={[designStyles.toolBtn, designStyles.toolBtnActive]} style={{ height: 22 }} onClick={onSendPinsToChat} />
                 </div>
               </div>
               {pins.map((pin, idx) => (
@@ -409,23 +486,20 @@ export function DesignInspectorSidebar({
                     <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--apex)' }}>
                       #{idx + 1} {pin.tag} · {pin.file}
                     </span>
-                    <button
-                      type="button"
-                      aria-label={`Remove pin ${idx + 1}`}
-                      {...stylex.props(designStyles.toolBtn)}
-                      style={{ height: 20, padding: '0 4px' }}
-                      onClick={() => onRemovePin(pin.id)}
-                    >
+                    <IconButton size="small" label={`Remove pin ${idx + 1}`} xstyle={[designStyles.toolBtn, styles.nodeAction]} style={{ height: 20 }} onClick={() => onRemovePin(pin.id)}>
                       <Trash size={12} />
-                    </button>
+                    </IconButton>
                   </div>
                   <code style={{ fontSize: 10, color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>{pin.selector}</code>
-                  <textarea
+                  <TextArea
+                    label={`Pin ${idx + 1} note`}
+                    isLabelHidden
+                    size="sm"
                     value={pin.note}
                     rows={2}
-                    {...stylex.props(designStyles.pinTextarea)}
-                    style={{ minHeight: 42 }}
-                    onChange={(e) => onUpdatePinNote(pin.id, e.target.value)}
+                    controlXstyle={[designStyles.pinTextarea, styles.textarea]}
+                    controlStyle={{ minHeight: 42 }}
+                    onChange={(next) => onUpdatePinNote(pin.id, next)}
                   />
                 </div>
               ))}

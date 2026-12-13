@@ -1,4 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ArrowRight, ArrowUUpLeft, CalendarDots, CaretDown, CaretRight, CheckCircle, Clock, MagnifyingGlass, ShieldCheck, Sparkle, WarningCircle } from '@/components/icons'
 import { ApexButton, EmptyState, Segmented } from '@/components/ui'
@@ -274,8 +275,18 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, sess
       <div {...stylex.props(styles.listToolbar)}>
         <Segmented<HandoffListFilter> label="Filter handoffs by status" value={filter} options={filterOptions} onChange={setFilter} />
         <div {...stylex.props(styles.listSearchWrap)}>
-          <MagnifyingGlass size={14} {...stylex.props(styles.searchIcon)} />
-          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search handoffs…" aria-label="Search handoffs" {...stylex.props(styles.searchInput)} />
+          <TextInput
+            type="search"
+            size="sm"
+            label="Search handoffs"
+            isLabelHidden
+            value={query}
+            onChange={setQuery}
+            placeholder="Search handoffs…"
+            aria-label="Search handoffs"
+            startIcon={<MagnifyingGlass size={14} />}
+            containerStyle={{ flex: 1, minWidth: 0 }}
+          />
         </div>
       </div>
 

@@ -54,7 +54,11 @@ describe('AppearanceSettings', () => {
     act(() => updateInkBloom({ intensity: 34, enabled: false }))
     act(() => restoreInkBloom())
     act(() => updateInkBloom({ enabled: true }))
-    expect(container.querySelector<HTMLInputElement>('[aria-label="Ink intensity"]')?.value).toBe('34')
+    const intensity = container.querySelector('[role="slider"]')!
+    expect(document.getElementById(intensity.getAttribute('aria-labelledby')!)?.textContent).toBe('Ink intensity')
+    expect(intensity.getAttribute('aria-valuenow')).toBe('34')
+    expect(intensity.getAttribute('aria-valuemin')).toBe('0')
+    expect(intensity.getAttribute('aria-valuemax')).toBe('100')
     expect(document.documentElement.style.getPropertyValue('--ink-bloom-intensity')).toBe('0.34')
     expect(container.querySelector('[aria-label="Sidebar artwork"]')?.getAttribute('aria-checked')).toBe('false')
   })

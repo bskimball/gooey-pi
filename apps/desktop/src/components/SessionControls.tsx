@@ -1,4 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectRecord, SessionRecord } from '@/types/api'
@@ -46,10 +47,8 @@ const styles = stylex.create({
     borderBottomWidth: 1, borderBottomStyle: 'solid',
     borderBottomColor: { default: 'var(--border-subtle)', ':focus-within': 'var(--focus)' },
   },
-  input: {
-    minWidth: 0, flexGrow: 1, color: 'var(--text)', fontSize: 'var(--fs-ui)',
-    backgroundColor: 'transparent', borderWidth: 0, outlineStyle: 'none',
-  },
+  input: { minWidth: 0, flex: 1 },
+  searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   filters: { display: 'flex', alignItems: 'center', gap: 3, paddingBlock: 6, flexShrink: 0 },
   filter: {
     minWidth: 0, height: 28, paddingInline: 7, borderRadius: 'var(--radius-sm)',
@@ -196,8 +195,9 @@ export function SessionControls({ projects, sessions, activeSessionId, liveBySes
           <motion.div id={listId} role="dialog" aria-label="Session history" className={stylex.props(styles.popover).className ?? ''} style={{ transformOrigin: 'top right' }} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -3 }} animate={{ opacity: 1, scale: 1, y: 0, transition: skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.10, ease: [0.2, 0, 0, 1] } }}>
             <div {...stylex.props(styles.search)}>
               <MagnifyingGlass size={14} aria-hidden="true" />
-              <input {...stylex.props(styles.input)} ref={searchRef} aria-label="Search session history" placeholder="Search sessions and projects" value={query}
-                onChange={(event) => setQuery(event.currentTarget.value)}
+              <TextInput ref={searchRef} label="Search session history" isLabelHidden aria-label="Search session history"
+                size="sm" containerXstyle={styles.input} controlXstyle={styles.searchControl} controlClassName="text-input--embedded"
+                placeholder="Search sessions and projects" value={query} onChange={setQuery}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return
                   const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('button')

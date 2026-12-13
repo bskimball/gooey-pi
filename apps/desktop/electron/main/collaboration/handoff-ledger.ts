@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { HandoffBrief, HandoffEndpoint, HandoffRecord, PromptDeliveryIntent } from 'apex-core/types/api'
 import * as Schema from 'effect/Schema'
+import { isActiveHandoff, nextHandoffStatus, type DeliveryOutcome } from './handoffLifecycleMachine'
 
 const maxBytes = 8 * 1024 * 1024
 const maxRecords = 1000
@@ -138,14 +139,10 @@ function find(records: HandoffRecord[], id: string): HandoffRecord {
   return record
 }
 
-function active(row: HandoffRecord): boolean {
-  return row.status === 'queued' || row.status === 'delivered' || row.status === 'working' || row.status === 'needs_user'
-}
-
 function checkRoute(records: HandoffRecord[], source: HandoffEndpoint, parentId?: string): void {
   if (parentId === undefined) return
   const parent = records.find((row) => row.id === parentId)
-  if (!parent || !matchesChief(parent, source) || !active(parent)) {
+  if (!parent || !matchesChief(parent, source) || !isActiveHandoff(parent)) {
     throw new Error('Only the receiving Chief can route an active handoff')
   }
 }
@@ -179,7 +176,7 @@ export class HandoffLedger {
       let recovered = false
       for (const row of records) {
         if (row.status !== 'sending' || inFlight.has(`${this.path}\0${row.id}`)) continue
-        row.status = 'failed'
+        row.status = nextHandoffStatus(row, { type: 'RECOVER_INTERRUPTED' })
         row.error = interrupted
         row.updatedAt = new Date().toISOString()
         recovered = true
@@ -233,9 +230,9 @@ export class HandoffLedger {
     const fields = parseDraft(target, brief, intent)
     return this.change((records) => {
       const row = find(records, id)
-      if (row.status !== 'proposed') throw new Error('Only proposals can be revised')
+      const status = nextHandoffStatus(row, { type: 'REVISE' })
       checkRoute(records, row.source, row.parentId)
-      return { ...row, ...fields, updatedAt: new Date().toISOString() }
+      return { ...row, ...fields, status, updatedAt: new Date().toISOString() }
     })
   }
 
@@ -250,24 +247,26 @@ export class HandoffLedger {
   private async dispatch(id: string, from: 'proposed' | 'ready', deliver: (record: HandoffRecord) => Promise<'queued' | 'delivered' | void>): Promise<HandoffRecord> {
     const claim = await this.change((records) => {
       const row = find(records, id)
-      if (row.status !== from || row.returnedAt) throw new Error('Handoff is not available for delivery')
+      const status = nextHandoffStatus(row, { type: from === 'proposed' ? 'BEGIN_SEND' : 'BEGIN_RETURN' })
       if (from === 'proposed') checkRoute(records, row.source, row.parentId)
-      return { ...row, status: 'sending', updatedAt: new Date().toISOString() }
+      return { ...row, status, updatedAt: new Date().toISOString() }
     })
     try {
-      let outcome: Pick<HandoffRecord, 'status' | 'error' | 'returnedAt'>
+      let outcome: DeliveryOutcome
       try {
         const result = await deliver(structuredClone(claim))
-        if (from === 'ready') outcome = { status: 'ready', returnedAt: new Date().toISOString() }
-        else if (result === 'queued' || result === 'delivered') outcome = { status: result }
+        if (from === 'ready') outcome = { type: 'DELIVERY_SUCCEEDED', status: 'ready', returnedAt: new Date().toISOString() }
+        else if (result === 'queued' || result === 'delivered') outcome = { type: 'DELIVERY_SUCCEEDED', status: result }
         else throw new Error('Unknown delivery outcome')
       } catch {
-        outcome = { status: 'failed', error: failed }
+        outcome = { type: 'DELIVERY_FAILED' }
       }
       return await this.change((records) => {
         const row = find(records, id)
         if (!isDeepStrictEqual(row, claim)) throw new Error('Handoff changed during delivery')
-        return { ...row, ...outcome, updatedAt: new Date().toISOString() }
+        const status = nextHandoffStatus(row, outcome)
+        const details = outcome.type === 'DELIVERY_FAILED' ? { error: failed } : outcome.status === 'ready' ? { returnedAt: outcome.returnedAt } : {}
+        return { ...row, status, ...details, updatedAt: new Date().toISOString() }
       })
     } finally {
       inFlight.delete(`${this.path}\0${id}`)
@@ -278,28 +277,27 @@ export class HandoffLedger {
     return this.change((records) => {
       const row = records.find((item) => item.id === id && item.target.sessionId === actorSessionId)
       if (!row) throw new Error('Handoff not found')
-      if (!active(row)) throw new Error('Handoff is not active')
+      const next = nextHandoffStatus(row, { type: 'UPDATE_PROGRESS', status })
       if (status === 'ready' && records.some((child) => child.parentId === id && child.status !== 'closed' && !child.returnedAt)) {
         throw new Error('Wait for reviewed results or close unresolved child handoffs before completing this assignment.')
       }
-      if (status !== 'working' && status !== 'needs_user' && status !== 'ready') throw new Error('Invalid handoff status')
       if ((status !== 'working' || reply !== undefined) && !validReply(reply)) throw new Error('A non-empty handoff reply is required')
-      return { ...row, status, reply, updatedAt: new Date().toISOString() }
+      return { ...row, status: next, reply, updatedAt: new Date().toISOString() }
     })
   }
 
   close(id: string): Promise<HandoffRecord> {
     return this.change((records) => {
       const row = find(records, id)
-      if (row.status === 'sending') throw new Error('Handoff delivery is in progress')
+      const status = nextHandoffStatus(row, { type: 'CLOSE' })
       const updatedAt = new Date().toISOString()
       for (const child of records) {
         if (child.parentId === row.id && child.status === 'proposed') {
-          child.status = 'closed'
+          child.status = nextHandoffStatus(child, { type: 'CLOSE' })
           child.updatedAt = updatedAt
         }
       }
-      return { ...row, status: 'closed', updatedAt }
+      return { ...row, status, updatedAt }
     })
   }
 }

@@ -1,17 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createActor, type ActorRefFrom } from 'xstate'
+import { coordinatorRuntimeMachine, coordinatorState, type CoordinatorState } from './coordinatorRuntimeMachine'
 import type { ExtensionUiResponse } from '@/components/ExtensionUiModal'
 import type { PendingExtensionUi } from './useExtensionUi'
 import { parseExtensionUiRequest } from '@/lib/extension-ui'
-import { replayApexEvents } from '@/lib/events/reduce'
-import type { ApexApi, ApexEventEnvelope, CoordinatorAttachment, CoordinatorHistory, PromptDeliveryIntent, PromptImage, TranscriptMessage } from '@/types/api'
-
-type CoordinatorState =
-  | { phase: 'closed' }
-  | { phase: 'opening'; projectId: string; history?: CoordinatorHistory }
-  | { phase: 'error'; projectId: string; error: string }
-  | { phase: 'ready'; projectId: string; attachment: CoordinatorAttachment; messages: TranscriptMessage[]; dialogs: Record<string, unknown>[]; disconnected: boolean }
-
-interface Snapshot { state: CoordinatorState; actionError: string | null }
+import type { ApexApi, ApexEventEnvelope, CoordinatorAttachment, PromptDeliveryIntent, PromptImage } from '@/types/api'
 
 /**
  * One coordinator attachment, kept open while Activity is unmounted so switching back is instant.
@@ -21,36 +14,23 @@ interface Snapshot { state: CoordinatorState; actionError: string | null }
 interface Connection {
   readonly bridge: ApexApi
   readonly projectId: string
-  snapshot: Snapshot
-  readonly listeners: Set<() => void>
+  readonly actor: ActorRefFrom<typeof coordinatorRuntimeMachine>
   users: number
   idleTimer?: ReturnType<typeof setTimeout>
   recoverQuestion?: (runtimeId: string, event: Record<string, unknown>) => void
-  closed: boolean
+  readonly closed: boolean
   close(): void
 }
 
 const WARM_MS = 10 * 60_000
-const CLOSED: Snapshot = { state: { phase: 'closed' }, actionError: null }
 const connections = new Map<string, Connection>()
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function publish(connection: Connection, next: Snapshot) {
-  if (next === connection.snapshot) return
-  connection.snapshot = next
-  for (const listener of connection.listeners) listener()
-}
-
-function setState(connection: Connection, update: (state: CoordinatorState) => CoordinatorState) {
-  const state = update(connection.snapshot.state)
-  if (state !== connection.snapshot.state) publish(connection, { ...connection.snapshot, state })
-}
-
-function setActionError(connection: Connection, actionError: string | null) {
-  if (actionError !== connection.snapshot.actionError) publish(connection, { ...connection.snapshot, actionError })
+function setActionError(connection: Connection, error: string | null) {
+  if (!connection.closed) connection.actor.send({ type: 'ACTION_ERROR', error })
 }
 
 function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): Connection {
@@ -60,13 +40,14 @@ function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): 
   const connection: Connection = {
     bridge,
     projectId,
-    snapshot: { state: { phase: 'opening', projectId }, actionError: null },
-    listeners: new Set(),
+    actor: createActor(coordinatorRuntimeMachine).start(),
     users: 0,
-    closed: false,
+    get closed() {
+      return this.actor.getSnapshot().matches('closed')
+    },
     close() {
       if (connection.closed) return
-      connection.closed = true
+      connection.actor.send({ type: 'CLOSE' })
       clearTimeout(connection.idleTimer)
       unsubscribe()
       if (connections.get(projectId) === connection) connections.delete(projectId)
@@ -84,58 +65,37 @@ function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): 
     if (runtimeId !== attachment.runtime.runtimeId || (sequence !== undefined && sequence <= attachment.eventSequence)) return
     const parsed = parseExtensionUiRequest(event)
     if (parsed?.method === 'select' && parsed.questionnaire) connection.recoverQuestion?.(runtimeId, event)
-    setState(connection, (current) => {
-      if (current.phase !== 'ready' || current.attachment.attachmentId !== attachment?.attachmentId) return current
-      const runtime = { ...current.attachment.runtime }
-      const type = event.type
-      if (type === 'agent_start' || type === 'auto_retry_start') runtime.isStreaming = true
-      if (type === 'agent_end' || type === 'error' || type === 'transport_error' || type === 'runtime_exit') {
-        runtime.isStreaming = false
-        runtime.isCompacting = false
-      }
-      if (type === 'compaction_start') runtime.isCompacting = true
-      if (type === 'compaction_end') runtime.isCompacting = false
-      let dialogs = current.dialogs
-      if (parseExtensionUiRequest(event)) {
-        dialogs = [...dialogs.filter((dialog) => dialog.id !== event.id), { ...event, receivedAt: typeof event.receivedAt === 'number' ? event.receivedAt : Date.now() }]
-      } else if (type === 'extension_ui_resolved') {
-        dialogs = dialogs.filter((dialog) => dialog.id !== event.id)
-      } else if (type === 'runtime_exit') dialogs = []
-      return {
-        ...current,
-        attachment: { ...current.attachment, runtime },
-        messages: replayApexEvents(current.messages, [event]),
-        dialogs,
-        disconnected: current.disconnected || type === 'runtime_exit',
-      }
-    })
+    connection.actor.send({ type: 'RECEIVE', event })
     if (event.type === 'error' || event.type === 'transport_error' || event.type === 'extension_error') {
       const error = event.error ?? event.message
       setActionError(connection, typeof error === 'string' ? error : 'The coordinator reported an error.')
     }
   }
   const unsubscribe = bridge.agent.onEvent(receive)
-  void bridge.coordinator.open(spaceId, (history) => {
-    if (!connection.closed) setState(connection, (current) => current.phase === 'opening' ? { ...current, history } : current)
-  }).then((opened) => {
-    if (connection.closed) {
-      void bridge.coordinator.close(opened.attachmentId).catch(() => undefined)
-      return
-    }
-    if (overflow) {
-      void bridge.coordinator.close(opened.attachmentId).catch(() => undefined)
-      throw new Error('Session activity changed too quickly while opening. Reconnect to get a fresh snapshot.')
-    }
-    attachment = opened
-    for (const dialog of opened.pendingDialogs) {
-      const request = parseExtensionUiRequest(dialog)
-      if (request?.method === 'select' && request.questionnaire) connection.recoverQuestion?.(opened.runtime.runtimeId, dialog)
-    }
-    setState(connection, () => ({ phase: 'ready', projectId, attachment: opened, messages: opened.messages, dialogs: opened.pendingDialogs, disconnected: false }))
-    for (const envelope of buffered.splice(0)) receive(envelope)
-  }).catch((error: unknown) => {
-    if (!connection.closed) setState(connection, () => ({ phase: 'error', projectId, error: errorText(error) }))
-  })
+  void bridge.coordinator
+    .open(spaceId, (history) => {
+      if (!connection.closed) connection.actor.send({ type: 'HISTORY', history })
+    })
+    .then((opened) => {
+      if (connection.closed) {
+        void bridge.coordinator.close(opened.attachmentId).catch(() => undefined)
+        return
+      }
+      if (overflow) {
+        void bridge.coordinator.close(opened.attachmentId).catch(() => undefined)
+        throw new Error('Session activity changed too quickly while opening. Reconnect to get a fresh snapshot.')
+      }
+      attachment = opened
+      for (const dialog of opened.pendingDialogs) {
+        const request = parseExtensionUiRequest(dialog)
+        if (request?.method === 'select' && request.questionnaire) connection.recoverQuestion?.(opened.runtime.runtimeId, dialog)
+      }
+      connection.actor.send({ type: 'OPENED', attachment: opened })
+      for (const envelope of buffered.splice(0)) receive(envelope)
+    })
+    .catch((error: unknown) => {
+      if (!connection.closed) connection.actor.send({ type: 'FAILED', error: errorText(error) })
+    })
   return connection
 }
 
@@ -154,8 +114,8 @@ function acquire(bridge: ApexApi, projectId: string, spaceId: string | undefined
 function release(connection: Connection) {
   connection.users -= 1
   if (connection.users > 0 || connection.closed) return
-  const { state } = connection.snapshot
-  if (state.phase === 'error' || (state.phase === 'ready' && state.disconnected)) connection.close()
+  const snapshot = connection.actor.getSnapshot()
+  if (snapshot.matches('error') || snapshot.context.session?.disconnected) connection.close()
   else connection.idleTimer = setTimeout(() => connection.close(), WARM_MS)
 }
 
@@ -185,56 +145,67 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
     return () => release(acquired)
   }, [bridge, projectId, revision, spaceId])
 
-  const subscribe = useCallback((listener: () => void) => {
-    if (!connection) return () => {}
-    connection.listeners.add(listener)
-    return () => { connection.listeners.delete(listener) }
-  }, [connection])
-  const snapshot = useSyncExternalStore(subscribe, () => connection?.snapshot ?? CLOSED)
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!connection) return () => {}
+      const subscription = connection.actor.subscribe(listener)
+      return () => subscription.unsubscribe()
+    },
+    [connection],
+  )
+  const snapshot = useSyncExternalStore(subscribe, () => connection?.actor.getSnapshot())
   const current = connection && connection.projectId === projectId && connection.bridge === bridge ? snapshot : undefined
-  const state: CoordinatorState = !bridge ? CLOSED.state : current?.state ?? { phase: 'opening', projectId }
-  const actionError = current?.actionError ?? null
+  const state = useMemo<CoordinatorState>(() => (!bridge ? { phase: 'closed' } : current ? coordinatorState(current, projectId) : { phase: 'opening', projectId }), [bridge, current, projectId])
+  const actionError = current?.context.actionError ?? null
   const stateRef = useRef(state)
   stateRef.current = state
 
-  const send = useCallback(async (message: string, images: PromptImage[], intent: PromptDeliveryIntent = 'queue') => {
-    const current = stateRef.current
-    const target = connectionRef.current
-    if (!bridge || !target || current.phase !== 'ready' || current.projectId !== projectId || current.disconnected || sending) throw new Error('Chief of Staff is not ready to receive messages.')
-    const generation = generationRef.current
-    setSending(true)
-    setActionError(target, null)
-    try {
-      let scopedMessage = message
-      if (spaceId) {
-        const spaces = await bridge.spaces.list()
-        const latest = stateRef.current
-        if (generationRef.current !== generation || latest.phase !== 'ready' || latest.attachment.attachmentId !== current.attachment.attachmentId) throw new Error('The Space changed before the message could be sent.')
-        const space = spaces.find((item) => item.id === spaceId)
-        if (!space) throw new Error('This Space is no longer available. Refresh and try again.')
-        scopedMessage = '[Current Space context]\n' + JSON.stringify({ name: space.name, objective: space.objective }) + '\n[End Space context]\n\n' + message
+  const send = useCallback(
+    async (message: string, images: PromptImage[], intent: PromptDeliveryIntent = 'queue') => {
+      const current = stateRef.current
+      const target = connectionRef.current
+      if (!bridge || !target || current.phase !== 'ready' || current.projectId !== projectId || current.disconnected || sending) throw new Error('Chief of Staff is not ready to receive messages.')
+      const generation = generationRef.current
+      setSending(true)
+      setActionError(target, null)
+      try {
+        let scopedMessage = message
+        if (spaceId) {
+          const spaces = await bridge.spaces.list()
+          const latest = stateRef.current
+          if (generationRef.current !== generation || latest.phase !== 'ready' || latest.attachment.attachmentId !== current.attachment.attachmentId)
+            throw new Error('The Space changed before the message could be sent.')
+          const space = spaces.find((item) => item.id === spaceId)
+          if (!space) throw new Error('This Space is no longer available. Refresh and try again.')
+          scopedMessage = '[Current Space context]\n' + JSON.stringify({ name: space.name, objective: space.objective }) + '\n[End Space context]\n\n' + message
+        }
+        const response = await bridge.agent.command(current.attachment.runtime.runtimeId, {
+          type: 'attached_prompt',
+          intent,
+          message: scopedMessage,
+          ...(images.length ? { images } : {}),
+        })
+        if (response.success === false) throw new Error(typeof response.error === 'string' && response.error ? response.error : 'Chief of Staff rejected the message.')
+      } catch (error) {
+        if (generationRef.current === generation) setActionError(target, errorText(error))
+        throw error
+      } finally {
+        if (generationRef.current === generation) setSending(false)
       }
-      const response = await bridge.agent.command(current.attachment.runtime.runtimeId, {
-        type: 'attached_prompt', intent, message: scopedMessage,
-        ...(images.length ? { images } : {}),
-      })
-      if (response.success === false) throw new Error(typeof response.error === 'string' && response.error ? response.error : 'Chief of Staff rejected the message.')
-    } catch (error) {
-      if (generationRef.current === generation) setActionError(target, errorText(error))
-      throw error
-    } finally {
-      if (generationRef.current === generation) setSending(false)
-    }
-  }, [bridge, projectId, sending, spaceId])
+    },
+    [bridge, projectId, sending, spaceId],
+  )
 
-  const syncRuntime = useCallback(async (runtimeId: string) => {
-    const target = connectionRef.current
-    if (!bridge || !target) return
-    const runtime = (await bridge.agent.list()).find((item) => item.runtimeId === runtimeId)
-    if (!runtime) return
-    setState(target, (current) => current.phase === 'ready' && current.attachment.runtime.runtimeId === runtimeId
-      ? { ...current, attachment: { ...current.attachment, runtime } } : current)
-  }, [bridge])
+  const syncRuntime = useCallback(
+    async (runtimeId: string) => {
+      const target = connectionRef.current
+      if (!bridge || !target) return
+      const runtime = (await bridge.agent.list()).find((item) => item.runtimeId === runtimeId)
+      if (!runtime) return
+      if (!target.closed) target.actor.send({ type: 'SYNC', runtime })
+    },
+    [bridge],
+  )
 
   const stop = useCallback(async () => {
     const current = stateRef.current
@@ -244,28 +215,36 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
       setActionError(target, null)
       const response = await bridge.agent.command(current.attachment.runtime.runtimeId, { type: 'abort' })
       if (response.success === false) throw new Error(typeof response.error === 'string' && response.error ? response.error : 'Chief of Staff could not stop the run.')
-    } catch (error) { setActionError(target, errorText(error)) }
+    } catch (error) {
+      setActionError(target, errorText(error))
+    }
   }, [bridge, projectId])
 
-  const pending = state.phase === 'ready' ? state.dialogs.flatMap((dialog): PendingExtensionUi[] => {
-    const request = parseExtensionUiRequest(dialog)
-    if (!request || (recoverQuestionRef.current && request.method === 'select' && request.questionnaire)) return []
-    const deadline = typeof dialog.deadline === 'number' ? dialog.deadline
-      : typeof dialog.receivedAt === 'number' && 'timeout' in request && request.timeout
-        ? dialog.receivedAt + request.timeout : undefined
-    return [{ runtimeId: state.attachment.runtime.runtimeId, request, ...(deadline !== undefined ? { deadline } : {}) }]
-  })[0] : undefined
+  const pending =
+    state.phase === 'ready'
+      ? state.dialogs.flatMap((dialog): PendingExtensionUi[] => {
+          const request = parseExtensionUiRequest(dialog)
+          if (!request || (recoverQuestionRef.current && request.method === 'select' && request.questionnaire)) return []
+          const deadline =
+            typeof dialog.deadline === 'number' ? dialog.deadline : typeof dialog.receivedAt === 'number' && 'timeout' in request && request.timeout ? dialog.receivedAt + request.timeout : undefined
+          return [{ runtimeId: state.attachment.runtime.runtimeId, request, ...(deadline !== undefined ? { deadline } : {}) }]
+        })[0]
+      : undefined
 
-  const respond = useCallback(async (_runtimeId: string, response: ExtensionUiResponse) => {
-    const current = stateRef.current
-    const target = connectionRef.current
-    if (!bridge || !target || current.phase !== 'ready' || current.projectId !== projectId || !pending) return
-    try {
-      await bridge.agent.command(pending.runtimeId, { type: 'extension_ui_response', id: pending.request.id, ...response })
-      setState(target, (value) => value.phase === 'ready' && value.attachment.attachmentId === current.attachment.attachmentId
-        ? { ...value, dialogs: value.dialogs.filter((dialog) => dialog.id !== pending.request.id) } : value)
-    } catch (error) { setActionError(target, errorText(error)) }
-  }, [bridge, pending, projectId])
+  const respond = useCallback(
+    async (_runtimeId: string, response: ExtensionUiResponse) => {
+      const current = stateRef.current
+      const target = connectionRef.current
+      if (!bridge || !target || current.phase !== 'ready' || current.projectId !== projectId || !pending) return
+      try {
+        await bridge.agent.command(pending.runtimeId, { type: 'extension_ui_response', id: pending.request.id, ...response })
+        if (!target.closed) target.actor.send({ type: 'RESPONDED', attachmentId: current.attachment.attachmentId, id: pending.request.id })
+      } catch (error) {
+        setActionError(target, errorText(error))
+      }
+    },
+    [bridge, pending, projectId],
+  )
 
   const reconnect = useCallback(() => {
     connectionRef.current?.close()

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useMachine } from '@xstate/react'
+import { designWorkspaceMachine } from './designWorkspaceMachine'
 import { MAX_DESIGN_PINS } from 'apex-core/design'
 import { sameSessionPath } from '@/hooks/useBackgroundJobs'
 import type {
@@ -59,21 +61,18 @@ export interface DesignWorkspaceApi {
   focusComposer(): void
 }
 
-interface HistoryStack {
-  past: string[]
-  future: string[]
-}
-
-const MAX_HISTORY = 50
-
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.addEventListener('load', () => {
-      const result = typeof reader.result === 'string' ? reader.result : ''
-      const comma = result.indexOf(',')
-      resolve(comma >= 0 ? result.slice(comma + 1) : result)
-    }, { once: true })
+    reader.addEventListener(
+      'load',
+      () => {
+        const result = typeof reader.result === 'string' ? reader.result : ''
+        const comma = result.indexOf(',')
+        resolve(comma >= 0 ? result.slice(comma + 1) : result)
+      },
+      { once: true },
+    )
     reader.addEventListener('error', () => reject(reader.error ?? new Error('Failed to read file')), { once: true })
     reader.readAsDataURL(file)
   })
@@ -93,26 +92,18 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const { bridge, cwd, sessionFile, isOpen, onOpenDesignTab, onCloseDesignTab, onToast } = options
   const designApi = bridge?.design
 
-  const [workspaces, setWorkspaces] = useState<DesignWorkspaceInfo[]>([])
-  const [root, setRoot] = useState('')
-  const [scope, setScope] = useState<'project' | 'global'>('global')
-  const [activeWorkspace, setActiveWorkspace] = useState<DesignWorkspaceInfo | null>(null)
-  const [activeFile, setActiveFile] = useState<string | null>(null)
-  const [bundles, setBundles] = useState<Record<string, DesignBundle>>({})
-  const [imageAssets, setImageAssets] = useState<Record<string, DesignAssetPayload>>({})
-  const [selection, setSelection] = useState<DesignSelection | null>(null)
-  const [pins, setPins] = useState<DesignPin[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [sendSignal, setSendSignal] = useState(0)
-  const [focusSignal, setFocusSignal] = useState(0)
-  const [historyTick, setHistoryTick] = useState(0)
-
-  const historyRef = useRef<Record<string, HistoryStack>>({})
-  const activeWorkspaceRef = useRef<DesignWorkspaceInfo | null>(null)
-  activeWorkspaceRef.current = activeWorkspace
-  const bundlesRef = useRef<Record<string, DesignBundle>>({})
-  bundlesRef.current = bundles
+  const [snapshot, send, actor] = useMachine(designWorkspaceMachine)
+  const { workspaces, root, scope, activeWorkspace, activeFile, bundles, imageAssets, selection, pins, error, sendSignal, focusSignal, history } = snapshot.context
+  const loading = snapshot.matches('loading')
+  const current = useCallback(() => actor.getSnapshot().context, [actor])
+  const setActiveFile = useCallback((file: string | null) => send({ type: 'SELECT_FILE', file }), [send])
+  const setSelection = useCallback((selection: DesignSelection | null) => send({ type: 'SET_SELECTION', selection }), [send])
+  const clearPins = useCallback(
+    (ids?: string[]) => {
+      send({ type: 'SET_PINS', pins: ids?.length ? current().pins.filter((pin) => !ids.includes(pin.id)) : [] })
+    },
+    [current, send],
+  )
   const cwdRef = useRef(cwd)
   cwdRef.current = cwd
   const sessionFileRef = useRef(sessionFile)
@@ -129,102 +120,82 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     if (!cwdChanged && !sessionChanged) return
     lastCwdRef.current = cwd
     lastSessionRef.current = sessionFile
-    setSelection(null)
-    setPins([])
-    if (cwdChanged) {
-      setActiveWorkspace(null)
-      setActiveFile(null)
-      setBundles({})
-      setImageAssets({})
-      historyRef.current = {}
-      setHistoryTick((t) => t + 1)
-    }
-  }, [cwd, sessionFile])
+    send({ type: 'RESET', sessionOnly: !cwdChanged })
+  }, [cwd, sessionFile, send])
 
-  const loadFrameContents = useCallback(async (ws: DesignWorkspaceInfo) => {
-    if (!designApi) return
-    const nextBundles: Record<string, DesignBundle> = {}
-    const nextImages: Record<string, DesignAssetPayload> = {}
-    await Promise.all(
-      ws.frames.map(async (frame) => {
-        try {
-          if (frame.kind === 'html') {
-            nextBundles[frame.file] = await designApi.readBundle(cwdRef.current, ws.slug, frame.file)
-          } else {
-            nextImages[frame.file] = await designApi.readImageAsset(cwdRef.current, ws.slug, frame.file)
+  const loadFrameContents = useCallback(
+    async (ws: DesignWorkspaceInfo) => {
+      if (!designApi) return
+      const nextBundles: Record<string, DesignBundle> = {}
+      const nextImages: Record<string, DesignAssetPayload> = {}
+      await Promise.all(
+        ws.frames.map(async (frame) => {
+          try {
+            if (frame.kind === 'html') {
+              nextBundles[frame.file] = await designApi.readBundle(cwdRef.current, ws.slug, frame.file)
+            } else {
+              nextImages[frame.file] = await designApi.readImageAsset(cwdRef.current, ws.slug, frame.file)
+            }
+          } catch {
+            // Skip temporarily missing/unreadable frame
           }
-        } catch {
-          // Skip temporarily missing/unreadable frame
-        }
-      }),
-    )
-    if (activeWorkspaceRef.current?.slug === ws.slug) {
-      setBundles(nextBundles)
-      setImageAssets(nextImages)
-    }
-  }, [designApi])
+        }),
+      )
+      if (current().activeWorkspace?.slug === ws.slug) {
+        send({ type: 'BUNDLES_LOADED', bundles: nextBundles })
+        send({ type: 'IMAGE_ASSET_UPDATED', imageAssets: nextImages })
+      }
+    },
+    [current, designApi, send],
+  )
 
   const refreshWorkspaces = useCallback(async (): Promise<DesignWorkspaceInfo[]> => {
     if (!designApi) return []
-    setLoading(true)
-    setError(null)
+    send({ type: 'LOAD_STARTED' })
     try {
-      const res = await designApi.listWorkspaces(cwdRef.current)
-      setRoot(res.root)
-      setScope(res.scope)
-      setWorkspaces(res.workspaces)
-      return res.workspaces
+      const list = await designApi.listWorkspaces(cwdRef.current)
+      send({ type: 'WORKSPACES_LOADED', list })
+      return list.workspaces
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setError(msg)
+      send({ type: 'LOAD_FAILED', error: err instanceof Error ? err.message : String(err) })
       return []
-    } finally {
-      setLoading(false)
     }
-  }, [designApi])
+  }, [designApi, send])
 
-  const openWorkspace = useCallback(async (slug: string, preferredFile?: string): Promise<DesignWorkspaceInfo | null> => {
-    if (!designApi) return null
-    setLoading(true)
-    setError(null)
-    try {
-      const ws = await designApi.readWorkspace(cwdRef.current, slug)
-      if (!ws) {
-        setError(`Workspace "${slug}" not found`)
+  const openWorkspace = useCallback(
+    async (slug: string, preferredFile?: string): Promise<DesignWorkspaceInfo | null> => {
+      if (!designApi) return null
+      send({ type: 'LOAD_STARTED' })
+      try {
+        const ws = await designApi.readWorkspace(cwdRef.current, slug)
+        if (!ws) {
+          send({ type: 'LOAD_FAILED', error: `Workspace "${slug}" not found` })
+          return null
+        }
+        send({ type: 'WORKSPACE_OPENED', workspace: ws, preferredFile })
+        await loadFrameContents(ws)
+        void designApi.watchWorkspace(cwdRef.current, ws.slug).catch(() => undefined)
+        await refreshWorkspaces()
+        return ws
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        send({ type: 'LOAD_FAILED', error: msg })
+        callbacksRef.current.onToast?.(msg)
         return null
       }
-      setActiveWorkspace(ws)
-      activeWorkspaceRef.current = ws
-      const chosen = preferredFile && ws.frames.some((f) => f.file === preferredFile)
-        ? preferredFile
-        : (ws.frames[0]?.file ?? null)
-      setActiveFile(chosen)
-      setSelection(null)
-      historyRef.current = {}
-      setHistoryTick((t) => t + 1)
-      await loadFrameContents(ws)
-      void designApi.watchWorkspace(cwdRef.current, ws.slug).catch(() => undefined)
-      await refreshWorkspaces()
-      return ws
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setError(msg)
-      callbacksRef.current.onToast?.(msg)
-      return null
-    } finally {
-      setLoading(false)
-    }
-  }, [designApi, loadFrameContents, refreshWorkspaces])
+    },
+    [designApi, loadFrameContents, refreshWorkspaces, send],
+  )
 
   // Load workspace list when Design tab opens or cwd changes while open
   useEffect(() => {
     if (!isOpen || !designApi) return
     void refreshWorkspaces().then((list) => {
-      if (!activeWorkspaceRef.current && list.length > 0) {
+      if (!current().activeWorkspace && list.length > 0) {
         void openWorkspace(list[0].slug)
       }
     })
-  }, [isOpen, cwd, designApi, refreshWorkspaces, openWorkspace])
+  }, [current, isOpen, cwd, designApi, refreshWorkspaces, openWorkspace])
 
   // Unwatch when panel closes or unmounts
   useEffect(() => {
@@ -263,30 +234,29 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       }
       if (event.type === 'clear-pins') {
         if (!matchesEventScope(event)) return
-        setPins((prev) => (event.ids?.length ? prev.filter((p) => !event.ids!.includes(p.id)) : []))
+        clearPins(event.ids)
         return
       }
       if (event.type === 'workspace-changed') {
         if (event.cwd && event.cwd !== cwdRef.current) return
         void refreshWorkspaces()
-        const cur = activeWorkspaceRef.current
+        const cur = current().activeWorkspace
         if (cur && cur.slug === event.workspace) {
-          void designApi.readWorkspace(cwdRef.current, cur.slug).then((updated) => {
-            if (!updated) {
-              setActiveWorkspace(null)
-              setActiveFile(null)
-              setBundles({})
-              setImageAssets({})
-              return
-            }
-            setActiveWorkspace(updated)
-            activeWorkspaceRef.current = updated
-            void loadFrameContents(updated)
-          }).catch(() => undefined)
+          void designApi
+            .readWorkspace(cwdRef.current, cur.slug)
+            .then((updated) => {
+              if (!updated) {
+                send({ type: 'WORKSPACE_REMOVED' })
+                return
+              }
+              send({ type: 'WORKSPACE_UPDATED', workspace: updated })
+              void loadFrameContents(updated)
+            })
+            .catch(() => undefined)
         }
       }
     })
-  }, [designApi, loadFrameContents, openWorkspace, refreshWorkspaces])
+  }, [clearPins, current, designApi, loadFrameContents, openWorkspace, refreshWorkspaces, send])
 
   // Sync live DesignState back to main process so agent `design({ action: "status" })` is always up to date
   useEffect(() => {
@@ -302,208 +272,196 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     void designApi.reportState(sessionFile, state).catch(() => undefined)
   }, [designApi, sessionFile, isOpen, activeWorkspace, activeFile, selection, pins])
 
-  const createWorkspace = useCallback(async (input?: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }) => {
-    if (!designApi) return null
-    try {
-      const ws = await designApi.createWorkspace(cwdRef.current, input ?? {})
-      await openWorkspace(ws.slug)
-      return ws
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setError(msg)
-      callbacksRef.current.onToast?.(msg)
-      return null
-    }
-  }, [designApi, openWorkspace])
-
-  const renameWorkspace = useCallback(async (slug: string, name: string) => {
-    if (!designApi) return
-    const updated = await designApi.renameWorkspace(cwdRef.current, slug, name)
-    if (activeWorkspaceRef.current?.slug === slug) setActiveWorkspace(updated)
-    await refreshWorkspaces()
-  }, [designApi, refreshWorkspaces])
-
-  const deleteWorkspace = useCallback(async (slug: string) => {
-    if (!designApi) return
-    await designApi.deleteWorkspace(cwdRef.current, slug)
-    const list = await refreshWorkspaces()
-    if (activeWorkspaceRef.current?.slug === slug) {
-      if (list.length > 0) await openWorkspace(list[0].slug)
-      else {
-        setActiveWorkspace(null)
-        setActiveFile(null)
-        setBundles({})
-        setImageAssets({})
-        setSelection(null)
+  const createWorkspace = useCallback(
+    async (input?: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }) => {
+      if (!designApi) return null
+      try {
+        const ws = await designApi.createWorkspace(cwdRef.current, input ?? {})
+        await openWorkspace(ws.slug)
+        return ws
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        send({ type: 'LOAD_FAILED', error: msg })
+        callbacksRef.current.onToast?.(msg)
+        return null
       }
-    }
-  }, [designApi, openWorkspace, refreshWorkspaces])
+    },
+    [designApi, openWorkspace, send],
+  )
 
-  const addFrame = useCallback(async (input?: { file?: string; label?: string; preset?: DesignPreset; html?: string }) => {
-    if (!designApi) return null
-    let ws = activeWorkspaceRef.current
-    if (!ws) {
-      ws = await createWorkspace({ name: input?.label || 'Untitled Design', preset: input?.preset })
-      return ws?.frames[0] ?? null
-    }
-    const res = await designApi.addFrame(cwdRef.current, ws.slug, input ?? {})
-    setActiveWorkspace(res.workspace)
-    activeWorkspaceRef.current = res.workspace
-    setActiveFile(res.frame.file)
-    await loadFrameContents(res.workspace)
-    await refreshWorkspaces()
-    return res.frame
-  }, [createWorkspace, designApi, loadFrameContents, refreshWorkspaces])
+  const renameWorkspace = useCallback(
+    async (slug: string, name: string) => {
+      if (!designApi) return
+      const updated = await designApi.renameWorkspace(cwdRef.current, slug, name)
+      if (current().activeWorkspace?.slug === slug) send({ type: 'WORKSPACE_UPDATED', workspace: updated })
+      await refreshWorkspaces()
+    },
+    [current, designApi, refreshWorkspaces, send],
+  )
 
-  const updateFrame = useCallback(async (file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>) => {
-    const ws = activeWorkspaceRef.current
-    if (!designApi || !ws) return
-    // Optimistic update for silky drag/resize
-    setActiveWorkspace((prev) =>
-      prev
-        ? {
-            ...prev,
-            frames: prev.frames.map((f) => (f.file === file ? { ...f, ...patch } : f)),
-          }
-        : prev,
-    )
-    const updated = await designApi.updateFrame(cwdRef.current, ws.slug, file, patch)
-    setActiveWorkspace(updated)
-    activeWorkspaceRef.current = updated
-  }, [designApi])
-
-  const renameFrame = useCallback(async (file: string, to: string) => {
-    const ws = activeWorkspaceRef.current
-    if (!designApi || !ws) return
-    const res = await designApi.renameFrame(cwdRef.current, ws.slug, file, to)
-    setActiveWorkspace(res.workspace)
-    activeWorkspaceRef.current = res.workspace
-    if (activeFile === file) setActiveFile(res.file)
-    await loadFrameContents(res.workspace)
-  }, [activeFile, designApi, loadFrameContents])
-
-  const duplicateFrame = useCallback(async (file: string) => {
-    const ws = activeWorkspaceRef.current
-    if (!designApi || !ws) return
-    const res = await designApi.duplicateFrame(cwdRef.current, ws.slug, file)
-    setActiveWorkspace(res.workspace)
-    activeWorkspaceRef.current = res.workspace
-    setActiveFile(res.frame.file)
-    await loadFrameContents(res.workspace)
-  }, [designApi, loadFrameContents])
-
-  const deleteFrame = useCallback(async (file: string) => {
-    const ws = activeWorkspaceRef.current
-    if (!designApi || !ws) return
-    const updated = await designApi.deleteFrame(cwdRef.current, ws.slug, file)
-    setActiveWorkspace(updated)
-    activeWorkspaceRef.current = updated
-    if (activeFile === file) setActiveFile(updated.frames[0]?.file ?? null)
-    if (selection?.file === file) setSelection(null)
-    setPins((prev) => prev.filter((p) => p.file !== file))
-    await loadFrameContents(updated)
-  }, [activeFile, designApi, loadFrameContents, selection?.file])
-
-  const applyHtmlEdit = useCallback(async (file: string, nextHtml: string, pushHistory = true) => {
-    const ws = activeWorkspaceRef.current
-    if (!designApi || !ws) return
-    const currentBundle = bundlesRef.current[file]
-    if (currentBundle && currentBundle.html === nextHtml) return
-    const expectedRevision = currentBundle?.revision
-    if (pushHistory && currentBundle) {
-      const stack = historyRef.current[file] ?? { past: [], future: [] }
-      stack.past = [...stack.past.slice(-(MAX_HISTORY - 1)), currentBundle.html]
-      stack.future = []
-      historyRef.current[file] = stack
-      setHistoryTick((t) => t + 1)
-    }
-    // Optimistically update bundle so the artboard updates immediately
-    setBundles((prev) => {
-      const cur = prev[file]
-      return {
-        ...prev,
-        [file]: {
-          file,
-          html: nextHtml,
-          assets: cur?.assets ?? {},
-          mtimeMs: Date.now(),
-          revision: cur?.revision ?? '',
-        },
+  const deleteWorkspace = useCallback(
+    async (slug: string) => {
+      if (!designApi) return
+      await designApi.deleteWorkspace(cwdRef.current, slug)
+      const list = await refreshWorkspaces()
+      if (current().activeWorkspace?.slug === slug) {
+        if (list.length > 0) await openWorkspace(list[0].slug)
+        else send({ type: 'WORKSPACE_REMOVED' })
       }
-    })
-    try {
-      const { mtimeMs, revision } = await designApi.writeHtml(cwdRef.current, ws.slug, file, nextHtml, expectedRevision)
-      setBundles((prev) => (prev[file] ? { ...prev, [file]: { ...prev[file], mtimeMs, revision } } : prev))
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      const isConflict = /modified on disk/i.test(msg)
-      if (isConflict) {
-        // Keep the user's draft in undo history so nothing is lost, and reload disk revision cleanly
-        const stack = historyRef.current[file] ?? { past: [], future: [] }
-        stack.future = [nextHtml, ...stack.future.slice(0, MAX_HISTORY - 1)]
-        historyRef.current[file] = stack
-        setHistoryTick((t) => t + 1)
-        callbacksRef.current.onToast?.(`${file} was updated on disk (e.g. by an agent). Reloaded latest version — your edit is saved in Redo.`)
-        void designApi.readBundle(cwdRef.current, ws.slug, file).then((fresh) => {
-          setBundles((prev) => ({ ...prev, [file]: fresh }))
-        }).catch(() => undefined)
-      } else {
-        callbacksRef.current.onToast?.(`Failed to save ${file}: ${msg}`)
+    },
+    [current, designApi, openWorkspace, refreshWorkspaces, send],
+  )
+
+  const addFrame = useCallback(
+    async (input?: { file?: string; label?: string; preset?: DesignPreset; html?: string }) => {
+      if (!designApi) return null
+      let ws = current().activeWorkspace
+      if (!ws) {
+        ws = await createWorkspace({ name: input?.label || 'Untitled Design', preset: input?.preset })
+        return ws?.frames[0] ?? null
       }
-    }
-  }, [designApi])
+      const res = await designApi.addFrame(cwdRef.current, ws.slug, input ?? {})
+      send({ type: 'WORKSPACE_UPDATED', workspace: res.workspace })
+      setActiveFile(res.frame.file)
+      await loadFrameContents(res.workspace)
+      await refreshWorkspaces()
+      return res.frame
+    },
+    [createWorkspace, current, designApi, loadFrameContents, refreshWorkspaces, send, setActiveFile],
+  )
 
-  const undo = useCallback(async () => {
-    if (!activeFile) return
-    const stack = historyRef.current[activeFile]
-    const current = bundlesRef.current[activeFile]
-    if (!stack || !stack.past.length || !current) return
-    const previous = stack.past[stack.past.length - 1]
-    stack.past = stack.past.slice(0, -1)
-    stack.future = [current.html, ...stack.future.slice(0, MAX_HISTORY - 1)]
-    setHistoryTick((t) => t + 1)
-    await applyHtmlEdit(activeFile, previous, false)
-  }, [activeFile, applyHtmlEdit])
+  const updateFrame = useCallback(
+    async (file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>) => {
+      const ws = current().activeWorkspace
+      if (!designApi || !ws) return
+      // Optimistic update for drag/resize
+      const frames = ws.frames.map((f) => (f.file === file ? { ...f, ...patch } : f))
+      send({ type: 'WORKSPACE_UPDATED', workspace: { ...ws, frames } })
+      const updated = await designApi.updateFrame(cwdRef.current, ws.slug, file, patch)
+      send({ type: 'WORKSPACE_UPDATED', workspace: updated })
+    },
+    [current, designApi, send],
+  )
 
-  const redo = useCallback(async () => {
-    if (!activeFile) return
-    const stack = historyRef.current[activeFile]
-    const current = bundlesRef.current[activeFile]
-    if (!stack || !stack.future.length || !current) return
-    const next = stack.future[0]
-    stack.future = stack.future.slice(1)
-    stack.past = [...stack.past.slice(-(MAX_HISTORY - 1)), current.html]
-    setHistoryTick((t) => t + 1)
-    await applyHtmlEdit(activeFile, next, false)
-  }, [activeFile, applyHtmlEdit])
+  const renameFrame = useCallback(
+    async (file: string, to: string) => {
+      const ws = current().activeWorkspace
+      if (!designApi || !ws) return
+      const res = await designApi.renameFrame(cwdRef.current, ws.slug, file, to)
+      send({ type: 'WORKSPACE_UPDATED', workspace: res.workspace })
+      if (current().activeFile === file) setActiveFile(res.file)
+      await loadFrameContents(res.workspace)
+    },
+    [current, designApi, loadFrameContents, send, setActiveFile],
+  )
+
+  const duplicateFrame = useCallback(
+    async (file: string) => {
+      const ws = current().activeWorkspace
+      if (!designApi || !ws) return
+      const res = await designApi.duplicateFrame(cwdRef.current, ws.slug, file)
+      send({ type: 'WORKSPACE_UPDATED', workspace: res.workspace })
+      setActiveFile(res.frame.file)
+      await loadFrameContents(res.workspace)
+    },
+    [current, designApi, loadFrameContents, send, setActiveFile],
+  )
+
+  const deleteFrame = useCallback(
+    async (file: string) => {
+      const ws = current().activeWorkspace
+      if (!designApi || !ws) return
+      const updated = await designApi.deleteFrame(cwdRef.current, ws.slug, file)
+      send({ type: 'FRAME_DELETED', workspace: updated, file })
+      await loadFrameContents(updated)
+    },
+    [current, designApi, loadFrameContents, send],
+  )
+
+  const applyHtmlEdit = useCallback(
+    async (file: string, nextHtml: string, pushHistory = true) => {
+      const ws = current().activeWorkspace
+      if (!designApi || !ws) return
+      const currentBundle = current().bundles[file]
+      if (currentBundle && currentBundle.html === nextHtml) return
+      const expectedRevision = currentBundle?.revision
+      if (pushHistory && currentBundle) {
+        send({ type: 'PUSH_HISTORY', file, html: currentBundle.html, direction: 'past' })
+      }
+      // Optimistically update bundle so the artboard updates immediately
+      send({
+        type: 'BUNDLE_UPDATED',
+        file,
+        bundle: { file, html: nextHtml, assets: currentBundle?.assets ?? {}, mtimeMs: Date.now(), revision: expectedRevision ?? '' },
+      })
+      try {
+        const { mtimeMs, revision } = await designApi.writeHtml(cwdRef.current, ws.slug, file, nextHtml, expectedRevision)
+        const latest = current().bundles[file]
+        if (latest) send({ type: 'BUNDLE_UPDATED', file, bundle: { ...latest, mtimeMs, revision } })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const isConflict = /modified on disk/i.test(msg)
+        if (isConflict) {
+          // Keep the user's draft in undo history so nothing is lost, and reload disk revision cleanly
+          send({ type: 'PUSH_HISTORY', file, html: nextHtml, direction: 'future' })
+          callbacksRef.current.onToast?.(`${file} was updated on disk (e.g. by an agent). Reloaded latest version — your edit is saved in Redo.`)
+          void designApi
+            .readBundle(cwdRef.current, ws.slug, file)
+            .then((fresh) => {
+              send({ type: 'BUNDLE_UPDATED', file, bundle: fresh })
+            })
+            .catch(() => undefined)
+        } else {
+          callbacksRef.current.onToast?.(`Failed to save ${file}: ${msg}`)
+        }
+      }
+    },
+    [current, designApi, send],
+  )
+
+  const navigateHistory = useCallback(
+    async (type: 'UNDO' | 'REDO') => {
+      const { activeFile: file, history, bundles } = current()
+      if (!file || !bundles[file]) return
+      const stack = history[file]
+      const html = type === 'UNDO' ? stack?.past.at(-1) : stack?.future[0]
+      if (html === undefined) return
+      send({ type })
+      await applyHtmlEdit(file, html, false)
+    },
+    [applyHtmlEdit, current, send],
+  )
+  const undo = useCallback(() => navigateHistory('UNDO'), [navigateHistory])
+  const redo = useCallback(() => navigateHistory('REDO'), [navigateHistory])
 
   const importFiles = useCallback(async () => {
     if (!designApi) return
     try {
-      const res = await designApi.importFiles(cwdRef.current, activeWorkspaceRef.current?.slug)
+      const res = await designApi.importFiles(cwdRef.current, current().activeWorkspace?.slug)
       if (!res) return
       await openWorkspace(res.workspace.slug, res.frames[0]?.file)
       callbacksRef.current.onToast?.(`Imported ${res.frames.length} file${res.frames.length === 1 ? '' : 's'} into "${res.workspace.name}".`)
     } catch (err) {
       callbacksRef.current.onToast?.(err instanceof Error ? err.message : String(err))
     }
-  }, [designApi, openWorkspace])
+  }, [current, designApi, openWorkspace])
 
-  const importDroppedFiles = useCallback(async (rawFiles: FileList | File[]) => {
-    if (!designApi) return
-    const list = Array.from(rawFiles)
-    if (!list.length) return
-    try {
-      const payload = await Promise.all(
-        list.map(async (f) => ({ name: f.name, base64: await readFileAsBase64(f) })),
-      )
-      const res = await designApi.importBytes(cwdRef.current, activeWorkspaceRef.current?.slug, payload)
-      await openWorkspace(res.workspace.slug, res.frames[0]?.file)
-      callbacksRef.current.onToast?.(`Imported ${res.frames.length} file${res.frames.length === 1 ? '' : 's'}.`)
-    } catch (err) {
-      callbacksRef.current.onToast?.(err instanceof Error ? err.message : String(err))
-    }
-  }, [designApi, openWorkspace])
+  const importDroppedFiles = useCallback(
+    async (rawFiles: FileList | File[]) => {
+      if (!designApi) return
+      const list = Array.from(rawFiles)
+      if (!list.length) return
+      try {
+        const payload = await Promise.all(list.map(async (f) => ({ name: f.name, base64: await readFileAsBase64(f) })))
+        const res = await designApi.importBytes(cwdRef.current, current().activeWorkspace?.slug, payload)
+        await openWorkspace(res.workspace.slug, res.frames[0]?.file)
+        callbacksRef.current.onToast?.(`Imported ${res.frames.length} file${res.frames.length === 1 ? '' : 's'}.`)
+      } catch (err) {
+        callbacksRef.current.onToast?.(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [current, designApi, openWorkspace],
+  )
 
   const importFolder = useCallback(async () => {
     if (!designApi) return
@@ -517,104 +475,139 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     }
   }, [designApi, openWorkspace])
 
-  const exportFrame = useCallback(async (file: string, format: DesignExportFormat, scale = 2, saveAs = true) => {
-    const ws = activeWorkspaceRef.current
-    if (!designApi || !ws) return null
-    try {
-      const res = await designApi.exportFrame(cwdRef.current, ws.slug, file, format, scale, saveAs)
-      if (res) {
-        callbacksRef.current.onToast?.(`Exported ${format.toUpperCase()} to ${res.outputPath}`)
+  const exportFrame = useCallback(
+    async (file: string, format: DesignExportFormat, scale = 2, saveAs = true) => {
+      const ws = current().activeWorkspace
+      if (!designApi || !ws) return null
+      try {
+        const res = await designApi.exportFrame(cwdRef.current, ws.slug, file, format, scale, saveAs)
+        if (res) {
+          callbacksRef.current.onToast?.(`Exported ${format.toUpperCase()} to ${res.outputPath}`)
+        }
+        return res
+      } catch (err) {
+        callbacksRef.current.onToast?.(err instanceof Error ? err.message : String(err))
+        return null
       }
-      return res
-    } catch (err) {
-      callbacksRef.current.onToast?.(err instanceof Error ? err.message : String(err))
-      return null
-    }
-  }, [designApi])
+    },
+    [current, designApi],
+  )
 
-  const addPin = useCallback((input: Omit<DesignPin, 'id' | 'at' | 'workspace'>): DesignPin | null => {
-    const ws = activeWorkspaceRef.current
-    if (!ws) return null
-    let created: DesignPin | null = null
-    setPins((prev) => {
-      if (prev.length >= MAX_DESIGN_PINS) return prev
-      created = {
+  const addPin = useCallback(
+    (input: Omit<DesignPin, 'id' | 'at' | 'workspace'>): DesignPin | null => {
+      const { activeWorkspace: ws, pins } = current()
+      if (!ws || pins.length >= MAX_DESIGN_PINS) return null
+      const created = {
         ...input,
         id: `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         workspace: ws.slug,
         at: Date.now(),
       }
-      return [...prev, created]
-    })
-    return created
-  }, [])
+      send({ type: 'SET_PINS', pins: [...pins, created] })
+      return created
+    },
+    [current, send],
+  )
 
-  const updatePinNote = useCallback((id: string, note: string) => {
-    setPins((prev) => prev.map((p) => (p.id === id ? { ...p, note } : p)))
-  }, [])
+  const updatePinNote = useCallback(
+    (id: string, note: string) => {
+      send({ type: 'SET_PINS', pins: current().pins.map((p) => (p.id === id ? { ...p, note } : p)) })
+    },
+    [current, send],
+  )
 
-  const removePin = useCallback((id: string) => {
-    setPins((prev) => prev.filter((p) => p.id !== id))
-  }, [])
+  const removePin = useCallback((id: string) => clearPins([id]), [clearPins])
+  const requestSend = useCallback(() => send({ type: 'TRIGGER_SEND' }), [send])
+  const focusComposer = useCallback(() => send({ type: 'TRIGGER_FOCUS' }), [send])
 
-  const clearPins = useCallback((ids?: string[]) => {
-    setPins((prev) => (ids?.length ? prev.filter((p) => !ids.includes(p.id)) : []))
-  }, [])
+  const activeStack = activeFile ? history[activeFile] : undefined
+  const canUndo = Boolean(activeStack?.past.length)
+  const canRedo = Boolean(activeStack?.future.length)
 
-  const requestSend = useCallback(() => setSendSignal((s) => s + 1), [])
-  const focusComposer = useCallback(() => setFocusSignal((s) => s + 1), [])
-
-  const activeStack = activeFile ? historyRef.current[activeFile] : undefined
-  const canUndo = Boolean(historyTick >= 0 && activeStack && activeStack.past.length > 0)
-  const canRedo = Boolean(historyTick >= 0 && activeStack && activeStack.future.length > 0)
-
-  return useMemo(() => ({
-    workspaces,
-    root,
-    scope,
-    activeWorkspace,
-    activeFile,
-    bundles,
-    imageAssets,
-    selection,
-    pins,
-    loading,
-    error,
-    canUndo,
-    canRedo,
-    sendSignal,
-    focusSignal,
-    setActiveFile,
-    setSelection,
-    refreshWorkspaces,
-    openWorkspace,
-    createWorkspace,
-    renameWorkspace,
-    deleteWorkspace,
-    addFrame,
-    updateFrame,
-    renameFrame,
-    duplicateFrame,
-    deleteFrame,
-    applyHtmlEdit,
-    undo,
-    redo,
-    importFiles,
-    importDroppedFiles,
-    importFolder,
-    exportFrame,
-    addPin,
-    updatePinNote,
-    removePin,
-    clearPins,
-    requestSend,
-    focusComposer,
-  }), [
-    workspaces, root, scope, activeWorkspace, activeFile, bundles, imageAssets, selection, pins,
-    loading, error, canUndo, canRedo, sendSignal, focusSignal,
-    refreshWorkspaces, openWorkspace, createWorkspace, renameWorkspace, deleteWorkspace,
-    addFrame, updateFrame, renameFrame, duplicateFrame, deleteFrame, applyHtmlEdit,
-    undo, redo, importFiles, importDroppedFiles, importFolder, exportFrame,
-    addPin, updatePinNote, removePin, clearPins, requestSend, focusComposer,
-  ])
+  return useMemo(
+    () => ({
+      workspaces,
+      root,
+      scope,
+      activeWorkspace,
+      activeFile,
+      bundles,
+      imageAssets,
+      selection,
+      pins,
+      loading,
+      error,
+      canUndo,
+      canRedo,
+      sendSignal,
+      focusSignal,
+      setActiveFile,
+      setSelection,
+      refreshWorkspaces,
+      openWorkspace,
+      createWorkspace,
+      renameWorkspace,
+      deleteWorkspace,
+      addFrame,
+      updateFrame,
+      renameFrame,
+      duplicateFrame,
+      deleteFrame,
+      applyHtmlEdit,
+      undo,
+      redo,
+      importFiles,
+      importDroppedFiles,
+      importFolder,
+      exportFrame,
+      addPin,
+      updatePinNote,
+      removePin,
+      clearPins,
+      requestSend,
+      focusComposer,
+    }),
+    [
+      workspaces,
+      root,
+      scope,
+      activeWorkspace,
+      activeFile,
+      bundles,
+      imageAssets,
+      selection,
+      pins,
+      loading,
+      error,
+      canUndo,
+      canRedo,
+      sendSignal,
+      focusSignal,
+      setActiveFile,
+      setSelection,
+      refreshWorkspaces,
+      openWorkspace,
+      createWorkspace,
+      renameWorkspace,
+      deleteWorkspace,
+      addFrame,
+      updateFrame,
+      renameFrame,
+      duplicateFrame,
+      deleteFrame,
+      applyHtmlEdit,
+      undo,
+      redo,
+      importFiles,
+      importDroppedFiles,
+      importFolder,
+      exportFrame,
+      addPin,
+      updatePinNote,
+      removePin,
+      clearPins,
+      requestSend,
+      focusComposer,
+    ],
+  )
 }

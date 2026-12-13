@@ -16,10 +16,12 @@ import {
 } from '../icons'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { AnimatePresence, useReducedMotion } from 'motion/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo } from 'react'
+import { useMachine } from '@xstate/react'
+import { currentFilePreviewMachine, filesPanelMachine } from './filesPanelMachine'
 import { basename } from '@/lib/data'
 import { errorMessage } from '@/lib/errors'
-import type { ApexApi, GitStatus, HarnessId, ProjectFileEntry, ProjectRecord } from '@/types/api'
+import type { GitStatus, HarnessId, ProjectFileEntry, ProjectRecord } from '@/types/api'
 import { Banner } from '@astryxdesign/core/Banner'
 import { ApexButton, EmptyState, IconButton, Modal } from '../ui'
 import { ContextExcerpt } from '../ContextExcerpt'
@@ -227,28 +229,15 @@ export function collectDirectoryIds(nodes: FileTreeNode[]): Set<string> {
 
 // Apply the existing review modal and composer excerpt pattern to current files.
 function CurrentFilePreview({ node, harness, onOpen, onClose }: { node: FileTreeNode; harness: HarnessId; onOpen?(path: string): void; onClose(): void }) {
-  const [content, setContent] = useState<Awaited<ReturnType<ApexApi['projects']['readTextFile']>>>()
-  const [error, setError] = useState('')
-  const [revision, setRevision] = useState(0)
-  useEffect(() => {
-    let current = true
-    setContent(undefined); setError('')
-    void (async () => {
-      try {
-        if (!window.apex) throw new Error('File preview is available in the desktop app.')
-        const next = await window.apex.projects.readTextFile(node.root, node.path, harness)
-        if (current) setContent(next)
-      } catch (reason) { if (current) setError(errorMessage(reason)) }
-    })()
-    return () => { current = false }
-  }, [node.root, node.path, harness, revision])
+  const [state, send] = useMachine(currentFilePreviewMachine, { input: { root: node.root, path: node.path, harness } })
+  const { content, error, revision } = state.context
   return <Modal title={`Current file: ${node.path}`} onClose={onClose} footer={<>
     {onOpen ? <ApexButton onClick={() => onOpen(node.fullPath)}>Open external</ApexButton> : null}
     <ApexButton onClick={onClose}>Close</ApexButton>
   </>}><div className={`task-review ${stylex.props(taskWorkflowsStyles.taskReview).className ?? ""}`}>
     <p>Current checkout contents, not a saved run snapshot. Select text to attach it to the composer.</p>
     <p>Root: <code>{node.root}</code></p>
-    {error ? <><Banner status="error" role="alert" title={`Unable to preview file: ${error}`} /><ApexButton onClick={() => setRevision((value) => value + 1)}>Try again</ApexButton></> : !content ? <p role="status">Loading file…</p> : <>
+    {error ? <><Banner status="error" role="alert" title={`Unable to preview file: ${error}`} /><ApexButton onClick={() => send({ type: 'RETRY' })}>Try again</ApexButton></> : !content ? <p role="status">Loading file…</p> : <>
       {content.truncated ? <p role="note">Preview truncated at 256 KiB. Only the displayed text can be selected. Open external to inspect the complete file.</p> : null}
       {content.text.length ? <ContextExcerpt key={revision} source={`Current file in ${node.root}`} path={content.path} text={content.text} plainText><pre className={`task-history-code ${stylex.props(taskWorkflowsStyles.taskHistoryCode).className ?? ""}`}>{content.text}</pre></ContextExcerpt> : <p>This file is empty.</p>}
     </>}
@@ -268,28 +257,16 @@ export function FilesPanel({
   onOpen?(path: string): void
   onReveal(path: string): void
 }) {
-  const [query, setQuery] = useState('')
-  const [treeRoots, setTreeRoots] = useState<FileTreeNode[]>([])
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
-  const [loading, setLoading] = useState(false)
+  const [state, send, actor] = useMachine(filesPanelMachine)
+  const { query, treeRoots, expandedIds, error, skipped, visibleLimit, selectedFile } = state.context
+  const loading = state.matches('loading')
   const reduceMotion = Boolean(useReducedMotion())
     || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-  const [error, setError] = useState('')
-  const [skipped, setSkipped] = useState(0)
-  const [visibleLimit, setVisibleLimit] = useState(1_000)
-  const loadToken = useRef(0)
-  const [selectedFile, setSelectedFile] = useState<FileTreeNode | null>(null)
 
   const load = async () => {
-    const token = ++loadToken.current
-    setSelectedFile(null)
-    setTreeRoots([])
-    setExpandedIds(new Set())
-    setError('')
-    setSkipped(0)
-    setVisibleLimit(1_000)
-    if (!project || !window.apex) return
-    setLoading(true)
+    if (!project || !window.apex) return send({ type: 'CLEAR' })
+    send({ type: 'LOAD' })
+    const token = actor.getSnapshot().context.loadToken
     try {
       const roots = project.folders.length ? project.folders : [project.primaryFolder]
       const groups = await Promise.all(
@@ -298,22 +275,18 @@ export function FilesPanel({
           listing: await window.apex.projects.listFiles(root, project.harness),
         })),
       )
-      if (loadToken.current !== token) return
-      setSkipped(groups.reduce((sum, group) => sum + group.listing.skipped, 0))
-      const builtTree = buildProjectTree(groups, project.primaryFolder)
-      setTreeRoots(builtTree)
+      if (actor.getSnapshot().context.loadToken !== token) return
+      send({
+        type: 'LOADED', token, treeRoots: buildProjectTree(groups, project.primaryFolder),
+        skipped: groups.reduce((sum, group) => sum + group.listing.skipped, 0),
+      })
     } catch (reason) {
-      if (loadToken.current === token) setError(errorMessage(reason))
-    } finally {
-      if (loadToken.current === token) setLoading(false)
+      send({ type: 'FAILED', token, error: errorMessage(reason) })
     }
   }
 
   useEffect(() => {
     void load()
-    return () => {
-      loadToken.current += 1
-    }
   }, [project?.id, project?.primaryFolder, project?.folders.join('\0'), project?.harness])
 
   const changed = useMemo(
@@ -331,25 +304,9 @@ export function FilesPanel({
 
   const allDirIds = useMemo(() => collectDirectoryIds(treeRoots), [treeRoots])
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) {
-        next.delete(id)
-      } else {
-        next.add(id)
-      }
-      return next
-    })
-  }
-
-  const collapseAll = () => {
-    setExpandedIds(new Set())
-  }
-
-  const expandAll = () => {
-    setExpandedIds(new Set(allDirIds))
-  }
+  const toggleExpand = (id: string) => send({ type: 'TOGGLE', id })
+  const collapseAll = () => send({ type: 'EXPAND', ids: new Set() })
+  const expandAll = () => send({ type: 'EXPAND', ids: allDirIds })
 
   const managerName = fileManagerName(platform)
 
@@ -364,10 +321,10 @@ export function FilesPanel({
   return (
     <div className={`files-panel ${stylex.props(filesPanelStyles.filesPanel).className ?? ""}`}>
       <AnimatePresence initial={false}>
-        {selectedFile ? <CurrentFilePreview key={`${selectedFile.id}:${project.harness}`} node={selectedFile} harness={project.harness} onOpen={onOpen} onClose={() => setSelectedFile(null)} /> : null}
+        {selectedFile ? <CurrentFilePreview key={`${selectedFile.id}:${project.harness}`} node={selectedFile} harness={project.harness} onOpen={onOpen} onClose={() => send({ type: 'SELECT', file: null })} /> : null}
       </AnimatePresence>
       <div className={`files-search ${stylex.props(filesPanelStyles.filesSearch).className ?? ""}`}>
-        <TextInput type="search" size="sm" label="Filter project paths" isLabelHidden value={query} onChange={setQuery} placeholder="Filter project paths" startIcon={<MagnifyingGlass size={13} />} hasClear controlClassName="files-search__input" containerStyle={{ flex: 1, minWidth: 0 }} />
+        <TextInput type="search" size="sm" label="Filter project paths" isLabelHidden value={query} onChange={(query) => send({ type: 'QUERY', query })} placeholder="Filter project paths" startIcon={<MagnifyingGlass size={13} />} hasClear controlClassName="files-search__input" containerStyle={{ flex: 1, minWidth: 0 }} />
         {!isSearching && allDirIds.size > 0 ? (
           expandedIds.size > 0 ? (
             <IconButton size="small" label="Collapse all folders" onClick={collapseAll}>
@@ -437,7 +394,7 @@ export function FilesPanel({
                         ? isSearching
                           ? undefined
                           : () => toggleExpand(node.id)
-                        : () => setSelectedFile(node)
+                        : () => send({ type: 'SELECT', file: node })
                     }
                     onDoubleClick={
                       isDirectory
@@ -501,7 +458,7 @@ export function FilesPanel({
             variant="quiet"
             className="file-tree__show-more"
             onClick={() =>
-              setVisibleLimit((limit) => Math.min(visibleNodes.length, limit + 1_000))
+              send({ type: 'MORE', count: visibleNodes.length })
             }
           >
             Show {Math.min(1_000, visibleNodes.length - displayedNodes.length)} more paths

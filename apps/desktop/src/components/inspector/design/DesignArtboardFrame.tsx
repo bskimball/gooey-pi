@@ -1,3 +1,4 @@
+import { Button } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
 import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
 import {
@@ -12,6 +13,7 @@ import {
   type DesignRect,
   type DesignSelection,
 } from 'apex-core/design'
+import { IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
 import { designStyles } from './design.stylex'
@@ -113,10 +115,7 @@ export function DesignArtboardFrame({
   const [pinRects, setPinRects] = useState<Record<string, DesignRect>>({})
   const [menuOpen, setMenuOpen] = useState(false)
 
-  const instrumented = useMemo(
-    () => (bundle ? instrumentHtml(bundle.html, { baseFile: frame.file, stripScripts: false }) : null),
-    [bundle, frame.file],
-  )
+  const instrumented = useMemo(() => (bundle ? instrumentHtml(bundle.html, { baseFile: frame.file, stripScripts: false }) : null), [bundle, frame.file])
 
   const callbacksRef = useRef({
     onSelectElement,
@@ -143,15 +142,18 @@ export function DesignArtboardFrame({
     revision: bundle?.revision ?? '',
   }
 
-  const enrichSelection = useCallback((raw: DesignSelection): DesignSelection => {
-    const parsed = callbacksRef.current.instrumented?.parsed
-    const node = raw.nodeId && parsed ? parsed.byId[raw.nodeId] : undefined
-    return {
-      ...raw,
-      file: frame.file,
-      ...(node ? { lines: { start: node.lineStart, end: node.lineEnd } } : {}),
-    }
-  }, [frame.file])
+  const enrichSelection = useCallback(
+    (raw: DesignSelection): DesignSelection => {
+      const parsed = callbacksRef.current.instrumented?.parsed
+      const node = raw.nodeId && parsed ? parsed.byId[raw.nodeId] : undefined
+      return {
+        ...raw,
+        file: frame.file,
+        ...(node ? { lines: { start: node.lineStart, end: node.lineEnd } } : {}),
+      }
+    },
+    [frame.file],
+  )
 
   const bootstrapIframe = useCallback(() => {
     const iframe = iframeRef.current
@@ -226,13 +228,7 @@ export function DesignArtboardFrame({
         // in select mode for this exact file + revision and targeting a static leaf element.
         const pending = pendingInlineEditRef.current
         pendingInlineEditRef.current = null
-        if (
-          !pending
-          || callbacksRef.current.mode !== 'select'
-          || pending.file !== frame.file
-          || pending.revision !== callbacksRef.current.revision
-          || msg.file !== frame.file
-        ) return
+        if (!pending || callbacksRef.current.mode !== 'select' || pending.file !== frame.file || pending.revision !== callbacksRef.current.revision || msg.file !== frame.file) return
         const node = callbacksRef.current.instrumented?.parsed.byId[msg.nodeId]
         if (!node || node.children.length > 0 || node.selfClosing) return
         callbacksRef.current.onCommitText(msg.nodeId, msg.text)
@@ -276,10 +272,7 @@ export function DesignArtboardFrame({
   }, [bootstrapIframe, frameReady, ownerWindow])
 
   // Render document into iframe whenever bundle changes or port boots
-  const pinNodeIds = useMemo(
-    () => pins.map((p) => p.nodeId).filter((id): id is string => Boolean(id)),
-    [pins],
-  )
+  const pinNodeIds = useMemo(() => pins.map((p) => p.nodeId).filter((id): id is string => Boolean(id)), [pins])
   const activeSelectedId = selection?.file === frame.file ? selection.nodeId : undefined
 
   useEffect(() => {
@@ -306,17 +299,21 @@ export function DesignArtboardFrame({
     if (!activeSelectedId) setSelectedRect(null)
   }, [activeSelectedId])
 
-  useImperativeHandle(ref, () => ({
-    selectNode(nodeId, scroll) {
-      portRef.current?.postMessage({ type: 'select', nodeId, scroll: Boolean(scroll) })
-    },
-    liveText(nodeId, text) {
-      portRef.current?.postMessage({ type: 'live-text', nodeId, text })
-    },
-    liveStyle(nodeId, styles) {
-      portRef.current?.postMessage({ type: 'live-style', nodeId, styles })
-    },
-  }), [])
+  useImperativeHandle(
+    ref,
+    () => ({
+      selectNode(nodeId, scroll) {
+        portRef.current?.postMessage({ type: 'select', nodeId, scroll: Boolean(scroll) })
+      },
+      liveText(nodeId, text) {
+        portRef.current?.postMessage({ type: 'live-text', nodeId, text })
+      },
+      liveStyle(nodeId, styles) {
+        portRef.current?.postMessage({ type: 'live-style', nodeId, styles })
+      },
+    }),
+    [],
+  )
 
   // Dismiss frame menu on outside click
   useEffect(() => {
@@ -405,15 +402,8 @@ export function DesignArtboardFrame({
   const useProtocol = typeof window !== 'undefined' && typeof window.apex !== 'undefined'
 
   return (
-    <div
-      {...stylex.props(designStyles.frameShell)}
-      style={{ left: frame.x, top: frame.y, width: frame.width }}
-      data-design-frame={frame.file}
-    >
-      <div
-        {...stylex.props(designStyles.frameHeader, isActive && designStyles.frameHeaderActive)}
-        onPointerDown={handleHeaderPointerDown}
-      >
+    <div {...stylex.props(designStyles.frameShell)} style={{ left: frame.x, top: frame.y, width: frame.width }} data-design-frame={frame.file}>
+      <div {...stylex.props(designStyles.frameHeader, isActive && designStyles.frameHeaderActive)} onPointerDown={handleHeaderPointerDown}>
         <span {...stylex.props(designStyles.frameTitle)} title={frame.file}>
           {frame.label || frame.file}
         </span>
@@ -421,60 +411,114 @@ export function DesignArtboardFrame({
           {frame.width}×{frame.height}
         </span>
         <div {...stylex.props(designStyles.menuAnchor)} onPointerDown={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            aria-label={`Frame actions for ${frame.file}`}
-            {...stylex.props(designStyles.toolBtn)}
-            style={{ height: 22, padding: '0 4px' }}
-            onClick={() => setMenuOpen((o) => !o)}
-          >
+          <IconButton size="small" label={`Frame actions for ${frame.file}`} xstyle={designStyles.toolBtn} style={{ height: 22, width: 24, padding: 0 }} onClick={() => setMenuOpen((o) => !o)}>
             <DotsThree size={14} />
-          </button>
+          </IconButton>
           {menuOpen ? (
             <div {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
-              <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setMenuOpen(false); onRenameFrame() }}>
-                Rename…
-              </button>
-              <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setMenuOpen(false); onDuplicateFrame() }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Copy size={13} /> Duplicate</span>
-              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                role="menuitem"
+                label="Rename…"
+                xstyle={designStyles.menuItem}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onRenameFrame()
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                role="menuitem"
+                label="Duplicate"
+                xstyle={designStyles.menuItem}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onDuplicateFrame()
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Copy size={13} /> Duplicate
+                </span>
+              </Button>
               <div {...stylex.props(designStyles.menuDivider)} />
               <div style={{ padding: '2px 8px', fontSize: 10, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>Resize preset</div>
               {DESIGN_PRESETS.filter((p) => p.width && p.height).map((p) => (
-                <button
+                <Button
                   key={p.id}
-                  type="button"
+                  variant="ghost"
+                  size="sm"
                   role="menuitem"
-                  {...stylex.props(designStyles.menuItem, frame.preset === p.id && designStyles.menuItemActive)}
-                  onClick={() => { setMenuOpen(false); onApplyPreset(p.id) }}
-                >
-                  <span>{p.label}</span>
-                  <span {...stylex.props(designStyles.menuMeta)}>{p.width}×{p.height}</span>
-                </button>
+                  label={p.label}
+                  endContent={
+                    <span {...stylex.props(designStyles.menuMeta)}>
+                      {p.width}×{p.height}
+                    </span>
+                  }
+                  xstyle={[designStyles.menuItem, frame.preset === p.id && designStyles.menuItemActive]}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onApplyPreset(p.id)
+                  }}
+                />
               ))}
               <div {...stylex.props(designStyles.menuDivider)} />
-              <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setMenuOpen(false); onExportFrame('html') }}>
-                Export Standalone HTML…
-              </button>
-              <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setMenuOpen(false); onExportFrame('png', 2) }}>
-                Export PNG (2×)…
-              </button>
-              <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem)} onClick={() => { setMenuOpen(false); onExportFrame('pdf') }}>
-                Export PDF…
-              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                role="menuitem"
+                label="Export Standalone HTML…"
+                xstyle={designStyles.menuItem}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onExportFrame('html')
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                role="menuitem"
+                label="Export PNG (2×)…"
+                xstyle={designStyles.menuItem}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onExportFrame('png', 2)
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                role="menuitem"
+                label="Export PDF…"
+                xstyle={designStyles.menuItem}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onExportFrame('pdf')
+                }}
+              />
               <div {...stylex.props(designStyles.menuDivider)} />
-              <button type="button" role="menuitem" {...stylex.props(designStyles.menuItem, designStyles.menuItemDanger)} onClick={() => { setMenuOpen(false); onDeleteFrame() }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Trash size={13} /> Delete frame</span>
-              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                role="menuitem"
+                label="Delete frame"
+                xstyle={[designStyles.menuItem, designStyles.menuItemDanger]}
+                onClick={() => {
+                  setMenuOpen(false)
+                  onDeleteFrame()
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Trash size={13} /> Delete frame
+                </span>
+              </Button>
             </div>
           ) : null}
         </div>
       </div>
 
-      <div
-        {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)}
-        style={{ width: frame.width, height: frame.height }}
-      >
+      <div {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)} style={{ width: frame.width, height: frame.height }}>
         {frameReady ? (
           <iframe
             ref={iframeRef}
@@ -544,18 +588,13 @@ export function DesignArtboardFrame({
             }}
           >
             <span {...stylex.props(designStyles.boxTag)}>{selectedRect.label}</span>
-            {!selectedRect.dynamic ? HANDLES.map((h) => (
-              <div
-                key={h.dir}
-                {...stylex.props(designStyles.resizeHandle)}
-                style={{ ...h.style, cursor: h.cursor }}
-                onPointerDown={(e) => startElementResize(h.dir, e)}
-              />
-            )) : null}
+            {!selectedRect.dynamic
+              ? HANDLES.map((h) => <div key={h.dir} {...stylex.props(designStyles.resizeHandle)} style={{ ...h.style, cursor: h.cursor }} onPointerDown={(e) => startElementResize(h.dir, e)} />)
+              : null}
           </div>
         ) : null}
 
-        {/* Numbered Pin markers */}
+        {/* Native markers keep their exact canvas hit area and translate transform at every zoom. */}
         {pins.map((pin) => {
           const rect = pin.nodeId ? pinRects[pin.nodeId] : undefined
           const px = rect ? rect.x + rect.width - 6 : pin.x
@@ -569,7 +608,10 @@ export function DesignArtboardFrame({
               {...stylex.props(designStyles.pinMarker)}
               style={{ left: px, top: py }}
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => { e.stopPropagation(); onClickPin(pin) }}
+              onClick={(e) => {
+                e.stopPropagation()
+                onClickPin(pin)
+              }}
             >
               {num}
             </button>

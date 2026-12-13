@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useMachine } from '@xstate/react'
+import { providerResetsMachine } from './providerResetsMachine'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowUpRight } from '@/components/icons'
 import { ApexButton } from '@/components/ui'
@@ -25,29 +26,19 @@ interface Props {
 }
 
 export function ProviderResets({ card, quota, refreshing, onOpenExternal }: Props) {
-  const [status, setStatus] = useState<QuotaResetOutcome | 'pending' | null>(null)
+  const [state, send] = useMachine(providerResetsMachine)
   if (card.id !== 'openai' && card.id !== 'anthropic') return null
   const codex = card.id === 'openai'
   const available = codex && card.probeState === 'live' ? card.availableResets : undefined
-  const pending = status === 'pending'
-  const message = status && status !== 'pending' ? feedback[status] : null
-  const review = async () => {
-    setStatus('pending')
-    try {
-      setStatus(await quota.useCodexReset())
-    } catch {
-      setStatus('unknown')
-    }
-  }
+  const pending = state.matches('pending')
+  const message = state.context.outcome ? feedback[state.context.outcome] : null
   const url = codex ? 'https://chatgpt.com/codex/settings/usage' : 'https://claude.ai/settings/usage'
   return (
     <div {...stylex.props(s.note)}>
       <div {...stylex.props(s.header)}>
-        <span {...stylex.props(s.value)}>
-          {available === undefined ? 'One-time resets' : `${available} banked ${available === 1 ? 'reset' : 'resets'} available`}
-        </span>
+        <span {...stylex.props(s.value)}>{available === undefined ? 'One-time resets' : `${available} banked ${available === 1 ? 'reset' : 'resets'} available`}</span>
         {available !== undefined && available > 0 && (
-          <ApexButton compact disabled={pending || refreshing} onClick={() => void review()}>
+          <ApexButton compact disabled={pending || refreshing} onClick={() => send({ type: 'REVIEW', quota })}>
             {pending ? 'Checking…' : 'Use reset…'}
           </ApexButton>
         )}
@@ -56,7 +47,11 @@ export function ProviderResets({ card, quota, refreshing, onOpenExternal }: Prop
         </ApexButton>
       </div>
       {!codex && <p {...stylex.props(s.muted)}>Check availability and redeem in Claude under Usage → Limit resets.</p>}
-      {message && <p role="status" {...stylex.props(s.muted)}>{message}</p>}
+      {message && (
+        <p role="status" {...stylex.props(s.muted)}>
+          {message}
+        </p>
+      )}
     </div>
   )
 }

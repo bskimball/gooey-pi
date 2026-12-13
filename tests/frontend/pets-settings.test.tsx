@@ -45,12 +45,12 @@ describe('PetsSettings', () => {
     act(() => rockyChoice!.click())
     expect(update).toHaveBeenCalledWith({ petId: 'codex/rocky', petEnabled: true })
 
-    const size = container.querySelector<HTMLInputElement>('#pet-size')!
-    expect(size.value).toBe('75')
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(size, '60')
-      size.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(update).toHaveBeenCalledWith({ petSize: 60 })
+    const size = container.querySelector('#pet-size[role="slider"]')!
+    expect(document.getElementById(size.getAttribute('aria-labelledby')!)?.textContent).toBe('Pet size')
+    expect(size.getAttribute('aria-valuenow')).toBe('75')
+    expect(size.getAttribute('aria-valuemin')).toBe('50')
+    expect(size.getAttribute('aria-valuemax')).toBe('125')
+    act(() => { size.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })) })
+    expect(update).toHaveBeenCalledWith({ petSize: 70 })
   })
 })
