@@ -1,0 +1,859 @@
+import { isContextOverflowError } from './continuity'
+import { spawn, spawnSync } from 'node:child_process'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
+import {
+  APEX_THINKING_LEVELS, type ApexContextUsage, type ApexEventEnvelope, type ApexModelCatalog,
+  type ApexModelDescriptor, type ApexThinkingLevel, type PromptImage, type RuntimeInfo,
+} from 'apex-core/types/api'
+import {
+  AcpJsonRpcPeer, JsonRpcClosedError, JsonRpcRemoteError, decodeAcpInitializeResult,
+  decodeAcpNewSessionResult, decodeAcpPermissionRequest, decodeAcpPromptResult,
+  decodeAcpSessionUpdateParams, decodeAcpSetConfigOptionResult, extractAcpOutputText,
+  findAcpConfigOption, flattenAcpConfigValues, sanitizeAcpDisplayText, semverAtLeast,
+  type AcpConfigOption, type AcpNewSessionResult, type AcpPermissionOption,
+  type AcpPermissionRequest, type AcpPromptResult, type AcpSessionUpdate,
+} from './acp-jsonrpc'
+import { createAntigravityDaemonActor, type AntigravityCapabilities, type AntigravityDaemonActor } from './antigravityDaemonMachine'
+
+export const ANTIGRAVITY_PROVIDER_ID = 'antigravity'
+export const ANTIGRAVITY_RUNTIME_PREFIX = 'antigravity:'
+export const STRIPPED_AGY_ENV_VARS = [
+  'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI',
+  'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
+] as const
+
+const STRIPPED_AGY_ENV_PATTERN = new RegExp(`^(${STRIPPED_AGY_ENV_VARS.join('|')})$`, 'i')
+const AUTH_ERROR_PATTERN = /\b(unauthenticated|unauthorized|auth(?:enticat\w*|oriz\w*|_\w+)?|login|logged\s+in|sign[\s-]?in|401|403)\b/i
+const PROMPT_STEER_MIN_VERSION = [1, 5, 0] as const
+const DEFAULT_RPC_TIMEOUT_MS = 60_000
+const DEFAULT_CONTEXT_WINDOW = 1_000_000
+const DEFAULT_MAX_TOKENS = 65_536
+
+export interface AcpMcpServerConfig {
+  type: 'http' | 'stdio' | 'sse'; name: string; url?: string
+  headers?: Array<{ name: string; value: string }>; command?: string; args?: string[]
+  env?: Array<{ name: string; value: string }>
+}
+export interface AcpSpawnedProcess {
+  stdin: Writable; stdout: Readable
+  exited: Promise<{ code: number | null; signal: string | null }>; terminate(): void
+}
+export type AcpProcessSpawner = (
+  executable: string, argv: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv },
+) => AcpSpawnedProcess
+export interface ResolveAgyOptions { cwd?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; homeDir?: string }
+export interface AntigravityClientOptions {
+  executablePath?: string; cwd?: string; clientVersion?: string; autoApprove?: boolean
+  deferOverflow?: boolean
+  spawner?: AcpProcessSpawner; onEvent?: (envelope: ApexEventEnvelope) => void; requestTimeoutMs?: number
+}
+export interface AntigravityStartSessionOptions {
+  cwd: string; sessionId?: string; model?: string; thinkingLevel?: string
+  mcpServers?: AcpMcpServerConfig[]; systemPromptAppend?: string
+}
+export type AntigravityCommand =
+  | { type: 'prompt'; message: string; images?: PromptImage[] }
+  | { type: 'compact' }
+  | { type: 'set_permission_mode'; mode: 'full' | 'supervised' }
+  | { type: 'steer'; message: string; images?: PromptImage[] }
+  | { type: 'abort' }
+  | { type: 'set_model'; modelId: string; provider?: string }
+  | { type: 'set_thinking_level'; level: string }
+export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
+export interface TrackedAcpTool { toolCallId: string; toolName: string; title?: string; args: unknown }
+export interface AcpTranslationState {
+  tools: Map<string, TrackedAcpTool>; modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
+  currentModelId?: string; currentThinkingLevel?: string; contextWindow?: number; contextUsage?: ApexContextUsage
+}
+type PermissionOutcome = { outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' } }
+interface PendingPermission {
+  dialogId: string; runtimeId: string; sessionId: string
+  options: readonly AcpPermissionOption[]; resolve: (result: PermissionOutcome) => void
+}
+interface ActiveTurn { activeRequest: Promise<AcpPromptResult>; steers: number }
+interface ManagedSession {
+  autoApproveOverride?: boolean
+  sessionId: string; runtimeId: string; cwd: string; translation: AcpTranslationState
+  availableThinkingLevels: ApexThinkingLevel[]; activeTurn?: ActiveTurn
+}
+
+const normalizeModelId = (modelId: string): string =>
+  modelId.startsWith(`${ANTIGRAVITY_PROVIDER_ID}/`) ? modelId.slice(ANTIGRAVITY_PROVIDER_ID.length + 1) : modelId
+
+const isThinkingLevel = (value: string): value is ApexThinkingLevel =>
+  (APEX_THINKING_LEVELS as readonly string[]).includes(value)
+
+function isInsideDirectory(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate)
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
+}
+
+export const toAntigravityRuntimeId = (sessionId: string): string => `${ANTIGRAVITY_RUNTIME_PREFIX}${sessionId}`
+
+export const fromAntigravityRuntimeId = (runtimeId: string): string | undefined =>
+  runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX) ? runtimeId.slice(ANTIGRAVITY_RUNTIME_PREFIX.length) : undefined
+
+/** Verifies an advertised Antigravity tier against `PI_AGY_ALLOWED_TIER_PREFIXES` (default `g1-`); non-blocking if absent. */
+export function isAllowedAntigravityTier(tierId: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const normalized = tierId?.trim().toLowerCase()
+  if (!normalized) return true
+  const prefixes = (env.PI_AGY_ALLOWED_TIER_PREFIXES ?? 'g1-').split(',').map((p) => p.trim().toLowerCase()).filter(Boolean)
+  return prefixes.some((prefix) => normalized.startsWith(prefix))
+}
+
+/** Detects Antigravity ACP auth/login errors eligible for one-shot pre-prompt recovery. */
+export function isAntigravityAuthError(error: unknown): boolean {
+  if (error instanceof JsonRpcRemoteError) {
+    if (error.rpc.code === -32000 || error.rpc.code === 401 || error.rpc.code === 403 || AUTH_ERROR_PATTERN.test(error.rpc.message)) {
+      return true
+    }
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : (error as { message?: unknown })?.message
+  return typeof message === 'string' && AUTH_ERROR_PATTERN.test(message)
+}
+
+/** Strips Google/Gemini API key and Vertex env vars so `agy` uses subscription auth. */
+export function sanitizeAgyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && !STRIPPED_AGY_ENV_PATTERN.test(key)) sanitized[key] = value
+  }
+  return sanitized
+}
+
+/** Discovers `agy` / `agy.exe` from config, env, user install dirs, or PATH outside the workspace. */
+export function resolveAgyExecutable(configuredPath?: string, options: ResolveAgyOptions = {}): string {
+  const platform = options.platform ?? process.platform
+  const isWindows = platform === 'win32'
+  const executableName = isWindows ? 'agy.exe' : 'agy'
+  const env = options.env ?? process.env
+  const home = options.homeDir ?? homedir()
+  const cwd = options.cwd ?? process.cwd()
+
+  const explicit = configuredPath?.trim() || env.PI_AGY_BIN?.trim() || env.AGY_BINARY?.trim()
+  const userInstallDir = isWindows ? (env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'agy', 'bin') : undefined) : join(home, '.local', 'bin')
+  const pathDirs = (env.PATH ?? '').split(delimiter).map((s) => s.trim()).filter((s) => s.length > 0 && isAbsolute(s))
+  const candidates = explicit
+    ? [explicit]
+    : [userInstallDir, ...pathDirs].filter((dir): dir is string => typeof dir === 'string' && isAbsolute(dir)).map((dir) => join(dir, executableName))
+
+  let workspaceReal: string | undefined
+  try { workspaceReal = realpathSync(cwd) } catch { workspaceReal = undefined }
+
+  for (const candidate of candidates) {
+    if (!isAbsolute(candidate) || (isWindows && !candidate.toLowerCase().endsWith('.exe'))) continue
+    try {
+      const resolved = realpathSync(candidate)
+      if ((isWindows && !resolved.toLowerCase().endsWith('.exe')) || (workspaceReal && isInsideDirectory(workspaceReal, resolved))) continue
+      if (!statSync(resolved).isFile()) continue
+      accessSync(resolved, constants.X_OK)
+      return resolved
+    } catch { /* Skip non-existent or non-executable candidates. */ }
+  }
+
+  throw new Error('Antigravity CLI (agy) not found outside the workspace. Install agy or set PI_AGY_BIN / AGY_BINARY to its trusted absolute executable path.')
+}
+
+export const ANTIGRAVITY_SUBAGENT_TOOL_NAME = 'antigravity_subagent'
+const SUBAGENT_TOOL_NAME_PATTERN = /^(?:start_subagent|spawn_subagent|subagent|run_subagent)\b/i
+const SUBAGENT_LIKE_TEXT_PATTERN = /\b(?:sub-?agent|agent|delegate|worker)\b/i
+
+/** Detects Antigravity native sub-agent tool calls from ACP `tool_call` / `tool_call_update` payloads. */
+export function classifyAntigravitySubagentTool(
+  update: Pick<AcpSessionUpdate, 'kind' | 'title' | 'rawInput'>,
+): boolean {
+  const kind = update.kind?.trim() ?? ''
+  const title = update.title?.trim() ?? ''
+  if (
+    SUBAGENT_TOOL_NAME_PATTERN.test(kind) ||
+    SUBAGENT_TOOL_NAME_PATTERN.test(title) ||
+    kind.toLowerCase().includes('start_subagent') ||
+    title.toLowerCase().includes('start_subagent')
+  ) {
+    return true
+  }
+  const input =
+    update.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput)
+      ? (update.rawInput as Record<string, unknown>)
+      : undefined
+  if (!input) return false
+  const hasSubagentFields =
+    typeof input.subagent === 'string' ||
+    typeof input.subagent_type === 'string' ||
+    typeof input.agent_type === 'string' ||
+    (typeof input.role === 'string' && (typeof input.task === 'string' || typeof input.prompt === 'string'))
+  return hasSubagentFields && (SUBAGENT_LIKE_TEXT_PATTERN.test(kind) || SUBAGENT_LIKE_TEXT_PATTERN.test(title))
+}
+
+function unwrapAcpMcpTool(rawInput: unknown): { toolName: string; args: unknown } | undefined {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
+  const rec = rawInput as Record<string, unknown>
+  const toolName = typeof rec.ToolName === 'string' && rec.ToolName.trim()
+    ? rec.ToolName.trim()
+    : typeof rec.toolName === 'string' && rec.toolName.trim()
+      ? rec.toolName.trim()
+      : undefined
+  if (!toolName) return undefined
+  const serverName = typeof rec.ServerName === 'string' && rec.ServerName.trim()
+    ? rec.ServerName.trim()
+    : typeof rec.serverName === 'string' && rec.serverName.trim()
+      ? rec.serverName.trim()
+      : undefined
+  const args = rec.Arguments !== undefined ? rec.Arguments : rec.arguments !== undefined ? rec.arguments : {}
+  return {
+    toolName: serverName ? `mcp__${serverName}__${toolName}` : toolName,
+    args,
+  }
+}
+
+function buildAcpToolArgs(update: AcpSessionUpdate, existingArgs: unknown, isSubagent: boolean): unknown {
+  const mcp = unwrapAcpMcpTool(update.rawInput)
+  const base = mcp ? mcp.args : update.rawInput !== undefined ? update.rawInput : existingArgs
+  if (isSubagent && update.title) {
+    if (base && typeof base === 'object' && !Array.isArray(base)) {
+      const record = base as Record<string, unknown>
+      return record.title === undefined ? { title: update.title, ...record } : record
+    }
+    if (base === undefined) return { title: update.title }
+  }
+  return base !== undefined ? base : update.title ? { title: update.title } : {}
+}
+
+export const createAcpTranslationState = (): AcpTranslationState => ({ tools: new Map() })
+
+/**
+ * Pure translator mapping a single ACP `session/update` payload to zero or more
+ * Apex event payloads matching `apps/desktop/src/lib/events/reduce.ts`.
+ */
+export function translateAcpSessionUpdate(
+  update: AcpSessionUpdate,
+  state: AcpTranslationState,
+): Array<Record<string, unknown>> {
+  switch (update.sessionUpdate) {
+    case 'agent_message_chunk': {
+      const block = update.content && !Array.isArray(update.content) && 'type' in update.content ? update.content : undefined
+      const text = block?.type === 'text' ? block.text : undefined
+      return text ? [{ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }] : []
+    }
+    case 'agent_thought_chunk': {
+      const block = update.content && !Array.isArray(update.content) && 'type' in update.content ? update.content : undefined
+      const text = block?.type === 'text' ? block.text : undefined
+      return text ? [{ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: text } }] : []
+    }
+    case 'tool_call': {
+      const toolCallId = update.toolCallId ?? `acp-tool-${state.tools.size + 1}`
+      const mcp = unwrapAcpMcpTool(update.rawInput)
+      const isSubagent = !mcp && classifyAntigravitySubagentTool(update)
+      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : update.kind || update.title || 'tool'
+      const args = buildAcpToolArgs(update, undefined, isSubagent)
+      state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
+      return [{ type: 'tool_execution_start', toolCallId, toolName, args }]
+    }
+    case 'tool_call_update': {
+      const toolCallId = update.toolCallId ?? ''
+      if (!toolCallId) return []
+      const existing = state.tools.get(toolCallId)
+      const mcp = unwrapAcpMcpTool(update.rawInput)
+      const isSubagent = !mcp && (existing?.toolName === ANTIGRAVITY_SUBAGENT_TOOL_NAME || classifyAntigravitySubagentTool(update))
+      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : existing?.toolName || update.kind || update.title || 'tool'
+      const args = buildAcpToolArgs(update, existing?.args, isSubagent)
+      if (!existing) {
+        state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
+      } else if (update.rawInput !== undefined || (isSubagent && update.title)) {
+        state.tools.set(toolCallId, { ...existing, toolName, title: update.title ?? existing.title, args })
+      }
+      const outputText =
+        extractAcpOutputText(update.rawOutput) ||
+        extractAcpOutputText(update.content) ||
+        (typeof update.error === 'string' ? update.error : '')
+      const details = update.rawOutput !== undefined ? update.rawOutput : update.content
+      const payload = {
+        content: outputText ? [{ type: 'text', text: outputText }] : [],
+        ...(details !== undefined ? { details } : {}),
+      }
+      if (update.status === 'completed' || update.status === 'failed') {
+        state.tools.delete(toolCallId)
+        return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status === 'failed' }]
+      }
+      return [{ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: payload }]
+    }
+    case 'usage_update': {
+      const contextWindow =
+        typeof update.size === 'number' && Number.isSafeInteger(update.size) && update.size > 0
+          ? update.size
+          : state.contextWindow ?? 0
+      if (contextWindow > 0) state.contextWindow = contextWindow
+      const tokens =
+        typeof update.used === 'number' && Number.isSafeInteger(update.used) && update.used >= 0 ? update.used : null
+      const percent =
+        tokens !== null && contextWindow > 0 ? Math.min(100, Math.round((tokens / contextWindow) * 1000) / 10) : null
+      const contextUsage: ApexContextUsage = { tokens, contextWindow, percent }
+      state.contextUsage = contextUsage
+      return [{ type: 'context_usage', tokens, contextWindow, percent, contextUsage }]
+    }
+    case 'config_option_update': {
+      if (update.configOptions) {
+        const model = findAcpConfigOption(update.configOptions, 'model')
+        const thought = findAcpConfigOption(update.configOptions, 'thought_level')
+        if (model) {
+          state.modelConfig = model
+          if (model.currentValue) state.currentModelId = model.currentValue
+        }
+        if (thought) {
+          state.thoughtConfig = thought
+          if (thought.currentValue) state.currentThinkingLevel = thought.currentValue
+        }
+      }
+      return []
+    }
+    default:
+      return []
+  }
+}
+
+/**
+ * Pure mapper converting ACP `session/new` model & config metadata into an Apex `ApexModelCatalog`.
+ */
+export function mapAcpModelsToCatalog(
+  newSessionResult: AcpNewSessionResult,
+  options: { apexVersion?: string; acceptsImages?: boolean; contextWindow?: number } = {},
+): ApexModelCatalog {
+  const modelConfig = findAcpConfigOption(newSessionResult.configOptions, 'model')
+  const thoughtConfig = findAcpConfigOption(newSessionResult.configOptions, 'thought_level')
+  const inventoryIds = (newSessionResult.models?.availableModels ?? []).map((item) => item.modelId)
+  const globalThoughtLevels = flattenAcpConfigValues(thoughtConfig).map((entry) => entry.value).filter(isThinkingLevel)
+
+  const seen = new Map<string, { id: string; name: string }>()
+  for (const item of flattenAcpConfigValues(modelConfig)) {
+    seen.set(item.value, { id: item.value, name: item.name || item.value })
+  }
+  if (seen.size === 0) {
+    for (const item of newSessionResult.models?.availableModels ?? []) {
+      if (!seen.has(item.modelId)) seen.set(item.modelId, { id: item.modelId, name: item.name || item.modelId })
+    }
+  }
+
+  const input: Array<'text' | 'image'> = options.acceptsImages ? ['text', 'image'] : ['text']
+  const contextWindow = options.contextWindow ?? DEFAULT_CONTEXT_WINDOW
+  const models: ApexModelDescriptor[] = [...seen.values()].map(({ id, name }) => {
+    const inventoryLevels = APEX_THINKING_LEVELS.filter((level) => inventoryIds.includes(`${id}-${level}`))
+    const availableThinkingLevels =
+      inventoryLevels.length > 0 ? inventoryLevels : globalThoughtLevels.length > 0 ? [...globalThoughtLevels] : []
+    return {
+      key: `${ANTIGRAVITY_PROVIDER_ID}/${id}`, provider: ANTIGRAVITY_PROVIDER_ID, id, name,
+      reasoning: availableThinkingLevels.length > 0, input, contextWindow, maxTokens: DEFAULT_MAX_TOKENS,
+      availableThinkingLevels, fastModeSupported: false, available: true, enabled: true,
+    }
+  })
+  return {
+    apexVersion: options.apexVersion ?? '1.0.0',
+    refreshedAt: new Date().toISOString(),
+    models,
+    providers: [{
+      id: ANTIGRAVITY_PROVIDER_ID, name: 'Antigravity', authMethod: 'oauth',
+      configured: models.length > 0, modelCount: models.length, availableModelCount: models.length, enabled: true,
+    }],
+  }
+}
+
+function defaultSpawnAcp(executable: string, argv: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv }): AcpSpawnedProcess {
+  const isWindows = process.platform === 'win32'
+  const proc = spawn(executable, argv, { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: !isWindows })
+  let exitedFlag = false
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+    proc.on('error', (error) => {
+      if (proc.pid === undefined) resolve({ code: null, signal: (error as NodeJS.ErrnoException).code ?? 'spawn_error' })
+    })
+    proc.once('exit', (code, signal) => { exitedFlag = true; resolve({ code, signal }) })
+  })
+  const terminate = () => {
+    if (exitedFlag || !proc.pid) return
+    if (isWindows) {
+      spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/F', '/T', '/PID', String(proc.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 })
+      proc.kill()
+      return
+    }
+    try { process.kill(-proc.pid, 'SIGTERM') } catch { proc.kill('SIGTERM') }
+  }
+  return { stdin: proc.stdin!, stdout: proc.stdout!, exited, terminate }
+}
+
+function buildPromptBlocks(message: string, images?: PromptImage[]): Array<Record<string, unknown>> {
+  const blocks: Array<Record<string, unknown>> = []
+  if (message.length > 0) blocks.push({ type: 'text', text: message })
+  for (const image of images ?? []) blocks.push({ type: 'image', mimeType: image.mimeType, data: image.data })
+  return blocks
+}
+
+export class AntigravityAcpClient {
+  private readonly daemon: AntigravityDaemonActor = createAntigravityDaemonActor()
+  private readonly sessions = new Map<string, ManagedSession>()
+  private readonly pendingPermissions = new Map<string, PendingPermission>()
+  private readonly subscribers = new Set<(envelope: ApexEventEnvelope) => void>()
+  private eventSink: (envelope: ApexEventEnvelope) => void
+  private eventSequence = 0
+  private permissionSeq = 0
+  private peer: AcpJsonRpcPeer | undefined
+  private child: AcpSpawnedProcess | undefined
+  private initPromise: Promise<void> | undefined
+  private readonly spawner: AcpProcessSpawner
+  private readonly clientVersion: string
+  private readonly autoApprove: boolean
+  private readonly deferOverflow: boolean
+  private readonly executablePath?: string
+  private readonly defaultCwd: string
+  private readonly requestTimeoutMs: number
+
+  constructor(options: AntigravityClientOptions = {}) {
+    this.executablePath = options.executablePath
+    this.defaultCwd = options.cwd ?? process.cwd()
+    this.clientVersion = options.clientVersion ?? '1.0.0'
+    this.autoApprove = options.autoApprove ?? false
+    this.deferOverflow = options.deferOverflow ?? false
+    this.spawner = options.spawner ?? defaultSpawnAcp
+    this.eventSink = options.onEvent ?? (() => undefined)
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
+  }
+
+  setEventSink(sink: (envelope: ApexEventEnvelope) => void): void { this.eventSink = sink }
+  subscribe(sink: (envelope: ApexEventEnvelope) => void): () => void {
+    this.subscribers.add(sink)
+    return () => { this.subscribers.delete(sink) }
+  }
+  getDaemonSnapshot() { return this.daemon.getSnapshot() }
+  private emit(runtimeId: string, event: Record<string, unknown>): void {
+    const envelope: ApexEventEnvelope = { runtimeId, event, sequence: ++this.eventSequence }
+    this.eventSink(envelope)
+    for (const subscriber of this.subscribers) {
+      try { subscriber(envelope) } catch { /* Subscriber errors must not disrupt the daemon. */ }
+    }
+  }
+
+  private async ensureDaemonReady(cwd: string): Promise<AcpJsonRpcPeer> {
+    if (this.peer && !this.peer.isClosed && this.daemon.getSnapshot().value === 'ready') return this.peer
+    if (!this.initPromise) {
+      this.initPromise = this.startDaemon(cwd).finally(() => {
+        this.initPromise = undefined
+      })
+    }
+    await this.initPromise
+    if (!this.peer || this.peer.isClosed) throw new JsonRpcClosedError('Antigravity ACP daemon is not connected')
+    return this.peer
+  }
+
+  private async startDaemon(cwd: string): Promise<void> {
+    this.daemon.send({ type: 'START' })
+    try {
+      const executable = this.spawner === defaultSpawnAcp ? resolveAgyExecutable(this.executablePath, { cwd }) : this.executablePath ?? 'agy'
+      // A daemon-wide permission bypass would also bypass supervised sessions.
+      const argv = ['acp', '--stdio', '--process-per-session', '--sandbox']
+      const child = this.spawner(executable, argv, { cwd, env: sanitizeAgyEnv(process.env) })
+      this.child = child
+
+      const peer = new AcpJsonRpcPeer(child.stdout, child.stdin, {
+        onRequest: (method, params) => this.handleIncomingRequest(method, params),
+        onNotification: (method, params) => this.handleNotification(method, params),
+        onClose: (error) => {
+          this.cancelPermissions()
+          const snapshot = this.daemon.getSnapshot()
+          if (snapshot.value !== 'stopping' && snapshot.value !== 'stopped') {
+            this.daemon.send({ type: 'FAIL', error: error.message })
+          }
+          child.terminate()
+        },
+      })
+      this.peer = peer
+
+      void child.exited.then(({ code, signal }) => {
+        peer.close(new JsonRpcClosedError(`Antigravity ACP process exited (code=${String(code)}, signal=${String(signal)})`))
+      })
+
+      const init = await peer.request(
+        'initialize',
+        { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'apex', version: this.clientVersion } },
+        { timeoutMs: this.requestTimeoutMs, decode: decodeAcpInitializeResult },
+      )
+      if (init.protocolVersion !== 1) {
+        throw new Error(`Unsupported Antigravity ACP protocol version: ${String(init.protocolVersion)}`)
+      }
+
+      const capabilities: AntigravityCapabilities = {
+        image: init.agentCapabilities?.promptCapabilities?.image === true,
+        resume: init.agentCapabilities?.sessionCapabilities?.resume !== undefined,
+        load: init.agentCapabilities?.sessionCapabilities?.load !== undefined,
+        mcpHttp: init.agentCapabilities?.mcpCapabilities?.http === true,
+        systemPromptAppend: init.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true,
+        promptSteer: semverAtLeast(init.agentInfo?.version, PROMPT_STEER_MIN_VERSION),
+      }
+      this.daemon.send({
+        type: 'READY',
+        capabilities,
+        agentName: init.agentInfo?.name ?? null,
+        agentVersion: init.agentInfo?.version ?? null,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.peer?.close(new JsonRpcClosedError(message))
+      this.child?.terminate()
+      this.peer = undefined
+      this.child = undefined
+      if (this.daemon.getSnapshot().value !== 'failed') this.daemon.send({ type: 'FAIL', error: message })
+      throw error
+    }
+  }
+
+  private handleNotification(method: string, params: unknown): void {
+    if (method !== 'session/update') return
+    const decoded = decodeAcpSessionUpdateParams(params)
+    const session = decoded ? this.sessions.get(decoded.sessionId) : undefined
+    if (!decoded || !session) return
+    for (const event of translateAcpSessionUpdate(decoded.update, session.translation)) {
+      this.emit(session.runtimeId, event)
+    }
+  }
+
+  private async handleIncomingRequest(method: string, params: unknown): Promise<unknown> {
+    if (method !== 'session/request_permission') throw new Error(`Unsupported ACP client request: ${method}`)
+    const request = decodeAcpPermissionRequest(params)
+    const session = request ? this.sessions.get(request.sessionId) : undefined
+    if (!request || !session) return { outcome: { outcome: 'cancelled' } }
+    if (session.autoApproveOverride ?? this.autoApprove) {
+      const options = request.options ?? []
+      const preferred =
+        options.find((opt) => opt.kind === 'allow_once') ??
+        options.find((opt) => /allow/i.test(opt.kind)) ??
+        options[0]
+      return preferred ? { outcome: { outcome: 'selected', optionId: preferred.optionId } } : { outcome: { outcome: 'cancelled' } }
+    }
+    return this.requestPermissionDialog(session, request)
+  }
+
+  private requestPermissionDialog(session: ManagedSession, request: AcpPermissionRequest): Promise<PermissionOutcome> {
+    const options = request.options ?? []
+    if (options.length === 0) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+    const dialogId = `acp-perm-${++this.permissionSeq}`
+    const actionTitle = sanitizeAcpDisplayText(request.toolCall?.title ?? request.toolCall?.kind ?? 'Antigravity action')
+
+    return new Promise((resolve) => {
+      this.pendingPermissions.set(dialogId, { dialogId, runtimeId: session.runtimeId, sessionId: session.sessionId, options, resolve })
+      this.emit(session.runtimeId, {
+        type: 'extension_ui_request',
+        id: dialogId,
+        method: 'select',
+        title: `Allow ${actionTitle}?`,
+        options: options.map((opt) => opt.name || opt.kind || opt.optionId),
+        toolCall: request.toolCall,
+        permissionOptions: options,
+      })
+    })
+  }
+
+  ownsPermission(runtimeId: string, dialogId: string): boolean {
+    return this.pendingPermissions.get(dialogId)?.runtimeId === runtimeId
+  }
+
+  respondToPermission(dialogId: string, response: PermissionDialogResponse): boolean {
+    const pending = this.pendingPermissions.get(dialogId)
+    if (!pending) return false
+    this.pendingPermissions.delete(dialogId)
+
+    const matched = response.cancelled
+      ? undefined
+      : (response.optionId ? pending.options.find((opt) => opt.optionId === response.optionId) : undefined) ??
+        (response.value
+          ? pending.options.find((opt) => opt.optionId === response.value || opt.name === response.value || opt.kind === response.value)
+          : undefined)
+
+    if (matched) {
+      pending.resolve({ outcome: { outcome: 'selected', optionId: matched.optionId } })
+      this.emit(pending.runtimeId, { type: 'extension_ui_resolved', id: dialogId, value: matched.name || matched.optionId, optionId: matched.optionId })
+      return true
+    }
+
+    pending.resolve({ outcome: { outcome: 'cancelled' } })
+    this.emit(pending.runtimeId, { type: 'extension_ui_resolved', id: dialogId, cancelled: true })
+    return true
+  }
+
+  private cancelPermissions(sessionId?: string): void {
+    for (const [dialogId, pending] of this.pendingPermissions) {
+      if (sessionId !== undefined && pending.sessionId !== sessionId) continue
+      this.pendingPermissions.delete(dialogId)
+      pending.resolve({ outcome: { outcome: 'cancelled' } })
+      if (sessionId !== undefined) {
+        this.emit(pending.runtimeId, { type: 'extension_ui_resolved', id: dialogId, cancelled: true })
+      }
+    }
+  }
+
+  private async restartDaemon(cwd: string): Promise<AcpJsonRpcPeer> {
+    this.initPromise = undefined
+    const oldPeer = this.peer
+    const oldChild = this.child
+    this.peer = undefined
+    this.child = undefined
+    if (oldPeer && !oldPeer.isClosed) {
+      oldPeer.close(new JsonRpcClosedError('Restarting Antigravity ACP daemon for auth recovery'))
+    }
+    oldChild?.terminate()
+    return this.ensureDaemonReady(cwd)
+  }
+
+  private async openSessionRpc(
+    peer: AcpJsonRpcPeer,
+    options: AntigravityStartSessionOptions,
+  ): Promise<{ method: string; result: AcpNewSessionResult }> {
+    const capabilities = this.daemon.getSnapshot().context.capabilities
+    if (options.mcpServers?.some((s) => s.type === 'http') && !capabilities.mcpHttp) {
+      throw new Error('Antigravity CLI does not advertise HTTP MCP support')
+    }
+
+    const method = options.sessionId ? (capabilities.resume ? 'session/resume' : 'session/load') : 'session/new'
+    const appendSystemPrompt =
+      options.systemPromptAppend && capabilities.systemPromptAppend ? options.systemPromptAppend : undefined
+    const result = await peer.request(
+      method,
+      {
+        cwd: options.cwd,
+        mcpServers: options.mcpServers ?? [],
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        ...(appendSystemPrompt ? { _meta: { antigravity: { systemPrompt: { append: appendSystemPrompt } } } } : {}),
+      },
+      { timeoutMs: this.requestTimeoutMs, decode: decodeAcpNewSessionResult },
+    )
+    return { method, result }
+  }
+
+  async startSession(options: AntigravityStartSessionOptions): Promise<RuntimeInfo> {
+    let peer = await this.ensureDaemonReady(options.cwd)
+    let opened: { method: string; result: AcpNewSessionResult }
+    try {
+      opened = await this.openSessionRpc(peer, options)
+    } catch (error) {
+      if (!isAntigravityAuthError(error)) throw error
+      peer = await this.restartDaemon(options.cwd)
+      try {
+        opened = await this.openSessionRpc(peer, options)
+      } catch (retryError) {
+        if (isAntigravityAuthError(retryError)) {
+          const detail = retryError instanceof Error ? retryError.message : String(retryError)
+          throw new Error(
+            `Antigravity authentication required. Run \`agy login\` with your Google One / Antigravity subscription account and retry. (${sanitizeAcpDisplayText(detail).slice(0, 160)})`,
+          )
+        }
+        throw retryError
+      }
+    }
+
+    const { method, result } = opened
+    const sessionId = result.sessionId ?? options.sessionId
+    if (!sessionId) throw new Error(`Antigravity ${method} did not return a sessionId`)
+
+    const tier = result._meta?.antigravity?.tier
+    if (tier?.id && !isAllowedAntigravityTier(tier.id)) {
+      if (!peer.isClosed) {
+        await peer.request('session/close', { sessionId }, { timeoutMs: 5_000 }).catch(() => undefined)
+      }
+      const detected = sanitizeAcpDisplayText(tier.name ? `${tier.name} (${tier.id})` : tier.id).slice(0, 120)
+      throw new Error(
+        `Antigravity subscription tier "${detected}" is not allowed. Sign in with an eligible Google One / Antigravity subscription account or configure PI_AGY_ALLOWED_TIER_PREFIXES.`,
+      )
+    }
+
+    const capabilities = this.daemon.getSnapshot().context.capabilities
+    const translation = createAcpTranslationState()
+    if (result.configOptions) {
+      translateAcpSessionUpdate({ sessionUpdate: 'config_option_update', configOptions: result.configOptions }, translation)
+    }
+    if (!translation.currentModelId && result.models?.currentModelId) translation.currentModelId = result.models.currentModelId
+
+    const catalog = mapAcpModelsToCatalog(result, { apexVersion: this.clientVersion, acceptsImages: capabilities.image })
+    const activeModel = catalog.models.find((m) => m.id === translation.currentModelId) ?? catalog.models[0]
+
+    const session: ManagedSession = {
+      sessionId, runtimeId: toAntigravityRuntimeId(sessionId), cwd: options.cwd, translation,
+      availableThinkingLevels: activeModel?.availableThinkingLevels ?? [],
+    }
+    this.sessions.set(sessionId, session)
+    this.daemon.send({ type: 'SESSION_OPENED', sessionId })
+
+    if (options.model) {
+      const targetModel = normalizeModelId(options.model)
+      if (session.translation.currentModelId !== targetModel) {
+        await this.applyConfigOption(peer, session, 'model', targetModel)
+      }
+    }
+    if (
+      options.thinkingLevel &&
+      session.translation.currentThinkingLevel !== options.thinkingLevel &&
+      (session.availableThinkingLevels.length === 0 || session.availableThinkingLevels.includes(options.thinkingLevel as ApexThinkingLevel))
+    ) {
+      await this.applyConfigOption(peer, session, 'thought_level', options.thinkingLevel)
+    }
+    return this.buildRuntimeInfo(session)
+  }
+
+  private requireSession(runtimeId: string): ManagedSession {
+    const sessionId = fromAntigravityRuntimeId(runtimeId)
+    const session = sessionId ? this.sessions.get(sessionId) : undefined
+    if (!session) throw new Error(`Unknown Antigravity runtime: ${runtimeId}`)
+    return session
+  }
+
+  private async applyConfigOption(peer: AcpJsonRpcPeer, session: ManagedSession, kind: 'model' | 'thought_level', value: string): Promise<void> {
+    const configId = (kind === 'model' ? session.translation.modelConfig?.id : session.translation.thoughtConfig?.id) ?? kind
+    const result = await peer.request(
+      'session/set_config_option',
+      { sessionId: session.sessionId, configId, value },
+      { timeoutMs: this.requestTimeoutMs, decode: decodeAcpSetConfigOptionResult },
+    )
+    if (result.configOptions) translateAcpSessionUpdate({ sessionUpdate: 'config_option_update', configOptions: result.configOptions }, session.translation)
+    else if (kind === 'model') session.translation.currentModelId = value
+    else session.translation.currentThinkingLevel = value
+    if (kind === 'model') {
+      const thoughtLevels = flattenAcpConfigValues(session.translation.thoughtConfig).map((entry) => entry.value).filter(isThinkingLevel)
+      if (thoughtLevels.length > 0) session.availableThinkingLevels = thoughtLevels
+    }
+  }
+
+  async sendCommand(runtimeId: string, command: AntigravityCommand): Promise<unknown> {
+    const session = this.requireSession(runtimeId)
+    const peer = await this.ensureDaemonReady(session.cwd)
+
+    switch (command.type) {
+      case 'compact':
+        return this.sendCommand(runtimeId, { type: 'prompt', message: '/compact' })
+      case 'set_permission_mode':
+        session.autoApproveOverride = command.mode === 'full'
+        return { permissionMode: command.mode }
+      case 'set_model':
+        await this.applyConfigOption(peer, session, 'model', normalizeModelId(command.modelId))
+        return this.buildRuntimeInfo(session)
+      case 'set_thinking_level':
+        await this.applyConfigOption(peer, session, 'thought_level', command.level)
+        return this.buildRuntimeInfo(session)
+      case 'abort':
+        peer.notify('session/cancel', { sessionId: session.sessionId })
+        return { cancelled: true }
+      case 'steer': {
+        const capabilities = this.daemon.getSnapshot().context.capabilities
+        const promptBlocks = buildPromptBlocks(command.message, command.images)
+        if (!session.activeTurn || !capabilities.promptSteer || promptBlocks.length === 0) return { accepted: false }
+        const steerRequest = peer.request(
+          'session/prompt',
+          { sessionId: session.sessionId, prompt: promptBlocks },
+          { decode: decodeAcpPromptResult },
+        )
+        void steerRequest.catch(() => undefined)
+        session.activeTurn.activeRequest = steerRequest
+        session.activeTurn.steers += 1
+        return { accepted: true, steers: session.activeTurn.steers }
+      }
+      case 'prompt': {
+        if (session.activeTurn) throw new Error('Antigravity session already has an active turn')
+        if (command.images?.length && !this.daemon.getSnapshot().context.capabilities.image) {
+          throw new Error('Antigravity CLI does not advertise image prompt support')
+        }
+        const promptBlocks = buildPromptBlocks(command.message, command.images)
+        this.emit(session.runtimeId, { type: 'agent_start' })
+        this.emit(session.runtimeId, { type: 'turn_start' })
+
+        const initialRequest = peer.request(
+          'session/prompt',
+          { sessionId: session.sessionId, prompt: promptBlocks },
+          { decode: decodeAcpPromptResult },
+        )
+        void initialRequest.catch(() => undefined)
+        const turn: ActiveTurn = { activeRequest: initialRequest, steers: 0 }
+        session.activeTurn = turn
+
+        try {
+          let result: AcpPromptResult
+          for (;;) {
+            const current = turn.activeRequest
+            try {
+              result = await current
+            } catch (error) {
+              if (turn.activeRequest !== current) continue
+              throw error
+            }
+            if (turn.activeRequest === current) break
+          }
+          this.emit(session.runtimeId, { type: 'message_end', message: { role: 'assistant', stopReason: result.stopReason }, usage: result.usage })
+          this.emit(session.runtimeId, { type: 'agent_end', stopReason: result.stopReason })
+          return result
+        } catch (error) {
+          if (this.deferOverflow && isContextOverflowError(error)) throw error
+          const message = error instanceof Error ? error.message : String(error)
+          this.emit(session.runtimeId, { type: 'error', error: message })
+          this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'error' })
+          throw error
+        } finally {
+          if (session.activeTurn === turn) session.activeTurn = undefined
+        }
+      }
+    }
+  }
+
+  async stopSession(runtimeId: string, replacing = false): Promise<void> {
+    const sessionId = fromAntigravityRuntimeId(runtimeId)
+    const session = sessionId ? this.sessions.get(sessionId) : undefined
+    if (!sessionId || !session) return
+    this.cancelPermissions(sessionId)
+    if (this.peer && !this.peer.isClosed) {
+      if (session.activeTurn) this.peer.notify('session/cancel', { sessionId })
+      await this.peer.request('session/close', { sessionId }, { timeoutMs: 5_000 }).catch(() => undefined)
+    }
+    this.sessions.delete(sessionId)
+    this.daemon.send({ type: 'SESSION_CLOSED', sessionId })
+    if (!replacing) this.emit(runtimeId, { type: 'runtime_exit', expected: true, code: 0, signal: null })
+  }
+
+  listRuntimes(): RuntimeInfo[] {
+    return [...this.sessions.values()].map((session) => this.buildRuntimeInfo(session))
+  }
+
+  async discoverModels(cwd: string = this.defaultCwd): Promise<ApexModelCatalog> {
+    const peer = await this.ensureDaemonReady(cwd)
+    const capabilities = this.daemon.getSnapshot().context.capabilities
+    const sessionResult = await peer.request(
+      'session/new',
+      { cwd, mcpServers: [] },
+      { timeoutMs: this.requestTimeoutMs, decode: decodeAcpNewSessionResult },
+    )
+    if (sessionResult.sessionId) {
+      await peer.request('session/close', { sessionId: sessionResult.sessionId }, { timeoutMs: 5_000 }).catch(() => undefined)
+    }
+    return mapAcpModelsToCatalog(sessionResult, { apexVersion: this.clientVersion, acceptsImages: capabilities.image })
+  }
+
+  async dispose(): Promise<void> {
+    if (this.daemon.getSnapshot().value !== 'stopped') this.daemon.send({ type: 'STOP' })
+    this.cancelPermissions()
+    for (const sessionId of [...this.sessions.keys()]) {
+      await this.stopSession(toAntigravityRuntimeId(sessionId))
+    }
+    if (this.peer && !this.peer.isClosed) this.peer.close(new JsonRpcClosedError('Antigravity ACP client disposed'))
+    this.child?.terminate()
+    this.peer = undefined
+    this.child = undefined
+    if (this.daemon.getSnapshot().value === 'stopping') this.daemon.send({ type: 'STOPPED' })
+  }
+
+  private buildRuntimeInfo(session: ManagedSession): RuntimeInfo {
+    const capabilities = this.daemon.getSnapshot().context.capabilities
+    const modelId = session.translation.currentModelId
+    return {
+      runtimeId: session.runtimeId, harness: 'native', sessionId: session.sessionId, cwd: session.cwd,
+      permissionMode: (session.autoApproveOverride ?? this.autoApprove) ? 'full' : 'supervised',
+      isStreaming: session.activeTurn !== undefined,
+      model: modelId ? { provider: ANTIGRAVITY_PROVIDER_ID, id: modelId, name: modelId } : null,
+      thinkingLevel: session.translation.currentThinkingLevel,
+      availableThinkingLevels: session.availableThinkingLevels,
+      imageInputSupported: capabilities.image, fastModeSupported: false, contextUsage: session.translation.contextUsage,
+    }
+  }
+}

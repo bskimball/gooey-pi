@@ -30,6 +30,8 @@ import {
 	selectableModels,
 } from "@/lib/composer-commands";
 import { parsePiModeCommand } from "@/lib/harness";
+import { buildModelMentionNote, findModelMentions } from "@/lib/model-mentions";
+import { isNativeModelKey } from "@/lib/native-engine";
 import { formatFileMention, mentionPathForFile } from "@/lib/file-mentions";
 import {
 	clearComposerDraft,
@@ -56,6 +58,7 @@ import type {
 	CheckoutCatalog,
 	HarnessId,
 	MessageEnterAction,
+	NativePermissionMode,
 	ApexContextUsage,
 	ApexModelDescriptor,
 	ApexProviderDescriptor,
@@ -77,6 +80,7 @@ import { ComposerQueue } from "./ComposerQueue";
 import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
+import { NativeEngineDockChip, NativePermissionToggle } from "./NativeEngineControl";
 import { ExtensionTabPill } from "./ExtensionTabControls";
 import {
 	ArrowUp,
@@ -131,6 +135,9 @@ interface ComposerProps {
 	/** Agent short name for inline copy. */
 	shortName?: string;
 	harness?: HarnessId;
+	runtimeId?: string;
+	permissionMode?: NativePermissionMode;
+	onChangePermissionMode?(mode: NativePermissionMode): Promise<void> | void;
 	imageInputSupported: boolean;
 	contextUsage?: ApexContextUsage | null;
 	sessionUsage?: SessionUsage | null;
@@ -237,6 +244,9 @@ export const Composer = memo(function Composer({
 	agentName = "Pi",
 	shortName = "Pi",
 	harness = "pi",
+	runtimeId,
+	permissionMode,
+	onChangePermissionMode,
 	imageInputSupported,
 	messageEnterAction = DEFAULT_MESSAGE_ENTER_ACTION,
 	voice,
@@ -308,6 +318,26 @@ export const Composer = memo(function Composer({
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const settingsTriggerRef = useRef<HTMLButtonElement>(null);
 	const dockRef = useRef<HTMLDivElement>(null);
+	const isNativeHarness = harness === "native" || isNativeModelKey(model);
+	const [optimisticPermissionMode, setOptimisticPermissionMode] =
+		useState<NativePermissionMode>(() => permissionMode ?? "full");
+	useEffect(() => {
+		setOptimisticPermissionMode(permissionMode ?? "full");
+	}, [permissionMode, draftKey]);
+	const handlePermissionModeChange = (nextMode: NativePermissionMode) => {
+		setOptimisticPermissionMode(nextMode);
+		if (onChangePermissionMode) {
+			void onChangePermissionMode(nextMode);
+		} else if (
+			runtimeId &&
+			typeof window !== "undefined" &&
+			window.apex?.agent?.command
+		) {
+			void window.apex.agent
+				.command(runtimeId, { type: "set_permission_mode", mode: nextMode })
+				.catch(() => undefined);
+		}
+	};
 	const modeController = usePiModeController(
 		(command) => onSend(command, [], "queue"),
 		Boolean(disabled || loading || busy || admitting),
@@ -807,6 +837,18 @@ export const Composer = memo(function Composer({
 					!sessionTitles.has(skill.name.trim().toLocaleLowerCase()),
 			),
 		);
+		const modelMentionNote =
+			isNativeHarness && !commandDraft
+				? buildModelMentionNote(
+						findModelMentions(
+							prompt,
+							selectableModels(modelsByProvider, providers),
+						),
+					)
+				: undefined;
+		const promptWithModelMentions = modelMentionNote
+			? `${promptWithCapabilities}\n\n${modelMentionNote}`
+			: promptWithCapabilities;
 		const sentAnnotations = commandDraft ? [] : currentAnnotations;
 		const sentLocalAnnotationIds = commandDraft ? [] : visibleAnnotations.map((a) => a.id);
 		const sentSharedCapture = visibleSharedSelection && !commandDraft && extensionTab ? {
@@ -817,7 +859,7 @@ export const Composer = memo(function Composer({
 		} : undefined;
 		const sentDesignPins = commandDraft ? [] : currentDesignPins;
 		const promptWithDesignPins = appendDesignPinsToPrompt(
-			appendAnnotationsToPrompt(promptWithCapabilities, sentAnnotations, currentImages.length),
+			appendAnnotationsToPrompt(promptWithModelMentions, sentAnnotations, currentImages.length),
 			sentDesignPins,
 			designWorkspacePath,
 		);
@@ -1135,7 +1177,9 @@ export const Composer = memo(function Composer({
 										? "Send a follow-up…"
 										: admitting
 											? `Starting ${shortName}…`
-											: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
+											: isNativeHarness
+												? `Ask ${shortName} anything  ·  @ files & models  / commands`
+												: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
 						}
 						aria-label={`Message ${shortName}`}
 						aria-description={busy ? busyShortcutCopy(messageEnterAction).description : undefined}
@@ -1170,6 +1214,23 @@ export const Composer = memo(function Composer({
 							void imageAttachments.ingest(files);
 						}}
 						onKeyDown={(event) => {
+							if (
+								isNativeHarness &&
+								!conversationOnly &&
+								(event.metaKey || event.ctrlKey) &&
+								event.shiftKey &&
+								!event.altKey &&
+								!event.nativeEvent.isComposing &&
+								event.key.toLowerCase() === "a"
+							) {
+								event.preventDefault();
+								handlePermissionModeChange(
+									optimisticPermissionMode === "supervised"
+										? "full"
+										: "supervised",
+								);
+								return;
+							}
 							const last = lastSentRef.current;
 							if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing &&
 								event.key.toLowerCase() === "z" && value === "" && last &&
@@ -1266,7 +1327,9 @@ export const Composer = memo(function Composer({
 											: menu === "mention"
 												? mentionsSkills
 													? "Skills"
-													: "Files, sessions, and capabilities"
+													: isNativeHarness
+														? "Models, files, sessions, and capabilities"
+														: "Files, sessions, and capabilities"
 												: "Add context"
 								}
 							>
@@ -1374,13 +1437,29 @@ export const Composer = memo(function Composer({
 							}}
 						/>
 						<ExecutingModelChip executingModel={executingModel ?? undefined} />
-						{harness === "pi" && !conversationOnly ? <PiModeStatus controller={modeController} /> : null}
+						{harness === "native" && !conversationOnly ? (
+							<>
+								<NativeEngineDockChip
+									model={model}
+									onClick={() => {
+										setMenu(null);
+										setSettingsOpen(true);
+									}}
+								/>
+								<NativePermissionToggle
+									mode={optimisticPermissionMode}
+									disabled={Boolean(disabled || loading)}
+									onToggle={handlePermissionModeChange}
+								/>
+							</>
+						) : null}
+						{!isNativeHarness && !conversationOnly ? <PiModeStatus controller={modeController} /> : null}
 					</div>
 					<AnimatePresence initial={false}>
 						{settingsOpen ? (
 							<Modal key="composer-chat-settings" anchor={dockRef} title="Chat settings" onClose={closeSettings}>
 								<ChatSettings>
-									{harness === "pi" && !conversationOnly ? (
+									{!isNativeHarness && !conversationOnly ? (
 										<PiModeFields
 											controller={modeController}
 											modelsByProvider={modelsByProvider}

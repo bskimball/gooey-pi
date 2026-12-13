@@ -14,6 +14,7 @@ type SidebarActions = Pick<SidebarProps,
   | 'onRenameSession'
   | 'onArchiveSession'
   | 'onContinueInVsCode'
+  | 'onOpenSessionInHarness'
 > & {
   onOpenInVsCode?(path: string): void
 }
@@ -40,6 +41,7 @@ export function createSidebarActionProxy(initialActions: SidebarActions): Sideba
       onRenameSession: (session, title) => current.onRenameSession(session, title),
       onArchiveSession: (session) => current.onArchiveSession(session),
       onContinueInVsCode: (session) => current.onContinueInVsCode?.(session),
+      onOpenSessionInHarness: (session, targetHarness) => current.onOpenSessionInHarness?.(session, targetHarness),
       onOpenInVsCode: (path) => current.onOpenInVsCode?.(path),
     },
     update(actions) { current = actions },

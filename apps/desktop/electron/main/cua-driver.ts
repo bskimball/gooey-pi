@@ -30,6 +30,7 @@ export function cuaDriverExecutableCandidates(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
+  arch: NodeJS.Architecture = process.arch,
 ): string[] {
   const pathApi = platform === 'win32' ? win32 : posix
   const executable = platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
@@ -40,6 +41,15 @@ export function cuaDriverExecutableCandidates(
       if (directory && pathApi.isAbsolute(directory)) candidates.push(pathApi.join(directory, executable))
     }
   }
+  const piAgentDir = env.PI_CODING_AGENT_DIR && pathApi.isAbsolute(env.PI_CODING_AGENT_DIR)
+    ? env.PI_CODING_AGENT_DIR
+    : pathApi.join(home, '.pi', 'agent')
+  const piPkgName = platform === 'darwin'
+    ? 'pi-computer-use-cua-driver-darwin-universal'
+    : platform === 'win32'
+      ? `pi-computer-use-cua-driver-win32-${arch === 'arm64' ? 'arm64' : 'x64'}`
+      : `pi-computer-use-cua-driver-linux-${arch === 'arm64' ? 'arm64' : 'x64'}`
+  candidates.push(pathApi.join(piAgentDir, 'npm', 'node_modules', '@amaster.ai', piPkgName, 'bin', executable))
   if (platform === 'win32') {
     if (env.LOCALAPPDATA && win32.isAbsolute(env.LOCALAPPDATA)) {
       candidates.push(

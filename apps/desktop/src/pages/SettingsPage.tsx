@@ -13,7 +13,7 @@ import { browserResetMachine } from './browserResetMachine'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import { detectRendererPlatform } from '@/lib/platform-shortcuts'
 import { ApexButton, BrowserGlobe, Modal } from '@/components/ui'
-import type { AppMeta, AppSettings, AppUpdateState, ApexModelCatalog, ApexApi } from '@/types/api'
+import type { AppMeta, AppSettings, AppUpdateState, ApexModelCatalog, ApexApi, ProjectRecord } from '@/types/api'
 import { AboutSettings } from './settings/AboutSettings'
 import { AgentSettings } from './settings/AgentSettings'
 import { AppearanceSettings } from './settings/AppearanceSettings'
@@ -98,6 +98,8 @@ const sections: Array<{ id: SettingsSection; label: MessageKey; icon: ComponentT
 interface SettingsPageProps {
   settings: AppSettings
   meta?: AppMeta | null
+  projects?: ProjectRecord[]
+  activeProjectPath?: string
   providerCatalog: ApexModelCatalog | null
   voice: ApexApi['voice'] | null
   pets: ApexApi['pets'] | null
@@ -117,7 +119,7 @@ interface SettingsPageProps {
   initialSectionRequestId?: number
 }
 
-export function SettingsPage({ settings, meta, providerCatalog, voice, pets, updateState, onCheckForUpdates, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onRefreshHarnesses, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
+export function SettingsPage({ settings, meta, projects, activeProjectPath, providerCatalog, voice, pets, updateState, onCheckForUpdates, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onRefreshHarnesses, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection)
   const [resetState, sendReset] = useMachine(browserResetMachine)
   const confirmReset = !resetState.matches('idle')
@@ -139,7 +141,7 @@ export function SettingsPage({ settings, meta, providerCatalog, voice, pets, upd
     switch (section) {
       case 'general': return <GeneralSettings settings={settings} onUpdate={onUpdate} platform={platform} />
       case 'appearance': return <AppearanceSettings settings={settings} onUpdate={onUpdate} />
-      case 'agent': return <AgentSettings settings={settings} meta={meta} onUpdate={onUpdate} onRefreshHarnesses={onRefreshHarnesses} />
+      case 'agent': return <AgentSettings settings={settings} meta={meta} projects={projects} activeProjectPath={activeProjectPath} onUpdate={onUpdate} onRefreshHarnesses={onRefreshHarnesses} />
       case 'providers': return <ProvidersSettings harness={settings.activeHarness} catalog={providerCatalog} onRefresh={onRefreshProviders} onSetEnabled={onSetProviderEnabled} onSetAllEnabled={onSetAllProvidersEnabled} onSetAllDisabled={onSetAllProvidersDisabled} onSetModelEnabled={onSetModelEnabled} onOpenDocs={onOpenDocs} />
       case 'voice': return <VoiceSettings settings={settings} onUpdate={onUpdate} voice={voice} platform={platform} />
       case 'pets': return <PetsSettings settings={settings} onUpdate={onUpdate} pets={pets} />

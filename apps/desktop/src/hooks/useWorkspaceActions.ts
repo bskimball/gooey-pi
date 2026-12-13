@@ -13,7 +13,7 @@ import { parseSessionActionSnapshot, streamingBehaviorForIntent } from '@/lib/se
 import type { DEFAULT_SETTINGS } from '@/lib/data'
 import { isAgentBusy, isSubmissionAdmitting, type AgentTurnHandle } from '@/app/agentTurnMachine'
 import { findProjectForSession, findRuntimeForWorkspace, newSessionProject, projectContainsPath, workspaceCwd } from '@/lib/workspace'
-import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, InspectorTab, McpConnectionInput, McpStateInput, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
+import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
 import type { useAppSettings } from '@/hooks/useAppSettings'
 import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
@@ -47,6 +47,7 @@ export interface WorkspaceActionsDeps {
   setSubmitting: Dispatch<SetStateAction<boolean>>
   refreshSchedules(): Promise<void>
   onProjectRemoved?(projectId: string): void
+  onSwitchHarnessForSession?(harness: SessionRecord['harness'], session: SessionRecord): void
   resetBrowserView(): void
   clearSessionAttention(session: SessionRecord): void
   reportError(error: unknown): void
@@ -132,16 +133,55 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     catch (error) { if (workspace.workspaceRef.current.generation === generation) reportError(error) }
   }
   const selectSession = async (session: SessionRecord) => {
-    const { layout, settingsState, projects, workspace, setView, reportError } = getDeps()
+    const { layout, settingsState, projects, workspace, setView, onSwitchHarnessForSession, reportError } = getDeps()
     if (session.role === 'coordinator') { reportError('Coordinator sessions cannot be opened as chats.'); return }
     if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
     acknowledgeSession(session)
+    const sessionHarness = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
+    if (sessionHarness !== settingsState.settings.activeHarness) {
+      onSwitchHarnessForSession?.(sessionHarness, session)
+      setView('session')
+      try { await settingsState.updateSettings({ activeHarness: sessionHarness }) }
+      catch (error) { reportError(error) }
+      return
+    }
     const project = findProjectForSession(projects, session)
     if (!project) { reportError('This session is not contained by an available project.'); return }
     const generation = workspace.activateWorkspace(project, session)
     setView('session')
     try { await touchProject(project); await workspace.reconcileRuntime(generation) }
     catch (error) { if (workspace.workspaceRef.current.generation === generation) reportError(error) }
+  }
+  const openSessionInHarness = async (session: SessionRecord, targetHarness: HarnessId) => {
+    const { bridge, layout, settingsState, projects, workspace, setSessions, setView, setToast, onSwitchHarnessForSession, reportError } = getDeps()
+    if (session.role === 'coordinator') { reportError('Coordinator sessions cannot be opened as chats.'); return }
+    const sourceHarness = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
+    if (sourceHarness === targetHarness) {
+      await selectSession(session)
+      return
+    }
+    if (!bridge) return
+    if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    const project = findProjectForSession(projects, session)
+    if (!project) { reportError('This session is not contained by an available project.'); return }
+    try {
+      const granted = await grantProject(project)
+      const created = await bridge.sessions.openInHarness(session.filePath, targetHarness)
+      setView('session')
+      const targetLabel = targetHarness === 'native' ? 'Native' : 'Pi'
+      setToast(`Opened “${created.title || session.title}” in ${targetLabel}.`)
+      if (targetHarness !== settingsState.settings.activeHarness) {
+        onSwitchHarnessForSession?.(targetHarness, created)
+        await settingsState.updateSettings({ activeHarness: targetHarness })
+        return
+      }
+      setSessions((items) => items.some((item) => item.filePath === created.filePath) ? items : [created, ...items])
+      const generation = workspace.activateWorkspace(granted, created)
+      await touchProject(granted)
+      await workspace.reconcileRuntime(generation)
+    } catch (error) {
+      reportError(error)
+    }
   }
   const newSession = (requestedProject?: ProjectRecord) => {
     const { bridge, initialized, layout, settingsState, activeProject, workspace, setSessions, setView, setPaletteOpen, reportError } = getDeps()
@@ -787,7 +827,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
 
   return {
     grantProject, persistPanel, toggleSidebar, toggleInspector, toggleTerminal,
-    selectProject, selectSession, newSession, navigate, renameSession, setSessionArchived,
+    selectProject, selectSession, openSessionInHarness, newSession, navigate, renameSession, setSessionArchived,
     addProject, removeProject, togglePinProject, setProjectSortMode, sendPrompt, stopRuntime, installSkill, installExtension, setMcpSupport, connectMcp, setMcpEnabled, mutateCapability,
     createSchedule, updateSchedule, mutateSchedule, openScheduledSession,
     openBrowser, openChanges, openInspectorTab,

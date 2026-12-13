@@ -27,7 +27,8 @@ function run(id: number, taskId: string, status: ScheduleRunStatus = 'succeeded'
   }
 }
 
-function schedule(id: number, runs: ScheduleRunRecord[] = []): AutomationScheduleRecord {
+type PiSchedule = AutomationScheduleRecord & { harness: 'pi' }
+function schedule(id: number, runs: ScheduleRunRecord[] = []): PiSchedule {
   return {
     schemaVersion: 1,
     id: `schedule-${id}`,
@@ -46,8 +47,8 @@ function schedule(id: number, runs: ScheduleRunRecord[] = []): AutomationSchedul
   }
 }
 
-function schedulesWithRuns(count: number, status: ScheduleRunStatus = 'succeeded'): AutomationScheduleRecord[] {
-  const schedules: AutomationScheduleRecord[] = []
+function schedulesWithRuns(count: number, status: ScheduleRunStatus = 'succeeded'): PiSchedule[] {
+  const schedules: PiSchedule[] = []
   for (let first = 0, scheduleIndex = 0; first < count; first += 50, scheduleIndex += 1) {
     const taskId = `schedule-${scheduleIndex}`
     const runs = Array.from({ length: Math.min(50, count - first) }, (_, offset) => run(first + offset, taskId, status))

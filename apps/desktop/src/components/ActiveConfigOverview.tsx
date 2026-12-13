@@ -18,6 +18,7 @@ import {
   type PiFusionPair,
   type PiHydraTier,
 } from '@/lib/harness'
+import { isNativeModelKey } from '@/lib/native-engine'
 import { ModelPicker } from './ModelPicker'
 import { CaretDown, Check, Lightning, SlidersHorizontal, Warning } from './icons'
 
@@ -451,7 +452,8 @@ export function ActiveConfigOverview({
     }
   }, [menu])
 
-  const showMode = harness === 'pi' && !conversationOnly
+  const nativeModel = isNativeModelKey(model)
+  const showMode = harness === 'pi' && !conversationOnly && !nativeModel
   const modeOption = useMemo(
     () => PI_BEHAVIOR_MODE_OPTIONS.find((option) => option.value === mode),
     [mode],

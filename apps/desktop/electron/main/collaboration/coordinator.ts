@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { normalizeSessionPath as resolve } from './composite-harness'
 import { isRecord, requireString } from 'apex-core/validation'
 import type { CoordinatorAttachment, CoordinatorHistory, PromptDeliveryIntent, SessionRecord, SpaceRecord } from 'apex-core/types/api'
 import type { AgentRpcManager } from '../agent-rpc'
@@ -89,6 +89,7 @@ export class ActivityCoordinatorService {
     private readonly sessions: SessionService,
     private readonly agents: AgentRpcManager,
     private readonly clearWatches?: (spaceId?: string) => Promise<unknown>,
+    private readonly members: Pick<SessionService, 'list'> = sessions,
   ) {
     this.unsubscribe = agents.subscribe(({ runtimeId, event }) => {
       if (event.type !== 'runtime_exit') return
@@ -110,7 +111,7 @@ export class ActivityCoordinatorService {
 
   private async validateMembers(value: unknown, projectId: string): Promise<string[]> {
     const ids = parseMemberIds(value)
-    const records = await this.sessions.list(undefined, true, true)
+    const records = await this.members.list(undefined, true, true)
     for (const id of ids) {
       const matches = records.filter((record) => record.id === id && record.depth === 0 && record.role !== 'coordinator')
       if (matches.length !== 1 || (await this.projects.collaborationScope(matches[0].projectPath)).projectId !== projectId) throw new Error('A linked session is not available in the Space project')

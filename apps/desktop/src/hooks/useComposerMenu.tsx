@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowSquareOut, At, ChatCircleText, Command, File, Folder, Gauge, Paperclip, SlidersHorizontal, Sparkle } from '@/components/icons'
+import { ArrowSquareOut, At, Brain, ChatCircleText, Command, File, Folder, Gauge, Paperclip, SlidersHorizontal, Sparkle } from '@/components/icons'
 import { useProjectFileIndex } from '@/hooks/useProjectFileIndex'
 import {
   capabilitiesForMention,
@@ -12,6 +12,8 @@ import {
 } from '@/lib/capability-mentions'
 import { availableCommands, type ComposerCommand, type ComposerCommandAction, filterCommands, fuzzyFilter, selectableModels } from '@/lib/composer-commands'
 import { formatFileMention, parseFileMentionQuery, rankFileEntries } from '@/lib/file-mentions'
+import { filterModelMentionCandidates } from '@/lib/model-mentions'
+import { nativeEngineLabel } from '@/lib/native-engine'
 import type { HarnessId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
 
 export type ComposerMenuKind = 'add' | 'mention' | 'command' | 'argument'
@@ -123,7 +125,7 @@ export function useComposerMenu(options: ComposerMenuOptions) {
       return [
         { key: 'files', label: 'Add files', detail: 'Attach images or reference files by path', icon: <Paperclip size={18} />, choose: options.openFilePicker },
         { key: 'skill', label: 'Use a skill', detail: 'Choose an enabled skill', shortcut: '$', icon: <Sparkle size={18} />, choose: () => options.insert('$') },
-        { key: 'mention', label: 'Add a reference', detail: 'Reference a file, session, or capability', shortcut: '@', icon: <At size={18} />, choose: () => options.insert('@') },
+        { key: 'mention', label: 'Add a reference', detail: harness === 'native' ? 'Reference a model, file, session, or capability' : 'Reference a file, session, or capability', shortcut: '@', icon: <At size={18} />, choose: () => options.insert('@') },
         ...(options.openHandoff ? [{ key: 'handoff', label: 'Hand off to…', detail: 'Review a brief for another session or the Chief', icon: <ArrowSquareOut size={18} />, choose: options.openHandoff }] : []),
         { key: 'settings', label: 'Chat settings', icon: <SlidersHorizontal size={18} />, choose: options.openSettings },
       ]
@@ -143,6 +145,23 @@ export function useComposerMenu(options: ComposerMenuOptions) {
         choose: () => chooseMention(target, '$', skill.name),
       }))
     }
+    const modelSuggestions: ComposerSuggestion[] =
+      harness !== 'native'
+        ? []
+        : filterModelMentionCandidates(
+            target.query,
+            selectableModels(options.modelsByProvider, options.providers),
+            query ? 8 : 4,
+          ).map((candidate) => {
+            const providerBadge = nativeEngineLabel(candidate.key) ?? candidate.provider
+            return {
+              key: `model-mention:${candidate.key}`,
+              label: `@${candidate.token}`,
+              detail: `${candidate.label} · ${providerBadge} · Model`,
+              icon: <Brain size={14} />,
+              choose: () => chooseMention(target, '@', candidate.token),
+            }
+          })
     const fileSuggestions: ComposerSuggestion[] = fileQuery === null || !files ? [] : rankFileEntries(files, fileQuery, FILE_MENU_LIMIT).map((entry) => {
       const directory = entry.type === 'directory'
       const name = entry.path.slice(entry.path.lastIndexOf('/') + 1)
@@ -179,7 +198,7 @@ export function useComposerMenu(options: ComposerMenuOptions) {
           icon: <At size={14} />,
           choose: () => chooseMention(target, '@', item.skill.name),
         })
-    return [...fileSuggestions, ...others]
+    return [...modelSuggestions, ...fileSuggestions, ...others]
   }
 
   function argumentSuggestions(name: string, query: string): ComposerSuggestion[] {

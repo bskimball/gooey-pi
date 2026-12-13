@@ -60,8 +60,8 @@ function observeCheck(previous: SnapshotFrom<typeof checkMachine> | undefined, o
   return transition(checkMachine, previous ?? checkMachine.resolveState({ value: outcome }), { type: 'OBSERVED', outcome })[0]
 }
 
-const SHELL_TOOLS = new Set(['bash', 'powershell'])
-const FILE_MUTATING_TOOLS = new Set(['edit', 'write', 'apply_patch', 'multi_edit'])
+const SHELL_TOOLS = new Set(['bash', 'powershell', 'exec_command', 'command', 'shell', 'execute', 'run_command'])
+const FILE_MUTATING_TOOLS = new Set(['edit', 'write', 'apply_patch', 'multi_edit', 'file_change', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'])
 const TASK_TOOLS = new Set(['task', 'task_start', 'task_wait', 'task_status', 'task_send', 'task_chain', 'async task settled', 'async-task-settled'])
 const VERDICT_TOOLS = new Set(['task', 'task_wait', 'task_status', 'async task settled', 'async-task-settled'])
 const RELEVANT_TOOLS = new Set([...SHELL_TOOLS, ...FILE_MUTATING_TOOLS, ...TASK_TOOLS, 'codemode', 'shipping'])
@@ -385,10 +385,17 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
     if (part?.type !== 'toolCall') continue
     const name = part.name.toLowerCase()
     const args = part.args && typeof part.args === 'object' ? (part.args as Record<string, unknown>) : undefined
+    const shellCommand = typeof args?.command === 'string'
+      ? args.command
+      : typeof args?.cmd === 'string'
+        ? args.cmd
+        : typeof args?.CommandLine === 'string'
+          ? args.CommandLine
+          : undefined
     if (FILE_MUTATING_TOOLS.has(name)) {
       changeIndexes.push(index)
-    } else if (SHELL_TOOLS.has(name) && typeof args?.command === 'string') {
-      applyCommand(args.command, pairedResults.get(index)?.part, index)
+    } else if (SHELL_TOOLS.has(name) && shellCommand) {
+      applyCommand(shellCommand, pairedResults.get(index)?.part, index)
     } else if (name === 'codemode' && typeof args?.code === 'string') {
       const found = pairedResults.get(index)
       for (const command of extractCodemodeCommands(args.code)) applyCommand(command, found?.part, index)

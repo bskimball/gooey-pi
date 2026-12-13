@@ -11,6 +11,7 @@ import { ProjectPreview } from './ProjectPreview'
 import { parseProjectPreview } from 'apex-core/interactive-preview'
 import { WorkspaceImage } from './WorkspaceImage'
 import { markdownImageGalleries } from './markdown-image-galleries'
+import { splitStreamingMarkdownBlocks } from './markdown-blocks'
 import { ImageCarousel } from './transcript/ImageCarousel'
 import { parseRichWidget, RichWidget, StreamingWidgetSkeleton } from 'apex-ui/RichWidgets'
 import { useInteractiveChat } from './InteractiveChatContext'
@@ -136,22 +137,30 @@ function markdownTableColumns() {
   }
 }
 
-function markdownEdges() {
-  return (tree: { children: MarkdownAstNode[] }) => {
-    const blocks = tree.children.filter((node) => node.type === 'element')
-    const first = blocks[0]
-    const last = blocks.at(-1)
-    if (first) first.data = { ...first.data, proseFirst: true }
-    if (!last) return
-    last.data = { ...last.data, proseLast: true }
-    let cursor: MarkdownAstNode | undefined = last
-    if (last.tagName === 'ul' || last.tagName === 'ol') cursor = last.children?.filter((node) => node.tagName === 'li').at(-1)
-    else if (['pre', 'table', 'hr'].includes(last.tagName ?? '')) cursor = undefined
-    if (cursor) cursor.data = { ...cursor.data, proseCursor: true }
+function createMarkdownEdges(isFirst: boolean, isLast: boolean) {
+  return function markdownEdges() {
+    return (tree: { children: MarkdownAstNode[] }) => {
+      const blocks = tree.children.filter((node) => node.type === 'element')
+      if (isFirst) {
+        const first = blocks[0]
+        if (first) first.data = { ...first.data, proseFirst: true }
+      }
+      if (!isLast) return
+      const last = blocks.at(-1)
+      if (!last) return
+      last.data = { ...last.data, proseLast: true }
+      let cursor: MarkdownAstNode | undefined = last
+      if (last.tagName === 'ul' || last.tagName === 'ol') cursor = last.children?.filter((node) => node.tagName === 'li').at(-1)
+      else if (['pre', 'table', 'hr'].includes(last.tagName ?? '')) cursor = undefined
+      if (cursor) cursor.data = { ...cursor.data, proseCursor: true }
+    }
   }
 }
 
-const markdownRehypePlugins = [markdownImageGalleries, markdownTableColumns, markdownEdges]
+const markdownRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(true, true)]
+const frozenFirstRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(true, false)]
+const frozenMiddleRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(false, false)]
+const activeTailRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(false, true)]
 
 type MarkdownBlockTag = 'p' | 'blockquote' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'ul' | 'ol' | 'li' | 'pre' | 'table' | 'td' | 'th' | 'hr' | 'strong'
 
@@ -344,6 +353,20 @@ export function advanceStreamingParse(
   return { state, delayMs: STREAMING_PARSE_INTERVAL_MS - elapsed }
 }
 
+const FrozenMarkdownBlock = memo(function FrozenMarkdownBlock({ block, isFirst }: { block: string; isFirst: boolean }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={markdownPlugins}
+      rehypePlugins={isFirst ? frozenFirstRehypePlugins : frozenMiddleRehypePlugins}
+      skipHtml
+      urlTransform={markdownUrlTransform}
+      components={markdownComponents}
+    >
+      {block}
+    </ReactMarkdown>
+  )
+})
+
 /** Render model-authored Markdown without enabling raw HTML or remote images. */
 export const MarkdownText = memo(function MarkdownText({ text, streaming = false, variant = 'body' }: MarkdownTextProps) {
   const scope = useContext(MarkdownScopeContext)
@@ -382,17 +405,37 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
   const boundary = streaming ? Math.min(parseStateRef.current.boundary, text.length) : text.length
   const committedText = boundary === text.length ? text : text.slice(0, boundary)
   const parsedText = streaming ? stabilizeStreamingMarkdown(committedText) : committedText
-  const unclosedFenceStartLine = streaming ? unclosedTrailingFenceStartLine(parsedText) : null
+  const splitBlocks = useMemo(
+    () => (streaming ? splitStreamingMarkdownBlocks(parsedText) : null),
+    [streaming, parsedText],
+  )
+  const hasFrozenBlocks = Boolean(splitBlocks && splitBlocks.frozen.length > 0)
+  const activeText = hasFrozenBlocks ? splitBlocks!.active : parsedText
+  const unclosedFenceStartLine = streaming ? unclosedTrailingFenceStartLine(activeText) : null
+  const frozenRendering = useMemo(
+    () => ({ streaming, unclosedFenceStartLine: null as number | null, variant, specialist: scope !== 'default', assistant: scope === 'specialist-assistant' }),
+    [streaming, variant, scope],
+  )
   const rendering = useMemo(
-    () => ({ streaming, unclosedFenceStartLine, variant, specialist: scope !== 'default', assistant: scope === 'specialist-assistant' }),
-    [streaming, unclosedFenceStartLine, variant, scope],
+    () => (unclosedFenceStartLine === null ? frozenRendering : { ...frozenRendering, unclosedFenceStartLine }),
+    [frozenRendering, unclosedFenceStartLine],
   )
   // Keep the committed Markdown subtree intact between parses. Rendering the
   // unparsed suffix as a sibling block makes punctuation and partial words
   // jump onto separate lines while tokens are still arriving.
-  const markdown = useMemo(
-    () => <ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={markdownRehypePlugins} skipHtml urlTransform={markdownUrlTransform} components={markdownComponents}>{parsedText}</ReactMarkdown>,
-    [parsedText],
+  const activeMarkdown = useMemo(
+    () => (
+      <ReactMarkdown
+        remarkPlugins={markdownPlugins}
+        rehypePlugins={hasFrozenBlocks ? activeTailRehypePlugins : markdownRehypePlugins}
+        skipHtml
+        urlTransform={markdownUrlTransform}
+        components={markdownComponents}
+      >
+        {activeText}
+      </ReactMarkdown>
+    ),
+    [activeText, hasFrozenBlocks],
   )
   const applied = stylex.props(
     transcriptStyles.prose,
@@ -408,5 +451,18 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
     rendering.specialist && variant === 'note' && markdownStyles.specialistNoteRoot,
     rendering.specialist && variant === 'reasoning' && markdownStyles.specialistReasoningRoot,
   )
-  return <MarkdownRenderContext.Provider value={rendering}><div className={[streaming ? 'prose is-streaming' : 'prose', applied.className].filter(Boolean).join(' ')}>{markdown}</div></MarkdownRenderContext.Provider>
+  return (
+    <div className={[streaming ? 'prose is-streaming' : 'prose', applied.className].filter(Boolean).join(' ')}>
+      {hasFrozenBlocks ? (
+        <MarkdownRenderContext.Provider value={frozenRendering}>
+          {splitBlocks!.frozen.map((block, index) => (
+            <FrozenMarkdownBlock key={index} block={block} isFirst={index === 0} />
+          ))}
+        </MarkdownRenderContext.Provider>
+      ) : null}
+      <MarkdownRenderContext.Provider value={rendering}>
+        {activeMarkdown}
+      </MarkdownRenderContext.Provider>
+    </div>
+  )
 })

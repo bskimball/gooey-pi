@@ -648,32 +648,40 @@ describe('bootstrap critical path', () => {
     expect(activateWorkspace).not.toHaveBeenCalled()
   })
 
-  it.each(['generation', 'session'])('prewarming and Send share a start without attaching after %s ownership changes', async (change) => {
+  it.each(['generation', 'session', 'engine'])('prewarming and Send share a start without attaching after %s ownership changes', async (change) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const starting = deferred<RuntimeInfo>()
       const start = vi.fn(() => starting.promise)
       const bridge = { agent: { list: async () => [], start } } as unknown as ApexApi
-      const initialFile = change === 'session' ? undefined : session.filePath
+      const initialFile = change === 'generation' ? session.filePath : undefined
       const workspaceRef = { current: { generation: 1, project, cwd: project.path, sessionFile: initialFile } }
       const attachRuntime = vi.fn()
-      const options = { cwd: project.path, sessionPath: initialFile, model: 'fixture/model', thinking: 'medium', fast: false, harness: 'pi' } as const
-      function PrewarmProbe() {
-        useRuntimePrewarm({ bridge, ready: true, harness: 'pi', generation: 1, workspaceRef,
-          runtimeId: undefined, sessionStatus: 'idle', sessionFile: initialFile, model: options.model, thinking: options.thinking, fast: false, attachRuntime })
+      const harness = change === 'engine' ? 'native' : 'pi'
+      const initialModel = change === 'engine' ? 'codex/gpt-6.3-astra' : 'fixture/model'
+      const options = { cwd: project.path, sessionPath: initialFile, model: initialModel, thinking: 'medium', fast: false, harness } as const
+      function PrewarmProbe({ model = options.model }: { model?: string }) {
+        useRuntimePrewarm({ bridge, ready: true, harness, generation: 1, workspaceRef,
+          runtimeId: undefined, sessionStatus: 'idle', sessionFile: initialFile, model, thinking: options.thinking, fast: false, attachRuntime })
         return null
       }
       await act(async () => { root.render(<PrewarmProbe />) })
       await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
       const send = startWorkspaceRuntime(bridge, options, 1)
       expect(start).toHaveBeenCalledTimes(1)
-      workspaceRef.current = change === 'generation'
-        ? { ...workspaceRef.current, generation: 2 }
-        : { ...workspaceRef.current, sessionFile: session.filePath }
+      if (change === 'engine') {
+        await act(async () => { root.render(<PrewarmProbe model="antigravity/gemini-4-neon" />) })
+      } else {
+        workspaceRef.current = change === 'generation'
+          ? { ...workspaceRef.current, generation: 2 }
+          : { ...workspaceRef.current, sessionFile: session.filePath }
+      }
       await act(async () => { starting.resolve(runtime); await send })
       expect(await send).toEqual(runtime)
       expect(attachRuntime).not.toHaveBeenCalled()
-    } finally { vi.useRealTimers() }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not restart a runtime for the selection after its attached runtime exits', async () => {

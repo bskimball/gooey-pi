@@ -38,7 +38,7 @@ function Settings({
   return (
     <SettingsPage
       settings={settings}
-      meta={failure ? { ...meta, harnesses: { pi: { path: null, version: null, problem: { path: '/fixture/pi', reason: 'Executable not found' } } } } : meta}
+      meta={failure ? { ...meta, harnesses: { pi: { path: null, version: null, problem: { path: '/fixture/pi', reason: 'Executable not found' } }, native: { path: null, version: null } } } : meta}
       initialSection={section}
       providerCatalog={loading ? null : providers}
       voice={failure ? { ...voice, credentialStatus: fail } : voice}

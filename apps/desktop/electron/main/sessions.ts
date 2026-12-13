@@ -8,7 +8,7 @@ import type { ExecutableSource } from './process-utils'
 import { SessionMetadataCatalog, type SessionCatalogIo, type SessionNameTimestamp } from 'apex-core/sessions/catalog'
 import { createSessionMetadataReader, type SessionMetadata, type SessionMetadataReader } from 'apex-core/sessions/metadata'
 import { readTranscript } from 'apex-core/sessions/transcript'
-import { createPiSessionFile } from 'apex-core/sessions/pi'
+import { createPiSessionFile, createPiSessionFileFromTranscript } from 'apex-core/sessions/pi'
 import { isBucketedSessionPath } from 'apex-core/sessions/bucketed'
 import type { JsonStateStore } from './store'
 import { isPathWithin, requireBoolean, requireExistingDirectory, requireString } from 'apex-core/validation'
@@ -173,6 +173,18 @@ export class SessionService {
   async create(projectPath: string, beforeWrite?: (filePath: string) => void): Promise<SessionRecord> {
     const cwd = await requireExistingDirectory(projectPath, 'projectPath')
     const filePath = await createPiSessionFile(this.sessionRoot, cwd, beforeWrite)
+    const { sessionName: _sessionName, ...record } = await this.readMetadata(filePath)
+    this.catalog.invalidateLiveCatalog()
+    return { ...record, harness: this.harness, archived: false }
+  }
+
+  async createFromTranscript(
+    projectPath: string,
+    options: { title?: string; messages: readonly TranscriptMessage[]; sourceFile?: string },
+    beforeWrite?: (filePath: string) => void,
+  ): Promise<SessionRecord> {
+    const cwd = await requireExistingDirectory(projectPath, 'projectPath')
+    const filePath = await createPiSessionFileFromTranscript(this.sessionRoot, cwd, options, beforeWrite)
     const { sessionName: _sessionName, ...record } = await this.readMetadata(filePath)
     this.catalog.invalidateLiveCatalog()
     return { ...record, harness: this.harness, archived: false }

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { engineForModelKey, engineForSessionFile } from '@/lib/native-engine'
 import { startWorkspaceRuntime } from '@/lib/runtime-start'
 import { findRuntimeForWorkspace } from '@/lib/workspace'
 import type { WorkspaceSnapshot } from '@/app/workspace'
@@ -23,7 +24,11 @@ export function useRuntimePrewarm({ bridge, ready, harness, generation, workspac
   const attempted = useRef<string | undefined>(undefined)
   useEffect(() => {
     const selected = workspaceRef.current
-    const key = JSON.stringify([generation, sessionFile])
+    const modelEngine = engineForModelKey(model)
+    const targetEngine = harness === 'native'
+      ? ((modelEngine !== 'pi' ? modelEngine : undefined) ?? engineForSessionFile(sessionFile) ?? 'codex-app-server')
+      : 'pi'
+    const key = JSON.stringify([harness, generation, sessionFile, targetEngine])
     const stillSelected = () => workspaceRef.current.generation === generation
       && workspaceRef.current.cwd === selected.cwd && workspaceRef.current.sessionFile === selected.sessionFile
     // A selection warms at most once. When its runtime exits (for example a VS Code handoff), Send restarts it.
@@ -37,11 +42,27 @@ export function useRuntimePrewarm({ bridge, ready, harness, generation, workspac
     const timer = window.setTimeout(() => {
       attempted.current = key
       void (async () => {
-        const runtimes = (await bridge.agent.list()).filter((runtime) => runtime.harness === harness)
+        const runtimes = (await bridge.agent.list()).filter((runtime) =>
+          harness === 'native'
+            ? runtime.harness === 'native' && (runtime.engine ?? 'pi') === targetEngine
+            : runtime.harness === 'pi',
+        )
         if (cancelled || !stillSelected()) return
         const runtime = findRuntimeForWorkspace(runtimes, selected.cwd, selected.sessionFile)
-          ?? await startWorkspaceRuntime(bridge, { cwd: selected.cwd!, sessionPath: selected.sessionFile, model, thinking, fast, harness }, generation)
-        if (stillSelected() && runtime.cwd === selected.cwd
+          ?? await startWorkspaceRuntime(
+            bridge,
+            {
+              cwd: selected.cwd!,
+              sessionPath: selected.sessionFile,
+              model,
+              thinking,
+              fast,
+              harness,
+              ...(harness === 'native' && targetEngine !== 'pi' ? { engine: targetEngine } : {}),
+            },
+            generation,
+          )
+        if (!cancelled && stillSelected() && runtime.cwd === selected.cwd
           && (!selected.sessionFile || runtime.sessionFile === selected.sessionFile)) attachRuntime(runtime, generation)
       })().catch(() => {
         // Send remains the authoritative error path and can retry a failed warmup.

@@ -1,0 +1,940 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import type { ApexEventEnvelope } from 'apex-core/types/api'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  AcpJsonRpcPeer,
+  decodeAcpSessionUpdateParams,
+  JsonRpcClosedError,
+  JsonRpcRemoteError,
+  MAX_ACP_FRAME_BYTES,
+} from '../../apps/desktop/electron/main/native-harnesses/acp-jsonrpc'
+import {
+  ANTIGRAVITY_PROVIDER_ID,
+  ANTIGRAVITY_SUBAGENT_TOOL_NAME,
+  AntigravityAcpClient,
+  classifyAntigravitySubagentTool,
+  createAcpTranslationState,
+  isAllowedAntigravityTier,
+  isAntigravityAuthError,
+  mapAcpModelsToCatalog,
+  resolveAgyExecutable,
+  sanitizeAgyEnv,
+  translateAcpSessionUpdate,
+  type AcpProcessSpawner,
+} from '../../apps/desktop/electron/main/native-harnesses/antigravity-acp'
+
+interface RpcMessage {
+  jsonrpc: '2.0'
+  id?: number | string
+  method?: string
+  params?: Record<string, unknown>
+  result?: unknown
+  error?: { code: number; message: string; data?: unknown }
+}
+
+class FakeAgyServer {
+  readonly clientToServer = new PassThrough()
+  readonly serverToClient = new PassThrough()
+  readonly received: RpcMessage[] = []
+  readonly spawnCalls: Array<{ executable: string; argv: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }> = []
+  terminated = false
+
+  private buffer = ''
+  private resolveExit!: (info: { code: number | null; signal: string | null }) => void
+  readonly exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+    this.resolveExit = resolve
+  })
+
+  private readonly requestHandlers = new Map<string, (params: Record<string, unknown>, id: number | string) => void>()
+  private readonly responseWaiters = new Map<number | string, (msg: RpcMessage) => void>()
+  private serverRequestId = 9000
+
+  constructor() {
+    this.clientToServer.setEncoding('utf8')
+    this.clientToServer.on('data', (chunk: string) => {
+      this.buffer += chunk
+      let idx = this.buffer.indexOf('\n')
+      while (idx >= 0) {
+        const line = this.buffer.slice(0, idx).trim()
+        this.buffer = this.buffer.slice(idx + 1)
+        if (line) {
+          const msg = JSON.parse(line) as RpcMessage
+          this.received.push(msg)
+          if (msg.method !== undefined && msg.id !== undefined) {
+            const handler = this.requestHandlers.get(msg.method)
+            if (handler) {
+              handler(msg.params ?? {}, msg.id)
+            } else {
+              this.respond(msg.id, {})
+            }
+          } else if (msg.method === undefined && msg.id !== undefined) {
+            const waiter = this.responseWaiters.get(msg.id)
+            if (waiter) {
+              this.responseWaiters.delete(msg.id)
+              waiter(msg)
+            }
+          }
+        }
+        idx = this.buffer.indexOf('\n')
+      }
+    })
+  }
+
+  onRequest(method: string, handler: (params: Record<string, unknown>, id: number | string) => void): void {
+    this.requestHandlers.set(method, handler)
+  }
+
+  respond(id: number | string, result: unknown): void {
+    this.serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`)
+  }
+
+  respondError(id: number | string, code: number, message: string): void {
+    this.serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`)
+  }
+
+  notify(method: string, params: unknown): void {
+    this.serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+  }
+
+  sendServerRequest(method: string, params: unknown): Promise<RpcMessage> {
+    const id = ++this.serverRequestId
+    return new Promise((resolve) => {
+      this.responseWaiters.set(id, resolve)
+      this.serverToClient.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    })
+  }
+
+  spawner: AcpProcessSpawner = (executable, argv, options) => {
+    this.spawnCalls.push({ executable, argv, cwd: options.cwd, env: options.env })
+    return {
+      stdin: this.clientToServer,
+      stdout: this.serverToClient,
+      exited: this.exited,
+      terminate: () => {
+        this.terminated = true
+        this.serverToClient.end()
+        this.resolveExit({ code: 0, signal: null })
+      },
+    }
+  }
+}
+
+function defaultInitResult(overrides: Record<string, unknown> = {}) {
+  return {
+    protocolVersion: 1,
+    agentInfo: { name: 'antigravity', version: '1.5.22' },
+    agentCapabilities: {
+      promptCapabilities: { image: true },
+      sessionCapabilities: { resume: {}, load: {} },
+      mcpCapabilities: { http: true },
+      _meta: { antigravity: { systemPrompt: { append: true } } },
+    },
+    ...overrides,
+  }
+}
+
+function defaultSessionResult(sessionId = 'sess-1') {
+  return {
+    sessionId,
+    configOptions: [
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-3-pro', name: 'Gemini 3 Pro' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        category: 'thought_level',
+        currentValue: 'medium',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ],
+    models: {
+      currentModelId: 'gemini-4-neon',
+      availableModels: [
+        { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+        { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+        { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+        { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (xhigh)' },
+        { modelId: 'gemini-3-pro-low', name: 'Gemini 3 Pro (Low)' },
+        { modelId: 'gemini-3-pro-high', name: 'Gemini 3 Pro (High)' },
+      ],
+    },
+  }
+}
+
+const tempDirs: string[] = []
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('Antigravity ACP environment hygiene & executable resolution', () => {
+  it('strips Google/Gemini API key and Vertex env vars case-insensitively', () => {
+    const cleaned = sanitizeAgyEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/dev',
+      GEMINI_API_KEY: 'secret-1',
+      google_api_key: 'secret-2',
+      GOOGLE_GENAI_USE_VERTEXAI: '1',
+      GOOGLE_APPLICATION_CREDENTIALS: '/tmp/creds.json',
+      GOOGLE_CLOUD_PROJECT: 'my-proj',
+      GOOGLE_CLOUD_LOCATION: 'us-central1',
+      APEX_KEEP: 'ok',
+    })
+
+    expect(cleaned.PATH).toBe('/usr/bin')
+    expect(cleaned.APEX_KEEP).toBe('ok')
+    expect(cleaned.GEMINI_API_KEY).toBeUndefined()
+    expect(cleaned.google_api_key).toBeUndefined()
+    expect(cleaned.GOOGLE_GENAI_USE_VERTEXAI).toBeUndefined()
+    expect(cleaned.GOOGLE_APPLICATION_CREDENTIALS).toBeUndefined()
+    expect(cleaned.GOOGLE_CLOUD_PROJECT).toBeUndefined()
+    expect(cleaned.GOOGLE_CLOUD_LOCATION).toBeUndefined()
+  })
+
+  it('resolves an executable outside the workspace and rejects binaries inside the workspace', () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'apex-agy-ws-'))
+    const externalBin = mkdtempSync(join(tmpdir(), 'apex-agy-bin-'))
+    tempDirs.push(workspace, externalBin)
+
+    const exeName = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const workspaceExe = join(workspace, exeName)
+    const externalExe = join(externalBin, exeName)
+    writeFileSync(workspaceExe, '#!/bin/sh\necho fake\n')
+    writeFileSync(externalExe, '#!/bin/sh\necho fake\n')
+    if (process.platform !== 'win32') {
+      chmodSync(workspaceExe, 0o755)
+      chmodSync(externalExe, 0o755)
+    }
+
+    expect(() =>
+      resolveAgyExecutable(undefined, {
+        cwd: workspace,
+        env: { PATH: workspace },
+        homeDir: workspace,
+      }),
+    ).toThrow(/outside the workspace/i)
+
+    const resolvedFromPath = resolveAgyExecutable(undefined, {
+      cwd: workspace,
+      env: { PATH: `${workspace}${process.platform === 'win32' ? ';' : ':'}${externalBin}` },
+      homeDir: workspace,
+    })
+    expect(resolvedFromPath).toContain(exeName)
+    expect(resolvedFromPath.startsWith(workspace)).toBe(false)
+
+    const resolvedFromEnv = resolveAgyExecutable(undefined, {
+      cwd: workspace,
+      env: { AGY_BINARY: externalExe },
+      homeDir: workspace,
+    })
+    expect(resolvedFromEnv).toBe(resolvedFromPath)
+  })
+})
+
+describe('AcpJsonRpcPeer framing, timeouts, and abort handling', () => {
+  it('enforces the 16 MiB frame limit and rejects pending requests on close', async () => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    let closedErr: Error | undefined
+
+    const peer = new AcpJsonRpcPeer(input, output, {
+      onRequest: () => null,
+      onNotification: () => undefined,
+      onClose: (err) => {
+        closedErr = err
+      },
+    })
+
+    const pending = peer.request('slow/op', {})
+    const oversized = 'a'.repeat(MAX_ACP_FRAME_BYTES + 16)
+    input.write(oversized)
+
+    await expect(pending).rejects.toThrow(JsonRpcClosedError)
+    expect(peer.isClosed).toBe(true)
+    expect(closedErr?.message).toMatch(/16 MiB/)
+  })
+
+  it('supports request timeout and AbortSignal cancellation', async () => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const peer = new AcpJsonRpcPeer(input, output, {
+      onRequest: () => null,
+      onNotification: () => undefined,
+    })
+
+    await expect(peer.request('hang/timeout', {}, { timeoutMs: 25 })).rejects.toThrow(/no response within 25ms/)
+
+    const controller = new AbortController()
+    const abortedReq = peer.request('hang/abort', {}, { signal: controller.signal })
+    controller.abort(new Error('user aborted'))
+    await expect(abortedReq).rejects.toThrow('user aborted')
+
+    peer.close(new Error('done'))
+  })
+})
+
+describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', () => {
+  it('translates text chunks, thought chunks, tool lifecycle, usage, and config updates', () => {
+    const state = createAcpTranslationState()
+
+    expect(
+      translateAcpSessionUpdate(
+        { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Planning...' } },
+        state,
+      ),
+    ).toEqual([{ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'Planning...' } }])
+
+    expect(
+      translateAcpSessionUpdate(
+        { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello!' } },
+        state,
+      ),
+    ).toEqual([{ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Hello!' } }])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-1',
+          kind: 'execute',
+          title: 'Run tests',
+          rawInput: { command: 'npm test' },
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'tc-1',
+        toolName: 'execute',
+        args: { command: 'npm test' },
+      },
+    ])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-1',
+          status: 'in_progress',
+          rawOutput: 'running...',
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_update',
+        toolCallId: 'tc-1',
+        toolName: 'execute',
+        args: { command: 'npm test' },
+        partialResult: { content: [{ type: 'text', text: 'running...' }], details: 'running...' },
+      },
+    ])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-1',
+          status: 'completed',
+          rawOutput: [{ type: 'text', text: 'all green' }],
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'tc-1',
+        toolName: 'execute',
+        result: { content: [{ type: 'text', text: 'all green' }], details: [{ type: 'text', text: 'all green' }] },
+        isError: false,
+      },
+    ])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-2',
+          kind: 'edit',
+          status: 'failed',
+          rawOutput: { error: 'permission denied' },
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'tc-2',
+        toolName: 'edit',
+        result: {
+          content: [{ type: 'text', text: 'permission denied' }],
+          details: { error: 'permission denied' },
+        },
+        isError: true,
+      },
+    ])
+
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'usage_update', used: 25000, size: 100000 }, state)).toEqual([
+      {
+        type: 'context_usage',
+        tokens: 25000,
+        contextWindow: 100000,
+        percent: 25,
+        contextUsage: { tokens: 25000, contextWindow: 100000, percent: 25 },
+      },
+    ])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'config_option_update',
+          configOptions: [
+            { id: 'model', category: 'model', currentValue: 'gemini-4-neon' },
+            { id: 'thought_level', category: 'thought_level', currentValue: 'high' },
+          ],
+        },
+        state,
+      ),
+    ).toEqual([])
+    expect(state.currentModelId).toBe('gemini-4-neon')
+    expect(state.currentThinkingLevel).toBe('high')
+  })
+
+  it('classifies Antigravity start_subagent tool_call and preserves antigravity_subagent across start, update, and end', () => {
+    const state = createAcpTranslationState()
+
+    expect(
+      classifyAntigravitySubagentTool({
+        kind: 'other',
+        title: 'Run helper subagent',
+        rawInput: { subagent_type: 'explore', task: 'Map files' },
+      }),
+    ).toBe(true)
+    expect(
+      classifyAntigravitySubagentTool({
+        kind: 'execute',
+        title: 'Run tests',
+        rawInput: { command: 'npm test' },
+      }),
+    ).toBe(false)
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-1',
+          kind: 'start_subagent',
+          title: 'Explore architecture',
+          rawInput: { role: 'scout', task: 'Trace native harness lifecycle' },
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'sub-1',
+        toolName: ANTIGRAVITY_SUBAGENT_TOOL_NAME,
+        args: { title: 'Explore architecture', role: 'scout', task: 'Trace native harness lifecycle' },
+      },
+    ])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'sub-1',
+          status: 'in_progress',
+          rawOutput: 'Reading manager.ts...',
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_update',
+        toolCallId: 'sub-1',
+        toolName: ANTIGRAVITY_SUBAGENT_TOOL_NAME,
+        args: { title: 'Explore architecture', role: 'scout', task: 'Trace native harness lifecycle' },
+        partialResult: { content: [{ type: 'text', text: 'Reading manager.ts...' }], details: 'Reading manager.ts...' },
+      },
+    ])
+
+    expect(
+      translateAcpSessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'sub-1',
+          status: 'completed',
+          rawOutput: [{ type: 'text', text: 'Architecture summary ready.' }],
+        },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'sub-1',
+        toolName: ANTIGRAVITY_SUBAGENT_TOOL_NAME,
+        result: {
+          content: [{ type: 'text', text: 'Architecture summary ready.' }],
+          details: [{ type: 'text', text: 'Architecture summary ready.' }],
+        },
+        isError: false,
+      },
+    ])
+  })
+
+  it('unwraps Antigravity MCP execute tool calls and decodes ACP array content on tool_call_update', () => {
+    const state = createAcpTranslationState()
+    const startDecoded = decodeAcpSessionUpdateParams({
+      sessionId: 'sess-1',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'mcp-call-1',
+        kind: 'execute',
+        rawInput: {
+          ServerName: 'apex',
+          ToolName: 'apex_delegate_task',
+          Arguments: { model: 'codex/gpt-6.3-astra', role: 'Astra', thinking: 'high', task: 'Check status', wait: false },
+        },
+      },
+    })
+    expect(startDecoded).toBeDefined()
+    expect(translateAcpSessionUpdate(startDecoded!.update, state)).toEqual([
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'mcp-call-1',
+        toolName: 'mcp__apex__apex_delegate_task',
+        args: { model: 'codex/gpt-6.3-astra', role: 'Astra', thinking: 'high', task: 'Check status', wait: false },
+      },
+    ])
+
+    const endJson = JSON.stringify({ taskId: 'ntask_1', status: 'running', model: 'codex/gpt-6.3-astra', thinking: 'high' })
+    const endDecoded = decodeAcpSessionUpdateParams({
+      sessionId: 'sess-1',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'mcp-call-1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: endJson } }],
+      },
+    })
+    expect(endDecoded).toBeDefined()
+    expect(translateAcpSessionUpdate(endDecoded!.update, state)).toEqual([
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'mcp-call-1',
+        toolName: 'mcp__apex__apex_delegate_task',
+        result: {
+          content: [{ type: 'text', text: endJson }],
+          details: [{ type: 'content', content: { type: 'text', text: endJson } }],
+        },
+        isError: false,
+      },
+    ])
+  })
+
+  it('maps ACP models and effort levels into an ApexModelCatalog with provider antigravity', () => {
+    const catalog = mapAcpModelsToCatalog(defaultSessionResult(), { acceptsImages: true, apexVersion: '2.0.0' })
+    expect(catalog.apexVersion).toBe('2.0.0')
+    expect(catalog.providers).toEqual([
+      {
+        id: ANTIGRAVITY_PROVIDER_ID,
+        name: 'Antigravity',
+        authMethod: 'oauth',
+        configured: true,
+        modelCount: 2,
+        availableModelCount: 2,
+        enabled: true,
+      },
+    ])
+
+    const neon = catalog.models.find((m) => m.id === 'gemini-4-neon')
+    expect(neon).toMatchObject({
+      key: 'antigravity/gemini-4-neon',
+      provider: 'antigravity',
+      id: 'gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      reasoning: true,
+      input: ['text', 'image'],
+      availableThinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+      available: true,
+      enabled: true,
+    })
+  })
+})
+
+describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
+  it('completes initialize handshake, strips env secrets, opens/resumes sessions, and sets model/effort', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_params, id) => server.respond(id, defaultSessionResult('sess-new')))
+    server.onRequest('session/resume', (params, id) =>
+      server.respond(id, defaultSessionResult(String(params.sessionId))),
+    )
+    server.onRequest('session/set_config_option', (params, id) => {
+      const configId = String(params.configId)
+      const value = String(params.value)
+      server.respond(id, {
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: configId === 'model' ? value : 'gemini-4-neon' },
+          { id: 'thought_level', category: 'thought_level', currentValue: configId === 'thought_level' ? value : 'high' },
+        ],
+      })
+    })
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+
+    const prevKey = process.env.GEMINI_API_KEY
+    process.env.GEMINI_API_KEY = 'must-be-stripped'
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({
+      clientVersion: '1.2.3',
+      spawner: server.spawner,
+      onEvent: (env) => events.push(env),
+    })
+
+    try {
+      expect(client.getDaemonSnapshot().value).toBe('idle')
+
+      const runtime = await client.startSession({
+        cwd: '/repo/demo',
+        mcpServers: [{ type: 'http', name: 'apex', url: 'http://127.0.0.1:4321/mcp' }],
+        model: 'antigravity/gemini-4-neon',
+        thinkingLevel: 'high',
+      })
+
+      expect(server.spawnCalls).toHaveLength(1)
+      expect(server.spawnCalls[0]!.argv).toEqual(['acp', '--stdio', '--process-per-session', '--sandbox'])
+      expect(server.spawnCalls[0]!.env.GEMINI_API_KEY).toBeUndefined()
+
+      expect(client.getDaemonSnapshot().value).toBe('ready')
+      expect(client.getDaemonSnapshot().context.capabilities).toMatchObject({
+        image: true,
+        resume: true,
+        mcpHttp: true,
+        systemPromptAppend: true,
+        promptSteer: true,
+      })
+
+      expect(runtime.runtimeId).toBe('antigravity:sess-new')
+      expect(runtime.model?.id).toBe('gemini-4-neon')
+      expect(runtime.thinkingLevel).toBe('high')
+
+      const initCall = server.received.find((m) => m.method === 'initialize')
+      expect(initCall?.params).toMatchObject({
+        protocolVersion: 1,
+        clientInfo: { name: 'apex', version: '1.2.3' },
+      })
+
+      const newSessionCall = server.received.find((m) => m.method === 'session/new')
+      expect(newSessionCall?.params).toMatchObject({
+        cwd: '/repo/demo',
+        mcpServers: [{ type: 'http', name: 'apex', url: 'http://127.0.0.1:4321/mcp' }],
+      })
+
+      const resumed = await client.startSession({ cwd: '/repo/demo', sessionId: 'sess-existing' })
+      expect(resumed.runtimeId).toBe('antigravity:sess-existing')
+      expect(server.received.some((m) => m.method === 'session/resume' && m.params?.sessionId === 'sess-existing')).toBe(
+        true,
+      )
+      expect(client.listRuntimes()).toHaveLength(2)
+
+      await client.sendCommand('antigravity:sess-new', { type: 'set_model', modelId: 'gemini-3-pro' })
+      await client.sendCommand('antigravity:sess-new', { type: 'set_thinking_level', level: 'low' })
+
+      const catalog = await client.discoverModels('/repo/demo')
+      expect(catalog.models.some((m) => m.id === 'gemini-4-neon')).toBe(true)
+
+      await client.stopSession('antigravity:sess-new')
+      expect(client.listRuntimes()).toHaveLength(1)
+      expect(events.some((e) => e.runtimeId === 'antigravity:sess-new' && e.event.type === 'runtime_exit')).toBe(true)
+
+      await client.dispose()
+      expect(client.getDaemonSnapshot().value).toBe('stopped')
+      expect(server.terminated).toBe(true)
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = prevKey
+    }
+  })
+
+  it('streams chunks, tools, usage, and handles interactive permission dialog roundtrip', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_params, id) => server.respond(id, defaultSessionResult('sess-stream')))
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({
+      spawner: server.spawner,
+      onEvent: (env) => events.push(env),
+    })
+
+    const runtime = await client.startSession({ cwd: '/repo/demo' })
+
+    server.onRequest('session/prompt', (_params, id) => {
+      server.notify('session/update', {
+        sessionId: 'sess-stream',
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking files' } },
+      })
+      server.notify('session/update', {
+        sessionId: 'sess-stream',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tool-1',
+          kind: 'execute',
+          title: 'Run vitest',
+          rawInput: { command: 'npx vitest' },
+        },
+      })
+
+      void server
+        .sendServerRequest('session/request_permission', {
+          sessionId: 'sess-stream',
+          toolCall: { toolCallId: 'tool-1', title: 'Run vitest', kind: 'execute' },
+          options: [
+            { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'deny-1', name: 'Deny', kind: 'reject_once' },
+          ],
+        })
+        .then((permReply) => {
+          expect(permReply.result).toEqual({ outcome: { outcome: 'selected', optionId: 'allow-1' } })
+          server.notify('session/update', {
+            sessionId: 'sess-stream',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'tool-1',
+              status: 'completed',
+              rawOutput: '10 passed',
+            },
+          })
+          server.notify('session/update', {
+            sessionId: 'sess-stream',
+            update: { sessionUpdate: 'usage_update', used: 1200, size: 100000 },
+          })
+          server.notify('session/update', {
+            sessionId: 'sess-stream',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All tests passed.' } },
+          })
+          server.respond(id, { stopReason: 'end_turn', usage: { inputTokens: 1000, outputTokens: 200 } })
+        })
+    })
+
+    const unsubscribe = client.subscribe((env) => {
+      if (env.event.type === 'extension_ui_request' && typeof env.event.id === 'string') {
+        expect(env.event.method).toBe('select')
+        expect(env.event.options).toEqual(['Allow once', 'Deny'])
+        client.respondToPermission(env.event.id, { value: 'Allow once' })
+      }
+    })
+
+    const result = await client.sendCommand(runtime.runtimeId, { type: 'prompt', message: 'Run the tests' })
+    unsubscribe()
+
+    expect(result).toMatchObject({ stopReason: 'end_turn' })
+    const types = events.map((e) => e.event.type)
+    expect(types).toContain('agent_start')
+    expect(types).toContain('turn_start')
+    expect(types).toContain('message_update')
+    expect(types).toContain('tool_execution_start')
+    expect(types).toContain('extension_ui_request')
+    expect(types).toContain('extension_ui_resolved')
+    expect(types).toContain('tool_execution_end')
+    expect(types).toContain('context_usage')
+    expect(types).toContain('message_end')
+    expect(types).toContain('agent_end')
+
+    await client.dispose()
+  })
+
+  it('supports mid-turn concurrent session/prompt steering and session/cancel abort', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_params, id) => server.respond(id, defaultSessionResult('sess-steer')))
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+
+    const promptIds: Array<number | string> = []
+    server.onRequest('session/prompt', (_params, id) => {
+      promptIds.push(id)
+      if (promptIds.length === 2) {
+        // agy 1.5+ ends the superseded prompt and continues under the steering prompt.
+        server.respond(promptIds[0]!, { stopReason: 'end_turn' })
+        server.notify('session/update', {
+          sessionId: 'sess-steer',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steered answer.' } },
+        })
+        server.respond(promptIds[1]!, { stopReason: 'end_turn' })
+      }
+    })
+
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({
+      spawner: server.spawner,
+      onEvent: (env) => events.push(env),
+    })
+
+    const runtime = await client.startSession({ cwd: '/repo/demo' })
+    const turnPromise = client.sendCommand(runtime.runtimeId, { type: 'prompt', message: 'First task' })
+
+    // Wait a tick for the initial session/prompt to be dispatched.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const steerResult = await client.sendCommand(runtime.runtimeId, { type: 'steer', message: 'Actually focus on X' })
+    expect(steerResult).toEqual({ accepted: true, steers: 1 })
+
+    const finalResult = await turnPromise
+    expect(finalResult).toEqual({ stopReason: 'end_turn' })
+    expect(promptIds).toHaveLength(2)
+    expect(
+      events.some(
+        (e) =>
+          e.event.type === 'message_update' &&
+          (e.event.assistantMessageEvent as { delta?: string } | undefined)?.delta === 'Steered answer.',
+      ),
+    ).toBe(true)
+
+    await client.sendCommand(runtime.runtimeId, { type: 'abort' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(
+      server.received.some((m) => m.method === 'session/cancel' && m.params?.sessionId === 'sess-steer'),
+    ).toBe(true)
+
+    await client.dispose()
+  })
+
+  it('verifies Google One subscription tiers and honors PI_AGY_ALLOWED_TIER_PREFIXES', async () => {
+    expect(isAllowedAntigravityTier(undefined, {})).toBe(true)
+    expect(isAllowedAntigravityTier('', {})).toBe(true)
+    expect(isAllowedAntigravityTier('g1-pro-tier', {})).toBe(true)
+    expect(isAllowedAntigravityTier('G1-ULTRA', {})).toBe(true)
+    expect(isAllowedAntigravityTier('free-tier', {})).toBe(false)
+    expect(isAllowedAntigravityTier('enterprise-pro', { PI_AGY_ALLOWED_TIER_PREFIXES: 'g1-, enterprise-' })).toBe(true)
+    expect(isAllowedAntigravityTier('free-tier', { PI_AGY_ALLOWED_TIER_PREFIXES: 'g1-, enterprise-' })).toBe(false)
+
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+
+    let nextTier = { id: 'free-tier', name: 'Free Tier' }
+    server.onRequest('session/new', (_params, id) =>
+      server.respond(id, {
+        ...defaultSessionResult('sess-tier'),
+        _meta: { antigravity: { tier: nextTier } },
+      }),
+    )
+
+    const client = new AntigravityAcpClient({ spawner: server.spawner })
+    const prevPrefixes = process.env.PI_AGY_ALLOWED_TIER_PREFIXES
+    try {
+      delete process.env.PI_AGY_ALLOWED_TIER_PREFIXES
+      await expect(client.startSession({ cwd: '/repo/demo' })).rejects.toThrow(/free-tier.*PI_AGY_ALLOWED_TIER_PREFIXES/i)
+      expect(server.received.some((m) => m.method === 'session/close' && m.params?.sessionId === 'sess-tier')).toBe(true)
+      expect(client.listRuntimes()).toHaveLength(0)
+
+      process.env.PI_AGY_ALLOWED_TIER_PREFIXES = 'g1-, corp-'
+      nextTier = { id: 'corp-team', name: 'Corp Team' }
+      const allowed = await client.startSession({ cwd: '/repo/demo' })
+      expect(allowed.runtimeId).toBe('antigravity:sess-tier')
+    } finally {
+      if (prevPrefixes === undefined) delete process.env.PI_AGY_ALLOWED_TIER_PREFIXES
+      else process.env.PI_AGY_ALLOWED_TIER_PREFIXES = prevPrefixes
+      await client.dispose()
+    }
+  })
+
+  it('detects auth errors and performs a one-shot daemon restart retry before surfacing agy login guidance', async () => {
+    expect(isAntigravityAuthError(new JsonRpcRemoteError('session/new', { code: -32000, message: 'Auth required' }))).toBe(true)
+    expect(isAntigravityAuthError(new Error('HTTP 401 Unauthorized'))).toBe(true)
+    expect(isAntigravityAuthError(new Error('User is unauthenticated, please login'))).toBe(true)
+    expect(isAntigravityAuthError(new Error('HTTP 403 Forbidden'))).toBe(true)
+    expect(isAntigravityAuthError(new Error('Workspace path not found'))).toBe(false)
+
+    // Case 1: first attempt fails with auth error, one-shot retry succeeds on restarted daemon.
+    const servers: FakeAgyServer[] = []
+    const spawner: AcpProcessSpawner = (executable, argv, options) => {
+      const server = new FakeAgyServer()
+      const idx = servers.length
+      servers.push(server)
+      server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+      server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+      server.onRequest('session/new', (_params, id) => {
+        if (idx === 0) {
+          server.respondError(id, -32000, 'Authentication required')
+          return
+        }
+        server.respond(id, {
+          ...defaultSessionResult('sess-recovered'),
+          _meta: { antigravity: { tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' } } },
+        })
+      })
+      return server.spawner(executable, argv, options)
+    }
+
+    const client = new AntigravityAcpClient({ spawner })
+    const runtime = await client.startSession({ cwd: 'C:\\Users\\Dev\\Project' })
+    expect(servers).toHaveLength(2)
+    expect(servers[0]!.terminated).toBe(true)
+    expect(runtime.runtimeId).toBe('antigravity:sess-recovered')
+    expect(runtime.cwd).toBe('C:\\Users\\Dev\\Project')
+    await client.dispose()
+
+    // Case 2: both initial attempt and retry fail with auth error -> surfaces agy login message after 2 attempts.
+    const failingServers: FakeAgyServer[] = []
+    const failingSpawner: AcpProcessSpawner = (executable, argv, options) => {
+      const server = new FakeAgyServer()
+      failingServers.push(server)
+      server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+      server.onRequest('session/new', (_params, id) => server.respondError(id, -32000, 'Unauthenticated'))
+      return server.spawner(executable, argv, options)
+    }
+
+    const failingClient = new AntigravityAcpClient({ spawner: failingSpawner })
+    await expect(failingClient.startSession({ cwd: '/repo/demo' })).rejects.toThrow(/agy login/i)
+    expect(failingServers).toHaveLength(2)
+    await failingClient.dispose()
+  })
+
+  it('gracefully omits systemPromptAppend when daemon does not advertise systemPrompt.append capability', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) =>
+      server.respond(
+        id,
+        defaultInitResult({
+          agentCapabilities: {
+            promptCapabilities: { image: true },
+            sessionCapabilities: { resume: {}, load: {} },
+            mcpCapabilities: { http: true },
+          },
+        }),
+      ),
+    )
+    server.onRequest('session/new', (_params, id) => server.respond(id, defaultSessionResult('sess-no-append')))
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+
+    const client = new AntigravityAcpClient({ spawner: server.spawner })
+    const runtime = await client.startSession({
+      cwd: '/repo/demo',
+      systemPromptAppend: 'Use apex_delegate_task for parallel work.',
+    })
+    expect(runtime.runtimeId).toBe('antigravity:sess-no-append')
+
+    const newSessionCall = server.received.find((m) => m.method === 'session/new')
+    expect(newSessionCall?.params?._meta).toBeUndefined()
+
+    await client.dispose()
+  })
+})

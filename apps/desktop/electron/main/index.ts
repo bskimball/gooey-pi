@@ -39,7 +39,10 @@ import {
 	type RuntimeInfo,
 	type ThemeMode,
 } from "../../src/types/api";
+import { AgentEventCoalescer } from "./agent-event-coalescer";
 import { AgentRpcManager, PI_RPC_ADAPTER } from "./agent-rpc";
+import { NativeHarnessManager } from "./native-harnesses/manager";
+import { createCompositeAgentManager, createCompositeSessionService, createNativeCollaborationAdapter, createNativeModelCatalog, createNativeSessionService } from "./collaboration/composite-harness";
 import { installApplicationMenu } from "./application-menu";
 import { enableInspectorWindow } from "./inspector-window";
 import { MacBackgroundController, shouldStartInBackground } from "./background";
@@ -124,6 +127,9 @@ import { INTERACTIVE_PREVIEW_SCHEME, isProjectPreviewPartition, projectPreviewUr
 import { DesignBridge } from "./design/agent-bridge";
 import { installDesignFrameProtocol } from "./design/frame-protocol";
 import { DesignStoreService } from "./design/store";
+import { McpHubAgentBridge } from "./mcp-hub/agent-bridge";
+import { McpHubService } from "./mcp-hub/service";
+import { McpHubStore } from "./mcp-hub/store";
 
 protocol.registerSchemesAsPrivileged([
 	{ scheme: INTERACTIVE_PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
@@ -137,6 +143,8 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null;
 let ipc: IpcRegistration | null = null;
 let piAgents: AgentRpcManager | null = null;
+let nativeHarnesses: NativeHarnessManager | null = null;
+let agentEvents: AgentEventCoalescer | undefined;
 let activityCoordinator: ActivityCoordinatorService | null = null;
 let sessionWatches: SessionWatchService | null = null;
 let terminals: TerminalService | null = null;
@@ -155,6 +163,8 @@ let backgroundJobBridge: BackgroundJobBridge | null = null;
 let desktopUiBridge: DesktopUiBridge | null = null;
 let designStore: DesignStoreService | null = null;
 let designBridge: DesignBridge | null = null;
+let mcpHubService: McpHubService | null = null;
+let mcpHubBridge: McpHubAgentBridge | null = null;
 let backgroundMode: MacBackgroundController | null = null;
 const shutdown = createAppShutdown();
 let trustedRendererUrl = "";
@@ -172,10 +182,12 @@ installCrashGuards({
 		}
 	},
 	cleanup: async () => {
+		agentEvents?.dispose();
 		piAgents?.beginShutdown();
 		beginProcessShutdown();
 		await Promise.allSettled([
 			piAgents?.stopAll() ?? Promise.resolve(),
+			nativeHarnesses?.dispose() ?? Promise.resolve(),
 			stopChildProcesses(),
 		]);
 	},
@@ -1210,16 +1222,49 @@ async function bootstrap(): Promise<void> {
 		extensionPath: piBrowserExtensionPath,
 		skillPath: browserSkillPath,
 	});
+	const localDesignStore = new DesignStoreService();
+	designStore = localDesignStore;
+	const localMcpHub = new McpHubService(new McpHubStore(join(userDataPath, "mcp-hub.json")));
+	mcpHubService = localMcpHub;
+	if (stateStore.getSettings().computerUseEnabled && cuaDriver.executable()) {
+		await localMcpHub.syncComputerUseServer(cuaDriver.executable(), true);
+	}
+	const localMcpHubBridge = new McpHubAgentBridge(localMcpHub);
+	mcpHubBridge = localMcpHubBridge;
+	localMcpHub.onChanged(() => {
+		const renderer = mainWindow?.webContents;
+		if (
+			!isShutdownStarted(shutdown) &&
+			renderer &&
+			!renderer.isDestroyed() &&
+			isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
+			isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
+		) {
+			renderer.send("mcp-hub:changed");
+		}
+	});
+	const nativeHarnessesInstance = new NativeHarnessManager({
+		authorizeCwd,
+		git,
+		mcpServices: { git, browser: browserService, design: localDesignStore, mcpHub: localMcpHub },
+		sessionStorePath: join(userDataPath, "native-sessions.json"),
+		appVersion: app.getVersion(),
+	});
+	nativeHarnesses = nativeHarnessesInstance;
+	const sessions = createCompositeSessionService(piSessions, nativeHarnessesInstance);
+	const agents = createCompositeAgentManager(piManager, nativeHarnessesInstance);
+	const nativeAgents = createNativeCollaborationAdapter(nativeHarnessesInstance);
 	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager,
-		async (spaceId) => sessionWatches?.unwatch({ spaceId, all: true }));
-	const watches = new SessionWatchService({ store: stateStore, projects: piProjects, sessions: piSessions, agents: piManager, coordinator });
+		async (spaceId) => sessionWatches?.unwatch({ spaceId, all: true }), sessions);
+	const watches = new SessionWatchService({ store: stateStore, projects: piProjects, sessions, agents, coordinator });
 	sessionWatches = watches;
 	activityCoordinator = coordinator;
 	const handoffs = new HandoffService({
 		filePath: join(userDataPath, "handoffs.json"),
 		projects: piProjects,
-		sessions: piSessions,
-		agents: piManager,
+		sessions,
+		agents: { ...agents, start: piManager.start.bind(piManager), pinAttachment: piManager.pinAttachment.bind(piManager), command: piManager.command.bind(piManager) },
+		native: nativeAgents,
 		coordinator,
 		globalPath: () => stateStore.snapshot().globalCoordinatorSession,
 		grants: () => stateStore.getProjects(),
@@ -1232,11 +1277,11 @@ async function bootstrap(): Promise<void> {
 		authorizedProjects: () => stateStore.getProjects(),
 		extensionPath: collaborationExtensionPath,
 		projects: piProjects,
-		sessions: { pi: piSessions },
-		agents: { pi: piManager },
-		catalogs: { pi: piCatalog },
-		disabledProviders: { pi: piDisabledProviders },
-		disabledModels: { pi: piDisabledModels },
+		sessions: { pi: piSessions, native: createNativeSessionService(nativeHarnessesInstance) },
+		agents: { pi: piManager, native: nativeAgents },
+		catalogs: { pi: piCatalog, native: createNativeModelCatalog(nativeHarnessesInstance) },
+		disabledProviders: { pi: piDisabledProviders, native: piDisabledProviders },
+		disabledModels: { pi: piDisabledModels, native: piDisabledModels },
 	});
 	const jobsBridge = new BackgroundJobBridge((event) => {
 		const renderer = mainWindow?.webContents;
@@ -1267,8 +1312,6 @@ async function bootstrap(): Promise<void> {
 		},
 	});
 	desktopUiBridge = uiBridge;
-	const localDesignStore = new DesignStoreService();
-	designStore = localDesignStore;
 	const localDesignBridge = new DesignBridge({
 		store: localDesignStore,
 		emitEvent: (event) => {
@@ -1292,6 +1335,7 @@ async function bootstrap(): Promise<void> {
 		jobsBridge.start(),
 		uiBridge.start(),
 		localDesignBridge.start(),
+		localMcpHubBridge.start(),
 	]);
 	agentScheduleBridges = [piScheduleBridge];
 	agentBrowserBridge = browserBridge;
@@ -1322,6 +1366,7 @@ async function bootstrap(): Promise<void> {
 			["background jobs", jobsBridge, environment.APEX_BACKGROUND_JOBS_TOKEN],
 			["desktop ui", uiBridge, environment.APEX_DESKTOP_UI_TOKEN],
 			["design", localDesignBridge, environment.APEX_DESIGN_TOKEN],
+			["mcp hub", localMcpHubBridge, environment.APEX_MCP_HUB_TOKEN],
 		];
 		for (const [name, bridge, token] of claims) {
 			try {
@@ -1370,6 +1415,8 @@ async function bootstrap(): Promise<void> {
 			APEX_DESKTOP_UI_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'desktopUi').filename, extensionPathContext),
 			...localDesignBridge.environmentFor(scope),
 			APEX_DESIGN_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'design').filename, extensionPathContext),
+			...localMcpHubBridge.environmentFor(scope),
+			APEX_MCP_HUB_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'mcpHub').filename, extensionPathContext),
 			GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: piFastModeExtensionPath,
 			GOOEYPI_CUA_DRIVER_PATH: stateStore.getSettings().computerUseEnabled
 				? (cuaDriver.executable() ?? undefined)
@@ -1431,6 +1478,7 @@ async function bootstrap(): Promise<void> {
 			sessionHandoff,
 			extensionPathContext,
 			agents: piManager,
+			nativeHarnesses: nativeHarnessesInstance,
 			coordinator,
 			watches,
 			isShutdownStarted: () => isShutdownStarted(shutdown),
@@ -1439,6 +1487,7 @@ async function bootstrap(): Promise<void> {
 			backgroundJobs: jobsBridge,
 			desktopUi: uiBridge,
 			design: { store: localDesignStore, bridge: localDesignBridge },
+			mcpHub: localMcpHub,
 			git,
 			plugins: piPlugins,
 			catalog: piCatalog,
@@ -1475,8 +1524,8 @@ async function bootstrap(): Promise<void> {
 		notification.show();
 	});
 	watches.start();
-	// Runtime events share one trusted renderer forwarding path.
-	const forwardAgentEvent = (envelope: ApexEventEnvelope): void => {
+	// Runtime and native catalog events share one trusted renderer forwarding path.
+	const trustedRuntimeRenderer = () => {
 		const renderer = mainWindow?.webContents;
 		if (
 			!isShutdownStarted(shutdown) &&
@@ -1485,10 +1534,16 @@ async function bootstrap(): Promise<void> {
 			isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
 			isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
 		) {
-			renderer.send("agent:event", envelope);
+			return renderer;
 		}
 	};
-	piManager.setEventSink(forwardAgentEvent);
+	const forwardAgentEvent = (envelope: ApexEventEnvelope): void => {
+		trustedRuntimeRenderer()?.send("agent:event", envelope);
+	};
+	nativeHarnessesInstance.onSessionsChanged(() => trustedRuntimeRenderer()?.send("sessions:changed", { harness: "native" }));
+	agentEvents = new AgentEventCoalescer(forwardAgentEvent);
+	piManager.setEventSink((envelope) => agentEvents?.push(envelope));
+	nativeHarnessesInstance.setEventSink((envelope) => agentEvents?.push(envelope));
 	updates.setEventSink((state: AppUpdateState) => {
 		const renderer = mainWindow?.webContents;
 		if (
@@ -1701,6 +1756,7 @@ app.on("before-quit", (event) => {
 	backgroundMode?.dispose();
 	updateService?.dispose();
 	quotaService?.dispose();
+	agentEvents?.dispose();
 	piAgents?.beginShutdown();
 	beginProcessShutdown();
 	beginPluginDiscoveryShutdown();
@@ -1716,9 +1772,12 @@ app.on("before-quit", (event) => {
 		desktopUiBridge?.stop() ?? Promise.resolve(),
 		designBridge?.stop() ?? Promise.resolve(),
 		Promise.resolve(designStore?.dispose()),
+		mcpHubBridge?.stop() ?? Promise.resolve(),
+		mcpHubService?.close() ?? Promise.resolve(),
 		automation?.stop() ?? Promise.resolve(),
 		terminals?.killAll() ?? Promise.resolve(),
 		piAgents?.stopAll() ?? Promise.resolve(),
+		nativeHarnesses?.dispose() ?? Promise.resolve(),
 		stopChildProcesses(),
 	])
 		.then(async () => {

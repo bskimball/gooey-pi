@@ -1,5 +1,5 @@
 import type { MessagePart, TranscriptMessage } from '@/types/api'
-import { extractStaticToolCalls, pairToolCalls, parseSpecialistRecords, type PiSpecialistSummary } from '@/lib/specialist-records'
+import { extractStaticToolCalls, isNativeSpecialistTool, pairToolCalls, parseSpecialistRecords, type PiSpecialistSummary } from '@/lib/specialist-records'
 
 export type { PiSpecialistSummary } from '@/lib/specialist-records'
 
@@ -144,10 +144,25 @@ function sameItems<T>(left: readonly T[], right: readonly T[]): boolean {
   return left.length === right.length && left.every((item, index) => item === right[index])
 }
 
+function isWidgetTool(name: string): boolean {
+  return WIDGET_TOOLS.has(name) || isNativeSpecialistTool(name)
+}
+
+function isWidgetCallPart(part: Extract<MessagePart, { type: 'toolCall' }>): boolean {
+  if (isWidgetTool(part.name)) return true
+  if (part.args && typeof part.args === 'object' && !Array.isArray(part.args)) {
+    const rec = part.args as Record<string, unknown>
+    const wrapped = typeof rec.ToolName === 'string' ? rec.ToolName : typeof rec.toolName === 'string' ? rec.toolName : undefined
+    if (wrapped && isNativeSpecialistTool(wrapped)) return true
+  }
+  return false
+}
+
 function summarizeMessage(message: TranscriptMessage, previous?: MessageSummary): MessageSummary {
   let toolCount = 0
   let lastText: string | undefined
   let widgetParts: MessagePart[] = []
+  const wrappedWidgetCallIds = new Set<string>()
   for (const part of Array.isArray(message.parts) ? message.parts : EMPTY_PARTS) {
     if (part.type === 'text') {
       lastText = part.text
@@ -155,8 +170,14 @@ function summarizeMessage(message: TranscriptMessage, previous?: MessageSummary)
     }
     if (part.type === 'toolCall') {
       toolCount += 1
-      if (WIDGET_TOOLS.has(part.name)) widgetParts.push(part)
-    } else if (part.type === 'toolResult' && (part.name === undefined || WIDGET_TOOLS.has(part.name))) {
+      if (isWidgetCallPart(part)) {
+        widgetParts.push(part)
+        if (part.id && !isWidgetTool(part.name)) wrappedWidgetCallIds.add(part.id)
+      }
+    } else if (
+      part.type === 'toolResult' &&
+      (part.name === undefined || isWidgetTool(part.name) || (part.toolCallId !== undefined && wrappedWidgetCallIds.has(part.toolCallId)))
+    ) {
       // Unnamed results participate in the parser's cross-message pairing too.
       widgetParts.push(part)
     }

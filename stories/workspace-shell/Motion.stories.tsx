@@ -22,7 +22,7 @@ function NavigationPreview({ reduced, theme, expandProjects = false }: { reduced
     installHostFixture(
       createApexStoryFixture(
         {
-          app: { getMeta: async () => ({ ...createStoryMeta(), harnesses: { pi: { path: '/storybook/bin/pi', version: 'fixture' } } }) },
+          app: { getMeta: async () => ({ ...createStoryMeta(), harnesses: { pi: { path: '/storybook/bin/pi', version: 'fixture' }, native: { path: '/storybook/bin/codex', version: 'fixture' } } }) },
           projects: { list: async () => projects, touch: async () => true },
           sessions: {
             list: async () => sessions,

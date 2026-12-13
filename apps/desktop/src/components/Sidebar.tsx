@@ -21,10 +21,12 @@ import {
   FolderPlus,
   FunnelSimple,
   Gauge,
+  Lightning,
   MagnifyingGlass,
   NotePencil,
   Package,
   PushPin,
+  Robot,
   SidebarLeft,
   Trash,
   X,
@@ -41,7 +43,7 @@ import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
-import { ApexButton, EmptyState, IconButton, Modal, useFocusTrap } from './ui'
+import { ApexButton, EmptyState, IconButton, Modal, Segmented, useFocusTrap } from './ui'
 import { prefersInstantMotion, useInstantMotion } from './ContentMotion'
 import { ProjectSessionList, SidebarPresenceRow, SidebarRowMenu, SidebarSelectionMark, SIDEBAR_SELECTION_TRANSITION } from './SidebarMotion'
 import { SessionStatusGlyph, SidebarAttentionGroups, WorkingDot } from './SidebarAttention'
@@ -53,10 +55,15 @@ const sidebarLayoutStyles = stylex.create({
   inlineTitleActions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 },
   collapsedTitlebar: { height: 0, flexBasis: 0, overflow: 'hidden' },
   topPrimary: { paddingTop: 8 },
+  harnessSwitcher: { display: 'grid', width: '100%' },
   searchRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
   searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   instantDestination: { '::before': { transition: 'none' } },
+  nativeDestinations: {
+    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    '::before': { width: 'calc((100% - 4px) / 3)' },
+  },
   quotaSelected: { '--i': '4' },
   navCountUrgent: {
     color: 'var(--warning)',
@@ -135,6 +142,10 @@ const sidebarLayoutStyles = stylex.create({
 })
 
 const PROJECT_SORT_LABEL_KEYS = { recent: 'projects.sort.recent', alphabetical: 'projects.sort.alphabetical' } as const satisfies Record<ProjectSortMode, MessageKey>
+const HARNESS_SWITCHER_OPTIONS: Array<{ value: HarnessId; label: string }> = [
+  { value: 'pi', label: 'Pi' },
+  { value: 'native', label: 'Native' },
+]
 
 export interface SidebarProps {
   projects: ProjectRecord[]
@@ -144,6 +155,7 @@ export interface SidebarProps {
   activeSessionId?: string
   activeView: WorkspaceView
   activeHarness?: HarnessId
+  onSwitchHarness?(harness: HarnessId): void
   activityAlertCount?: number
   activityAlertUrgent?: boolean
   clearedAttention?: Record<string, string>
@@ -169,6 +181,7 @@ export interface SidebarProps {
   /** Sessions held by another live Apex app, keyed by session file path. */
   runtimeOwners?: ReadonlyMap<string, RuntimeOwnerView>
   onContinueInVsCode?(session: SessionRecord): void
+  onOpenSessionInHarness?(session: SessionRecord, targetHarness: HarnessId): void
   finishedSessions?: ReadonlySet<string>
   taskActionPending?: boolean
   sideConversations?: readonly SideConversation[]
@@ -268,7 +281,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', onSwitchHarness, activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -464,6 +477,16 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
             </div>
 
             <nav className={`sidebar__primary ${stylex.props(sidebarStyles.sidebarPrimary, collapseTitlebar && sidebarLayoutStyles.topPrimary).className ?? ""}`} aria-label="Primary">
+              {onSwitchHarness ? (
+                <div {...stylex.props(sidebarLayoutStyles.harnessSwitcher)}>
+                  <Segmented<HarnessId>
+                    label="Workspace harness"
+                    value={activeHarness}
+                    options={HARNESS_SWITCHER_OPTIONS}
+                    onChange={onSwitchHarness}
+                  />
+                </div>
+              ) : null}
               <div {...stylex.props(sidebarLayoutStyles.searchRow)}>
                 <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch, sidebarLayoutStyles.searchField).className ?? ""}`}>
                   <MagnifyingGlass size={13} />
@@ -481,7 +504,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                   </div>
                 ) : null}
               </div>
-              <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, skipEnter && sidebarLayoutStyles.instantDestination, activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
+              <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, activeHarness === 'native' && sidebarLayoutStyles.nativeDestinations, skipEnter && sidebarLayoutStyles.instantDestination, activeHarness !== 'native' && activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
                 <button type="button" title={t('nav.projects')} aria-current={activeView === 'projects' ? 'page' : undefined} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
                 <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}>
                   <Stack size={16} />
@@ -495,8 +518,12 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                   ) : null}
                   <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span>
                 </button>
-                <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
-                <button type="button" title={t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
+                {activeHarness !== 'native' ? (
+                  <>
+                    <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
+                    <button type="button" title={t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
+                  </>
+                ) : null}
                 <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
               </div>
             </nav>
@@ -667,6 +694,19 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                       <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu key="session-menu" kind="session" label="Session options" instant={skipEnter}>
                                         <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
                                         <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
+                                        {onOpenSessionInHarness && session.role !== 'coordinator' ? (() => {
+                                          const sourceHarness: HarnessId = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
+                                          const targetHarness: HarnessId = sourceHarness === 'native' ? 'pi' : 'native'
+                                          return (
+                                            <button
+                                              type="button"
+                                              onClick={() => { setSessionMenu(null); onOpenSessionInHarness(session, targetHarness) }}
+                                            >
+                                              {targetHarness === 'native' ? <Lightning size={12} /> : <Robot size={12} />}
+                                              {targetHarness === 'native' ? ' Open in Native' : ' Open in Pi'}
+                                            </button>
+                                          )
+                                        })() : null}
                                         {onContinueInVsCode && !runtimeOwners?.has(session.filePath) ? <button
                                           type="button"
                                           disabled={sessionRunning || effectiveStatus === 'waiting'}
@@ -717,6 +757,7 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.activeSessionId === next.activeSessionId
     && previous.activeView === next.activeView
     && previous.activeHarness === next.activeHarness
+    && previous.onSwitchHarness === next.onSwitchHarness
     && previous.activityAlertCount === next.activityAlertCount
     && previous.activityAlertUrgent === next.activityAlertUrgent
     && previous.clearedAttention === next.clearedAttention
@@ -738,6 +779,7 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.onArchiveSession === next.onArchiveSession
     && previous.runtimeOwners === next.runtimeOwners
     && previous.onContinueInVsCode === next.onContinueInVsCode
+    && previous.onOpenSessionInHarness === next.onOpenSessionInHarness
     && previous.finishedSessions === next.finishedSessions
     && previous.taskActionPending === next.taskActionPending
     && previous.sideConversations === next.sideConversations

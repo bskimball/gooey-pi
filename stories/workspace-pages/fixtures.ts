@@ -59,7 +59,7 @@ export const catalog: ApexModelCatalog = {
     },
   ],
 }
-export const meta: AppMeta = { version: '1.0.0', platform: 'darwin', homeDir: '/Users/story', harnesses: { pi: { path: '/fixture/pi', version: '1.0.0' } } }
+export const meta: AppMeta = { version: '1.0.0', platform: 'darwin', homeDir: '/Users/story', harnesses: { pi: { path: '/fixture/pi', version: '1.0.0' }, native: { path: '/fixture/codex', version: '1.0.0' } } }
 export const orb: PetDefinition = { id: 'orb', petId: 'orb', displayName: 'Orb', description: 'Built-in companion', source: 'built-in', kind: 'orb' }
 export const spritePet: PetDefinition = { id: 'fixture/sprite', petId: 'sprite', displayName: 'Sprite companion', description: 'Offline sprite fixture', source: 'built-in', kind: 'spritesheet' }
 // The production bundled sheet is served by Storybook, never fetched from a remote URL.

@@ -1,0 +1,942 @@
+import { randomUUID } from 'node:crypto'
+import { clearTimeout, setTimeout } from 'node:timers'
+import * as S from 'effect/Schema'
+import type {
+  ApexEventEnvelope,
+  ApexModelCatalog,
+  NativeEngineDaemonState,
+  NativeEngineStatus,
+  NativeExternalEngineId,
+  NativeHarnessStatusSnapshot,
+  NativeRelayRequest,
+  NativeRelayResult,
+  RuntimeInfo,
+  SessionChangeEvent,
+  SessionRecord,
+  TranscriptMessage,
+} from 'apex-core/types/api'
+import {
+  ANTIGRAVITY_RUNTIME_PREFIX,
+  AntigravityAcpClient,
+  resolveAgyExecutable,
+  type AntigravityCommand,
+} from './antigravity-acp'
+import { CodexAppServerClient, resolveCodexExecutable } from './codex-app-server'
+import { buildThreadContinuityPrompt, isContextOverflowError, threadHistoryPage } from './continuity'
+import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry } from './orchestration'
+import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
+import { buildRelayPacket, decodeNativeRelayRequest, defaultModelForEngine, type RelayGitReader } from './relay'
+import { DesktopSessionProjection } from '../desktop-link-projection'
+import { NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
+
+const CODEX_RUNTIME_PREFIX = 'codex:'
+
+const promptSchema = S.Struct({
+  message: S.String,
+  images: S.optional(S.Array(S.Struct({ type: S.Literal('image'), mimeType: S.String, data: S.String }))),
+})
+
+const NativeStartSchema = S.Struct({
+  cwd: S.NonEmptyString,
+  engine: S.Literals(['codex-app-server', 'antigravity-acp']),
+  model: S.optional(S.NonEmptyString),
+  thinking: S.optional(S.NonEmptyString),
+  fast: S.optional(S.Boolean),
+  sessionId: S.optional(S.NonEmptyString),
+  threadFile: S.optional(S.NonEmptyString),
+  resume: S.optional(S.Boolean),
+  isSubagent: S.optional(S.Boolean),
+  parentRuntimeId: S.optional(S.NonEmptyString),
+  parentTurnId: S.optional(S.NonEmptyString),
+})
+
+export type NativeStartOptions = typeof NativeStartSchema.Type
+
+export interface NativeHarnessManagerOptions {
+  authorizeCwd: (cwd: string) => Promise<string>
+  git?: RelayGitReader
+  mcpServices?: NativeMcpServices
+  sessionStorePath?: string
+  appVersion?: string
+  /** Defaults to autonomous workspace mode ('never') matching Pi / antigravity-native UX. */
+  codexApprovalPolicy?: 'never' | 'on-request'
+  /** Defaults to 'workspace-write' so Codex executes inside the workspace without confirm spam. */
+  codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
+  /** Defaults to approving ACP permission requests per session. */
+  antigravityAutoApprove?: boolean
+  codexClient?: CodexAppServerClient
+  antigravityClient?: AntigravityAcpClient
+  resolveCodex?: () => string
+  resolveAntigravity?: () => string
+}
+
+/**
+ * Normalizes a requested model key for a target native engine. If the user's
+ * Pi model picker currently holds a model from another vendor (e.g. a Gemini
+ * model when starting Codex, or an OpenAI model when starting Antigravity),
+ * falls back cleanly to that engine's flagship model.
+ */
+export function resolveEngineModel(engine: NativeExternalEngineId, rawModel?: string): string {
+  const trimmed = rawModel?.trim()
+  if (!trimmed) return defaultModelForEngine(engine)
+  const slashIndex = trimmed.indexOf('/')
+  const provider = slashIndex > 0 ? trimmed.slice(0, slashIndex).toLowerCase() : ''
+  const bareId = slashIndex > 0 ? trimmed.slice(slashIndex + 1) : trimmed
+  const lowerId = bareId.toLowerCase()
+
+  if (engine === 'codex-app-server') {
+    const looksOpenAi =
+      provider === 'codex' ||
+      provider === 'openai' ||
+      lowerId.startsWith('gpt-') ||
+      lowerId.startsWith('o3') ||
+      lowerId.startsWith('o4') ||
+      lowerId.includes('codex')
+    return looksOpenAi ? bareId : defaultModelForEngine('codex-app-server')
+  }
+
+  const looksGemini =
+    provider === 'antigravity' ||
+    provider === 'agy-acp' ||
+    provider === 'google-ai-ultra' ||
+    provider === 'google' ||
+    lowerId.startsWith('gemini-') ||
+    lowerId.startsWith('antigravity')
+  return looksGemini ? bareId : defaultModelForEngine('antigravity-acp')
+}
+
+function normalizeDaemonState(value: unknown): NativeEngineDaemonState {
+  if (
+    value === 'idle' ||
+    value === 'starting' ||
+    value === 'ready' ||
+    value === 'restarting' ||
+    value === 'stopping' ||
+    value === 'stopped' ||
+    value === 'failed'
+  ) {
+    return value
+  }
+  return 'idle'
+}
+
+function probeExecutable(resolver: () => string): { available: boolean; path: string | null } {
+  try {
+    return { available: true, path: resolver() }
+  } catch {
+    return { available: false, path: null }
+  }
+}
+
+function toApexRuntimeInfo(
+  raw: RuntimeInfo,
+  engine: NativeExternalEngineId,
+  threadFile?: string,
+): RuntimeInfo {
+  return {
+    ...raw,
+    permissionMode: raw.permissionMode ?? 'full',
+    sessionFile: threadFile ?? (raw.sessionId ? toNativeSessionFile(engine, raw.sessionId) : undefined),
+    harness: 'native',
+    engine,
+  }
+}
+
+/**
+ * Coordinates direct, persistent multiplexed daemons for Codex App-Server
+ * (`gpt-6.3-astra`) and Antigravity ACP (`gemini-4-neon`), emitting standard
+ * ApexEventEnvelopes straight into the shared main-process coalescer.
+ */
+export class NativeHarnessManager {
+  private readonly authorizeCwd: (cwd: string) => Promise<string>
+  private readonly git?: RelayGitReader
+  private readonly mcpBridge: ApexNativeMcpBridge
+  private readonly delegation: NativeDelegationRegistry
+  private readonly childFiles = new Set<string>()
+  private readonly sessionStore: NativeSessionStore
+  private readonly aliases = new Map<string, string>()
+  private readonly projections = new Map<string, {
+    engine: NativeExternalEngineId
+    backendSessionId: string
+    backendId: string
+    options: NativeStartOptions
+    anchorEngine: NativeExternalEngineId
+    anchorId: string
+    threadFile: string
+    projection: DesktopSessionProjection
+    pendingContinuityFrom?: number
+    lastOutcome?: 'complete' | 'failed'
+  }>()
+  private readonly sessionListeners = new Set<(event: SessionChangeEvent) => void>()
+  private readonly tenantReleases = new Map<string, () => void>()
+  private readonly appVersion: string
+  private readonly codexApprovalPolicy: 'never' | 'on-request'
+  private readonly codexSandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
+  private readonly antigravityAutoApprove: boolean
+  private readonly resolveCodex: () => string
+  private readonly resolveAntigravity: () => string
+  private codex?: CodexAppServerClient
+  private antigravity?: AntigravityAcpClient
+  private eventSink: (envelope: ApexEventEnvelope) => void = () => undefined
+  private readonly subscribers = new Set<(envelope: ApexEventEnvelope) => void>()
+  private readonly catalogCache = new Map<NativeExternalEngineId, { at: number; value: ApexModelCatalog }>()
+  private readonly failedProbes = new Map<NativeExternalEngineId, number>()
+  private threads?: { at: number; result: Promise<NativeSessionRecord[]> }
+  private readonly discovered = new Map<string, NativeSessionRecord>()
+  private disposed = false
+
+  constructor(options: NativeHarnessManagerOptions) {
+    this.authorizeCwd = options.authorizeCwd
+    this.git = options.git
+    this.delegation = new NativeDelegationRegistry({
+      getCapabilities: async () => nativeCapabilities(await this.nativeCatalog(new Set(), new Set())),
+      // Only the registry supplies this path: the authorized tenant cwd or its new detached checkout.
+      startChild: (child) => this.startAuthorized({ ...child, isSubagent: true }),
+      sendCommand: (id, command) => this.command(id, command),
+      sendPrompt: (id, message) => this.command(id, { type: 'prompt', message }),
+      stopChild: async (id) => { await this.stop(id) },
+      subscribeEvents: (listener) => this.subscribe(listener),
+    })
+    this.mcpBridge = new ApexNativeMcpBridge({ ...(options.mcpServices ?? { git: options.git }), orchestrator: this.delegation,
+      threadHistory: { read: async (file, args) => threadHistoryPage(await this.readSession(file), args) },
+    })
+    this.sessionStore = new NativeSessionStore(options.sessionStorePath)
+    this.appVersion = options.appVersion ?? '0.0.0'
+    this.codexApprovalPolicy = options.codexApprovalPolicy ?? 'never'
+    this.codexSandbox = options.codexSandbox ?? 'workspace-write'
+    this.antigravityAutoApprove = options.antigravityAutoApprove ?? true
+    this.resolveCodex = options.resolveCodex ?? (() => resolveCodexExecutable())
+    this.resolveAntigravity = options.resolveAntigravity ?? (() => resolveAgyExecutable())
+    if (options.codexClient) this.codex = options.codexClient
+    if (options.antigravityClient) this.antigravity = options.antigravityClient
+  }
+
+  async messageDelegatedTask(taskId: string, message: string): Promise<{ ok: boolean; status: string; error?: string }> {
+    return this.delegation.sendMessage(taskId, message)
+  }
+
+  setEventSink(sink: (envelope: ApexEventEnvelope) => void): void {
+    this.eventSink = sink
+  }
+
+  subscribe(sink: (envelope: ApexEventEnvelope) => void): () => void {
+    this.subscribers.add(sink)
+    return () => {
+      this.subscribers.delete(sink)
+    }
+  }
+
+  getForSession(sessionFile: string): RuntimeInfo | undefined {
+    return this.list().find((runtime) => runtime.sessionFile === sessionFile)
+  }
+
+  sessionSnapshot(runtimeId: string) {
+    return { messages: this.currentMessages(runtimeId), dialogs: this.projections.get(runtimeId)?.projection.pendingDialogs() ?? [] }
+  }
+
+  onSessionsChanged(listener: (event: SessionChangeEvent) => void): () => void {
+    this.sessionListeners.add(listener)
+    return () => this.sessionListeners.delete(listener)
+  }
+
+  private sessionsChanged(filePath?: string): void {
+    for (const listener of this.sessionListeners) listener({ filePath, harness: 'native' })
+  }
+
+  private async discoverThreads(): Promise<NativeSessionRecord[]> {
+    if (!this.codex && !probeExecutable(this.resolveCodex).available) return []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const threads = await Promise.race([
+        this.ensureCodex().listThreads(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Thread discovery timed out')), 5_000) }),
+      ])
+      const millis = (value?: number) => {
+        if (value === undefined) return undefined
+        const time = value < 1e12 ? value * 1000 : value
+        return Number.isFinite(new Date(time).getTime()) ? time : undefined
+      }
+      this.discovered.clear()
+      for (const thread of threads) {
+        if (!thread.cwd) continue
+        const createdAt = millis(thread.createdAt)
+        this.discovered.set(toNativeSessionFile('codex-app-server', thread.id), {
+          engine: 'codex-app-server', nativeSessionId: thread.id, cwd: thread.cwd, model: thread.model,
+          title: thread.title, firstPrompt: thread.preview, createdAt, updatedAt: millis(thread.updatedAt) ?? createdAt ?? 0,
+        })
+      }
+      return [...this.discovered.values()]
+    } catch { return [] } finally { clearTimeout(timer) }
+  }
+
+  async listSessions(projectPath?: string, includeArchived = false): Promise<SessionRecord[]> {
+    if (!this.threads || Date.now() - this.threads.at >= 30_000) {
+      this.threads = { at: Date.now(), result: this.discoverThreads() }
+    }
+    const threads = await this.threads.result
+    const project = projectPath && workspaceKey(projectPath)
+    const records = new Map(this.sessionStore.list().map((record) => [toNativeSessionFile(record.engine, record.nativeSessionId), record]))
+    const live = new Map(this.list().map((runtime) => [runtime.sessionFile, runtime]))
+    for (const [file, runtime] of live) {
+      if (!file || records.has(file)) continue
+      const session = parseNativeSessionFile(file)
+      if (session) records.set(file, { ...session, cwd: runtime.cwd, updatedAt: Date.now() })
+    }
+    // Codex discovery also returns the backend IDs of Antigravity-anchored threads.
+    const aliases = new Set([...records.values()].flatMap((record) =>
+      record.bindings?.['codex-app-server']?.sessionId !== record.nativeSessionId ? [record.bindings?.['codex-app-server']?.sessionId] : []))
+    for (const thread of threads) {
+      if (aliases.has(thread.nativeSessionId)) continue
+      const file = toNativeSessionFile(thread.engine, thread.nativeSessionId)
+      const local = records.get(file)
+      records.set(file, local ? { ...thread, ...local } : thread)
+    }
+    const rows: SessionRecord[] = []
+    for (const [filePath, record] of records) {
+      if (this.childFiles.has(filePath) || record.isSubagent || (record.archived && !includeArchived) || (project && workspaceKey(record.cwd) !== project)) continue
+      const runtime = live.get(filePath)
+      if (!runtime && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()) continue
+      const effectiveEngine = record.activeEngine ?? record.engine
+      const outcome = runtime && this.projections.get(runtime.runtimeId)?.lastOutcome
+      const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : outcome ?? 'idle'
+      const row = {
+        id: filePath, filePath, harness: 'native' as const, projectPath: record.cwd, depth: 0,
+        provider: effectiveEngine === 'codex-app-server' ? 'codex' : 'antigravity',
+        model: runtime?.model?.id ?? record.model, thinkingLevel: runtime?.thinkingLevel ?? record.thinking,
+        status,
+        title: record.title || record.firstPrompt || 'New session', firstPrompt: record.firstPrompt,
+        preview: record.firstPrompt, archived: record.archived ?? false, messageCount: record.messageCount ?? 0,
+        createdAt: new Date(record.createdAt ?? record.updatedAt).toISOString(),
+        updatedAt: new Date(record.updatedAt).toISOString(),
+      }
+      rows.push(row)
+    }
+    return rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  }
+
+  async getSessionRecord(filePath: string): Promise<SessionRecord | undefined> {
+    const parsed = parseNativeSessionFile(filePath)
+    if (!parsed) return undefined
+    const existing = this.sessionStore.getByFilePath(filePath) ?? this.discovered.get(filePath)
+    if (!existing) {
+      const all = await this.listSessions(undefined, true)
+      return all.find((row) => row.filePath === filePath)
+    }
+    const effectiveEngine = existing.activeEngine ?? existing.engine
+    return {
+      id: filePath,
+      filePath,
+      harness: 'native',
+      projectPath: existing.cwd,
+      depth: 0,
+      provider: effectiveEngine === 'codex-app-server' ? 'codex' : 'antigravity',
+      model: existing.model,
+      thinkingLevel: existing.thinking,
+      status: 'idle',
+      title: existing.title || existing.firstPrompt || 'New session',
+      preview: existing.firstPrompt,
+      archived: existing.archived ?? false,
+      createdAt: new Date(existing.createdAt ?? existing.updatedAt).toISOString(),
+      updatedAt: new Date(existing.updatedAt).toISOString(),
+    }
+  }
+
+  async importSession(options: {
+    cwd: string
+    title?: string
+    firstPrompt?: string
+    messages: readonly TranscriptMessage[]
+    sourceFile?: string
+    engine?: NativeExternalEngineId
+  }): Promise<SessionRecord> {
+    const cwd = await this.authorizeCwd(options.cwd)
+    const engine: NativeExternalEngineId = options.engine ?? 'antigravity-acp'
+    const nativeSessionId = randomUUID()
+    const filePath = toNativeSessionFile(engine, nativeSessionId)
+    const now = Date.now()
+    const firstUserText = options.firstPrompt?.trim()
+      || options.messages.find((m) => m.role === 'user')?.parts.find((p): p is Extract<typeof p, { type: 'text' }> => p.type === 'text' && Boolean(p.text.trim()))?.text.trim()
+    const title = options.title?.trim() || firstUserText?.slice(0, 100) || 'Imported session'
+    const copied = options.messages.map((m) => ({ ...m, parts: [...m.parts] }))
+    this.sessionStore.saveTranscript(engine, nativeSessionId, copied)
+    this.sessionStore.upsert({
+      engine,
+      activeEngine: engine,
+      cwd,
+      nativeSessionId,
+      title,
+      firstPrompt: firstUserText,
+      importedFrom: options.sourceFile ?? 'pi',
+      messageCount: copied.length,
+      createdAt: now,
+      updatedAt: now,
+    })
+    this.sessionsChanged(filePath)
+    return {
+      id: filePath,
+      filePath,
+      harness: 'native',
+      projectPath: cwd,
+      depth: 0,
+      provider: engine === 'codex-app-server' ? 'codex' : 'antigravity',
+      status: 'idle',
+      title,
+      preview: firstUserText,
+      archived: false,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    }
+  }
+
+  async readSession(filePath: string): Promise<TranscriptMessage[]> {
+    const session = parseNativeSessionFile(filePath)
+    if (!session) return []
+    const { engine, nativeSessionId } = session
+    for (const live of this.projections.values()) {
+      if (live.threadFile === filePath) {
+        return live.projection.messages
+      }
+    }
+    const local = this.sessionStore.readTranscript(engine, nativeSessionId)
+    if (local.length || engine !== 'codex-app-server') return local
+    return this.ensureCodex().readThread(nativeSessionId)
+  }
+
+  private editableSession(filePath: string) {
+    const session = parseNativeSessionFile(filePath)
+    const discovered = this.discovered.get(filePath)
+    if (discovered && !this.sessionStore.get(discovered.engine, discovered.nativeSessionId)) this.sessionStore.upsert(discovered)
+    return session
+  }
+
+  renameSession(filePath: string, title: string): boolean {
+    const session = this.editableSession(filePath)
+    if (!session || !this.sessionStore.rename(session.engine, session.nativeSessionId, title)) return false
+    this.sessionsChanged(filePath)
+    return true
+  }
+
+  archiveSession(filePath: string, archived: boolean): boolean {
+    const session = this.editableSession(filePath)
+    if (!session || !this.sessionStore.setArchived(session.engine, session.nativeSessionId, archived)) return false
+    this.sessionsChanged(filePath)
+    return true
+  }
+
+  private currentMessages(runtimeId: string): TranscriptMessage[] {
+    return this.projections.get(runtimeId)?.projection.messages ?? []
+  }
+
+  private persist(runtimeId: string, prompt?: string, synced = false, notify = true): void {
+    const live = this.projections.get(runtimeId)
+    if (!live) return
+    const { engine, anchorEngine, anchorId, threadFile, backendSessionId } = live
+    const messages = this.currentMessages(runtimeId)
+    this.sessionStore.saveTranscript(anchorEngine, anchorId, messages)
+    if (this.childFiles.has(threadFile)) return
+    const record = this.sessionStore.get(anchorEngine, anchorId)
+    if (!record) return
+    const firstPrompt = record.firstPrompt ?? prompt
+    const bindings = synced ? {
+      ...record.bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: messages.length },
+    } : record.bindings
+    this.sessionStore.upsert({
+      ...record, bindings, updatedAt: Date.now(), messageCount: messages.length,
+      firstPrompt, title: record.title ?? firstPrompt?.trim().slice(0, 100),
+    })
+    if (record.firstPrompt === undefined && prompt !== undefined) {
+      this.forwardEvent({ runtimeId, event: { type: 'session_persisted', sessionFile: threadFile, harness: 'native' } })
+    }
+    if (notify) this.sessionsChanged(threadFile)
+  }
+
+  private forwardEvent = (envelope: ApexEventEnvelope): void => {
+    const { event } = envelope
+    const runtimeId = this.aliases.get(envelope.runtimeId) ?? envelope.runtimeId
+    const live = this.projections.get(runtimeId)
+    if (live) {
+      live.projection.apply(event)
+      if (event.type === 'agent_start') live.lastOutcome = undefined
+      if (event.type === 'error' || event.stopReason === 'error') live.lastOutcome = 'failed'
+      if (event.type === 'agent_end' || event.type === 'runtime_exit') {
+        live.projection.dialogs.clear()
+        if (event.type === 'agent_end') live.lastOutcome ??= 'complete'
+      }
+      if (event.type === 'agent_end' || event.type === 'message_end' || event.type === 'runtime_exit') {
+        try {
+          this.persist(runtimeId, undefined, event.type !== 'runtime_exit' && event.stopReason !== 'error', event.type !== 'runtime_exit')
+        } catch (error) {
+          // A disk error must not swallow the daemon's terminal event.
+          process.emitWarning(`Could not persist native transcript: ${String(error)}`)
+        }
+        if (event.type === 'runtime_exit') {
+          this.aliases.delete(envelope.runtimeId)
+          this.projections.delete(runtimeId)
+        }
+      }
+    }
+    const native = { ...envelope, runtimeId, harness: 'native' as const,
+      event: event.type === 'runtime_exit' && live ? { ...event, sessionFile: live.threadFile } : event }
+    this.eventSink(native)
+    for (const subscriber of this.subscribers) subscriber(native)
+    // Deliver the exit before a catalog refresh can mistake a detached, failed turn for completion.
+    if (event.type === 'runtime_exit' && live && !this.childFiles.has(live.threadFile)) this.sessionsChanged(live.threadFile)
+  }
+
+  private ensureCodex(): CodexAppServerClient {
+    if (this.disposed) throw new Error('NativeHarnessManager has been disposed')
+    if (!this.codex) {
+      this.codex = new CodexAppServerClient({
+        version: this.appVersion,
+        approvalPolicy: this.codexApprovalPolicy,
+        sandbox: this.codexSandbox,
+        onEvent: this.forwardEvent,
+      })
+    }
+    return this.codex
+  }
+
+  private ensureAntigravity(cwd?: string): AntigravityAcpClient {
+    if (this.disposed) throw new Error('NativeHarnessManager has been disposed')
+    if (!this.antigravity) {
+      this.antigravity = new AntigravityAcpClient({
+        cwd,
+        clientVersion: this.appVersion,
+        autoApprove: this.antigravityAutoApprove,
+        deferOverflow: true,
+        onEvent: this.forwardEvent,
+      })
+    }
+    return this.antigravity
+  }
+
+  owns(runtimeId: unknown): runtimeId is string {
+    return (
+      typeof runtimeId === 'string' &&
+      (runtimeId.startsWith(CODEX_RUNTIME_PREFIX) || runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX))
+    )
+  }
+
+  status(): NativeHarnessStatusSnapshot {
+    const codexProbe = probeExecutable(this.resolveCodex)
+    const agyProbe = probeExecutable(this.resolveAntigravity)
+
+    const codexSnap = this.codex?.snapshot
+    const agySnap = this.antigravity?.getDaemonSnapshot()
+
+    const codexStatus: NativeEngineStatus = {
+      id: 'codex-app-server',
+      label: 'Codex App-Server',
+      defaultModel: defaultModelForEngine('codex-app-server'),
+      available: codexProbe.available || Boolean(this.codex),
+      executablePath: codexProbe.path,
+      daemonState: normalizeDaemonState(codexSnap?.value),
+      activeThreads: this.codex?.listRuntimes().length ?? 0,
+      lastError: codexSnap?.context.lastError ?? null,
+    }
+
+    const agyStatus: NativeEngineStatus = {
+      id: 'antigravity-acp',
+      label: 'Antigravity ACP',
+      defaultModel: defaultModelForEngine('antigravity-acp'),
+      available: agyProbe.available || Boolean(this.antigravity),
+      executablePath: agyProbe.path,
+      daemonState: normalizeDaemonState(agySnap?.value),
+      activeThreads: this.antigravity?.listRuntimes().length ?? 0,
+      lastError: agySnap?.context.lastError ?? null,
+    }
+
+    return {
+      engines: {
+        'codex-app-server': codexStatus,
+        'antigravity-acp': agyStatus,
+      },
+    }
+  }
+
+  async start(rawOptions: unknown): Promise<RuntimeInfo> {
+    const options = S.decodeUnknownSync(NativeStartSchema)(rawOptions)
+    return this.startAuthorized({ ...options, cwd: await this.authorizeCwd(options.cwd) })
+  }
+
+  resumeSession(cwd: string, threadFile: string): Promise<RuntimeInfo> {
+    const engine = this.sessionStore.getByFilePath(threadFile)?.activeEngine ?? parseNativeSessionFile(threadFile)?.engine
+    if (!engine) throw new Error('Invalid Native session path')
+    return this.start({ cwd, engine, threadFile })
+  }
+
+  private async startAuthorized(options: NativeStartOptions, replacing?: RuntimeInfo): Promise<RuntimeInfo> {
+    const { cwd, engine, isSubagent, parentRuntimeId } = options
+    const previous = replacing && this.projections.get(replacing.runtimeId)
+    const sessionId = options.sessionId ?? (!options.threadFile && options.resume ? this.sessionStore.getLatest(engine, cwd)?.nativeSessionId : undefined)
+    const requestedFile = options.threadFile ?? (sessionId && toNativeSessionFile(engine, sessionId))
+    const anchor = parseNativeSessionFile(requestedFile)
+    const threadFile = anchor ? requestedFile : undefined
+    const persisted = threadFile ? this.sessionStore.getByFilePath(threadFile) ?? this.discovered.get(threadFile) : undefined
+    if (persisted && workspaceKey(persisted.cwd) !== workspaceKey(cwd)) throw new Error('Native session belongs to another workspace')
+    const binding = persisted?.bindings?.[engine]
+    const isImportedUnbound = Boolean(persisted?.importedFrom && !binding)
+    const targetSessionId = replacing || isImportedUnbound
+      ? undefined
+      : binding?.sessionId ?? (anchor?.engine === engine ? anchor.nativeSessionId : undefined)
+    const prior = threadFile ? await this.readSession(threadFile) : undefined
+    if (threadFile) {
+      for (const old of this.list()) {
+        if (old.sessionFile !== threadFile || old.engine === engine) continue
+        if (old.isStreaming) throw new Error('Cannot switch engines while the thread is streaming')
+        await this.stop(old.runtimeId).catch(() => undefined)
+      }
+    }
+    const model = resolveEngineModel(engine, options.model ?? persisted?.model)
+    const thinking = options.thinking ?? persisted?.thinking
+
+    await this.mcpBridge.start()
+    const tenant = this.mcpBridge.registerTenant({ cwd, engine, isSubagent, threadFile, sessionKey: targetSessionId ?? `${engine}:${cwd}` }, !threadFile && !isSubagent)
+    const instructions = buildNativeOrchestrationInstructions(engine, { isSubagent })
+    const launch = async (sessionId?: string) => {
+      if (engine === 'codex-app-server') {
+        const client = this.ensureCodex()
+        return client.startThread({
+          cwd, model, thinking, fast: options.fast, threadId: sessionId, mcpServers: { apex: tenant.codexMcpConfig },
+          developerInstructions: instructions, threadSource: isSubagent ? 'subagent' : 'user',
+          parentTurnId: options.parentTurnId ?? (parentRuntimeId?.startsWith(CODEX_RUNTIME_PREFIX) ? client.getActiveTurnId(this.projections.get(parentRuntimeId)?.backendId ?? parentRuntimeId) : undefined),
+        })
+      }
+      return this.ensureAntigravity(cwd).startSession({
+        cwd, sessionId, model, thinkingLevel: thinking, mcpServers: [tenant.acpServerConfig], systemPromptAppend: instructions,
+      })
+    }
+    try {
+      const started = await launch(targetSessionId).catch((error) => {
+        if (!persisted || options.sessionId || options.threadFile || replacing) throw error
+        return launch()
+      })
+      const runtime = toApexRuntimeInfo(started, engine, threadFile)
+      const backendId = started.runtimeId
+      if (replacing) {
+        // Keep the public runtime ID stable. Only retire its backend after the replacement is ready.
+        if (backendId === previous?.backendId) throw new Error('Backend reused the exhausted thread')
+        const detach = (id: string) => engine === 'codex-app-server' ? this.ensureCodex().stopThread(id) : this.ensureAntigravity().stopSession(id, true)
+        try {
+          if (replacing.permissionMode && runtime.permissionMode !== replacing.permissionMode) {
+            const result = await this.dispatch(backendId, 'set_permission_mode', { type: 'set_permission_mode', mode: replacing.permissionMode })
+            if (result.success === false) throw new Error('Could not restore permission mode')
+          }
+          if (!previous || !started.sessionId || previous !== this.projections.get(replacing.runtimeId)) throw new Error('Native thread changed during reset')
+          if (await detach(previous.backendId) === false) throw new Error('Could not detach native thread')
+        } catch (error) {
+          await detach(backendId).catch(() => undefined)
+          throw error
+        }
+        this.aliases.delete(previous.backendId)
+        this.aliases.set(backendId, replacing.runtimeId)
+      }
+      runtime.runtimeId = this.aliases.get(backendId) ?? backendId
+      this.mcpBridge.bindTenantRuntime(tenant.tenantKey, runtime.runtimeId, isSubagent ? threadFile : runtime.sessionFile)
+      this.tenantReleases.get(runtime.runtimeId)?.()
+      this.tenantReleases.set(runtime.runtimeId, tenant.release)
+      if (runtime.sessionId && runtime.sessionFile) {
+        const backendSessionId = runtime.sessionId
+        const anchorEngine = anchor?.engine ?? engine
+        const anchorId = anchor?.nativeSessionId ?? backendSessionId
+        const existing = this.sessionStore.getByFilePath(runtime.sessionFile) ?? this.discovered.get(runtime.sessionFile)
+        const messages = prior ?? (targetSessionId === backendSessionId ? await this.readSession(runtime.sessionFile) : [])
+        // Legacy records already have all prior turns on their original engine; imported sessions must seed continuity on first turn.
+        const bindings = transcriptBindings(existing, messages.length)
+        if (!existing?.importedFrom) {
+          bindings[anchorEngine] ??= { sessionId: anchorId, syncedMessageCount: messages.length }
+        }
+        const syncedCount = replacing ? messages.length : targetSessionId === backendSessionId
+          ? Math.min(bindings[engine]?.syncedMessageCount ?? messages.length, messages.length) : 0
+        const now = Date.now()
+        if (isSubagent) {
+          this.childFiles.add(runtime.sessionFile)
+          this.sessionStore.upsert({
+            ...existing, engine: anchorEngine, cwd, nativeSessionId: anchorId, model, thinking, activeEngine: engine,
+            isSubagent: true,
+            messageCount: messages.length, bindings: { ...bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: syncedCount } },
+            createdAt: existing?.createdAt ?? existing?.updatedAt ?? now, updatedAt: now,
+          })
+        } else this.sessionStore.upsert({
+          ...existing, engine: anchorEngine, cwd, nativeSessionId: anchorId, model, thinking, activeEngine: engine,
+          messageCount: messages.length, bindings: { ...bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: syncedCount } },
+          createdAt: existing?.createdAt ?? existing?.updatedAt ?? now, updatedAt: now,
+        })
+        this.projections.set(runtime.runtimeId, {
+          engine, backendSessionId, backendId, options, anchorEngine, anchorId, threadFile: runtime.sessionFile,
+          projection: new DesktopSessionProjection(messages),
+          pendingContinuityFrom: messages.length > syncedCount ? syncedCount : undefined,
+        })
+        if (threadFile && existing?.activeEngine !== engine) this.sessionsChanged(runtime.sessionFile)
+      }
+      return runtime
+    } catch (error) {
+      tenant.release()
+      throw error
+    }
+  }
+
+  private async resetContext(runtimeId: string) {
+    const live = this.projections.get(runtimeId)
+    const runtime = this.list().find(row => row.runtimeId === runtimeId)
+    if (!live || !runtime || runtime.isStreaming) throw new Error('Cannot reset an unavailable or streaming thread')
+    await this.startAuthorized({ ...live.options, threadFile: live.threadFile, sessionId: undefined, model: runtime.model?.id ?? live.options.model,
+      thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, runtime)
+  }
+
+  async command(runtimeId: string, rawCommand: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const commandType = typeof rawCommand.type === 'string' ? rawCommand.type : ''
+    if (commandType === 'abort') await this.delegation.cancelChildrenOf(runtimeId)
+    if (commandType === 'set_permission_mode') {
+      const mode = S.decodeUnknownSync(S.Literals(['full', 'supervised']))(rawCommand.mode)
+      return this.dispatch(runtimeId, commandType, { type: commandType, mode })
+    }
+    if (commandType === 'prompt') {
+      const live = this.projections.get(runtimeId)
+      if (live) {
+        const { message, images } = S.decodeUnknownSync(promptSchema)(rawCommand)
+        const slash = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/.exec(message)
+        const action = slash?.[1]
+        if (action === 'compact') return this.dispatch(runtimeId, 'compact', { type: 'compact' })
+        if (action === 'clear') {
+          await this.resetContext(runtimeId)
+          return { type: 'response', command: 'prompt', success: true, cleared: true }
+        }
+        const rest = message.slice(slash?.[0].length)
+        const goal = action === 'goal' && live.engine === 'antigravity-acp'
+        const request = action === 'plan' ? `[Plan Mode] Analyze and propose a concrete implementation plan. Do not modify files.\n\n${rest}`
+          : action === 'goal' && !goal ? `[Goal] Work autonomously toward this objective and verify the result:\n\n${rest}` : message
+        const prior = this.currentMessages(runtimeId)
+        const from = live.pendingContinuityFrom
+        const wireMessage = !goal && from !== undefined && from < prior.length
+          ? buildThreadContinuityPrompt(prior.slice(from), request) : request
+        const content = [{ type: 'text', text: message }, ...(images ?? [])]
+        live.projection.apply({ type: 'message_end', message: { role: 'user', content } })
+        this.persist(runtimeId, message)
+        const send = (message: string) => this.dispatch(runtimeId, commandType, { ...rawCommand, message })
+        const result = await send(wireMessage).catch((error: unknown) => {
+          if (!isContextOverflowError(error)) throw error
+          if (!prior.length) {
+            if (live.engine === 'antigravity-acp') this.endFailedTurn(runtimeId, error)
+            throw error
+          }
+          return { success: false, error }
+        })
+        if (result.success === false && prior.length && isContextOverflowError(result.error)) {
+          try {
+            await this.resetContext(runtimeId)
+          } catch (error) {
+            if (live.engine === 'antigravity-acp') this.endFailedTurn(runtimeId, error)
+            throw error
+          }
+          return send(buildThreadContinuityPrompt(prior, request, { maxChars: 16_000 })).catch((error: unknown) => {
+            if (live.engine === 'antigravity-acp' && isContextOverflowError(error)) this.endFailedTurn(runtimeId, error)
+            throw error
+          })
+        }
+        if (result.success !== false && !goal) live.pendingContinuityFrom = undefined
+        return result
+      }
+    }
+    return this.dispatch(runtimeId, commandType, rawCommand)
+  }
+
+  private endFailedTurn(runtimeId: string, error: unknown) {
+    this.forwardEvent({ runtimeId, event: { type: 'error', error: String(error) } })
+    this.forwardEvent({ runtimeId, event: { type: 'agent_end', stopReason: 'error' } })
+  }
+
+  private async dispatch(runtimeId: string, commandType: string, rawCommand: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (commandType === 'get_commands') {
+      const commands = [
+        { name: 'compact', description: 'Compact conversation context to free up window space' },
+        { name: 'plan', description: 'Plan an approach without editing files' },
+        { name: 'clear', description: 'Start a fresh backend context while keeping this thread' },
+      ]
+      if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) commands.push({ name: 'goal', description: 'Set an autonomous goal objective for Antigravity' })
+      return { type: 'response', command: 'get_commands', success: true, data: { commands: commands.map(command => ({ ...command, source: 'runtime' })) } }
+    }
+    if (commandType === 'get_state') {
+      const runtime = this.list().find((candidate) => candidate.runtimeId === runtimeId)
+      return {
+        type: 'response',
+        command: 'get_state',
+        success: true,
+        data: runtime
+          ? {
+              isStreaming: runtime.isStreaming,
+              permissionMode: runtime.permissionMode,
+              model: runtime.model,
+              thinkingLevel: runtime.thinkingLevel,
+              sessionId: runtime.sessionId,
+            }
+          : {},
+      }
+    }
+    const backendId = this.projections.get(runtimeId)?.backendId ?? runtimeId
+    if (runtimeId.startsWith(CODEX_RUNTIME_PREFIX)) {
+      const normalized =
+        commandType === 'follow_up'
+          ? { ...rawCommand, type: 'steer' }
+          : rawCommand
+      const result = await this.ensureCodex().sendCommand(backendId, normalized)
+      if (commandType === 'extension_ui_response' && result.success !== false) {
+        this.forwardEvent({ runtimeId, event: { type: 'extension_ui_resolved', id: rawCommand.id } })
+      }
+      return result
+    }
+    if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) {
+      const client = this.ensureAntigravity()
+      if (commandType === 'extension_ui_response') {
+        const id = typeof rawCommand.id === 'string' ? rawCommand.id : ''
+        const resolved = client.ownsPermission?.(backendId, id) !== false && client.respondToPermission(id, {
+          value: typeof rawCommand.value === 'string' ? rawCommand.value : undefined,
+          cancelled: rawCommand.cancelled === true || rawCommand.confirmed === false,
+        })
+        return { type: 'response', command: 'extension_ui_response', success: resolved }
+      }
+      if (commandType === 'set_service_tier') {
+        return { type: 'response', command: 'set_service_tier', success: true }
+      }
+      const normalized =
+        commandType === 'follow_up'
+          ? ({ type: 'steer', message: String(rawCommand.message ?? '') } as AntigravityCommand)
+          : (rawCommand as AntigravityCommand)
+      const result = await client.sendCommand(backendId, normalized)
+      return typeof result === 'object' && result !== null
+        ? { type: 'response', command: commandType, success: true, ...(result as Record<string, unknown>) }
+        : { type: 'response', command: commandType, success: true }
+    }
+    throw new Error(`Unknown native runtime: ${runtimeId}`)
+  }
+
+  async stop(runtimeId: string): Promise<boolean> {
+    const backendId = this.projections.get(runtimeId)?.backendId ?? runtimeId
+    this.tenantReleases.get(runtimeId)?.()
+    this.tenantReleases.delete(runtimeId)
+    await this.delegation.cancelChildrenOf(runtimeId)
+    if (runtimeId.startsWith(CODEX_RUNTIME_PREFIX)) {
+      if (!this.codex) return false
+      const stopped = await this.codex.stopThread(backendId)
+      if (stopped) {
+        this.aliases.delete(backendId)
+        // Codex unsubscribes without emitting runtime_exit, even for interrupted turns.
+        const live = this.projections.get(runtimeId)
+        if (live?.projection.messages.some((message) => message.streaming)) {
+          live.projection.apply({ type: 'runtime_exit', expected: true })
+          this.persist(runtimeId)
+        }
+        this.projections.delete(runtimeId)
+      }
+      return stopped
+    }
+    if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) {
+      if (!this.antigravity) return false
+      await this.antigravity.stopSession(backendId)
+      this.aliases.delete(backendId)
+      this.projections.delete(runtimeId)
+      return true
+    }
+    return false
+  }
+
+  list(): RuntimeInfo[] {
+    const project = (runtime: RuntimeInfo, engine: NativeExternalEngineId) => {
+      const runtimeId = this.aliases.get(runtime.runtimeId) ?? runtime.runtimeId
+      return toApexRuntimeInfo({ ...runtime, runtimeId }, engine, this.projections.get(runtimeId)?.threadFile)
+    }
+    return [...(this.codex?.listRuntimes() ?? []).map(row => project(row, 'codex-app-server')),
+      ...(this.antigravity?.listRuntimes() ?? []).map(row => project(row, 'antigravity-acp'))]
+
+  }
+
+  async catalog(engine: NativeExternalEngineId, cwd?: string, force = false): Promise<ApexModelCatalog> {
+    const cached = this.catalogCache.get(engine)
+    if (!force && cached && Date.now() - cached.at < 300_000) return structuredClone(cached.value)
+    const value =
+      engine === 'codex-app-server'
+        ? await this.ensureCodex().listModels()
+        : await this.ensureAntigravity(cwd).discoverModels(cwd ? await this.authorizeCwd(cwd) : undefined)
+    this.catalogCache.set(engine, { at: Date.now(), value })
+    return structuredClone(value)
+  }
+
+  async nativeCatalog(
+    disabledProviders: ReadonlySet<string>,
+    disabledModels: ReadonlySet<string>,
+    force = false,
+  ): Promise<ApexModelCatalog> {
+    const engines = ['codex-app-server', 'antigravity-acp'] as const
+    const catalogs = await Promise.all(engines.map(async (engine) => {
+      const codex = engine === 'codex-app-server'
+      if (!force && (this.failedProbes.get(engine) ?? 0) > Date.now()) return
+      const client = codex ? this.codex : this.antigravity
+      if (!client && !probeExecutable(codex ? this.resolveCodex : this.resolveAntigravity).available) return
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const catalog = await Promise.race([
+          this.catalog(engine, undefined, force),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Native catalog timed out')), 5_000) }),
+        ])
+        this.failedProbes.delete(engine)
+        if (!catalog.models.length) return
+        const id = codex ? 'codex' : 'antigravity'
+        const enabled = !disabledProviders.has(id)
+        const models = catalog.models.map((model) => {
+          const key = `${id}/${model.id}`
+          return { ...model, provider: id, key, available: true, enabled: enabled && !disabledModels.has(key),
+            fastModeSupported: codex || model.fastModeSupported }
+        })
+        const provider = {
+          id, name: codex ? 'Codex' : 'Antigravity', configured: true, enabled,
+          authMethod: catalog.providers[0]?.authMethod ?? 'external', modelCount: models.length, availableModelCount: models.length,
+        }
+        return { provider, models }
+      } catch {
+        this.failedProbes.set(engine, Date.now() + 300_000)
+        return undefined
+      } finally {
+        clearTimeout(timer)
+      }
+    }))
+    return {
+      apexVersion: this.appVersion, refreshedAt: new Date().toISOString(),
+      providers: catalogs.flatMap((catalog) => catalog ? [catalog.provider] : []),
+      models: catalogs.flatMap((catalog) => catalog?.models ?? []),
+    }
+  }
+
+  async relay(rawRequest: unknown): Promise<NativeRelayResult> {
+    const request: NativeRelayRequest = decodeNativeRelayRequest(rawRequest)
+    const cwd = await this.authorizeCwd(request.cwd)
+    const packet = await buildRelayPacket({ ...request, cwd }, this.git)
+    const runtime = await this.start({
+      cwd,
+      engine: request.targetEngine,
+      model: request.model ?? defaultModelForEngine(request.targetEngine),
+      thinking: request.thinking,
+      fast: request.fast,
+    })
+    // Kick off the prompt asynchronously so the renderer can immediately attach and stream it.
+    void this.command(runtime.runtimeId, { type: 'prompt', message: packet.prompt }).catch(() => undefined)
+    return {
+      runtime,
+      packetBytes: packet.packetBytes,
+      changedFiles: packet.changedFiles,
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    await this.delegation.dispose()
+    for (const release of this.tenantReleases.values()) release()
+    this.tenantReleases.clear()
+    this.codex?.dispose()
+    await this.antigravity?.dispose().catch(() => undefined)
+    await this.mcpBridge.close().catch(() => undefined)
+    this.catalogCache.clear()
+    this.projections.clear()
+    this.aliases.clear()
+    this.sessionListeners.clear()
+  }
+}

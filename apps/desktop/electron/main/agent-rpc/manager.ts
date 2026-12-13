@@ -24,8 +24,8 @@ export interface ProviderCatalog {
   capabilities(provider: string | undefined, modelId: string | undefined): Promise<ApexModelDescriptor | undefined>
 }
 
-const MAX_IDLE_RUNTIMES = 3
-const IDLE_RUNTIME_TTL_MS = 5 * 60_000
+const MAX_IDLE_RUNTIMES = 6
+const IDLE_RUNTIME_TTL_MS = 10 * 60_000
 
 export class AgentRpcManager {
   private readonly runtimes = new Map<string, RpcRuntime>()
@@ -81,9 +81,10 @@ export class AgentRpcManager {
     private readonly providers?: ProviderCatalog,
     private readonly disabledProviders: () => ReadonlySet<string> = () => new Set(),
     private readonly adapter: HarnessRpcAdapter = PI_RPC_ADAPTER,
+    private readonly idlePool = { maxIdleRuntimes: MAX_IDLE_RUNTIMES, ttlMs: IDLE_RUNTIME_TTL_MS },
   ) {
     this.idleSweep = setInterval(() => {
-      if (!this.closed) void this.withRuntimeAdmission(() => this.pruneIdleRuntimes(MAX_IDLE_RUNTIMES)).catch(() => undefined)
+      if (!this.closed) void this.withRuntimeAdmission(() => this.pruneIdleRuntimes(this.idlePool.maxIdleRuntimes)).catch(() => undefined)
     }, 30_000)
     this.idleSweep.unref()
   }
@@ -220,25 +221,15 @@ export class AgentRpcManager {
     const runtimeEnvironmentRevision = this.runtimeEnvironmentRevision
     const runtimeEnvironment = this.runtimeEnvironmentProvider({ cwd, sessionPath, interactive })
     let runtime: RpcRuntime | undefined
-    let workspaceUse!: WorkspaceUseLease
+    let workspaceUse: WorkspaceUseLease | undefined
     const workspaceOwner: Extract<WorkspaceUseOwner, { kind: 'agent' }> = { kind: 'agent', harness: this.adapter.id, runtimeId: `starting-${Date.now()}` }
-    workspaceUse = await this.beginWorkspaceUse(
-      cwd,
-      workspaceOwner,
-      async () => {
-        if (!runtime) return false
-        const retired = await this.retireForCheckout(runtime)
-        if (retired) workspaceUse.release()
-        return retired
-      },
-    )
     const claims = new RuntimeSessionClaims(this.acquireSession)
     let finishReservation: (() => void) | undefined
     let environmentEnded = false
     const notifyRuntimeEnd = (info?: RuntimeInfo): void => {
       if (environmentEnded) return
       environmentEnded = true
-      workspaceUse.release()
+      workspaceUse?.release()
       try { this.runtimeEndListener(runtimeEnvironment, info) } catch { /* capability cleanup must never fail runtime cleanup */ }
     }
     try {
@@ -246,6 +237,15 @@ export class AgentRpcManager {
         finishReservation = claims.reserve(sessionPath)
         claims.confirm(sessionPath)
       }
+      // Keep ownership throughout the read. Observe early rejection even if workspace admission fails.
+      const transcript = sessionPath ? readPiTranscript(sessionPath, false) : Promise.resolve([])
+      void transcript.catch(() => undefined)
+      workspaceUse = await this.beginWorkspaceUse(cwd, workspaceOwner, async () => {
+        if (!runtime) return false
+        const retired = await this.retireForCheckout(runtime)
+        if (retired) workspaceUse?.release()
+        return retired
+      })
       const args = this.adapter.buildStartArgs({
         cwd,
         sessionPath,
@@ -256,7 +256,7 @@ export class AgentRpcManager {
         readOnly,
       })
       // Read before spawn: persistence cannot race the baseline and live frames.
-      const baseline = sessionPath ? await readPiTranscript(sessionPath, false) : []
+      const baseline = await transcript
       if (sessionPath && baseline.length && onBaseline) await onBaseline(sessionPath, baseline)
       runtime = await this.admitRuntime(() => {
         const created = new RpcRuntime(
@@ -683,7 +683,7 @@ export class AgentRpcManager {
   private async admitRuntime(createRuntime: () => RpcRuntime): Promise<RpcRuntime> {
     return this.withRuntimeAdmission(async () => {
       this.requireOpen()
-      await this.pruneIdleRuntimes(MAX_IDLE_RUNTIMES - 1)
+      await this.pruneIdleRuntimes(this.idlePool.maxIdleRuntimes - 1)
       this.requireOpen()
       const runtime = createRuntime()
       this.runtimes.set(runtime.runtimeId, runtime)
@@ -698,7 +698,7 @@ export class AgentRpcManager {
       .sort((left, right) => (this.lastUsedAt.get(left.runtimeId) ?? now) - (this.lastUsedAt.get(right.runtimeId) ?? now))
     for (const [index, runtime] of idle.entries()) {
       if (this.attachmentPins.has(runtime.runtimeId) || !this.isIdle(runtime)) continue
-      if (index >= idle.length - limit && now - (this.lastUsedAt.get(runtime.runtimeId) ?? now) < IDLE_RUNTIME_TTL_MS) continue
+      if (index >= idle.length - limit && now - (this.lastUsedAt.get(runtime.runtimeId) ?? now) < this.idlePool.ttlMs) continue
       this.retiringRuntimes.add(runtime.runtimeId)
       try {
         const stopped = await runtime.stop()

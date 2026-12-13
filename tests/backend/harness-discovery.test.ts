@@ -53,18 +53,18 @@ describe('HarnessDiscoveryService', () => {
         return operation
       },
     }
-    const userSelection = store.update((draft) => { draft.settings.activeHarness = 'pi' })
+    const userSelection = store.update((draft) => { draft.settings.activeHarness = 'native' })
     const reconciliation = reconcileActiveHarness(store, {
-      pi: { path: null, version: null },
+      pi: { path: '/bin/pi', version: '1' }, native: { path: '/bin/agy', version: 'antigravity' },
     })
     releaseFirst()
 
     await userSelection
-    await expect(reconciliation).resolves.toMatchObject({ activeHarness: 'pi' })
-    expect(state.settings.activeHarness).toBe('pi')
+    await expect(reconciliation).resolves.toMatchObject({ activeHarness: 'native' })
+    expect(state.settings.activeHarness).toBe('native')
 
     await expect(reconcileActiveHarness(store, {
-      pi: { path: '/bin/pi', version: '1' },
+      pi: { path: '/bin/pi', version: '1' }, native: { path: null, version: null },
     })).resolves.toMatchObject({ activeHarness: 'pi' })
     expect(state.settings.activeHarness).toBe('pi')
   })
@@ -76,15 +76,16 @@ describe('HarnessDiscoveryService', () => {
       return candidate && await accept?.(candidate) ? candidate : null
     })
     const probeExecutable = vi.fn(async (path: string) => ({ runnable: true, version: `${path}-version` }))
-    const discovery = new HarnessDiscoveryService(() => runtimePaths, { findExecutable, probeExecutable })
+    const native = { path: '/bin/codex', version: 'codex + antigravity' }
+    const discovery = new HarnessDiscoveryService(() => runtimePaths, { findExecutable, probeExecutable, detectNative: () => native })
 
     const statuses = await discovery.refresh()
 
     expect(statuses).toEqual({
-      pi: { path: '/configured/pi', version: '/configured/pi-version' },
+      native, pi: { path: '/configured/pi', version: '/configured/pi-version' },
     })
     expect(discovery.executable('pi')).toBe('/configured/pi')
-    expect(detectedHarnesses(statuses)).toEqual(['pi'])
+    expect(detectedHarnesses(statuses)).toEqual(['pi', 'native'])
     expect(findExecutable).toHaveBeenCalledOnce()
     expect(findExecutable).toHaveBeenCalledWith(expect.objectContaining({ id: 'pi' }), '/configured/pi', expect.any(Function), expect.any(Function))
   })

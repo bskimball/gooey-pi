@@ -22,8 +22,10 @@ import {
   type CodemodeStartReceipt,
   type ToolResultPart,
 } from './tool-calls'
+import { handleNativeSubagentToolCall } from './native-records'
 
 export { extractStaticToolCalls, pairToolCalls, type ToolResultPart } from './tool-calls'
+export { isNativeSpecialistTool, normalizeNativeToolName } from './native-records'
 
 export interface PiSpecialistSummary {
   /** Stable UI key. Recycled RPC handles get distinct keys. */
@@ -52,7 +54,7 @@ export interface PiSpecialistSession extends PiSpecialistSummary {
   messages: TranscriptMessage[]
 }
 
-interface SpecialistTurnDraft {
+export interface SpecialistTurnDraft {
   id: string
   prompt: string
   label?: string
@@ -158,6 +160,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
   const turnsBySpecId = new Map<string, SpecialistTurnDraft[]>()
   const workerByHandle = new Map<string, PiSpecialistSession>()
   const workerByInstance = new Map<string, PiSpecialistSession>()
+  const nativeByTaskId = new Map<string, PiSpecialistSession>()
   const unboundStarts: PiSpecialistSession[] = []
   const codemodeStartReceipts = new Map<string, CodemodeStartReceipt[]>()
   const codemodeTaskOutputs = new Map<string, string>()
@@ -382,6 +385,15 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
       applyState(target, [{ type: eventType, generation: gen }])
       syncTurnState(target)
     }
+  }
+
+  const nativeCtx = {
+    specialists,
+    turnsBySpecId,
+    nativeByTaskId,
+    uniqueId,
+    getPairedResult,
+    buildMessagesFromTurns,
   }
 
   for (let index = 0; index < flatParts.length; index += 1) {
@@ -745,6 +757,8 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
           })
         }
       }
+    } else {
+      handleNativeSubagentToolCall(nativeCtx, part, index)
     }
   }
 

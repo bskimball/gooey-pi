@@ -21,7 +21,7 @@ type Location = SkillRecord['location']
 interface Candidate { path: string; kind: Exclude<Kind, 'package' | 'mcp'>; location: Location }
 
 /** Project-relative directory that holds a harness's project agent state. */
-const PROJECT_AGENT_SEGMENTS: Record<HarnessId, readonly string[]> = {
+const PROJECT_AGENT_SEGMENTS: Record<'pi', readonly string[]> = {
   pi: ['.pi'],
 }
 

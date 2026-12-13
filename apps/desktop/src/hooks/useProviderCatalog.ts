@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { engineForModelKey, engineForSessionFile, type ResolvedEngineId } from '@/lib/native-engine'
 import type { HarnessId, ApexModelCatalog, ApexModelDescriptor, ApexThinkingLevel, ApexApi, RuntimeInfo, SessionRecord } from '@/types/api'
 
 /** Stable fallback identities so consumers can memoize on prop equality. */
 const DEFAULT_REASONING_LEVELS: ApexThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+function runtimeEngine(rt: RuntimeInfo | null): ResolvedEngineId {
+  if (rt?.engine) return rt.engine
+  if (rt?.runtimeId.startsWith('codex:')) return 'codex-app-server'
+  if (rt?.runtimeId.startsWith('antigravity:')) return 'antigravity-acp'
+  return 'pi'
+}
 
 function isUsable(candidate: ApexModelDescriptor): boolean {
   return candidate.enabled !== false && candidate.available
@@ -70,11 +78,12 @@ interface UseProviderCatalogOptions {
   /** Persisted per-harness model preference. */
   lastSelectedModel?: string
   rememberModel?(modelKey: string): void
+  onCrossEngineModelSwitch?(targetEngine: ResolvedEngineId, modelKey: string): void
   syncRuntime(runtimeId: string): Promise<void>
   reportError(error: unknown): void
 }
 
-export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runtime, turnActive = false, activeSession, workspaceGeneration, setSessions, lastSelectedModel = '', rememberModel, syncRuntime, reportError }: UseProviderCatalogOptions) {
+export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runtime, turnActive = false, activeSession, workspaceGeneration, setSessions, lastSelectedModel = '', rememberModel, onCrossEngineModelSwitch, syncRuntime, reportError }: UseProviderCatalogOptions) {
   // Per-harness cache: switching back to a harness shows its last catalog
   // immediately while the background refresh updates it.
   const [catalogs, setCatalogs] = useState<Partial<Record<HarnessId, ApexModelCatalog>>>({})
@@ -88,6 +97,9 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
   // A send may outlive navigation. Its flush keeps the same choice slot even when a draft gets a session ID.
   const draftSlot = useMemo<{ pending?: PendingSelection }>(() => ({}), [workspaceGeneration])
   const parked = useRef(new Map<string, typeof draftSlot>())
+  // Survives a synchronous workspaceGeneration bump when switching across native engines
+  // (e.g. Codex session -> fresh Antigravity draft) before async lastSelectedModel settings flush.
+  const pendingCrossEngineRef = useRef<PendingSelection | null>(null)
   const sessionId = activeSession?.id
   const slot = useMemo(() => sessionId ? parked.current.get(sessionId) ?? (workspaceGeneration === undefined ? {} : draftSlot) : draftSlot, [draftSlot, sessionId, workspaceGeneration])
   const activeSlot = useRef(slot)
@@ -105,6 +117,12 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
   const [effort, setEffort] = useState<ApexThinkingLevel>('medium')
   const [fast, setFast] = useState(false)
   if (owner !== sessionKey) {
+    if (!activeSession && pendingCrossEngineRef.current) {
+      slot.pending = pendingCrossEngineRef.current
+      pendingCrossEngineRef.current = null
+    } else if (activeSession) {
+      pendingCrossEngineRef.current = null
+    }
     // Reset before children render: a newly mounted composer also snapshots its props into its draft.
     const pending = (runtime && pendingMutations.current.get(runtime.runtimeId)?.selection) ?? slot.pending
     const next = sessionSelection(catalog, activeSession, lastSelectedModel, runtime, pending)
@@ -257,13 +275,14 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
   const applyPendingSelectionToRuntime = useCallback((targetRuntime: RuntimeInfo, foreground: boolean) => {
     const pending = slot.pending
     if (!pending || !bridge || !catalog) return
+    const pendingModel = catalog.models.find((candidate) => candidate.key === pending.model && isUsable(candidate))
+    if (pendingModel && engineForModelKey(pendingModel.key) !== runtimeEngine(targetRuntime)) return
     delete slot.pending
     if (sessionId && parked.current.get(sessionId) === slot) parked.current.delete(sessionId)
+    if (!pendingModel) return
     const runtimeModel = targetRuntime.model?.provider && targetRuntime.model.id
       ? catalog.models.find((candidate) => candidate.provider === targetRuntime.model?.provider && candidate.id === targetRuntime.model?.id && isUsable(candidate))
       : undefined
-    const pendingModel = catalog.models.find((candidate) => candidate.key === pending.model && isUsable(candidate))
-    if (!pendingModel) return
     const nextEffort = pendingModel.availableThinkingLevels.includes(pending.effort)
       ? pending.effort
       : pendingModel.availableThinkingLevels.includes('medium') ? 'medium' : pendingModel.availableThinkingLevels[0] ?? 'off'
@@ -332,6 +351,8 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
     // A turn can make several model calls. Keep its runtime untouched until it settles.
     if (deferSelection && slot.pending) return
     if (runtime && applyPendingSelectionToRuntime(runtime, true)) return
+    // Do not let a detaching runtime from another native engine snap the user's cross-engine choice back.
+    if (runtime && slot.pending && engineForModelKey(slot.pending.model) !== runtimeEngine(runtime)) return
     const runtimeModel = runtime?.model?.provider && runtime.model.id
       ? catalog.models.find((candidate) => candidate.provider === runtime.model?.provider && candidate.id === runtime.model?.id && isUsable(candidate))
       : undefined
@@ -364,7 +385,12 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       const targetModelKey = modelRef.current || fallbackModel(catalog)?.key || ''
       const targetModel = catalog.models.find((candidate) => candidate.key === targetModelKey && isUsable(candidate))
       const attempt = `${runtime.runtimeId}:${runtime.model?.provider}/${runtime.model?.id}->${targetModel?.key}`
-      if (targetModel && (runtime.model?.provider !== targetModel.provider || runtime.model?.id !== targetModel.id) && reconcileAttemptRef.current !== attempt) {
+      if (
+        targetModel
+        && engineForModelKey(targetModel.key) === runtimeEngine(runtime)
+        && (runtime.model?.provider !== targetModel.provider || runtime.model?.id !== targetModel.id)
+        && reconcileAttemptRef.current !== attempt
+      ) {
         reconcileAttemptRef.current = attempt
         const previousModel = modelRef.current
         const previousEffort = effortRef.current
@@ -406,9 +432,28 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       ? nextModel.availableThinkingLevels.includes('medium') ? 'medium' : nextModel.availableThinkingLevels[0] ?? 'off'
       : effortRef.current
     const nextFast = Boolean(nextModel?.fastModeSupported && fastRef.current)
+    const targetEngine = engineForModelKey(nextModelKey)
+    const crossEngineRuntime = Boolean(runtime && targetEngine !== runtimeEngine(runtime))
+    const sessionEngine: ResolvedEngineId = activeSession?.provider === 'codex'
+      ? 'codex-app-server'
+      : activeSession?.provider === 'antigravity'
+        ? 'antigravity-acp'
+        : engineForSessionFile(activeSession?.filePath) ?? 'pi'
+    const crossEngineSession = Boolean(activeSession && sessionEngine !== targetEngine)
     updateModel(nextModelKey)
     updateEffort(nextEffort)
     if (!nextModel?.fastModeSupported) updateFast(false)
+    if (crossEngineRuntime || crossEngineSession) {
+      if (nextModel) syncActiveSessionChoice(nextModel.provider, nextModel.id, nextEffort)
+      rememberSelection(nextModelKey)
+      if (nextModel) {
+        const selection: PendingSelection = { model: nextModelKey, effort: nextEffort, fast: nextFast }
+        pendingCrossEngineRef.current = selection
+        parkSelection(selection)
+      }
+      onCrossEngineModelSwitch?.(targetEngine, nextModelKey)
+      return
+    }
     if (nextModel) syncActiveSessionChoice(nextModel.provider, nextModel.id, nextEffort)
     if (!bridge || !runtime || deferSelection || !nextModel) {
       if (nextModel) {
@@ -426,7 +471,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       },
       () => { updateModel(previous.model); updateEffort(previous.effort); updateFast(previous.fast) },
     )
-  }, [bridge, catalog?.models, deferSelection, parkSelection, queueRuntimeMutation, rememberSelection, runtime, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
+  }, [activeSession, bridge, catalog?.models, deferSelection, onCrossEngineModelSwitch, parkSelection, queueRuntimeMutation, rememberSelection, runtime, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
 
   const changeEffort = useCallback((nextEffort: ApexThinkingLevel) => {
     const previous = effortRef.current

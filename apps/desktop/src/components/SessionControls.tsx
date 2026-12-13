@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ProjectRecord, SessionRecord } from '@/types/api'
+import type { HarnessId, ProjectRecord, SessionRecord } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { isOverlayOpen } from '@/lib/app-shortcuts'
@@ -11,7 +11,7 @@ import { activityLabel, compareByLastUserMessage, matchesSession, projectSearchT
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { useInstantMotion } from './ContentMotion'
-import { ChatCircleDots, Check, ClockCounterClockwise, MagnifyingGlass, NotePencil } from './icons'
+import { ChatCircleDots, Check, ClockCounterClockwise, Lightning, MagnifyingGlass, NotePencil, Robot } from './icons'
 import { ApexButton, IconButton } from './ui'
 
 const styles = stylex.create({
@@ -100,9 +100,11 @@ interface SessionControlsProps {
   specialistRosters?: SpecialistRosters
   clearedAttention?: Readonly<Record<string, string>>
   activeSessionId?: string
+  activeSession?: SessionRecord
   platform: NodeJS.Platform
   onNewSession(): void
   onSelectSession(session: SessionRecord): void
+  onOpenSessionInHarness?(session: SessionRecord, targetHarness: HarnessId): void
 }
 
 const filters = [
@@ -112,7 +114,7 @@ const filters = [
 ] as const
 const noAttention = {}
 
-export function SessionControls({ projects, sessions, activeSessionId, liveBySession, specialistRosters, clearedAttention = noAttention, platform, onNewSession, onSelectSession }: SessionControlsProps) {
+export function SessionControls({ projects, sessions, activeSessionId, activeSession, liveBySession, specialistRosters, clearedAttention = noAttention, platform, onNewSession, onSelectSession, onOpenSessionInHarness }: SessionControlsProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | SessionGroup>('all')
@@ -274,6 +276,16 @@ export function SessionControls({ projects, sessions, activeSessionId, liveBySes
         ) : null}
         </AnimatePresence>
       </div>
+      {activeSession && activeSession.role !== 'coordinator' && onOpenSessionInHarness ? (() => {
+        const sourceHarness: HarnessId = activeSession.harness ?? (activeSession.filePath.startsWith('native://') ? 'native' : 'pi')
+        const targetHarness: HarnessId = sourceHarness === 'native' ? 'pi' : 'native'
+        const label = targetHarness === 'native' ? 'Open this session in Native mode' : 'Open this session in Pi mode'
+        return (
+          <IconButton label={label} onClick={() => onOpenSessionInHarness(activeSession, targetHarness)}>
+            {targetHarness === 'native' ? <Lightning size={16} /> : <Robot size={16} />}
+          </IconButton>
+        )
+      })() : null}
       <IconButton label={`New session (${shortcutLabel(platform, ['Primary', 'N'])})`} onClick={() => onNewSession()}>
         <NotePencil size={16} />
       </IconButton>

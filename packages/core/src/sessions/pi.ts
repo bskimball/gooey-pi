@@ -3,6 +3,7 @@ import { appendFileSync, closeSync, fstatSync, openSync, readSync } from 'node:f
 import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
+import type { MessagePart, TranscriptMessage } from '../types/api'
 import { isPathWithin, isRecord } from '../validation'
 import { createBranchSummaryTranscriptReader, createBucketedCatalogIo, createBucketedMetadataParser, isBucketedSessionPath, timestampFromBucketedSessionName } from './bucketed'
 import type { SessionCatalogIo } from './catalog'
@@ -42,6 +43,115 @@ export async function createPiSessionFile(sessionRoot: string, cwd: string, befo
   const filePath = join(directory, `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`)
   beforeWrite?.(filePath)
   await writeFile(filePath, `${JSON.stringify({ type: 'session', version: 3, id, timestamp, cwd })}\n`, { encoding: 'utf8', flag: 'wx' })
+  return filePath
+}
+
+const MAX_IMPORT_MESSAGES = 200
+const MAX_IMPORT_MESSAGE_CHARS = 32_000
+
+function summarizeImportedParts(parts: readonly MessagePart[], role: 'user' | 'assistant'): string {
+  const chunks: string[] = []
+  const toolNames: string[] = []
+  for (const part of parts) {
+    if (part.type === 'text' && part.text.trim()) {
+      chunks.push(part.text.trim())
+    } else if (part.type === 'agentMessage' && part.text.trim()) {
+      chunks.push(part.agentName ? `[${part.agentName}] ${part.text.trim()}` : part.text.trim())
+    } else if (role === 'assistant' && part.type === 'toolCall' && part.name) {
+      toolNames.push(part.name)
+    }
+  }
+  if (role === 'assistant' && toolNames.length > 0) {
+    const counts = new Map<string, number>()
+    for (const name of toolNames) counts.set(name, (counts.get(name) ?? 0) + 1)
+    const summary = [...counts.entries()].slice(0, 8).map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)).join(', ')
+    chunks.push(`[Tools used: ${summary}]`)
+  }
+  const combined = chunks.join('\n\n').trim()
+  if (!combined) return ''
+  return combined.length > MAX_IMPORT_MESSAGE_CHARS
+    ? `${combined.slice(0, MAX_IMPORT_MESSAGE_CHARS)}\n… [truncated]`
+    : combined
+}
+
+function isoTimestamp(value: string | number | undefined, fallback: string): string {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const d = new Date(value)
+    if (Number.isFinite(d.getTime())) return d.toISOString()
+  }
+  if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return new Date(value).toISOString()
+  return fallback
+}
+
+export async function createPiSessionFileFromTranscript(
+  sessionRoot: string,
+  cwd: string,
+  options: { title?: string; messages: readonly TranscriptMessage[]; sourceFile?: string },
+  beforeWrite?: (filePath: string) => void,
+): Promise<string> {
+  const id = randomUUID()
+  const nowIso = new Date().toISOString()
+  const bucket = piSessionBucketDir(cwd, sessionRoot)
+  await mkdir(bucket, { recursive: true })
+  const root = await realpath(sessionRoot)
+  const directory = await realpath(bucket)
+  if (!isPathWithin(root, directory)) throw new Error('Session directory is outside the session root')
+  const filePath = join(directory, `${nowIso.replace(/[:.]/g, '-')}_${id}.jsonl`)
+  const lines: string[] = [
+    JSON.stringify({ type: 'session', version: 3, id, timestamp: nowIso, cwd }),
+  ]
+  let parentId: string | null = null
+  const pushEntry = (entry: Record<string, unknown>) => {
+    const entryId = randomBytes(4).toString('hex')
+    lines.push(JSON.stringify({ ...entry, id: entryId, parentId }))
+    parentId = entryId
+  }
+  if (options.title?.trim()) {
+    pushEntry({ type: 'session_info', timestamp: nowIso, name: options.title.trim().slice(0, 200) })
+  }
+  if (options.sourceFile) {
+    pushEntry({ type: 'custom', customType: 'apex-handoff-source', timestamp: nowIso, data: { sourceFile: options.sourceFile } })
+  }
+  const retained = options.messages.slice(-MAX_IMPORT_MESSAGES)
+  for (const msg of retained) {
+    if (msg.role !== 'user' && msg.role !== 'assistant' && msg.role !== 'agent') continue
+    const role: 'user' | 'assistant' = msg.role === 'user' ? 'user' : 'assistant'
+    const text = summarizeImportedParts(msg.parts, role)
+    if (!text) continue
+    const tsIso = isoTimestamp(msg.timestamp ?? msg.completedAt ?? msg.startedAt, nowIso)
+    const tsMs = Date.parse(tsIso) || Date.now()
+    if (role === 'user') {
+      pushEntry({
+        type: 'message',
+        timestamp: tsIso,
+        message: { role: 'user', content: [{ type: 'text', text }], timestamp: tsMs },
+      })
+    } else {
+      pushEntry({
+        type: 'message',
+        timestamp: tsIso,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text }],
+          api: 'apex-import',
+          provider: 'apex',
+          model: 'native-handoff',
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'stop',
+          timestamp: tsMs,
+        },
+      })
+    }
+  }
+  beforeWrite?.(filePath)
+  await writeFile(filePath, `${lines.join('\n')}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
   return filePath
 }
 

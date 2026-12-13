@@ -936,7 +936,7 @@ describe('JsonStateStore', () => {
       schedules: [],
     }))
     const state = new JsonStateStore(path).snapshot()
-    expect(state.settings.runtimePaths).toEqual({ pi: '' })
+    expect(state.settings.runtimePaths).toEqual({ pi: '', native: '' })
     expect(state.settings.enabledHarnesses).toEqual(['pi'])
     expect(state.settings.activeHarness).toBe('pi')
   })

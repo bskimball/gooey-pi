@@ -1,0 +1,672 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { accessSync, constants, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import { waitFor } from 'xstate'
+import * as S from 'effect/Schema'
+import { StrictJsonlDecoder } from 'apex-core/jsonl'
+import { RPC_WRITE_FRAME_LIMIT_BYTES } from 'apex-core/jsonl-limits'
+import type { ApexEventEnvelope, ApexServiceTier, RuntimeInfo, TranscriptMessage } from 'apex-core/types/api'
+import { createCodexDaemon } from './codexDaemonMachine'
+import {
+  decodeFrame,
+  decodeInitialize,
+  decodeModelList,
+  decodePermissions,
+  decodeSteer,
+  decodeThread,
+  decodeTurn,
+  decodeUnsubscribe,
+  isApproval,
+  isResolved,
+  isTurn,
+  isTurnError,
+  mapCodexModelsToCatalog,
+  thinkingLevel,
+  translateCodexNotification,
+} from './codex-protocol'
+
+export function resolveCodexExecutable(configuredPath?: string): string {
+  const override = configuredPath?.trim() || process.env.CODEX_BINARY?.trim()
+  const name = process.platform === 'win32' ? 'codex.exe' : 'codex'
+  const dirs = [
+    ...(process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'bin')] : []),
+    join(homedir(), '.codex', 'packages', 'standalone', 'current', 'bin'),
+    ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
+  ]
+  const candidates = override ? [override] : dirs.map((dir) => join(dir, name))
+  for (const path of candidates) {
+    try {
+      accessSync(path, constants.X_OK)
+      if (statSync(path).isFile()) return resolve(path)
+    } catch {
+      /* Continue searching the executable locations. */
+    }
+  }
+  throw new Error('Codex executable not found. Configure a path or set CODEX_BINARY.')
+}
+
+interface Child extends Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr' | 'kill'> {
+  once(event: 'error', listener: (error: Error) => void): void
+  once(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
+}
+interface ClientOptions {
+  executable?: string
+  version?: string
+  spawn?: (executable: string, args: string[], options: { stdio: ['pipe', 'pipe', 'pipe']; windowsHide: true }) => Child
+  onEvent: (event: ApexEventEnvelope) => void
+  approvalPolicy?: 'never' | 'on-request'
+  sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
+  backoffMs?: number
+  timeoutMs?: number
+}
+
+export interface CodexMcpServerConfig {
+  url: string
+  http_headers?: Record<string, string>
+}
+
+export interface ThreadOptions {
+  cwd: string
+  threadSource?: 'user' | 'subagent'
+  developerInstructions?: string
+  parentTurnId?: string
+  model?: string
+  thinking?: string
+  fast?: boolean
+  threadId?: string
+  mcpServers?: Record<string, CodexMcpServerConfig>
+}
+
+interface Thread {
+  runtime: RuntimeInfo
+  approvalPolicyOverride?: 'never' | 'on-request'
+  parentTurnId?: string
+  mcpServers?: Record<string, CodexMcpServerConfig>
+  turnId?: string
+  lastCompleted?: string
+  reportedError?: string
+  outputs: Map<string, string>
+  sequence: number
+}
+
+type RpcId = string | number
+type RpcObject = Record<string, unknown>
+interface Pending {
+  resolve: (result: RpcObject) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+const tier = S.NullOr(S.Literals(['auto', 'default', 'priority', 'scale', 'flex']))
+const isTier = S.is(tier)
+const decodeCommand = S.decodeUnknownSync(
+  S.Union([
+    S.Struct({
+      type: S.Literals(['prompt', 'steer']),
+      message: S.String,
+      streamingBehavior: S.optional(S.String),
+      images: S.optional(S.Array(S.Struct({ data: S.NonEmptyString, mimeType: S.NonEmptyString }))),
+    }),
+    S.Struct({ type: S.Literals(['abort', 'compact']) }),
+    S.Struct({ type: S.Literal('set_permission_mode'), mode: S.Literals(['full', 'supervised']) }),
+    S.Struct({ type: S.Literal('set_model'), modelId: S.NonEmptyString, provider: S.optional(S.String) }),
+    S.Struct({ type: S.Literal('set_thinking_level'), level: S.NonEmptyString }),
+    S.Struct({ type: S.Literal('set_service_tier'), serviceTier: tier }),
+    S.Struct({ type: S.Literal('extension_ui_response'), id: S.NonEmptyString, value: S.optional(S.String), confirmed: S.optional(S.Boolean), cancelled: S.optional(S.Boolean) }),
+  ]),
+)
+const decodeQuestions = S.decodeUnknownOption(S.NonEmptyArray(S.Struct({
+  id: S.NonEmptyString, question: S.optional(S.String), header: S.optional(S.String),
+  options: S.optional(S.NullOr(S.Array(S.Struct({ label: S.NonEmptyString })))),
+})))
+const isUsage = S.is(S.Struct({ contextUsage: S.Struct({ tokens: S.Int, percent: S.Number, contextWindow: S.Int }) }))
+const isPartial = S.is(S.Struct({ toolCallId: S.String, partialResult: S.Struct({ content: S.Array(S.Struct({ text: S.String })) }) }))
+const isItem = S.is(S.Struct({ item: S.Struct({ id: S.String }) }))
+
+function modelInfo(model: string) {
+  const id = model.replace(/^codex\//, '')
+  return { provider: 'codex', id, name: id }
+}
+
+function wireTier(value: ApexServiceTier | undefined) {
+  return value === 'default' || value === 'auto' ? null : value
+}
+
+export function normalizeCodexRuntimeCwd(
+  requestedCwd: string,
+  reportedCwd = requestedCwd,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32' && resolve(requestedCwd).toLowerCase() === resolve(reportedCwd).toLowerCase()) {
+    return requestedCwd
+  }
+  return reportedCwd
+}
+
+const threadSummary = S.Struct({
+  threadSource: S.optional(S.NullOr(S.String)),
+  source: S.optional(S.Unknown),
+  id: S.NonEmptyString, cwd: S.optional(S.String), title: S.optional(S.String), preview: S.optional(S.String),
+  createdAt: S.optional(S.Finite), updatedAt: S.optional(S.Finite), model: S.optional(S.String),
+})
+function isSubagentThreadSummary(row: typeof threadSummary.Type): boolean {
+  if (row.threadSource === 'subagent') return true
+  if (typeof row.source === 'string' && row.source.toLowerCase() === 'subagent') return true
+  if (row.source && typeof row.source === 'object' && ('subAgent' in row.source || 'subagent' in row.source)) return true
+  return false
+}
+const decodeSummary = S.decodeUnknownOption(threadSummary)
+const decodeThreadPage = S.decodeUnknownSync(S.Struct({ data: S.Array(S.Unknown) }))
+const decodeHistory = S.decodeUnknownSync(S.Struct({ thread: S.Struct({
+  turns: S.Array(S.Struct({ items: S.Array(S.Unknown) })),
+}) }))
+const isUser = S.is(S.Struct({ type: S.Literal('userMessage'), content: S.Array(S.Unknown) }))
+const isText = S.is(S.Struct({ type: S.Literal('text'), text: S.String }))
+const isAgent = S.is(S.Struct({ type: S.Literal('agentMessage'), text: S.String }))
+const isReasoning = S.is(S.Struct({ type: S.Literal('reasoning'), summary: S.optional(S.Array(S.String)), content: S.optional(S.Array(S.String)) }))
+const isIdentified = S.is(S.Struct({ id: S.NonEmptyString }))
+const decodeToolResult = S.decodeUnknownSync(S.Struct({ content: S.Array(S.Struct({ text: S.String })) }))
+
+function historyMessage(threadId: string, item: unknown, index: number): TranscriptMessage[] {
+  const id = isIdentified(item) ? item.id : `${threadId}:${index}`
+  if (isUser(item)) {
+    const parts = item.content.filter(isText).map(({ text }) => ({ type: 'text' as const, text }))
+    return parts.length ? [{ id, role: 'user', parts }] : []
+  }
+  if (isAgent(item)) return [{ id, role: 'assistant', parts: [{ type: 'text', text: item.text }] }]
+  if (isReasoning(item)) {
+    const text = item.summary?.join('\n') || item.content?.join('\n')
+    return text ? [{ id, role: 'assistant', parts: [{ type: 'thinking', text }] }] : []
+  }
+  const params = { threadId, turnId: `${index}`, item }
+  const [start] = translateCodexNotification({ method: 'item/started', params })
+  const [end] = translateCodexNotification({ method: 'item/completed', params })
+  if (!start || !end || typeof start.toolName !== 'string') return []
+  const result = decodeToolResult(end.result)
+  const name = start.toolName
+  return [
+    { id, role: 'assistant', parts: [{ type: 'toolCall', id, name, args: start.args }] },
+    { id: `${id}:result`, role: 'tool', parts: [{ type: 'toolResult', toolCallId: id, name, text: result.content.map((part) => part.text).join('\n'), isError: end.isError === true }] },
+  ]
+}
+
+export class CodexAppServerClient {
+  private readonly daemon
+  private child?: Child
+  private nextId = 0
+  private readonly pending = new Map<RpcId, Pending>()
+  private readonly threads = new Map<string, Thread>()
+  private readonly dialogs = new Map<string, { id: RpcId; thread: Thread; turnId: string; reply: (approved: boolean, value?: string) => void }>()
+
+  constructor(private readonly options: ClientOptions) {
+    this.daemon = createCodexDaemon({ connect: () => this.connect(), backoffMs: options.backoffMs })
+  }
+
+  get snapshot() {
+    return this.daemon.getSnapshot()
+  }
+
+  private async ready() {
+    this.daemon.send({ type: 'START' })
+    const state = await waitFor(this.daemon, (s) => s.matches('ready') || s.matches('failed') || s.matches('stopped'), { timeout: Infinity })
+    if (!state.matches('ready')) throw new Error(state.matches('stopped') ? 'Codex client disposed' : (state.context.lastError ?? 'Codex startup failed'))
+  }
+
+  private async connect() {
+    const executable = this.options.spawn ? (this.options.executable ?? 'codex') : resolveCodexExecutable(this.options.executable)
+    const launch: NonNullable<ClientOptions['spawn']> = this.options.spawn ?? spawn
+    const child = launch(executable, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    this.child = child
+    const fail = (error: Error) => this.disconnect(child, error)
+    const decoder = new StrictJsonlDecoder((line) => {
+      if (child === this.child) this.receive(decodeFrame(line))
+    })
+    child.once('error', fail)
+    child.once('exit', (code, signal) => fail(new Error(`Codex exited (${code ?? signal})`)))
+    child.stdin.on('error', fail)
+    child.stderr.on('error', fail).resume()
+    child.stdout.on('error', fail).once('end', () => fail(new Error('Codex stdout closed')))
+    child.stdout.on('data', (chunk: Buffer) => {
+      try {
+        decoder.push(chunk)
+      } catch {
+        fail(new Error('Invalid Codex RPC frame'))
+      }
+    })
+    try {
+      decodeInitialize(await this.request('initialize', { clientInfo: { name: 'apex', title: 'Apex Desktop', version: this.options.version ?? '0.0.0' }, capabilities: { experimentalApi: true } }))
+      this.write({ method: 'initialized' })
+      // Reattach persisted threads, never replay a prompt or an approval after an uncertain delivery.
+      await Promise.all(
+        [...this.threads].map(async ([threadId, thread]) => {
+          try {
+            const hasMcpServers = thread.mcpServers !== undefined && Object.keys(thread.mcpServers).length > 0
+            const result = decodeThread(
+              await this.request('thread/resume', {
+                threadId,
+                cwd: thread.runtime.cwd,
+                approvalPolicy: this.threadApprovalPolicy(hasMcpServers, thread.approvalPolicyOverride),
+                excludeTurns: true,
+                ...(hasMcpServers ? { config: { mcp_servers: thread.mcpServers } } : {}),
+              }),
+            )
+            if (result.thread.id !== threadId) throw new Error('Codex resumed a different thread')
+          } catch (error) {
+            if (child !== this.child) throw error
+            this.threads.delete(threadId)
+            this.countThreads()
+            this.emit(thread, { type: 'runtime_exit', error: 'Could not resume Codex thread' })
+          }
+        }),
+      )
+    } catch (error) {
+      fail(new Error('Codex handshake failed'))
+      throw error
+    }
+  }
+
+  private disconnect(child: Child, error: Error) {
+    if (child !== this.child) return
+    this.child = undefined
+    child.kill()
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer)
+      pending.reject(error)
+    }
+    this.pending.clear()
+    this.dialogs.clear()
+    if (this.snapshot.matches('stopped')) return
+    this.daemon.send({ type: 'CRASH', error: error.message })
+    for (const thread of this.threads.values()) {
+      thread.outputs.clear()
+      thread.reportedError = undefined
+      if (!thread.turnId) continue
+      thread.turnId = undefined
+      thread.runtime.isStreaming = false
+      this.emit(thread, { type: 'transport_error', error: error.message })
+      this.emit(thread, { type: 'agent_end' })
+    }
+  }
+
+  private write(frame: RpcObject) {
+    const child = this.child
+    if (!child) throw new Error('Codex is disconnected')
+    const line = `${JSON.stringify(frame)}\n`
+    if (Buffer.byteLength(line) + child.stdin.writableLength > RPC_WRITE_FRAME_LIMIT_BYTES) throw new Error('Codex write limit exceeded')
+    child.stdin.write(line, (error) => {
+      if (error) this.disconnect(child, error)
+    })
+  }
+
+  private request(method: string, params: RpcObject): Promise<RpcObject> {
+    const id = ++this.nextId
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`Codex ${method} timed out`))
+      }, this.options.timeoutMs ?? 60_000)
+      this.pending.set(id, { resolve, reject, timer })
+      try {
+        this.write({ id, method, params })
+      } catch (error) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(error)
+      }
+    })
+  }
+
+  private receive(frame: ReturnType<typeof decodeFrame>) {
+    if ('method' in frame) {
+      if (frame.id !== undefined) this.approval(frame.id, frame.method, frame.params)
+      else this.notify(frame.method, frame.params)
+      return
+    }
+    const pending = this.pending.get(frame.id)
+    if (!pending) return
+    this.pending.delete(frame.id)
+    clearTimeout(pending.timer)
+    if ('error' in frame) pending.reject(new Error(frame.error.message))
+    else pending.resolve(frame.result)
+  }
+
+  private emit(thread: Thread, event: RpcObject) {
+    this.options.onEvent({ runtimeId: thread.runtime.runtimeId, event, sequence: ++thread.sequence })
+  }
+
+  private notify(method: string, params: RpcObject) {
+    const thread = typeof params.threadId === 'string' ? this.threads.get(params.threadId) : undefined
+    if (!thread) return
+    if (method === 'serverRequest/resolved' && isResolved(params)) {
+      for (const [key, dialog] of this.dialogs) if (dialog.thread === thread && dialog.id === params.requestId) this.dialogs.delete(key)
+      return
+    }
+    const itemId = typeof params.itemId === 'string' ? params.itemId : isItem(params) ? params.item.id : undefined
+    const turnId = isTurn(params) ? params.turn.id : params.turnId
+    if (thread.turnId && thread.turnId !== turnId && method !== 'turn/started') return
+    const events = translateCodexNotification(
+      { method, params },
+      {
+        previousOutput: itemId ? thread.outputs.get(itemId) : undefined,
+        errorReported: thread.reportedError !== undefined && thread.reportedError === turnId,
+      },
+    )
+    if (method === 'turn/started' && isTurn(params)) {
+      thread.turnId = params.turn.id
+      thread.runtime.isStreaming = true
+    } else if (method === 'turn/completed' && isTurn(params)) {
+      thread.lastCompleted = params.turn.id
+      thread.turnId = undefined
+      thread.reportedError = undefined
+      thread.runtime.isStreaming = false
+      thread.outputs.clear()
+      for (const [key, dialog] of this.dialogs) if (dialog.thread === thread && dialog.turnId === params.turn.id) this.dialogs.delete(key)
+    } else if (method === 'error' && isTurnError(params) && !params.willRetry) thread.reportedError = params.turnId
+    else if (method === 'item/completed' && itemId) thread.outputs.delete(itemId)
+    for (const event of events) {
+      if (isPartial(event)) thread.outputs.set(event.toolCallId, event.partialResult.content[0].text.slice(-64_000))
+      if (isUsage(event)) thread.runtime.contextUsage = event.contextUsage
+      this.emit(thread, event)
+    }
+  }
+
+  private get approvalPolicy() {
+    return this.options.approvalPolicy ?? 'on-request'
+  }
+
+  private threadApprovalPolicy(hasMcpServers: boolean, policy = this.approvalPolicy) {
+    // Under bare 'never', Codex auto-declines non-readonly MCP tool calls before sending elicitation.
+    // Granular mode with mcp_elicitations: true lets our handler auto-approve Apex's own loopback MCP tools
+    // while keeping commands, file changes, and rules fully autonomous (matching T3 Code #37104/#54040).
+    if (policy === 'never' && hasMcpServers) {
+      return {
+        granular: {
+          sandbox_approval: false,
+          rules: false,
+          skill_approval: false,
+          request_permissions: false,
+          mcp_elicitations: true,
+        },
+      }
+    }
+    return policy
+  }
+
+  private approval(id: RpcId, method: string, params: RpcObject) {
+    const thread = typeof params.threadId === 'string' ? this.threads.get(params.threadId) : undefined
+    const supervised = (thread?.approvalPolicyOverride ?? this.approvalPolicy) === 'on-request'
+    const turnId = thread?.turnId
+    if (method === 'mcpServer/elicitation/request') {
+      const serverName = typeof params.serverName === 'string' ? params.serverName : ''
+      const mode = typeof params.mode === 'string' ? params.mode : ''
+      if (serverName === 'apex' && mode !== 'url') {
+        this.write({ id, result: { action: 'accept', content: {}, _meta: null } })
+      } else if (supervised && thread && turnId && params.turnId === turnId && mode === 'form' && typeof params.message === 'string') {
+        const key = randomUUID()
+        this.dialogs.set(key, { id, thread, turnId, reply: approved => this.write({ id, result: { action: approved ? 'accept' : 'cancel', content: approved ? {} : null, _meta: null } }) })
+        this.emit(thread, { type: 'extension_ui_request', method: 'confirm', id: key, title: `Allow ${serverName}?`, message: params.message })
+      } else {
+        this.write({ id, result: { action: 'cancel', content: null, _meta: null } })
+      }
+      return
+    }
+    if (method === 'item/tool/requestUserInput') {
+      const decoded = decodeQuestions(params.questions)
+      const questions = decoded._tag === 'Some' ? decoded.value : []
+      const answers = new Map<string, { answers: string[] }>()
+      const finish = () => this.write({ id, result: { answers: Object.fromEntries(answers) } })
+      if ((!supervised || params.serverName === 'apex') && questions.every(q => q.id.startsWith('mcp_tool_call_approval_'))) {
+        for (const q of questions) answers.set(q.id, { answers: [q.options?.find(opt => /^allow\b/i.test(opt.label))?.label ?? 'Allow'] })
+        finish()
+      } else if (supervised && thread && turnId && params.turnId === turnId) {
+        const ask = (index: number): void => {
+          const q = questions[index]
+          if (!q) return finish()
+          const key = randomUUID()
+          const options = q.options?.map(opt => opt.label)
+          this.dialogs.set(key, { id, thread, turnId, reply: (_, value) => {
+            if (!value || (options?.length && !options.includes(value))) return finish()
+            answers.set(q.id, { answers: [value] })
+            ask(index + 1)
+          } })
+          this.emit(thread, { type: 'extension_ui_request', method: options?.length ? 'select' : 'input', id: key, title: q.question || q.header || 'Codex question', options })
+        }
+        ask(0)
+      } else finish()
+      return
+    }
+    const command = method === 'item/commandExecution/requestApproval'
+    const permissions = method === 'item/permissions/requestApproval'
+    if (!command && !permissions && method !== 'item/fileChange/requestApproval') {
+      this.write({ id, error: { code: -32601, message: 'Unsupported Codex server request' } })
+      return
+    }
+    if (!isApproval(params)) {
+      this.write({ id, error: { code: -32602, message: 'Invalid approval request' } })
+      return
+    }
+    let title = command ? 'Allow Codex command?' : 'Allow Codex file changes?'
+    const network = params.networkApprovalContext
+    let detail = command ? [params.kind, params.command, network && `${network.protocol}://${network.host}`].filter(Boolean).join('\n') : params.grantRoot
+    let reply = (approved: boolean) => this.write({ id, result: { decision: approved ? 'accept' : 'decline' } })
+    if (permissions) {
+      const profile = decodePermissions(params.permissions)
+      if (profile._tag === 'None') {
+        this.write({ id, result: { permissions: {}, scope: 'turn' } })
+        return
+      }
+      const grant = { network: profile.value.network ?? undefined, fileSystem: profile.value.fileSystem ?? undefined }
+      title = 'Grant Codex permissions for this turn?'
+      detail = JSON.stringify(grant, null, 2)
+      reply = (approved) => this.write({ id, result: { permissions: approved ? grant : {}, scope: 'turn' } })
+    }
+    const message = [detail, params.cwd ?? thread?.runtime.cwd, params.reason].filter(Boolean).join('\n')
+    if (!thread || thread.turnId !== params.turnId || !supervised || !message || message.length > 4000) {
+      reply(false)
+      return
+    }
+    const key = randomUUID()
+    this.dialogs.set(key, { id, thread, turnId: params.turnId, reply })
+    this.emit(thread, { type: 'extension_ui_request', method: 'confirm', id: key, title, message })
+  }
+
+  respondToDialog(requestId: string, approved: boolean, value?: string): boolean {
+    const dialog = this.dialogs.get(requestId)
+    if (!dialog) return false
+    dialog.reply(approved === true, value)
+    this.dialogs.delete(requestId)
+    return true
+  }
+
+  private countThreads() {
+    this.daemon.send({ type: 'THREADS', count: this.threads.size })
+  }
+
+  startThread(options: ThreadOptions) {
+    return this.open(options.threadId ? 'thread/resume' : 'thread/start', options)
+  }
+
+  resumeThread(threadId: string, options: ThreadOptions) {
+    return this.open('thread/resume', { ...options, threadId })
+  }
+  forkThread(threadId: string, options: ThreadOptions) {
+    return this.open('thread/fork', { ...options, threadId })
+  }
+
+  private async open(method: 'thread/start' | 'thread/resume' | 'thread/fork', options: ThreadOptions) {
+    await this.ready()
+    const { cwd, threadId, model, thinking, fast, mcpServers } = options
+    const hasMcpServers = mcpServers !== undefined && Object.keys(mcpServers).length > 0
+    const response = decodeThread(
+      await this.request(method, {
+        cwd,
+        threadId,
+        model: model && modelInfo(model).id,
+        approvalPolicy: this.threadApprovalPolicy(hasMcpServers),
+        ...(method === 'thread/start' ? {
+          threadSource: options.threadSource ?? 'user',
+          ...(options.developerInstructions ? { developerInstructions: options.developerInstructions } : {}),
+          ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
+        } : {}),
+        serviceTier: fast === undefined ? undefined : fast ? 'priority' : null,
+        ...(hasMcpServers ? { config: { mcp_servers: mcpServers } } : {} ),
+      }),
+    )
+    const { thread } = response
+    if (method === 'thread/resume' && thread.id !== threadId) throw new Error('Codex resumed a different thread')
+    const existing = this.threads.get(thread.id)
+    if (existing) return structuredClone(existing.runtime)
+    const turnId = thread.turns?.find((turn) => turn.status === 'inProgress')?.id
+    const runtime: RuntimeInfo = {
+      runtimeId: `codex:${thread.id}`,
+      permissionMode: this.approvalPolicy === 'never' ? 'full' : 'supervised',
+      harness: 'native',
+      sessionId: thread.id,
+      sessionFile: thread.path ?? undefined,
+      cwd: normalizeCodexRuntimeCwd(cwd, thread.cwd),
+      isStreaming: !!turnId,
+      model: modelInfo(response.model),
+      thinkingLevel: thinkingLevel(thinking ?? response.reasoningEffort),
+      serviceTier: response.serviceTier === 'fast' ? 'priority' : isTier(response.serviceTier) ? response.serviceTier : undefined,
+    }
+    this.threads.set(thread.id, { runtime, parentTurnId: options.parentTurnId, mcpServers: hasMcpServers ? mcpServers : undefined, turnId, outputs: new Map(), sequence: 0 })
+    this.countThreads()
+    return structuredClone(runtime)
+  }
+
+  getActiveTurnId(runtimeId: string) {
+    return runtimeId.startsWith('codex:') ? this.threads.get(runtimeId.slice('codex:'.length))?.turnId : undefined
+  }
+
+  listRuntimes() {
+    return [...this.threads.values()].map((thread) => structuredClone(thread.runtime))
+  }
+
+  async listThreads(options: { cwd?: string; limit?: number } = {}): Promise<Array<typeof threadSummary.Type>> {
+    try {
+      await this.ready()
+      const { data } = decodeThreadPage(await this.request('thread/list', {
+        limit: options.limit ?? 50, ...(options.cwd ? { cwd: normalizeCodexRuntimeCwd(options.cwd) } : {}),
+      }))
+      return data.flatMap((row) => {
+        const decoded = decodeSummary(row)
+        return decoded._tag === 'Some' && !isSubagentThreadSummary(decoded.value) ? [decoded.value] : []
+      })
+    } catch { return [] }
+  }
+
+  async readThread(threadId: string): Promise<TranscriptMessage[]> {
+    try {
+      await this.ready()
+      const { thread } = decodeHistory(await this.request('thread/read', { threadId, includeTurns: true }))
+      return thread.turns.flatMap((turn) => turn.items).flatMap((item, index) => historyMessage(threadId, item, index))
+    } catch { return [] }
+  }
+
+  async listModels() {
+    await this.ready()
+    const models = []
+    const cursors = new Set<string>()
+    let cursor: string | null = null
+    do {
+      const page = decodeModelList(await this.request('model/list', { cursor }))
+      models.push(...page.data)
+      cursor = page.nextCursor
+      if (cursor !== null) {
+        if (cursors.has(cursor)) throw new Error('Repeated Codex model cursor')
+        cursors.add(cursor)
+      }
+    } while (cursor !== null)
+    return mapCodexModelsToCatalog(models, this.options.version, new Date().toISOString())
+  }
+
+  async sendCommand(runtimeId: string, raw: RpcObject): Promise<RpcObject> {
+    const command = decodeCommand(raw)
+    await this.ready()
+    const threadId = runtimeId.slice('codex:'.length)
+    const thread = this.threads.get(threadId)
+    if (!thread || thread.runtime.runtimeId !== runtimeId) throw new Error('Unknown Codex runtime')
+    const { runtime, turnId } = thread
+    switch (command.type) {
+      case 'compact':
+        try {
+          await this.request('thread/compact/start', { threadId })
+          this.emit(thread, { type: 'extension_ui_request', method: 'notify', message: 'Context compaction started.', notifyType: 'info' })
+        } catch (error) {
+          return { type: 'response', command: command.type, success: false, error: error instanceof Error ? error.message : String(error) }
+        }
+        break
+      case 'set_permission_mode':
+        thread.approvalPolicyOverride = command.mode === 'full' ? 'never' : 'on-request'
+        runtime.permissionMode = command.mode
+        break
+      case 'extension_ui_response':
+        if (this.dialogs.get(command.id)?.thread !== thread || !this.respondToDialog(command.id, command.confirmed === true && !command.cancelled, command.cancelled ? undefined : command.value)) throw new Error('Unknown Codex approval')
+        break
+      case 'set_model':
+        runtime.model = modelInfo(command.modelId)
+        break
+      case 'set_thinking_level': {
+        const level = thinkingLevel(command.level)
+        if (!level) throw new Error('Invalid thinking level')
+        runtime.thinkingLevel = level
+        break
+      }
+      case 'set_service_tier':
+        runtime.serviceTier = command.serviceTier
+        break
+      case 'abort':
+        if (turnId) await this.request('turn/interrupt', { threadId, turnId })
+        break
+      case 'prompt':
+      case 'steer': {
+        const input = [{ type: 'text', text: command.message, text_elements: [] }, ...(command.images ?? []).map((image) => ({ type: 'image', url: `data:${image.mimeType};base64,${image.data}` }))]
+        if (turnId) {
+          decodeSteer(await this.request('turn/steer', { threadId, expectedTurnId: turnId, input }))
+        } else {
+          if (command.type === 'steer') throw new Error('No active Codex turn')
+          const { parentTurnId } = thread
+          thread.parentTurnId = undefined
+          const { turn } = decodeTurn(
+            await this.request('turn/start', {
+              threadId,
+              ...(parentTurnId ? { parentTurnId } : {}),
+              ...(thread.approvalPolicyOverride ? { approvalPolicy: this.threadApprovalPolicy(!!thread.mcpServers, thread.approvalPolicyOverride) } : {}),
+              input,
+              model: runtime.model?.id,
+              effort: runtime.thinkingLevel === 'off' ? 'none' : runtime.thinkingLevel,
+              serviceTier: wireTier(runtime.serviceTier),
+            }),
+          )
+          // A short turn can complete in the same stdout chunk as its response.
+          if (turn.status === 'inProgress' && thread.lastCompleted !== turn.id && !thread.turnId) {
+            thread.turnId = turn.id
+            runtime.isStreaming = true
+          }
+        }
+        break
+      }
+    }
+    return { type: 'response', command: command.type, success: true }
+  }
+
+  async stopThread(runtimeId: string) {
+    const threadId = runtimeId.slice('codex:'.length)
+    const thread = this.threads.get(threadId)
+    if (!thread || thread.runtime.runtimeId !== runtimeId) return false
+    if (thread.turnId) await this.sendCommand(runtimeId, { type: 'abort' })
+    await this.ready()
+    for (const [key, dialog] of this.dialogs) if (dialog.thread === thread) this.respondToDialog(key, false)
+    decodeUnsubscribe(await this.request('thread/unsubscribe', { threadId }))
+    this.threads.delete(threadId)
+    this.countThreads()
+    return true
+  }
+
+  dispose() {
+    this.daemon.send({ type: 'STOP' })
+    if (this.child) this.disconnect(this.child, new Error('Codex client disposed'))
+    this.threads.clear()
+  }
+}

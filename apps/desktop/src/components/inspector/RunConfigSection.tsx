@@ -61,6 +61,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   browserAgent: 'Browser agent',
   askUser: 'Ask user',
   collaboration: 'Collaboration',
+  mcpHub: 'MCP Hub',
 }
 
 const SCOPE_LABELS: Record<EffectiveInstructionSource['scope'], string> = {
@@ -116,10 +117,12 @@ export function RunConfigSection({ runtime, behaviorMode, cwd, sessionKey }: Run
   const [keyboardToggle, setKeyboardToggle] = useState(false)
   const instant = useInstantMotion() || keyboardToggle
   const bodyId = useId()
-  const config = useEffectiveRunConfig(cwd, sessionKey)
+  const isNative = runtime?.harness === 'native'
+  const nativeEngineLabel = runtime?.engine === 'antigravity-acp' ? 'Antigravity ACP' : 'Codex App-Server'
+  const config = useEffectiveRunConfig(isNative ? undefined : cwd, sessionKey)
   const model = runtime?.executingModel?.label ?? runtime?.model?.name ?? runtime?.model?.id
   const effort = runtime?.thinkingLevel
-  const summaryParts = [model, effort, behaviorMode].filter((value): value is string => Boolean(value))
+  const summaryParts = [model, effort, isNative ? nativeEngineLabel : behaviorMode].filter((value): value is string => Boolean(value))
   const totalSkills = config ? config.skillDirs.reduce((sum, dir) => sum + dir.count, 0) : 0
   const presentExtensions = config ? config.injectedCapabilities.filter((item) => item.present).length : 0
   const missingExtensions = config ? config.injectedCapabilities.length - presentExtensions : 0
@@ -153,12 +156,29 @@ export function RunConfigSection({ runtime, behaviorMode, cwd, sessionKey }: Run
           <motion.div {...collapseMotionProps(instant)}>
             <div id={bodyId} className={`run-config__body ${stylex.props(styles.body).className ?? ''}`}>
               <dl {...stylex.props(styles.metadata)}>
+                {isNative ? (
+                  <>
+                    <dt>Engine</dt>
+                    <dd {...stylex.props(styles.value)}>{nativeEngineLabel}</dd>
+                  </>
+                ) : null}
                 <dt>Model</dt>
                 <dd {...stylex.props(styles.value)} title={model ?? undefined}>{model ?? NOT_REPORTED}</dd>
                 <dt>Effort</dt>
                 <dd {...stylex.props(styles.value)}>{effort ?? NOT_REPORTED}</dd>
-                <dt>Mode</dt>
-                <dd {...stylex.props(styles.value)}>{behaviorMode ?? NOT_REPORTED}</dd>
+                {isNative ? (
+                  <>
+                    <dt>Approval</dt>
+                    <dd {...stylex.props(styles.value)}>{runtime?.permissionMode === 'supervised' ? 'Supervised' : 'Autonomous'}</dd>
+                    <dt>MCP bridge</dt>
+                    <dd {...stylex.props(styles.value)}>Apex loopback · MCP Hub</dd>
+                  </>
+                ) : (
+                  <>
+                    <dt>Mode</dt>
+                    <dd {...stylex.props(styles.value)}>{behaviorMode ?? NOT_REPORTED}</dd>
+                  </>
+                )}
               </dl>
               {config === undefined ? null : config === null ? <p className={`run-config__empty ${stylex.props(inspectorStyles.runConfigEmpty).className ?? ""}`}>Loading…</p> : (
                 <>

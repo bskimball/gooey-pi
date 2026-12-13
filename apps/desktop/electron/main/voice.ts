@@ -7,7 +7,6 @@ import { assertNoMcpAuthenticationCommand } from '../../src/lib/mcp-policy'
 import { streamingBehaviorForIntent } from '../../src/lib/session-actions'
 import type {
   AppSettings,
-  RuntimeHarnessId as HarnessId,
   ApexModelDescriptor,
   ProjectRecord,
   VoiceCredentialProvider,
@@ -23,6 +22,9 @@ import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } f
 import type { ProcessResult } from './process-utils'
 import type { ProjectService } from './projects'
 import { isRecord, requireExistingPath, requireId, requireRecord, requireSelfHostedVoiceUrl, requireString } from 'apex-core/validation'
+
+// Voice tools currently validate and launch Pi only.
+type HarnessId = 'pi'
 
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024
 const MAX_SECRET_BYTES = 16 * 1024

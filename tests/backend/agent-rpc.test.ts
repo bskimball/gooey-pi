@@ -157,8 +157,8 @@ function fixtureExecutable(script: string): string {
   return shim
 }
 
-function managerFor(executable: string): AgentRpcManager {
-  const manager = new AgentRpcManager(fixtureExecutable(executable), async (cwd) => cwd, async (path) => path)
+function managerFor(executable: string, idlePool?: { maxIdleRuntimes: number; ttlMs: number }): AgentRpcManager {
+  const manager = new AgentRpcManager(fixtureExecutable(executable), async (cwd) => cwd, async (path) => path, undefined, undefined, undefined, idlePool)
   managers.push(manager)
   return manager
 }
@@ -1001,7 +1001,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 
   it('retains three idle runtimes and evicts the least recently used one', async () => {
     const fake = fakeAgent("{ id: command.id, type: 'response', command: 'prompt', success: true }")
-    const manager = managerFor(fake.executable)
+    const manager = managerFor(fake.executable, { maxIdleRuntimes: 3, ttlMs: 5 * 60_000 })
     let claim = 0
     const ended: NodeJS.ProcessEnv[] = []
     manager.setRuntimeEnvironmentProvider(() => ({ RUNTIME_CLAIM: String(++claim) }))
@@ -1024,7 +1024,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   it('expires idle runtimes without waiting for another start', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const fake = fakeAgent("{ id: command.id, type: 'response', command: 'prompt', success: true }")
-    const manager = managerFor(fake.executable)
+    const manager = managerFor(fake.executable, { maxIdleRuntimes: 3, ttlMs: 5 * 60_000 })
     try {
       await manager.start({ cwd: fake.cwd })
       await waitUntil(() => manager.list()[0]?.contextUsage !== undefined)
@@ -1063,7 +1063,7 @@ input.on('line', (line) => {
 })
 `)
     chmodSync(executable, 0o755)
-    const manager = managerFor(executable)
+    const manager = managerFor(executable, { maxIdleRuntimes: 3, ttlMs: 5 * 60_000 })
     const events: string[] = []
     manager.subscribe((envelope) => {
       if (envelope.event.type === 'extension_ui_request' && typeof envelope.event.id === 'string') events.push(envelope.event.id)

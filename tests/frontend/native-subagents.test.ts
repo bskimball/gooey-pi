@@ -1,0 +1,479 @@
+import { describe, expect, it } from 'vitest'
+import { createSessionSummarySelector, extractPiSessionWidgets } from '../../apps/desktop/src/components/inspector/session-summary'
+import { extractPiSpecialistSessions } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
+import { createReadinessSelector } from '../../apps/desktop/src/components/inspector/readiness'
+import { isSubagentTool, pairSubagentCalls } from '../../apps/desktop/src/components/transcript/subagent-lane'
+import { normalizeNativeToolName } from '../../packages/core/src/specialists/records'
+import type { MessagePart, TranscriptMessage } from '../../apps/desktop/src/types/api'
+
+const message = (id: string, parts: MessagePart[]): TranscriptMessage => ({ id, role: 'assistant', parts })
+
+describe('normalizeNativeToolName', () => {
+  it('strips MCP server prefixes while preserving bare tool names', () => {
+    expect(normalizeNativeToolName('apex_delegate_task')).toBe('apex_delegate_task')
+    expect(normalizeNativeToolName('mcp__apex__apex_delegate_task')).toBe('apex_delegate_task')
+    expect(normalizeNativeToolName('mcp_apex_apex_delegate_task')).toBe('apex_delegate_task')
+    expect(normalizeNativeToolName('apex__apex_delegate_task')).toBe('apex_delegate_task')
+    expect(normalizeNativeToolName('apex/apex_delegate_task')).toBe('apex_delegate_task')
+    expect(normalizeNativeToolName('apex:apex_delegate_task')).toBe('apex_delegate_task')
+    expect(normalizeNativeToolName('mcp__apex__apex_task_wait')).toBe('apex_task_wait')
+    expect(normalizeNativeToolName('collab_agent')).toBe('collab_agent')
+    expect(normalizeNativeToolName('antigravity_subagent')).toBe('antigravity_subagent')
+  })
+})
+
+describe('Native-mode sub-agent tracking in session summary & specialist panel', () => {
+  it('extracts sync apex_delegate_task for both bare and mcp__apex__ prefixed tool names', () => {
+    const messages: TranscriptMessage[] = [
+      message('m1', [
+        {
+          type: 'toolCall',
+          id: 'call-sync-1',
+          name: 'apex_delegate_task',
+          args: {
+            task: 'Audit the IPC bridge for race conditions',
+            model: 'antigravity/gemini-4-neon',
+            wait: true,
+          },
+        },
+        {
+          type: 'toolResult',
+          name: 'apex_delegate_task',
+          text: JSON.stringify({
+            taskId: 'ntask-1',
+            status: 'done',
+            engine: 'antigravity',
+            model: 'antigravity/gemini-4-neon',
+            report: 'No race conditions found in IPC handlers.',
+          }),
+        },
+        {
+          type: 'toolCall',
+          id: 'call-sync-2',
+          name: 'mcp__apex__apex_delegate_task',
+          args: {
+            task: 'Write unit tests for native delegation',
+            model: 'codex/gpt-6.3-astra',
+            role: 'machinist',
+            wait: true,
+          },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({
+            taskId: 'ntask-2',
+            status: 'completed',
+            engine: 'codex',
+            model: 'codex/gpt-6.3-astra',
+            role: 'machinist',
+            report: 'Added 4 unit tests.',
+          }),
+        },
+      ]),
+    ]
+
+    const widgets = extractPiSessionWidgets(messages).specialists
+    const sessions = extractPiSpecialistSessions(messages)
+
+    expect(widgets).toHaveLength(2)
+    expect(widgets[0]).toMatchObject({
+      id: 'call-sync-1',
+      taskId: 'ntask-1',
+      agent: 'Antigravity',
+      model: 'antigravity/gemini-4-neon',
+      mission: 'Audit the IPC bridge for race conditions',
+      status: 'done',
+    })
+    expect(widgets[1]).toMatchObject({
+      id: 'call-sync-2',
+      taskId: 'ntask-2',
+      agent: 'machinist',
+      model: 'codex/gpt-6.3-astra',
+      mission: 'Write unit tests for native delegation',
+      status: 'done',
+    })
+
+    expect(sessions[0]).toMatchObject({
+      id: 'call-sync-1',
+      finalReport: 'No race conditions found in IPC handlers.',
+    })
+    expect(sessions[0]!.messages).toHaveLength(2)
+    expect(sessions[0]!.messages[1]).toMatchObject({
+      role: 'assistant',
+      streaming: false,
+      parts: [{ type: 'text', text: 'No race conditions found in IPC handlers.' }],
+    })
+  })
+
+  it('tracks async parallel apex_delegate_task through running -> batch apex_task_wait -> apex_task_cancel', () => {
+    const startParts: MessagePart[] = [
+      {
+        type: 'toolCall',
+        id: 'async-1',
+        name: 'mcp__apex__apex_delegate_task',
+        args: {
+          task: 'Review CSS tokens in packages/ui',
+          model: 'antigravity/gemini-4-neon',
+          wait: false,
+        },
+      },
+      {
+        type: 'toolResult',
+        name: 'mcp__apex__apex_delegate_task',
+        text: JSON.stringify({
+          taskId: 'ntask-a',
+          status: 'running',
+          engine: 'antigravity',
+          model: 'antigravity/gemini-4-neon',
+        }),
+      },
+      {
+        type: 'toolCall',
+        id: 'async-2',
+        name: 'apex/apex_delegate_task',
+        args: {
+          task: 'Benchmark session replay performance',
+          provider: 'codex',
+          wait: false,
+        },
+      },
+      {
+        type: 'toolResult',
+        name: 'apex/apex_delegate_task',
+        text: JSON.stringify({
+          taskId: 'ntask-b',
+          status: 'running',
+          engine: 'codex',
+          model: 'codex/gpt-6.3-astra',
+        }),
+      },
+    ]
+
+    const whileRunning = extractPiSpecialistSessions([message('m1', startParts)])
+    expect(whileRunning).toHaveLength(2)
+    expect(whileRunning.map((s) => ({ taskId: s.taskId, agent: s.agent, status: s.status }))).toEqual([
+      { taskId: 'ntask-a', agent: 'Antigravity', status: 'running' },
+      { taskId: 'ntask-b', agent: 'Codex', status: 'running' },
+    ])
+    expect(whileRunning[0]!.finalReport).toBeUndefined()
+    expect(whileRunning[0]!.messages[1]?.streaming).toBe(true)
+
+    const afterBatchWait = extractPiSpecialistSessions([
+      message('m1', startParts),
+      message('m2', [
+        {
+          type: 'toolCall',
+          id: 'wait-1',
+          name: 'mcp__apex__apex_task_wait',
+          args: { taskIds: ['ntask-a', 'ntask-b'] },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_task_wait',
+          text: JSON.stringify({
+            settled: [
+              {
+                taskId: 'ntask-a',
+                status: 'done',
+                report: 'All StyleX tokens align with Astryx theme.',
+              },
+            ],
+            stillRunning: ['ntask-b'],
+          }),
+        },
+      ]),
+    ])
+
+    expect(afterBatchWait).toHaveLength(2)
+    expect(afterBatchWait[0]).toMatchObject({
+      taskId: 'ntask-a',
+      status: 'done',
+      finalReport: 'All StyleX tokens align with Astryx theme.',
+    })
+    expect(afterBatchWait[0]!.messages[1]).toMatchObject({
+      streaming: false,
+      parts: [{ type: 'text', text: 'All StyleX tokens align with Astryx theme.' }],
+    })
+    expect(afterBatchWait[1]).toMatchObject({
+      taskId: 'ntask-b',
+      status: 'running',
+    })
+
+    const afterCancel = extractPiSpecialistSessions([
+      message('m1', startParts),
+      message('m2', [
+        {
+          type: 'toolCall',
+          id: 'wait-1',
+          name: 'mcp__apex__apex_task_wait',
+          args: { taskIds: ['ntask-a', 'ntask-b'] },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_task_wait',
+          text: JSON.stringify({
+            settled: [{ taskId: 'ntask-a', status: 'done', report: 'All StyleX tokens align with Astryx theme.' }],
+            stillRunning: ['ntask-b'],
+          }),
+        },
+        {
+          type: 'toolCall',
+          id: 'cancel-1',
+          name: 'mcp__apex__apex_task_cancel',
+          args: { taskId: 'ntask-b' },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_task_cancel',
+          text: JSON.stringify({ taskId: 'ntask-b', status: 'cancelled' }),
+        },
+      ]),
+    ])
+
+    expect(afterCancel[1]).toMatchObject({
+      taskId: 'ntask-b',
+      status: 'closed',
+    })
+    expect(afterCancel[1]!.messages.some((m) => m.streaming)).toBe(false)
+  })
+
+  it('extracts Codex native collab_agent / spawn_agent sub-agents from running to done', () => {
+    const runningMessages = [
+      message('m1', [
+        {
+          type: 'toolCall',
+          id: 'codex-sub-1',
+          name: 'collab_agent',
+          args: {
+            role: 'reviewer',
+            prompt: 'Check error handling in native-records.ts',
+            model: 'gpt-6.3-astra',
+          },
+        },
+      ]),
+    ]
+
+    const running = extractPiSpecialistSessions(runningMessages)
+    expect(running).toHaveLength(1)
+    expect(running[0]).toMatchObject({
+      id: 'codex-sub-1',
+      agent: 'reviewer',
+      model: 'gpt-6.3-astra',
+      mission: 'Check error handling in native-records.ts',
+      status: 'running',
+    })
+    expect(running[0]!.messages[1]?.streaming).toBe(true)
+
+    const doneMessages = [
+      message('m1', [
+        ...runningMessages[0]!.parts,
+        {
+          type: 'toolResult',
+          name: 'collab_agent',
+          text: 'Error handling looks solid.',
+        },
+        {
+          type: 'toolCall',
+          id: 'codex-sub-2',
+          name: 'spawn_agent',
+          args: {
+            nickname: 'Scout-2',
+            task: 'Find all callers of parseSpecialistRecords',
+          },
+        },
+        {
+          type: 'toolResult',
+          name: 'spawn_agent',
+          text: 'Found 2 callers.',
+        },
+      ]),
+    ]
+
+    const done = extractPiSpecialistSessions(doneMessages)
+    expect(done).toHaveLength(2)
+    expect(done[0]).toMatchObject({
+      id: 'codex-sub-1',
+      status: 'done',
+      finalReport: 'Error handling looks solid.',
+    })
+    expect(done[1]).toMatchObject({
+      id: 'codex-sub-2',
+      agent: 'Scout-2',
+      mission: 'Find all callers of parseSpecialistRecords',
+      status: 'done',
+      finalReport: 'Found 2 callers.',
+    })
+  })
+
+  it('extracts Antigravity native antigravity_subagent / start_subagent from running to done', () => {
+    const runningMessages = [
+      message('m1', [
+        {
+          type: 'toolCall',
+          id: 'agy-sub-1',
+          name: 'antigravity_subagent',
+          args: {
+            title: 'Explore architecture',
+            subagent_type: 'explore',
+            task: 'Map native harness files and event flow',
+          },
+        },
+      ]),
+    ]
+
+    const running = extractPiSpecialistSessions(runningMessages)
+    expect(running).toHaveLength(1)
+    expect(running[0]).toMatchObject({
+      id: 'agy-sub-1',
+      agent: 'explore',
+      mission: 'Map native harness files and event flow',
+      status: 'running',
+    })
+    expect(running[0]!.messages[1]?.streaming).toBe(true)
+
+    const doneMessages = [
+      message('m1', [
+        ...runningMessages[0]!.parts,
+        {
+          type: 'toolResult',
+          name: 'antigravity_subagent',
+          text: 'Mapped 4 native harness files.',
+        },
+      ]),
+    ]
+
+    const done = extractPiSpecialistSessions(doneMessages)
+    expect(done).toHaveLength(1)
+    expect(done[0]).toMatchObject({
+      id: 'agy-sub-1',
+      agent: 'explore',
+      status: 'done',
+      finalReport: 'Mapped 4 native harness files.',
+    })
+    expect(done[0]!.messages[1]).toMatchObject({
+      role: 'assistant',
+      streaming: false,
+      parts: [{ type: 'text', text: 'Mapped 4 native harness files.' }],
+    })
+    expect(extractPiSessionWidgets(doneMessages).specialists[0]).toMatchObject({
+      id: 'agy-sub-1',
+      agent: 'explore',
+      status: 'done',
+    })
+  })
+
+  it('surfaces delegated and native sub-agents through createSessionSummarySelector for the Overview Agents section', () => {
+    const selectSummary = createSessionSummarySelector()
+    const messages: TranscriptMessage[] = [
+      message('m-overview', [
+        {
+          type: 'toolCall',
+          id: 'call-neon-1',
+          name: 'mcp__apex__apex_delegate_task',
+          args: { model: 'antigravity/gemini-4-neon', role: 'Neon', task: 'Review the diff', wait: false },
+        },
+        {
+          type: 'toolResult',
+          toolCallId: 'call-neon-1',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({ taskId: 'ntask_9', status: 'running', model: 'antigravity/gemini-4-neon' }),
+        },
+      ]),
+    ]
+    const summary = selectSummary(messages)
+    expect(summary.specialists).toHaveLength(1)
+    expect(summary.specialists[0]).toMatchObject({
+      agent: 'Neon',
+      model: 'antigravity/gemini-4-neon',
+      status: 'running',
+    })
+  })
+
+  it('attaches childThreadFile as sessionFile so Agents tab can stream live child transcripts', () => {
+    const messages: TranscriptMessage[] = [
+      message('m-child-file', [
+        {
+          type: 'toolCall',
+          id: 'call-terra-1',
+          name: 'mcp__apex__apex_delegate_task',
+          args: { model: 'codex/gpt-6.1-terra', role: 'Terra', task: 'Run targeted audit', wait: false, thinking: 'high' },
+        },
+        {
+          type: 'toolResult',
+          toolCallId: 'call-terra-1',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({
+            taskId: 'ntask_10',
+            status: 'running',
+            model: 'codex/gpt-6.1-terra',
+            childThreadFile: 'native://codex/thread-terra-1',
+            cwd: '/repo',
+          }),
+        },
+      ]),
+    ]
+    const sessions = extractPiSpecialistSessions(messages)
+    expect(sessions[0]).toMatchObject({
+      taskId: 'ntask_10',
+      sessionFile: 'native://codex/thread-terra-1',
+      thinking: 'high',
+      cwd: '/repo',
+    })
+  })
+
+  it('recognizes native sub-agent tools in SubagentLane and folds apex_task_wait into its launch lane', () => {
+    expect(isSubagentTool('apex_delegate_task')).toBe(true)
+    expect(isSubagentTool('mcp__apex__apex_delegate_task')).toBe(true)
+    expect(isSubagentTool('collab_agent')).toBe(true)
+    expect(isSubagentTool('antigravity_subagent')).toBe(true)
+
+    const startCall: MessagePart = {
+      type: 'toolCall',
+      id: 'c-start',
+      name: 'mcp__apex__apex_delegate_task',
+      args: { model: 'antigravity/gemini-4-neon', task: 'Audit CSS', wait: false },
+    }
+    const startResult: MessagePart = {
+      type: 'toolResult',
+      name: 'mcp__apex__apex_delegate_task',
+      text: JSON.stringify({ taskId: 'ntask_42', status: 'running' }),
+    }
+    const waitCall: MessagePart = {
+      type: 'toolCall',
+      id: 'c-wait',
+      name: 'mcp__apex__apex_task_wait',
+      args: { taskId: 'ntask_42' },
+    }
+    const waitResult: MessagePart = {
+      type: 'toolResult',
+      name: 'mcp__apex__apex_task_wait',
+      text: JSON.stringify({ taskId: 'ntask_42', status: 'done', report: 'All clean' }),
+    }
+    const paired = pairSubagentCalls([startCall, startResult, waitCall, waitResult])
+    expect(paired.absorbed.has(waitCall)).toBe(true)
+    expect(paired.absorbed.has(waitResult)).toBe(true)
+    expect(paired.followUps.get(startCall)).toHaveLength(1)
+  })
+
+  it('detects Codex exec_command and Antigravity run_command verification runs in Overview Readiness', () => {
+    const selectReadiness = createReadinessSelector()
+    const messages: TranscriptMessage[] = [
+      { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Verify the build' }] },
+      message('a1', [
+        { type: 'toolCall', id: 'fc-1', name: 'file_change', args: { path: 'src/index.ts' } },
+        { type: 'toolResult', name: 'file_change', text: 'updated' },
+        { type: 'toolCall', id: 'sh-1', name: 'exec_command', args: { cmd: 'npm run typecheck && npm test' } },
+        { type: 'toolResult', name: 'exec_command', text: 'ok' },
+        { type: 'toolCall', id: 'sh-2', name: 'run_command', args: { CommandLine: 'npm run check' } },
+        { type: 'toolResult', name: 'run_command', text: 'ok' },
+      ]),
+    ]
+    const readiness = selectReadiness(messages)
+    expect(readiness.checks.map((c) => [c.kind, c.outcome, c.changesSince])).toEqual([
+      ['test', 'passed', 0],
+      ['lint', 'passed', 0],
+      ['typecheck', 'passed', 0],
+    ])
+  })
+})

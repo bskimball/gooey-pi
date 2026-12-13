@@ -36,6 +36,7 @@ const meta: AppMeta = {
   homeDir: '/home/test',
   harnesses: {
     pi: { path: '/usr/bin/pi', version: 'test' },
+    native: { path: '/usr/bin/codex', version: 'test' },
   },
 }
 

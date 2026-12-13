@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { HandoffBrief, HandoffEndpoint, HandoffRecord, PromptDeliveryIntent } from 'apex-core/types/api'
 import * as Schema from 'effect/Schema'
+import { isNativeSessionFile } from '../native-harnesses/session-store'
 import { isActiveHandoff, nextHandoffStatus, type DeliveryOutcome } from './handoffLifecycleMachine'
 
 const maxBytes = 8 * 1024 * 1024
@@ -20,7 +21,7 @@ const timestamp = Schema.String.check(Schema.makeFilter((s) => Number.isFinite(D
 const idSchema = Schema.String.check(Schema.isUUID())
 const endpoint = Schema.Struct({
   // Legacy saves can have a non-UUID session key. Routing still requires one exact catalog match.
-  sessionId: text(128).check(Schema.isPattern(/^[A-Za-z0-9_.:@-]+$/)),
+  sessionId: text(128).check(Schema.makeFilter((id) => /^[A-Za-z0-9_.:@-]+$/.test(id) || isNativeSessionFile(id))),
   projectId: text(256).check(Schema.isPattern(/^[A-Za-z0-9_.:@-]+$/)),
   projectName: text(1024),
   title: text(4096),

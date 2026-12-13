@@ -20,7 +20,7 @@ import { MarkdownText } from '../MarkdownText'
 import { PiMark } from '../ui'
 import { InlineText } from './syntax'
 import { ImageParts, imageRunAt } from './TranscriptImage'
-import { isSubagentTool, pairSubagentCalls } from './subagent-lane'
+import { isSubagentCall, isSubagentWaitCall, pairSubagentCalls } from './subagent-lane'
 import { WorkingDot } from '../SidebarAttention'
 import { activeWorkLabel, classifyTool, formatWorkedDuration, liveWorkStatus, LiveElapsed, WorkTimeline } from './timeline'
 import { TurnReceipt, workCounts } from './turn-receipt'
@@ -47,9 +47,9 @@ function isPinnedPart(parts: MessagePart[], index: number): boolean {
   const call = parts[callIndex]
   if (call?.type !== 'toolCall' || call.title) return false
   if (call.name === 'todo_write' || classifyTool(call.name) === 'question') return true
-  if (!isSubagentTool(call.name)) return false
+  if (!isSubagentCall(call)) return false
   const result = parts[callIndex + 1]
-  return !(call.name === 'task_wait' && result?.type === 'toolResult' && result.isError)
+  return !(isSubagentWaitCall(call) && result?.type === 'toolResult' && result.isError)
 }
 
 interface NarrativeBubbleOptions {

@@ -14,10 +14,13 @@ import {
 import type {
 	ApplicationMenuName,
 	AppMeta,
+	HarnessId,
 	SessionChangeEvent,
 	ThemeMode,
 } from "../../src/types/api";
 import type { AgentRpcManager } from "./agent-rpc";
+import type { NativeHarnessManager } from "./native-harnesses/manager";
+import { isNativeSessionFile, parseNativeSessionFile, workspaceKey } from "./native-harnesses/session-store";
 import type { SessionWatchService } from "./collaboration/session-watch";
 import type { ActivityCoordinatorService } from "./collaboration/coordinator";
 import type { HandoffService } from "./collaboration/handoffs";
@@ -55,6 +58,7 @@ import {
 	requireString,
 	requireWebUrl,
 } from "apex-core/validation";
+import type { McpHubService } from "./mcp-hub/service";
 import type { VoiceService } from "./voice";
 
 interface Services {
@@ -82,6 +86,7 @@ interface Services {
 	sessionHandoff: SessionHandoff;
 	extensionPathContext: ExtensionPathContext;
 	agents: AgentRpcManager;
+	nativeHarnesses?: NativeHarnessManager;
 	coordinator: ActivityCoordinatorService;
 	watches?: SessionWatchService;
 	isShutdownStarted?: () => boolean;
@@ -93,6 +98,7 @@ interface Services {
 		store: DesignStoreService;
 		bridge?: Pick<DesignBridge, "reportState">;
 	};
+	mcpHub?: McpHubService;
 	git: GitService;
 	plugins: PluginService;
 	catalog: ModelCatalogProvider;
@@ -109,8 +115,9 @@ interface Services {
 }
 
 /** Historical identifiers must never route to Pi services. */
-function requireHarness(value: unknown): 'pi' {
+function requireHarness(value: unknown): HarnessId {
 	if (value === undefined || value === "pi") return "pi";
+	if (value === "native") return value;
 	throw new TypeError("Invalid harness");
 }
 
@@ -243,11 +250,13 @@ export function registerIpc(
 		eventChannels.push(channel);
 	};
 
-	const projectsFor = (_harness: 'pi') => services.projects;
-	const checkoutsFor = (_harness: 'pi') => services.checkouts.pi;
-	const sessionsFor = (_harness: 'pi') => services.sessions;
-	const agentsFor = (_harness: 'pi') => services.agents;
-	const pluginsFor = (_harness: 'pi') => services.plugins;
+	const projectsFor = (_harness: HarnessId) => services.projects;
+	const checkoutsFor = (_harness: HarnessId) => services.checkouts.pi;
+	const pluginsFor = (_harness: HarnessId) => services.plugins;
+	const nativeManager = () => {
+		if (!services.nativeHarnesses) throw new Error("Native harness daemons are unavailable");
+		return services.nativeHarnesses;
+	};
 	const agentsForRuntime = (_runtimeId: unknown) => services.agents;
 	const sessionsForPath = async (filePath: unknown) => {
 		await services.sessions.requireSessionPath(filePath);
@@ -399,8 +408,20 @@ export function registerIpc(
 		services.updates.downloadAndInstall(),
 	);
 
+	const nativeProjects = async () => {
+		const [projects, sessions] = await Promise.all([services.projects.list(), nativeManager().listSessions(undefined, false)]);
+		const counts = new Map<string, number>();
+		for (const session of sessions) {
+			const key = workspaceKey(session.projectPath);
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		return projects.map((project) => ({
+			...project, harness: "native" as const,
+			sessionCount: (project.folders ?? [project.path]).reduce((sum, folder) => sum + (counts.get(workspaceKey(folder)) ?? 0), 0),
+		}));
+	};
 	handle("projects:list", (_event, harness) =>
-		projectsFor(requireHarness(harness)).list(),
+		requireHarness(harness) === "native" ? nativeProjects() : services.projects.list(),
 	);
 	handle("projects:read-text-file", (_event, root, path, harness) =>
 		projectsFor(requireHarness(harness)).readTextFile(root, path),
@@ -441,24 +462,34 @@ export function registerIpc(
 
 	handle(
 		"sessions:list",
-		(_event, projectPath, includeArchived, harness, force) =>
-			sessionsFor(requireHarness(harness)).list(
-				projectPath,
-				includeArchived,
-				force,
-			),
+		async (_event, projectPath, includeArchived, harness, force) => {
+			if (requireHarness(harness) === "native") {
+				const path = projectPath === undefined ? undefined : requireString(projectPath, "projectPath", { min: 1, max: 4096 });
+				return nativeManager().listSessions(path, includeArchived === true);
+			}
+			return services.sessions.list(projectPath, includeArchived, force);
+		},
 	);
 	handle("sessions:create", async (_event, projectPath, harness) => {
 		const selectedHarness = requireHarness(harness);
 		const cwd = await projectsFor(selectedHarness).authorizePath(requireString(projectPath, "projectPath", { min: 1, max: 4096 }));
-		return sessionsFor(selectedHarness).create(cwd);
+		if (selectedHarness === "native") throw new Error("Start a native agent to create a session");
+		return services.sessions.create(cwd);
 	});
 	handle("sessions:read", async (_event, filePath) =>
-		(await sessionsForPath(filePath)).service.read(filePath),
+		services.nativeHarnesses && isNativeSessionFile(filePath)
+			? await services.nativeHarnesses.readSession(filePath)
+			: (await sessionsForPath(filePath)).service.read(filePath),
 	);
 	const specialists = new SpecialistRegistry({
-		read: (filePath) => services.sessions.read(filePath),
-		requireSessionPath: (filePath) => services.sessions.requireSessionPath(filePath),
+		read: (filePath) =>
+			services.nativeHarnesses && isNativeSessionFile(filePath)
+				? services.nativeHarnesses.readSession(filePath)
+				: services.sessions.read(filePath),
+		requireSessionPath: async (filePath) =>
+			services.nativeHarnesses && isNativeSessionFile(filePath)
+				? filePath
+				: services.sessions.requireSessionPath(filePath),
 	});
 	const specialistSender = (contents: WebContents) => (push: SpecialistPush): void => {
 		if (
@@ -476,17 +507,46 @@ export function registerIpc(
 	handle("specialists:watch-workers", (event, workerFiles) =>
 		specialists.watchWorkers(event.sender.id, specialistSender(event.sender), workerFiles),
 	);
+	handle("specialists:message-native-task", (_event, taskId, message) => {
+		if (!services.nativeHarnesses) throw new Error("Native harness daemons are unavailable");
+		if (typeof taskId !== "string" || !taskId.trim()) throw new Error("taskId is required");
+		if (typeof message !== "string" || !message.trim()) throw new Error("message is required");
+		return services.nativeHarnesses.messageDelegatedTask(taskId.trim(), message.trim());
+	});
 	handle("sessions:finish-review", (_event, runtimeId, filePath) => services.finishTask.review(runtimeId, filePath));
 	handle("sessions:finish-confirm", (_event, runtimeId, filePath, token, confirmation) => services.finishTask.finish(runtimeId, filePath, token, confirmation));
 	handle("sessions:finished-list", () => services.finishTask.list());
-	handle("sessions:side-create", (_event, parentSession, options) => services.sideConversations.create(parentSession, options));
-	handle("sessions:side-list", (_event, parentSession) => services.sideConversations.list(parentSession));
-	handle("sessions:side-get", (_event, sessionFile) => services.sideConversations.get(sessionFile));
-	handle("sessions:side-prepare-return", (_event, runtimeId, sessionFile, text) => services.sideConversations.prepareReturn(runtimeId, sessionFile, text));
-	handle("sessions:preview-rewind", (_event, runtimeId, filePath, entryId) => services.rewind.preview(runtimeId, filePath, entryId));
-	handle("sessions:rewind", (_event, runtimeId, filePath, token, options) => services.rewind.execute(runtimeId, filePath, token, options));
-	handle("sessions:run-receipts", (_event, filePath) => services.agents.runReceipts().list(requireString(filePath, "filePath", { min: 1, max: 4096 })));
-	handle("sessions:run-file", (_event, filePath, userEntryId, path) => services.agents.runReceipts().file(requireString(filePath, "filePath", { min: 1, max: 4096 }), requireString(userEntryId, "user entry id"), requireString(path, "path", { min: 1, max: 4096 })));
+	handle("sessions:side-create", (_event, parentSession, options) => {
+		if (isNativeSessionFile(parentSession)) throw new Error("Side conversations are only available in Pi mode.");
+		return services.sideConversations.create(parentSession, options);
+	});
+	handle("sessions:side-list", (_event, parentSession) =>
+		isNativeSessionFile(parentSession) ? [] : services.sideConversations.list(parentSession),
+	);
+	handle("sessions:side-get", (_event, sessionFile) =>
+		isNativeSessionFile(sessionFile) ? null : services.sideConversations.get(sessionFile),
+	);
+	handle("sessions:side-prepare-return", (_event, runtimeId, sessionFile, text) => {
+		if (isNativeSessionFile(sessionFile)) throw new Error("Side conversations are only available in Pi mode.");
+		return services.sideConversations.prepareReturn(runtimeId, sessionFile, text);
+	});
+	handle("sessions:preview-rewind", (_event, runtimeId, filePath, entryId) => {
+		if (isNativeSessionFile(filePath)) throw new Error("Rewind is only available in Pi mode.");
+		return services.rewind.preview(runtimeId, filePath, entryId);
+	});
+	handle("sessions:rewind", (_event, runtimeId, filePath, token, options) => {
+		if (isNativeSessionFile(filePath)) throw new Error("Rewind is only available in Pi mode.");
+		return services.rewind.execute(runtimeId, filePath, token, options);
+	});
+	handle("sessions:run-receipts", (_event, filePath) => {
+		const validated = requireString(filePath, "filePath", { min: 1, max: 4096 });
+		return isNativeSessionFile(validated) ? [] : services.agents.runReceipts().list(validated);
+	});
+	handle("sessions:run-file", (_event, filePath, userEntryId, path) => {
+		const validated = requireString(filePath, "filePath", { min: 1, max: 4096 });
+		if (isNativeSessionFile(validated)) return null;
+		return services.agents.runReceipts().file(validated, requireString(userEntryId, "user entry id"), requireString(path, "path", { min: 1, max: 4096 }));
+	});
 	handle("sessions:follow-up", async (_event, filePath, message, intent) => {
 		await sessionsForPath(filePath);
 		return services.coordinator.followUp(filePath, message, intent);
@@ -525,16 +585,135 @@ export function registerIpc(
 	handle("coordinator:close", (event, attachmentId) => services.coordinator.close(event.sender.id, attachmentId));
 	handle("coordinator:reset", (_event, spaceId) => services.coordinator.reset(spaceId));
 	handle("sessions:rename", async (_event, filePath, title) =>
-		(await sessionsForPath(filePath)).service.rename(filePath, title),
+		services.nativeHarnesses && isNativeSessionFile(filePath)
+			? services.nativeHarnesses.renameSession(filePath, requireString(title, "title", { min: 1, max: 200, trim: true }))
+			: (await sessionsForPath(filePath)).service.rename(filePath, title),
 	);
+	handle("sessions:open-in-harness", async (_event, filePath, targetHarnessValue, engineValue) => {
+		const validatedPath = requireString(filePath, "filePath", { min: 1, max: 4096 });
+		const targetHarness = requireHarness(targetHarnessValue);
+		const requestedEngine =
+			engineValue === undefined || engineValue === null
+				? undefined
+				: engineValue === "codex-app-server" || engineValue === "antigravity-acp"
+					? engineValue
+					: (() => {
+							throw new TypeError("Unsupported native engine");
+						})();
+		const sourceIsNative = isNativeSessionFile(validatedPath);
+		if (sourceIsNative && targetHarness === "native") {
+			const native = nativeManager();
+			const existing = await native.getSessionRecord(validatedPath);
+			if (!existing) throw new Error("Native session was not found.");
+			await projectsFor("native").authorizePath(existing.projectPath);
+			return existing;
+		}
+		if (!sourceIsNative && targetHarness === "pi") {
+			const resolved = await sessionsForPath(validatedPath);
+			const canonicalPath = await resolved.service.requireSessionPath(validatedPath);
+			const catalog = await resolved.service.list(undefined, true, false);
+			const existing = catalog.find((item) => item.filePath === canonicalPath);
+			if (!existing) throw new Error("Pi session was not found.");
+			if (existing.role === "coordinator") throw new Error("Coordinator sessions cannot be opened as chats.");
+			await projectsFor("pi").authorizePath(existing.projectPath);
+			return existing;
+		}
+		if (sourceIsNative && targetHarness === "pi") {
+			const native = nativeManager();
+			const source = await native.getSessionRecord(validatedPath);
+			if (!source) throw new Error("Native session was not found.");
+			const cwd = await projectsFor("pi").authorizePath(source.projectPath);
+			const messages = await native.readSession(validatedPath);
+			return services.sessions.createFromTranscript(cwd, {
+				title: source.title,
+				messages,
+				sourceFile: validatedPath,
+			});
+		}
+		// Pi -> Native
+		const native = nativeManager();
+		const resolved = await sessionsForPath(validatedPath);
+		const canonicalPath = await resolved.service.requireSessionPath(validatedPath);
+		const catalog = await resolved.service.list(undefined, true, false);
+		const source = catalog.find((item) => item.filePath === canonicalPath);
+		if (!source) throw new Error("Pi session was not found.");
+		if (source.role === "coordinator") throw new Error("Coordinator sessions cannot be opened as chats.");
+		const cwd = await projectsFor("native").authorizePath(source.projectPath);
+		const messages = await resolved.service.read(canonicalPath);
+		const preferredEngine =
+			requestedEngine ??
+			(services.settings.get().lastSelectedModels.native?.startsWith("codex/")
+				? "codex-app-server"
+				: "antigravity-acp");
+		return native.importSession({
+			cwd,
+			title: source.title,
+			firstPrompt: source.preview,
+			messages,
+			sourceFile: canonicalPath,
+			engine: preferredEngine,
+		});
+	});
 	handle("sessions:runtime-owners", () => services.sessionHandoff.otherOwners());
 	handle("runtime:effective-config", (_event, cwd) => configRequests.run(cwd));
-	handle("sessions:continue-in-vscode", (_event, filePath, mode) =>
-		services.sessionHandoff.continueInVsCode(filePath, mode),
+	const parseMcpTarget = (raw: unknown): { scope?: "global" | "project"; projectPath?: string } | undefined => {
+		if (raw === undefined || raw === null) return undefined;
+		const rec = requireRecord(raw, "mcp server target");
+		const scope = rec.scope === undefined ? undefined : rec.scope === "global" || rec.scope === "project" ? rec.scope : (() => { throw new TypeError("scope must be global or project"); })();
+		const projectPath = rec.projectPath === undefined ? undefined : requireString(rec.projectPath, "projectPath", { min: 1, max: 1024, trim: true });
+		return { ...(scope ? { scope } : {}), ...(projectPath ? { projectPath } : {}) };
+	};
+	handle("mcp-hub:list", (_event, projectPath) =>
+		services.mcpHub?.listServers(
+			projectPath === undefined || projectPath === null
+				? undefined
+				: requireString(projectPath, "projectPath", { min: 1, max: 1024, trim: true }),
+		) ?? [],
 	);
+	handle("mcp-hub:upsert", (_event, input) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		return services.mcpHub.upsertServer(input);
+	});
+	handle("mcp-hub:remove", (_event, id, target) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		return services.mcpHub.removeServer(
+			requireString(id, "id", { min: 1, max: 64, trim: true }),
+			parseMcpTarget(target),
+		);
+	});
+	handle("mcp-hub:set-enabled", (_event, id, enabled, target) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		if (typeof enabled !== "boolean") throw new TypeError("enabled must be a boolean");
+		return services.mcpHub.setEnabled(
+			requireString(id, "id", { min: 1, max: 64, trim: true }),
+			enabled,
+			parseMcpTarget(target),
+		);
+	});
+	handle("mcp-hub:test", (_event, id, target) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		return services.mcpHub.testServer(
+			requireString(id, "id", { min: 1, max: 64, trim: true }),
+			parseMcpTarget(target),
+		);
+	});
+	handle("mcp-hub:search", (_event, query, server, limit, projectPath) => {
+		if (!services.mcpHub) return [];
+		return services.mcpHub.searchTools({
+			...(typeof query === "string" ? { query } : {}),
+			...(typeof server === "string" && server.trim() ? { server: server.trim() } : {}),
+			...(typeof limit === "number" && Number.isInteger(limit) ? { limit } : {}),
+			...(typeof projectPath === "string" && projectPath.trim() ? { projectPath: projectPath.trim() } : {}),
+		});
+	});
+	handle("sessions:continue-in-vscode", (_event, filePath, mode) => {
+		if (isNativeSessionFile(filePath)) throw new Error("Continue in VS Code is only available for Pi sessions.");
+		return services.sessionHandoff.continueInVsCode(filePath, mode);
+	});
 	handle("sessions:archive", async (_event, filePath, archived) => {
-		const routed = await sessionsForPath(filePath);
-		const result = await routed.service.archive(filePath, archived);
+		const result = services.nativeHarnesses && isNativeSessionFile(filePath)
+			? services.nativeHarnesses.archiveSession(filePath, archived === true)
+			: await (await sessionsForPath(filePath)).service.archive(filePath, archived);
 		if (archived === true) {
 			services.browser.closeForSession(filePath);
 			services.terminals.unbindSession(filePath);
@@ -545,32 +724,114 @@ export function registerIpc(
 	handle("agent:start", (_event, rawOptions) => {
 		const options = requireRecord(rawOptions, "options");
 		const harness = requireHarness(options.harness);
-		// The manager start schema rejects unknown keys; the routing field must
+		const session = parseNativeSessionFile(options.sessionPath);
+		const model = typeof options.model === "string" ? options.model : "";
+		const engine = options.engine;
+		if (engine !== undefined && engine !== "pi" && engine !== "codex-app-server" && engine !== "antigravity-acp") {
+			throw new TypeError("Invalid native engine");
+		}
+		if (harness === "native" || session || (engine && engine !== "pi")) {
+			if (options.sessionPath !== undefined && !session) throw new TypeError("Invalid native session path");
+			const explicitEngine = engine === "pi" ? undefined : engine;
+			const modelEngine = model.startsWith("codex/") ? "codex-app-server"
+				: model.startsWith("antigravity/") ? "antigravity-acp" : undefined;
+			const nativeEngine = explicitEngine ?? modelEngine ?? session?.engine ?? "codex-app-server";
+			const { harness: _harness, sessionPath: _sessionPath, ...nativeOptions } = options;
+			return nativeManager().start({
+				...nativeOptions, engine: nativeEngine,
+				threadFile: session ? options.sessionPath : undefined,
+				sessionId: session?.engine === nativeEngine ? session.nativeSessionId : undefined,
+			});
+		}
+		// The manager start schema rejects unknown keys; the routing fields must
 		// not reach it.
-		const { harness: _harness, ...startOptions } = options;
-		return agentsFor(harness).start(startOptions);
+		const { harness: _harness, engine: _engine, ...startOptions } = options;
+		return services.agents.start(startOptions);
 	});
-	handle("agent:command", (_event, runtimeId, command) =>
-		agentsForRuntime(runtimeId).command(runtimeId, command),
-	);
-	handle("agent:stop", (_event, runtimeId) =>
-		agentsForRuntime(runtimeId).stop(runtimeId),
-	);
-	handle("agent:list", () => services.agents.list());
+	handle("agent:command", (_event, runtimeId, command) => {
+		if (services.nativeHarnesses?.owns(runtimeId)) {
+			return services.nativeHarnesses.command(runtimeId, requireRecord(command, "command"));
+		}
+		return agentsForRuntime(runtimeId).command(runtimeId, command);
+	});
+	handle("agent:stop", (_event, runtimeId) => {
+		if (services.nativeHarnesses?.owns(runtimeId)) {
+			return services.nativeHarnesses.stop(runtimeId);
+		}
+		return agentsForRuntime(runtimeId).stop(runtimeId);
+	});
+	handle("agent:list", () => {
+		const piRuntimes = services.agents.list();
+		const nativeRuntimes = services.nativeHarnesses?.list() ?? [];
+		if (!nativeRuntimes.length) return piRuntimes;
+		return [...piRuntimes, ...nativeRuntimes];
+	});
 
-	const piProviderCatalog = (force = false) =>
-		services.catalog.catalog(
-			force,
-			new Set(services.settings.get().piDisabledProviders),
-			new Set(services.settings.get().piDisabledModels),
-		);
-	const providerCatalogs = { pi: piProviderCatalog };
+	handle("native-harnesses:status", () => {
+		if (!services.nativeHarnesses) {
+			return {
+				engines: {
+					"codex-app-server": {
+						id: "codex-app-server",
+						label: "Codex App-Server",
+						defaultModel: "gpt-6.3-astra",
+						available: false,
+						executablePath: null,
+						daemonState: "idle",
+						activeThreads: 0,
+						lastError: null,
+					},
+					"antigravity-acp": {
+						id: "antigravity-acp",
+						label: "Antigravity ACP",
+						defaultModel: "gemini-4-neon",
+						available: false,
+						executablePath: null,
+						daemonState: "idle",
+						activeThreads: 0,
+						lastError: null,
+					},
+				},
+			};
+		}
+		return services.nativeHarnesses.status();
+	});
+	handle("native-harnesses:catalog", (_event, engine, cwd) => {
+		if (engine !== "codex-app-server" && engine !== "antigravity-acp") {
+			throw new TypeError("Invalid native engine");
+		}
+		if (!services.nativeHarnesses) {
+			throw new Error("Native harness daemons are unavailable");
+		}
+		const resolvedCwd = cwd === undefined ? undefined : requireString(cwd, "cwd", { min: 1, max: 4096 });
+		return services.nativeHarnesses.catalog(engine, resolvedCwd);
+	});
+	handle("native-harnesses:relay", (_event, request) => {
+		if (!services.nativeHarnesses) {
+			throw new Error("Native harness daemons are unavailable");
+		}
+		return services.nativeHarnesses.relay(request);
+	});
+
+	const piProviderCatalog = async (force = false) => {
+		const settings = services.settings.get();
+		const providers = new Set(settings.piDisabledProviders);
+		const models = new Set(settings.piDisabledModels);
+		return services.catalog.catalog(force, providers, models);
+	};
+	const providerCatalogs = {
+		pi: piProviderCatalog,
+		native: (force = false) => {
+			const settings = services.settings.get();
+			return nativeManager().nativeCatalog(new Set(settings.piDisabledProviders), new Set(settings.piDisabledModels), force);
+		},
+	};
 	/** Desktop-owned provider/model visibility settings keys per harness. */
 	const disabledProvidersKeys = {
-		pi: "piDisabledProviders",
+		pi: "piDisabledProviders", native: "piDisabledProviders",
 	} as const;
 	const disabledModelsKeys = {
-		pi: "piDisabledModels",
+		pi: "piDisabledModels", native: "piDisabledModels",
 	} as const;
 	handle("providers:catalog", (_event, force, harness) =>
 		providerCatalogs[requireHarness(harness)](force === true),
@@ -627,11 +888,12 @@ export function registerIpc(
 			throw new Error("Provider was not found");
 		const providerSettingsKey = disabledProvidersKeys[target];
 		const modelSettingsKey = disabledModelsKeys[target];
-		const disabledModels = ids.length
-			? services.settings.get()[modelSettingsKey]
-			: [];
+		const settings = services.settings.get();
+		const otherProviders = settings[providerSettingsKey].filter((id) => !known.has(id));
+		const disabledModels = ids.length ? settings[modelSettingsKey]
+			: settings[modelSettingsKey].filter((key) => !known.has(key.split("/")[0]));
 		await services.settings.update({
-			[providerSettingsKey]: ids,
+			[providerSettingsKey]: [...otherProviders, ...ids].sort(),
 			[modelSettingsKey]: disabledModels,
 		});
 		return providerCatalogs[target]();
@@ -784,6 +1046,12 @@ export function registerIpc(
 		const settings = await services.settings.update(patch);
 		if (settings.interfaceFontScale !== previous.interfaceFontScale)
 			services.applyInterfaceZoom?.(settings.interfaceFontScale);
+		if (settings.computerUseEnabled !== previous.computerUseEnabled) {
+			await services.mcpHub?.syncComputerUseServer(
+				services.cuaDriver.executable(),
+				settings.computerUseEnabled,
+			);
+		}
 		if (
 			settings.askUserEnabled !== previous.askUserEnabled ||
 			settings.browserEnabled !== previous.browserEnabled ||

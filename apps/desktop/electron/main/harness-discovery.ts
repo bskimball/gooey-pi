@@ -3,8 +3,10 @@ import { HARNESSES, type HarnessDescriptor } from './harness'
 import { hasControlCharacter, lastNonEmptyLine, sanitizedDetail } from './lib/process-detail'
 import { findHarnessExecutable, processFailureReason, runProcess, type ExecutableCandidateFailure } from './process-utils'
 import type { JsonStateStore } from './store'
+import { resolveCodexExecutable } from './native-harnesses/codex-app-server'
+import { resolveAgyExecutable } from './native-harnesses/antigravity-acp'
 
-type RuntimePaths = Record<HarnessId, string>
+type RuntimePaths = { pi: string; native?: string }
 type HarnessProblem = NonNullable<HarnessStatus['problem']>
 export type HarnessProbeFailureKind = 'spawn' | 'exit' | 'timeout' | 'overflow'
 export interface HarnessProbeFailure {
@@ -22,6 +24,7 @@ type ExecutableFinder = (
 type ExecutableProbe = (executable: string) => Promise<HarnessProbe>
 
 export interface HarnessDiscoveryOptions {
+  detectNative?: () => HarnessStatus | Promise<HarnessStatus>
   findExecutable?: ExecutableFinder
   probeExecutable?: ExecutableProbe
 }
@@ -52,7 +55,17 @@ function spawnFailure(error: unknown): HarnessProbeFailure {
 
 const emptyStatuses = (): Record<HarnessId, HarnessStatus> => ({
   pi: { path: null, version: null },
+  native: { path: null, version: null },
 })
+
+function detectNative(): HarnessStatus {
+  const find = (resolve: () => string) => {
+    try { return resolve() } catch { return null }
+  }
+  const codex = find(resolveCodexExecutable)
+  const agy = find(resolveAgyExecutable)
+  return { path: codex ?? agy, version: [codex && 'codex', agy && 'antigravity'].filter(Boolean).join(' + ') || null }
+}
 
 export async function probeHarnessExecutable(executable: string): Promise<HarnessProbe> {
   try {
@@ -84,10 +97,11 @@ export function detectedHarnesses(statuses: Record<HarnessId, HarnessStatus>): H
 /** Serializes active-harness reconciliation with every other persisted setting mutation. */
 export function reconcileActiveHarness(
   store: Pick<JsonStateStore, 'update'>,
-  _statuses: Record<HarnessId, HarnessStatus>,
+  statuses: Record<HarnessId, HarnessStatus>,
 ): Promise<AppSettings> {
   return store.update((state) => {
-    state.settings.activeHarness = 'pi'
+    const available = detectedHarnesses(statuses)
+    if (!available.includes(state.settings.activeHarness)) state.settings.activeHarness = available[0] ?? 'pi'
     return structuredClone(state.settings)
   })
 }
@@ -100,6 +114,7 @@ export function reconcileActiveHarness(
 export class HarnessDiscoveryService {
   private statuses = emptyStatuses()
   private refreshRevision = 0
+  private readonly detectNative: NonNullable<HarnessDiscoveryOptions['detectNative']>
   private readonly findExecutable: ExecutableFinder
   private readonly probeExecutable: ExecutableProbe
 
@@ -107,6 +122,7 @@ export class HarnessDiscoveryService {
     private readonly runtimePaths: () => RuntimePaths,
     options: HarnessDiscoveryOptions = {},
   ) {
+    this.detectNative = options.detectNative ?? detectNative
     this.findExecutable = options.findExecutable ?? findHarnessExecutable
     this.probeExecutable = options.probeExecutable ?? probeHarnessExecutable
   }
@@ -123,6 +139,7 @@ export class HarnessDiscoveryService {
     const revision = ++this.refreshRevision
     const runtimePaths = this.runtimePaths()
     const discovered = await Promise.all(HARNESS_IDS.map(async (harness): Promise<HarnessStatus> => {
+      if (harness === 'native') return this.detectNative()
       const probes = new Map<string, HarnessProbe>()
       let lastFailure: HarnessProblem | undefined
       let overrideFailure: HarnessProblem | undefined

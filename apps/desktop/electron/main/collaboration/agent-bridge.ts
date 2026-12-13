@@ -8,7 +8,8 @@ import type { ProjectService } from '../projects'
 import { CapabilityBridge, type CapabilityClaim } from 'apex-core/lib/capability-bridge'
 import type { ModelCatalogProvider } from '../model-catalog'
 import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } from '../model-selection'
-import { requireBoolean, requireExistingDirectory, requireId, requireInteger, requireString } from 'apex-core/validation'
+import { normalizeSessionPath, requireSessionId } from './composite-harness'
+import { requireBoolean, requireExistingDirectory, requireInteger, requireString } from 'apex-core/validation'
 import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { recentOperations, type CollaborationOperations } from './session-summary'
 import type { HandoffService } from './handoffs'
@@ -37,7 +38,16 @@ const nativeWaitClock: CollaborationWaitClock = {
   clearTimeout: (timer) => globalThis.clearTimeout(timer as NodeJS.Timeout),
 }
 
-interface CollaborationSessionService {
+export interface CollaborationAgentManager extends Pick<AgentRpcManager, 'list' | 'getForSession' | 'subscribe'> {
+  sessionSnapshot(runtimeId: string): { messages: TranscriptMessage[]; dialogs: Record<string, unknown>[] }
+  start(options: { cwd: string; sessionPath?: string; model?: string; thinking?: string; fast?: boolean }): Promise<RuntimeInfo>
+  command(runtimeId: string, command: Record<string, unknown>): Promise<Record<string, unknown>>
+  stop(runtimeId: string): Promise<boolean>
+}
+
+type HarnessServices<T> = { pi: T; native?: T }
+
+export interface CollaborationSessionService {
   list(projectPath?: unknown, includeArchived?: unknown, force?: unknown): Promise<SessionRecord[]>
   read(filePath: unknown): Promise<TranscriptMessage[]>
   onDidChange?(listener: () => void): () => void
@@ -49,16 +59,16 @@ interface CollaborationTarget {
   globalCoordinator?: boolean
   session: SessionRecord
   service: CollaborationSessionService
-  manager: AgentRpcManager
+  manager: CollaborationAgentManager
 }
 
 export interface AgentCollaborationBridgeOptions {
   extensionPath: string
-  sessions: Record<'pi', CollaborationSessionService>
-  agents: Record<'pi', AgentRpcManager>
-  catalogs: Record<'pi', ModelCatalogProvider>
-  disabledProviders: Record<'pi', () => ReadonlySet<string>>
-  disabledModels: Record<'pi', () => ReadonlySet<string>>
+  sessions: HarnessServices<CollaborationSessionService>
+  agents: HarnessServices<CollaborationAgentManager>
+  catalogs: HarnessServices<ModelCatalogProvider>
+  disabledProviders: HarnessServices<() => ReadonlySet<string>>
+  disabledModels: HarnessServices<() => ReadonlySet<string>>
   waitClock?: CollaborationWaitClock
   projects?: Pick<ProjectService, 'collaborationScope'>
   onSessionCreated?: (sourceSessionPath: string, session: SessionRecord, projectId?: string) => Promise<void>
@@ -88,7 +98,7 @@ interface CollaborationSnapshot {
   operations: CollaborationOperations
 }
 
-function waitingForUser(manager: Pick<AgentRpcManager, 'sessionSnapshot'>, runtime?: RuntimeInfo): CollaborationSnapshot['waiting_for_user'] {
+function waitingForUser(manager: Pick<CollaborationAgentManager, 'sessionSnapshot'>, runtime?: RuntimeInfo): CollaborationSnapshot['waiting_for_user'] {
   if (!runtime) return undefined
   try {
     const dialogs = manager.sessionSnapshot(runtime.runtimeId).dialogs.filter((dialog) => typeof dialog.deadline !== 'number' || dialog.deadline > Date.now())
@@ -155,7 +165,7 @@ function boundedMessages(transcript: TranscriptMessage[], characterLimit = MAX_C
 
 /** Identity of a peer runtime slot; shared by wake dedupe and delivery serialization. */
 function targetKey(target: CollaborationTarget): string {
-  return `${target.session.harness}:${resolve(target.session.filePath)}`
+  return `${target.session.harness}:${normalizeSessionPath(target.session.filePath)}`
 }
 
 function cursorFor(session: SessionRecord, messages: CollaborationMessage[], live: boolean, metadata: unknown): string {
@@ -196,14 +206,16 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     await super.start()
     if (this.managerSubscriptions.length) return
     for (const manager of new Set(Object.values(this.options.agents))) {
-      this.managerSubscriptions.push(manager.subscribe(({ runtimeId, event }) => {
+      this.managerSubscriptions.push(manager.subscribe(({ runtimeId, event, harness }) => {
         const runtime = manager.list().find((candidate) => candidate.runtimeId === runtimeId)
-        if (!runtime?.sessionFile) return
-        this.bindRuntimeSession(runtimeId, runtime.sessionFile)
-        const key = resolve(runtime.sessionFile)
+        const nativeExit = harness === 'native' && event.type === 'runtime_exit'
+        const path = runtime?.sessionFile ?? (nativeExit && typeof event.sessionFile === 'string' ? event.sessionFile : undefined)
+        if (!path) return
+        if (runtime) this.bindRuntimeSession(runtimeId, path)
+        const key = normalizeSessionPath(path)
         if (event.type === 'agent_start') this.lastErrors.delete(key)
-        if (event.type !== 'error' && event.type !== 'transport_error' && event.type !== 'extension_error') return
-        const error = event.error ?? event.message
+        if (event.type !== 'error' && event.type !== 'transport_error' && event.type !== 'extension_error' && !(nativeExit && event.expected !== true)) return
+        const error = event.error ?? event.message ?? (nativeExit ? 'Runtime exited unexpectedly' : undefined)
         if (typeof error !== 'string') return
         this.lastErrors.delete(key)
         this.lastErrors.set(key, error.slice(0, 2_000))
@@ -297,8 +309,8 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       const many = params.target_session_ids !== undefined
       if (many && (params.target_session_id !== undefined || params.after_cursor !== undefined)) throw new TypeError('Use either target_session_ids or a single target_session_id with after_cursor')
       const rawIds = many ? params.target_session_ids : [params.target_session_id]
-      if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > MAX_WAIT_TARGETS) throw new TypeError('target_session_ids must contain 1 to 16 UUIDs')
-      const ids = rawIds.map((id) => requireId(id, 'target_session_id'))
+      if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > MAX_WAIT_TARGETS) throw new TypeError('target_session_ids must contain 1 to 16 session IDs')
+      const ids = rawIds.map((id) => requireSessionId(id, 'target_session_id'))
       if (new Set(ids).size !== ids.length) throw new TypeError('Duplicate wait targets are not allowed')
       return this.withWaitAdmission(claim, ids, async () => {
         const targets = await Promise.all(ids.map((id) => this.targetFor(source, id)))
@@ -309,7 +321,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
         return many ? result : { ...result.snapshots[0], timed_out: result.timed_out }
       })
     }
-    const targetId = requireId(params.target_session_id, 'target_session_id')
+    const targetId = requireSessionId(params.target_session_id, 'target_session_id')
     const target = await this.targetFor(source, targetId)
     if (method === 'read') {
       const snapshot = await this.snapshot(target)
@@ -336,8 +348,8 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     let source = this.sourcesByToken.get(claim.token)
     if (!source) {
       const sessions = await this.options.sessions[claim.harness].list(undefined, true, true)
-      const sessionPath = resolve(claim.sessionPath)
-      const session = sessions.find((candidate) => resolve(candidate.filePath) === sessionPath)
+      const sessionPath = normalizeSessionPath(claim.sessionPath)
+      const session = sessions.find((candidate) => normalizeSessionPath(candidate.filePath) === sessionPath)
       if (!session) throw new Error('The current collaboration session was not found')
       if (session.depth !== 0) throw new Error('Session collaboration is available only to top-level sessions')
       source = { cwd: claim.cwd, session, service: this.options.sessions[claim.harness], manager: this.options.agents[claim.harness] }
@@ -352,33 +364,32 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     }
     if (this.claimForToken(claim.token) !== claim || claim.expiresAt <= Date.now()) throw new Error('Capability expired')
     const globalPath = this.options.globalCoordinatorPath?.()
-    source.globalCoordinator = Boolean(globalPath && resolve(globalPath) === resolve(claim.sessionPath))
+    source.globalCoordinator = Boolean(globalPath && normalizeSessionPath(globalPath) === normalizeSessionPath(claim.sessionPath))
     this.sourcesByToken.set(claim.token, source)
     return source
   }
 
   private async peersFor(source: CollaborationTarget): Promise<CollaborationTarget[]> {
     const peers: CollaborationTarget[] = []
-    // Project grants are harness-scoped. A Pi session can collaborate with
-    // Pi peers, but its token never grants access
-    // to another harness's session catalog even when the cwd text matches.
-    const harness = source.session.harness
-    if (harness !== 'pi') throw new Error('Invalid collaboration harness')
-    const service = this.options.sessions[harness]
+    if (source.session.harness !== 'pi') throw new Error('Invalid collaboration harness')
     const scope = this.options.projects ? await this.options.projects.collaborationScope(source.cwd) : undefined
     if (scope && source.projectId && scope.projectId !== source.projectId) throw new Error('The collaboration project grant changed')
-    const sessions = await service.list(scope ? undefined : source.session.projectPath, false, true)
-    for (const session of sessions) {
-      if (session.id === source.session.id || session.depth !== 0 || session.archived) continue
-      if (scope && this.options.projects) {
-        try {
-          const peerScope = await this.options.projects.collaborationScope(session.projectPath)
-          if (!source.globalCoordinator && peerScope.projectId !== scope.projectId) continue
-          peers.push({ cwd: session.projectPath, projectId: peerScope.projectId, session, service, manager: this.options.agents[harness] })
-          continue
-        } catch { continue }
-      } else if (resolve(session.projectPath) !== resolve(source.session.projectPath)) continue
-      peers.push({ cwd: session.projectPath, session, service, manager: this.options.agents[harness] })
+    for (const harness of ['pi', 'native'] as const) {
+      const service = this.options.sessions[harness]
+      const manager = this.options.agents[harness]
+      if (!service || !manager) continue
+      const sessions = await service.list(scope ? undefined : source.session.projectPath, false, true)
+      for (const session of sessions) {
+        if (session.harness !== harness || session.id === source.session.id || session.depth !== 0 || session.archived) continue
+        let projectId: string | undefined
+        if (scope && this.options.projects) {
+          try {
+            projectId = (await this.options.projects.collaborationScope(session.projectPath)).projectId
+            if (!source.globalCoordinator && projectId !== scope.projectId) continue
+          } catch { continue }
+        } else if (resolve(session.projectPath) !== resolve(source.session.projectPath)) continue
+        peers.push({ cwd: session.projectPath, projectId, session, service, manager })
+      }
     }
     return peers.sort((left, right) => Date.parse(right.session.updatedAt) - Date.parse(left.session.updatedAt))
   }
@@ -393,7 +404,13 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     return peers.slice(offset, offset + MAX_LISTED_SESSIONS).map(({ session, manager, projectId, cwd }) => {
       const runtime = manager.getForSession(session.filePath)
       const waiting = waitingForUser(manager, runtime)
+      const lastError = this.lastErrors.get(normalizeSessionPath(session.filePath))
       const busy = runtime && (runtime.isStreaming || runtime.isCompacting || runtime.sessionActions?.active || (runtime.sessionActions?.queuedCount ?? 0) > 0)
+      let status = session.status
+      if (runtime && session.harness === 'pi') status = 'idle'
+      if (busy) status = 'running'
+      if (lastError && session.harness === 'native') status = 'failed'
+      if (waiting) status = 'waiting'
       return {
         id: session.id,
         watched: watched.has(session.id),
@@ -401,12 +418,12 @@ export class AgentCollaborationBridge extends CapabilityBridge {
         cwd,
         harness: session.harness,
         title: session.title,
-        status: waiting ? 'waiting' : runtime ? (busy ? 'running' : 'idle') : session.status,
+        status,
         status_source: runtime ? 'runtime' : 'saved',
         updated_at: session.updatedAt,
         live: Boolean(runtime),
         waiting_for_user: waiting,
-        last_error: this.lastErrors.get(resolve(session.filePath)),
+        last_error: lastError,
       }
     })
   }
@@ -427,7 +444,12 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   private async modelsFor(source: CollaborationTarget): Promise<ApexModelDescriptor[]> {
     const harness = source.session.harness
     if (harness !== 'pi') throw new Error('Invalid collaboration harness')
-    return availableModels(this.options.catalogs[harness], this.options.disabledProviders[harness](), this.options.disabledModels[harness]())
+    const { catalogs, disabledProviders, disabledModels } = this.options
+    const models = [availableModels(catalogs.pi, disabledProviders.pi(), disabledModels.pi())]
+    if (catalogs.native && disabledProviders.native && disabledModels.native) {
+      models.push(availableModels(catalogs.native, disabledProviders.native(), disabledModels.native()))
+    }
+    return (await Promise.all(models)).flat()
   }
 
   private async listModels(source: CollaborationTarget, rawQuery: unknown): Promise<Record<string, unknown>> {
@@ -470,7 +492,10 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     } else if (resolve(requestedCwd) !== resolve(source.cwd)) {
       throw new TypeError('cwd must match the source working directory')
     }
-    const manager = source.manager
+    const nativeManager = selectedModel && /^(codex|antigravity)\//.test(selectedModel.key) ? this.options.agents.native : undefined
+    const manager = nativeManager ?? source.manager
+    const service = nativeManager ? this.options.sessions.native : source.service
+    if (!service) throw new Error('Native sessions unavailable')
     const runtime = await manager.start({
       cwd,
       ...(selectedModel ? { model: selectedModel.key } : {}),
@@ -489,11 +514,12 @@ export class AgentCollaborationBridge extends CapabilityBridge {
         if (finalScope.projectId !== targetProjectId || (!source.globalCoordinator && finalScope.projectId !== source.projectId)) throw new Error('The collaboration project grant changed')
       }
       if (this.claimForToken(claim.token) !== claim || claim.expiresAt <= Date.now()) throw new Error('Capability expired')
-      await manager.command(runtime.runtimeId, {
+      const response = await manager.command(runtime.runtimeId, {
         type: 'prompt',
         message: encodeGooeyPiAgentMessage({ fromSessionId: source.session.id, text: prompt }),
         streamingBehavior: streamingBehaviorForIntent('queue'),
       })
+      if (response.success === false) throw new Error('The target rejected the prompt')
       if (title) await manager.command(runtime.runtimeId, { type: 'set_session_name', name: title }).catch(() => undefined)
       await manager.command(runtime.runtimeId, { type: 'get_state' })
     } catch (error) {
@@ -508,9 +534,9 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       throw new Error('The harness accepted the prompt but did not create a visible session. The session was not reported as created.')
     }
     this.bindRuntimeSession(current.runtimeId, current.sessionFile)
-    const sessionPath = resolve(current.sessionFile)
-    const created = (await source.service.list(cwd, false, true))
-      .find((candidate) => candidate.depth === 0 && resolve(candidate.filePath) === sessionPath)
+    const sessionPath = normalizeSessionPath(current.sessionFile)
+    const created = (await service.list(cwd, false, true))
+      .find((candidate) => candidate.depth === 0 && normalizeSessionPath(candidate.filePath) === sessionPath)
     if (!created) {
       this.pendingRuntimeTokens.delete(runtime.runtimeId)
       await manager.stop(runtime.runtimeId).catch(() => false)
@@ -552,10 +578,10 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     const refreshed = (await target.service.list(target.session.projectPath, true, false))
       .find((candidate) => candidate.id === target.session.id) ?? target.session
     target.session = refreshed
-    return AgentCollaborationBridge.collaborationSnapshot(refreshed, transcript, target.manager, this.lastErrors.get(resolve(refreshed.filePath)), tokenLimit, operationLimit)
+    return AgentCollaborationBridge.collaborationSnapshot(refreshed, transcript, target.manager, this.lastErrors.get(normalizeSessionPath(refreshed.filePath)), tokenLimit, operationLimit)
   }
 
-  static collaborationSnapshot(refreshed: SessionRecord, transcript: TranscriptMessage[], manager: Pick<AgentRpcManager, 'sessionSnapshot' | 'getForSession'>, runtimeError?: string, tokenLimit = MAX_CONTEXT_TOKENS, operationLimit = 6_000): CollaborationSnapshot {
+  static collaborationSnapshot(refreshed: SessionRecord, transcript: TranscriptMessage[], manager: Pick<CollaborationAgentManager, 'sessionSnapshot' | 'getForSession'>, runtimeError?: string, tokenLimit = MAX_CONTEXT_TOKENS, operationLimit = 6_000): CollaborationSnapshot {
     const context = boundedMessages(transcript, tokenLimit * TOKEN_ESTIMATE_CHARS)
     const operations = recentOperations(transcript, operationLimit)
     const runtime = manager.getForSession(refreshed.filePath)
@@ -728,12 +754,12 @@ export class AgentCollaborationBridge extends CapabilityBridge {
         finally { checking = false }
       }
       const notify = () => { void check() }
-      const relevant = new Set(['agent_end', 'error', 'transport_error', 'extension_error', 'extension_ui_request', 'extension_ui_resolved', 'runtime_exit', 'tool_execution_end', 'message_end', 'desktop_user_message', 'session_persisted', 'desktop_session_revoked'])
+      const relevant = new Set(['agent_start', 'agent_end', 'error', 'transport_error', 'extension_error', 'extension_ui_request', 'extension_ui_resolved', 'runtime_exit', 'tool_execution_end', 'message_end', 'desktop_user_message', 'session_persisted', 'desktop_session_revoked'])
       cancellations.add(cancel)
       signal?.addEventListener('abort', disconnect, { once: true })
       for (const manager of new Set(targets.map((target) => target.manager))) {
         subscriptions.push(manager.subscribe(({ runtimeId, event }) => {
-          if (relevant.has(String(event.type)) && targets.some((target) => target.manager === manager && manager.getForSession(target.session.filePath)?.runtimeId === runtimeId)) notify()
+          if (relevant.has(String(event.type)) && targets.some((target) => target.manager === manager && (manager.getForSession(target.session.filePath)?.runtimeId === runtimeId || (event.type === 'runtime_exit' && event.sessionFile === target.session.filePath)))) notify()
         }))
       }
       for (const service of new Set(targets.map((target) => target.service))) {

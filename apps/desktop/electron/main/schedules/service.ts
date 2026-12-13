@@ -230,7 +230,7 @@ export class AutomationService {
     await Promise.all([this.options.validateTarget(input.target, harness), this.options.validateExecution(input.execution, harness)])
     const nextRunAt = nextScheduleOccurrence(input.timing, new Date(now.getTime() - 1))
     if (!nextRunAt) throw new TypeError('Schedule has no future occurrence')
-    const task: AutomationScheduleRecord = {
+    const task: AutomationScheduleRecord & { harness: 'pi' } = {
       schemaVersion: 1,
       id: randomUUID(),
       harness,

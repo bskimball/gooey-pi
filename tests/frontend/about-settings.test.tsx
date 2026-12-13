@@ -14,6 +14,7 @@ const meta: AppMeta = {
   homeDir: '/Users/you',
   harnesses: {
     pi: { path: null, version: null },
+    native: { path: null, version: null },
   },
 }
 

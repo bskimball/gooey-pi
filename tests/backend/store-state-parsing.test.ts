@@ -174,11 +174,11 @@ describe('persisted settings parsing', () => {
     const lastSelectedModels = { prime: 'old-provider/model', omp: 'other-provider/model', pi: 'pi-provider/model' }
     writeFileSync(path, JSON.stringify({ version: 4, settings: { ...historical, runtimePaths, lastSelectedModels, activeHarness: 'omp' } }))
     let store = new JsonStateStore(path)
-    await reconcileActiveHarness(store, { pi: { path: null, version: null } })
+    await reconcileActiveHarness(store, { pi: { path: null, version: null }, native: { path: null, version: null } })
     for (let index = 0; index < 2; index += 1) {
       await store.update((state) => { state.settings.theme = 'dark' })
       expect(store.getSettings()).toMatchObject({ activeHarness: 'pi', theme: 'dark', runtimePaths: { pi: '/current/pi' } })
-      expect(store.getSettings().runtimePaths).toEqual({ pi: '/current/pi' })
+      expect(store.getSettings().runtimePaths).toEqual({ pi: '/current/pi', native: '' })
       for (const key of Object.keys(historical)) expect(store.getSettings()).not.toHaveProperty(key)
       expect(JSON.parse(readFileSync(path, 'utf8')).settings).toMatchObject({ ...historical, runtimePaths, lastSelectedModels })
       store = new JsonStateStore(path)
@@ -196,8 +196,8 @@ describe('persisted settings parsing', () => {
       version: 3,
       settings: { runtimePaths: { prime: '/usr/local/bin/prime', omp: 'omp', pi: '/'.padEnd(4_097, 'x') }, enabledHarnesses: ['omp', 'omp', 'ollama'], activeHarness: 'ollama' },
     })
-    expect(settings.runtimePaths).toEqual({ pi: '' })
-    expect(settings.enabledHarnesses).toEqual(['pi'])
+    expect(settings.runtimePaths).toEqual({ pi: '', native: '' })
+    expect(settings.enabledHarnesses).toEqual(['pi', 'native'])
     expect(settings.activeHarness).toBe('pi')
   })
 
@@ -213,7 +213,7 @@ describe('persisted settings parsing', () => {
         projects: [{ ...project, harness: 'prime' }, { ...project, id: 'omp-project', harness: 'omp' }],
       })
       expect(state.settings.activeHarness).toBe('pi')
-      expect(state.settings.enabledHarnesses).toEqual(['pi'])
+      expect(state.settings.enabledHarnesses).toEqual(['pi', 'native'])
       expect(state.projects.map(({ harness }) => harness)).toEqual(['prime', 'omp'])
     }
   })
@@ -274,7 +274,7 @@ describe('persisted settings parsing', () => {
         },
       },
     })
-    expect(settings.lastSelectedModels).toEqual({ pi: 'anthropic/claude-sonnet-4' })
+    expect(settings.lastSelectedModels).toEqual({ pi: 'anthropic/claude-sonnet-4', native: '' })
   })
 })
 

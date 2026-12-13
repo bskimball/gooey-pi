@@ -187,7 +187,7 @@ function fixture({ runtime: configuredRuntime = null, sessionStatus = 'idle', ow
     agent: { list: agentList, command, start, stop: vi.fn(async () => false) },
     sessions: { create: vi.fn(async () => session()), followUp, list: vi.fn(async () => []) },
   } as unknown as ApexApi
-  let workspaceSessions = currentSession ? [currentSession] : []
+  let workspaceSessions: SessionRecord[] = currentSession ? [currentSession] : []
   const agentTurn = createAgentTurnHandle()
   // Seed the turn from main's streaming flag, as the App runtime mirror does.
   if (ownsStreaming && configuredRuntime?.isStreaming) agentTurn.send({ type: 'RUNTIME_STREAMING' })

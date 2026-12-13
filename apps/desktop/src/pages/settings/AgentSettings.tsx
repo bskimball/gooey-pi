@@ -14,9 +14,10 @@ import { HARNESS_AGENT_NAMES } from '@/lib/harness'
 import { detectRendererPlatform, shortcutLabel } from '@/lib/platform-shortcuts'
 import type { SettingsMetaSectionProps } from './contracts'
 import { DraftSettingField } from './DraftSettingField'
+import { McpHubSection } from './McpHubSection'
 import { SettingsToggle } from './SettingsToggle'
 
-export function AgentSettings({ settings, meta, onUpdate, onRefreshHarnesses }: SettingsMetaSectionProps) {
+export function AgentSettings({ settings, meta, projects, activeProjectPath, onUpdate, onRefreshHarnesses }: SettingsMetaSectionProps) {
   const { t } = useI18n()
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
@@ -37,7 +38,7 @@ export function AgentSettings({ settings, meta, onUpdate, onRefreshHarnesses }: 
   }
   return (
     <>
-      <header><h1>{t('settings.harness')}</h1><p>Configure the Pi executable, transcript, and message shortcuts.</p></header>
+      <header><h1>{t('settings.harness')}</h1><p>Configure agent executables, transcript, and message shortcuts.</p></header>
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
         <div className={`settings-group__heading ${stylex.props(settingsStyles.settingsGroupHeading).className ?? ""}`}>
           <h2>Runtime</h2>
@@ -60,7 +61,7 @@ export function AgentSettings({ settings, meta, onUpdate, onRefreshHarnesses }: 
             </div>
           )
         })}
-        <p className={`settings-group__description ${stylex.props(settingsStyles.settingsGroupDescription).className ?? ""}`}>Refresh after installing Pi or changing its location. New sessions use the detected executable.</p>
+        <p className={`settings-group__description ${stylex.props(settingsStyles.settingsGroupDescription).className ?? ""}`}>Refresh after installing or changing an agent executable. New sessions use the detected executable.</p>
         {HARNESS_IDS.map((harness) => <DraftSettingField
           key={harness}
           id={`runtime-path-${harness}`}
@@ -75,6 +76,14 @@ export function AgentSettings({ settings, meta, onUpdate, onRefreshHarnesses }: 
           }}
         />)}
       </section>
+      {typeof window !== 'undefined' && window.apex?.mcpHub ? (
+        <McpHubSection
+          projects={projects}
+          activeProjectPath={activeProjectPath}
+          computerUseEnabled={settings.computerUseEnabled}
+          onEnableComputerUse={async () => { await onUpdate({ computerUseEnabled: true }) }}
+        />
+      ) : null}
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
         <h2>Transcript</h2>
         <SettingsToggle checked={settings.showReasoningSummaries} onChange={(showReasoningSummaries) => { void onUpdate({ showReasoningSummaries }) }} label="Show reasoning summaries" description="Show expandable thoughts in the transcript." />

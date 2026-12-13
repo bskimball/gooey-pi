@@ -95,9 +95,48 @@ export interface DesktopUiCommandResult {
 }
 export type SessionStatus = 'idle' | 'running' | 'waiting' | 'complete' | 'failed' | 'unknown'
 
-export const HARNESS_IDS = ['pi'] as const
+export const HARNESS_IDS = ['pi', 'native'] as const
 export type RuntimeHarnessId = (typeof HARNESS_IDS)[number]
 export type HarnessId = RuntimeHarnessId
+
+export const NATIVE_ENGINE_IDS = ['pi', 'codex-app-server', 'antigravity-acp'] as const
+export type NativeEngineId = (typeof NATIVE_ENGINE_IDS)[number]
+export type NativeExternalEngineId = Exclude<NativeEngineId, 'pi'>
+
+export type NativeEngineDaemonState = 'idle' | 'starting' | 'ready' | 'restarting' | 'stopping' | 'stopped' | 'failed'
+
+export interface NativeEngineStatus {
+  id: NativeExternalEngineId
+  label: string
+  defaultModel: string
+  available: boolean
+  executablePath: string | null
+  daemonState: NativeEngineDaemonState
+  activeThreads: number
+  lastError?: string | null
+}
+
+export interface NativeHarnessStatusSnapshot {
+  engines: Record<NativeExternalEngineId, NativeEngineStatus>
+}
+
+export interface NativeRelayRequest {
+  cwd: string
+  targetEngine: NativeExternalEngineId
+  model?: string
+  thinking?: string
+  fast?: boolean
+  goal: string
+  summary?: string
+  sourceEngine?: NativeEngineId
+  includeGitDiff?: boolean
+}
+
+export interface NativeRelayResult {
+  runtime: RuntimeInfo
+  packetBytes: number
+  changedFiles: number
+}
 
 export interface HarnessStatus {
   path: string | null
@@ -142,7 +181,7 @@ export interface ProjectScripts {
 
 export interface ProjectRecord {
   id: string
-  /** Agent harness this project grant belongs to; grants never cross harnesses. */
+  /** Harness view of a shared workspace grant. */
   harness: HarnessId
   name: string
   path: string
@@ -306,9 +345,15 @@ export interface SessionUsage {
   tokens?: SessionUsageTokens
 }
 
+export type NativePermissionMode = 'full' | 'supervised'
+
 export interface RuntimeInfo {
   runtimeId: string
   harness: HarnessId
+  /** Underlying execution engine when backed by a direct native daemon. */
+  engine?: NativeEngineId
+  /** Per-thread permission mode for Native runtimes ('full' autonomous by default). */
+  permissionMode?: NativePermissionMode
   sessionId?: string
   sessionFile?: string
   cwd: string
@@ -377,6 +422,7 @@ export interface ApexModelCatalog {
 }
 
 export interface ApexEventEnvelope {
+  harness?: HarnessId
   runtimeId: string
   event: Record<string, unknown>
   sequence?: number
@@ -693,9 +739,9 @@ export interface AppSettings {
   browserEnabled: boolean
   /** Expose the separately installed TryCUA driver to new sessions through its official CLI. */
   computerUseEnabled: boolean
-  /** Providers hidden from Apex's pi model picker; pi config is untouched. */
+  /** Providers hidden from Apex's model picker; provider config is untouched. */
   piDisabledProviders: string[]
-  /** Models hidden from Apex's pi model picker; pi config is untouched. */
+  /** Models hidden from Apex's model picker; provider config is untouched. */
   piDisabledModels: string[]
   /** Last usable model selected in each harness; blank falls back to the first usable catalog model. */
   lastSelectedModels: Record<HarnessId, string>
@@ -1188,6 +1234,63 @@ export interface HandoffApi {
   onChanged(listener: () => void): () => void
 }
 
+export type McpHubTransport = 'stdio' | 'http'
+
+export type McpHubScope = 'global' | 'project'
+
+export interface McpHubServerTarget {
+  scope?: McpHubScope
+  projectPath?: string
+}
+
+export interface McpHubServerSummary {
+  id: string
+  scope: McpHubScope
+  projectPath?: string
+  transport: McpHubTransport
+  enabled: boolean
+  description?: string
+  command?: string
+  args?: string[]
+  envKeys?: string[]
+  cwd?: string
+  url?: string
+  headerKeys?: string[]
+  status: 'idle' | 'connected' | 'disabled' | 'error'
+  toolCount: number
+  lastError?: string
+  updatedAt: string
+}
+
+export interface McpHubServerInput {
+  id: string
+  scope?: McpHubScope
+  projectPath?: string
+  transport: McpHubTransport
+  enabled?: boolean
+  description?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  url?: string
+  headers?: Record<string, string>
+}
+
+export interface McpHubToolMatch {
+  server: string
+  tool: string
+  description: string
+  inputSummary?: string
+}
+
+export interface McpHubTestResult {
+  ok: boolean
+  server: McpHubServerSummary
+  tools: McpHubToolMatch[]
+  error?: string
+}
+
 export interface ApexApi {
   handoffs?: HandoffApi
   quota: {
@@ -1260,6 +1363,8 @@ export interface ApexApi {
     runtimeOwners(): Promise<RuntimeOwnerView[]>
     /** Transfers an idle session to VS Code by default; attach keeps Desktop's runtime running. */
     continueInVsCode(filePath: string, mode?: 'transfer' | 'attach'): Promise<void>
+    /** Opens (or imports with full transcript continuity) a session in either Pi or Native mode. */
+    openInHarness(filePath: string, targetHarness: HarnessId, engine?: NativeExternalEngineId): Promise<SessionRecord>
   }
   /** Sub-agents per session, owned by the main process and pushed on change. */
   specialists: {
@@ -1268,6 +1373,8 @@ export interface ApexApi {
     track(sessionFiles: string[]): Promise<Record<string, SpecialistRosterEntry[]>>
     /** Replaces the worker transcripts this window is showing (at most 8); changes arrive through onWorkerChanged. */
     watchWorkers(workerFiles: string[]): Promise<void>
+    /** Send a follow-up prompt or steering message directly to a delegated Native sub-agent task. */
+    messageNativeTask?(taskId: string, message: string): Promise<{ ok: boolean; status: string; error?: string }>
     onChanged(callback: (event: SpecialistRosterChange) => void): () => void
     onWorkerChanged(callback: (event: SpecialistWorkerChange) => void): () => void
   }
@@ -1275,12 +1382,26 @@ export interface ApexApi {
     /** Instruction files, skill directories, and injected extensions a run in an authorized project path will pick up. */
     effectiveConfig(cwd: string): Promise<EffectiveRunConfig>
   }
+  mcpHub?: {
+    list(projectPath?: string): Promise<McpHubServerSummary[]>
+    upsert(input: McpHubServerInput): Promise<McpHubTestResult>
+    remove(id: string, target?: McpHubServerTarget): Promise<boolean>
+    setEnabled(id: string, enabled: boolean, target?: McpHubServerTarget): Promise<McpHubServerSummary>
+    test(id: string, target?: McpHubServerTarget): Promise<McpHubTestResult>
+    search(query?: string, server?: string, limit?: number, projectPath?: string): Promise<McpHubToolMatch[]>
+    onChanged(callback: () => void): () => void
+  }
   agent: {
-    start(options: { cwd: string; sessionPath?: string; model?: string; thinking?: string; fast?: boolean; harness?: HarnessId }): Promise<RuntimeInfo>
+    start(options: { cwd: string; sessionPath?: string; model?: string; thinking?: string; fast?: boolean; harness?: HarnessId; engine?: NativeEngineId }): Promise<RuntimeInfo>
     command(runtimeId: string, command: Record<string, unknown>): Promise<Record<string, unknown>>
     stop(runtimeId: string): Promise<boolean>
     list(): Promise<RuntimeInfo[]>
     onEvent(callback: (envelope: ApexEventEnvelope) => void): () => void
+  }
+  nativeHarnesses?: {
+    status(): Promise<NativeHarnessStatusSnapshot>
+    catalog(engine: NativeExternalEngineId, cwd?: string): Promise<ApexModelCatalog>
+    relay(request: NativeRelayRequest): Promise<NativeRelayResult>
   }
   providers: {
     catalog(force?: boolean, harness?: HarnessId): Promise<ApexModelCatalog>

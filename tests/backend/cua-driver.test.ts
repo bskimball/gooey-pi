@@ -7,6 +7,10 @@ describe('cuaDriverExecutableCandidates', () => {
     expect(cuaDriverExecutableCandidates({ Path: 'C:\\Tools;C:\\Windows', LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }, 'win32', 'C:\\Users\\test'))
       .toContain('C:\\Users\\test\\AppData\\Local\\Programs\\trycua\\cua-driver-rs\\bin\\cua-driver.exe')
     expect(cuaDriverExecutableCandidates({ PATH: '/custom/bin' }, 'linux', '/home/test')).toContain('/home/linuxbrew/.linuxbrew/bin/cua-driver')
+    expect(cuaDriverExecutableCandidates({ Path: '' }, 'win32', 'C:\\Users\\test', 'x64'))
+      .toContain('C:\\Users\\test\\.pi\\agent\\npm\\node_modules\\@amaster.ai\\pi-computer-use-cua-driver-win32-x64\\bin\\cua-driver.exe')
+    expect(cuaDriverExecutableCandidates({ PATH: '' }, 'darwin', '/Users/test', 'arm64'))
+      .toContain('/Users/test/.pi/agent/npm/node_modules/@amaster.ai/pi-computer-use-cua-driver-darwin-universal/bin/cua-driver')
   })
 
   it('accepts only an absolute override and deduplicates candidates', () => {

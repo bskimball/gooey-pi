@@ -1,13 +1,13 @@
 import { APEX_THINKING_LEVELS, type HarnessId, type ApexThinkingLevel } from '@/types/api'
 
 /** Product name shown in window chrome and the brand switcher. */
-export const HARNESS_PRODUCT_NAMES: Record<HarnessId, string> = { pi: 'Pi Work' }
+export const HARNESS_PRODUCT_NAMES: Record<HarnessId, string> = { pi: 'Pi Work', native: 'Native' }
 
 /** The agent each harness runs, used in settings and error copy. */
-export const HARNESS_AGENT_NAMES: Record<HarnessId, string> = { pi: 'Pi' }
+export const HARNESS_AGENT_NAMES: Record<HarnessId, string> = { pi: 'Pi', native: 'Native' }
 
 /** Short conversational name ("Pi is working"). */
-export const HARNESS_SHORT_NAMES: Record<HarnessId, string> = { pi: 'Pi' }
+export const HARNESS_SHORT_NAMES: Record<HarnessId, string> = { pi: 'Pi', native: 'Native' }
 
 export type PiBehaviorMode = 'pi' | 'apex' | 'apex-orchestrate' | 'fusion' | 'utopia' | 'hydra' | 'work'
 export type ActivePiHydraTier = 'standard' | 'high' | 'max'

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isNativeSessionFile } from './native-harnesses/session-store'
 import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
@@ -31,6 +32,7 @@ export interface FolderIdentity {
 }
 
 export interface PersistedProject extends Omit<ProjectRecord, 'sessionCount' | 'gitBranch' | 'inferred'> {
+  harness: 'pi'
   folderIdentities?: Record<string, FolderIdentity>
 }
 
@@ -43,7 +45,7 @@ export type StoredSchedule = Omit<AutomationScheduleRecord, 'harness'> & { harne
 export function isPiProject(project: StoredProject): project is PersistedProject {
   return project.harness === 'pi'
 }
-export function isPiSchedule(task: StoredSchedule): task is AutomationScheduleRecord {
+export function isPiSchedule(task: StoredSchedule): task is AutomationScheduleRecord & { harness: 'pi' } {
   return task.harness === 'pi'
 }
 
@@ -68,7 +70,7 @@ const watchTime = watchText(40).check(Schema.makeFilter((s) => Number.isFinite(D
 export const watchEvent = Schema.Literals(['waiting_for_user', 'completed', 'failed'])
 export const watchEvents = Schema.Array(watchEvent).check(Schema.isMinLength(1), Schema.isMaxLength(3))
 const decodeWatch = Schema.decodeUnknownOption(Schema.Struct({
-  id: watchId, scopeId: watchId, coordinatorSessionPath: watchText(4096), targetSessionId: watchId,
+  id: watchId, scopeId: watchId, coordinatorSessionPath: watchText(4096), targetSessionId: Schema.Union([watchId, watchText(256).check(Schema.makeFilter(isNativeSessionFile))]),
   targetSessionPath: watchText(4096).check(Schema.isMinLength(1)), targetTitle: watchText(4096), projectName: Schema.optional(watchText(1024)),
   events: watchEvents, persistent: Schema.Boolean, note: Schema.optional(watchText(500)),
   state: Schema.Literals(['watching', 'triggered', 'resolved']), lastStatus: Schema.Literals(['idle', 'running', 'waiting', 'complete', 'failed', 'unknown']),
@@ -203,15 +205,15 @@ export function defaultSettings(): AppSettings {
     showReasoningSummaries: true,
     showToolCalls: true,
     messageEnterAction: DEFAULT_MESSAGE_ENTER_ACTION,
-    runtimePaths: { pi: '' },
-    enabledHarnesses: ['pi'],
+    runtimePaths: { pi: '', native: '' },
+    enabledHarnesses: ['pi', 'native'],
     telemetry: false,
     askUserEnabled: true,
     browserEnabled: true,
     computerUseEnabled: false,
     piDisabledProviders: [],
     piDisabledModels: [],
-    lastSelectedModels: { pi: '' },
+    lastSelectedModels: { pi: '', native: '' },
     activeHarness: 'pi',
     petEnabled: true,
     petId: 'orb',
@@ -308,6 +310,7 @@ function parseSettings(value: unknown): AppSettings {
   const runtimePaths = isRecord(value.runtimePaths)
     ? {
         pi: parseRuntimePath(value.runtimePaths.pi, defaults.runtimePaths.pi),
+        native: parseRuntimePath(value.runtimePaths.native, defaults.runtimePaths.native),
       }
     : defaults.runtimePaths
   const parseLastSelectedModel = (model: unknown, fallback: string): string =>
@@ -315,8 +318,12 @@ function parseSettings(value: unknown): AppSettings {
   const lastSelectedModels = isRecord(value.lastSelectedModels)
     ? {
         pi: parseLastSelectedModel(value.lastSelectedModels.pi, defaults.lastSelectedModels.pi),
+        native: parseLastSelectedModel(value.lastSelectedModels.native, defaults.lastSelectedModels.native),
       }
     : defaults.lastSelectedModels
+  const enabled = Array.isArray(value.enabledHarnesses)
+    ? [...new Set(value.enabledHarnesses.filter((id): id is 'pi' | 'native' => id === 'pi' || id === 'native'))]
+    : []
   return {
     theme: value.theme === 'light' || value.theme === 'dark' || value.theme === 'system' ? value.theme : defaults.theme,
     locale: value.locale === 'en' || value.locale === 'zh-CN' || value.locale === 'system' ? value.locale : defaults.locale,
@@ -348,7 +355,7 @@ function parseSettings(value: unknown): AppSettings {
     showToolCalls: typeof value.showToolCalls === 'boolean' ? value.showToolCalls : defaults.showToolCalls,
     messageEnterAction: value.messageEnterAction === 'queue' || value.messageEnterAction === 'steer' ? value.messageEnterAction : defaults.messageEnterAction,
     runtimePaths,
-    enabledHarnesses: defaults.enabledHarnesses,
+    enabledHarnesses: enabled.length ? enabled : defaults.enabledHarnesses,
     telemetry: typeof value.telemetry === 'boolean' ? value.telemetry : defaults.telemetry,
     askUserEnabled: typeof value.askUserEnabled === 'boolean' ? value.askUserEnabled : defaults.askUserEnabled,
     browserEnabled: typeof value.browserEnabled === 'boolean' ? value.browserEnabled : defaults.browserEnabled,
@@ -358,7 +365,7 @@ function parseSettings(value: unknown): AppSettings {
       : defaults.piDisabledProviders,
     piDisabledModels: parseDisabledModels(value.piDisabledModels, defaults.piDisabledModels),
     lastSelectedModels,
-    activeHarness: defaults.activeHarness,
+    activeHarness: value.activeHarness === 'native' ? 'native' : defaults.activeHarness,
     petEnabled: typeof value.petEnabled === 'boolean' ? value.petEnabled : defaults.petEnabled,
     petId: boundedString(value.petId, 128) && /^[a-z0-9][a-z0-9._/-]{0,127}$/i.test(value.petId) ? value.petId : defaults.petId,
     petSize: Number.isInteger(value.petSize) && (value.petSize as number) >= 50 && (value.petSize as number) <= 125 ? (value.petSize as number) : defaults.petSize,

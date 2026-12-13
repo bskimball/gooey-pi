@@ -88,6 +88,18 @@ describe('SettingsService.update', () => {
     expect(new JsonStateStore(path).getSettings()).toMatchObject(patch)
   })
 
+  it('merges concurrent partial harness settings and restores native selection on restart', async () => {
+    const service = makeService()
+    await Promise.all([
+      service.update({ activeHarness: 'native', enabledHarnesses: ['native', 'native'], runtimePaths: { native: '/opt/agy' }, lastSelectedModels: { native: 'antigravity/neon' } }),
+      service.update({ runtimePaths: { pi: '/opt/pi' }, lastSelectedModels: { pi: 'openai/gpt' } }),
+    ])
+    expect(new JsonStateStore(join(dirs.at(-1)!, 'state.json')).getSettings()).toMatchObject({
+      activeHarness: 'native', enabledHarnesses: ['native'], runtimePaths: { pi: '/opt/pi', native: '/opt/agy' },
+      lastSelectedModels: { pi: 'openai/gpt', native: 'antigravity/neon' },
+    })
+  })
+
   it('leaves unrelated settings untouched on a partial patch', async () => {
     const service = makeService()
     const before = service.get()

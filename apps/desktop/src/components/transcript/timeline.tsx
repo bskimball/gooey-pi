@@ -32,7 +32,7 @@ import { SyntaxText } from './syntax'
 import { RECENT_TIMELINE_PAGES, TIMELINE_PAGE_SIZE, TimelinePage } from './TimelinePage'
 import { diffCounts, EditDiff, editDiffLines, isEditTool } from './edit-diff'
 import { AskUserCard, askUserExchange } from './ask-user-card'
-import { isSubagentTool, pairSubagentCalls, SubagentLane, TodoStep, type SubagentPairs } from './subagent-lane'
+import { isSubagentCall, isSubagentWaitCall, pairSubagentCalls, SubagentLane, TodoStep, type SubagentPairs } from './subagent-lane'
 import { arrivalMotionProps, collapseMotionProps, MorphInline, useInstantMotion } from '../ContentMotion'
 
 function timestamp(value?: string | number): number | undefined {
@@ -425,7 +425,7 @@ export function WorkTimeline({ id, parts, showReasoning, showTools, streaming = 
       if (part.title) return <ToolPart key={key} part={part} result={result} animateArrival={streaming} />
       if (exchange) return <Fragment key={key}><AskUserCard exchange={exchange} animateArrival={streaming} /><ImageParts images={result?.images} /></Fragment>
       if (part.name === 'todo_write') return <TodoStep key={key} part={part} animateArrival={streaming} />
-      if (isSubagentTool(part.name) && !(part.name === 'task_wait' && result?.isError)) return <Fragment key={key}><SubagentLane part={part} result={result} followUps={followUps.get(part)} animateArrival={streaming} /><ImageParts images={result?.images} /></Fragment>
+      if (isSubagentCall(part) && !(isSubagentWaitCall(part) && result?.isError)) return <Fragment key={key}><SubagentLane part={part} result={result} followUps={followUps.get(part)} animateArrival={streaming} /><ImageParts images={result?.images} /></Fragment>
       if (isExploreTool(part.name)) {
         const running = streaming && (!result || Boolean(result.streaming))
         runMembers.set(key, { running, search: SEARCH_TOOLS.test(part.name), label: exploreLabel(part) })
@@ -475,10 +475,17 @@ export function activeWorkLabel(parts: MessagePart[]): string | undefined {
     if (part.title) return part.title
     if (part.name === 'todo_write') return 'Updating the plan'
     if (classifyTool(part.name) === 'question') return 'Waiting for your answer'
-    const args = (part.args && typeof part.args === 'object' ? part.args : {}) as { agent?: unknown; steps?: unknown }
-    if (isSubagentTool(part.name)) {
-      const roles = Array.isArray(args.steps) ? args.steps.flatMap((step) => typeof step?.agent === 'string' ? [step.agent] : []) : typeof args.agent === 'string' ? [args.agent] : []
-      return `Running ${roles.length ? roles.join(' → ') : part.name}`
+    const args = (part.args && typeof part.args === 'object' ? part.args : {}) as { agent?: unknown; role?: unknown; steps?: unknown; Arguments?: { role?: unknown; agent?: unknown } }
+    if (isSubagentCall(part)) {
+      const role = typeof args.role === 'string' ? args.role : typeof args.Arguments?.role === 'string' ? args.Arguments.role : undefined
+      const roles = Array.isArray(args.steps)
+        ? args.steps.flatMap((step) => typeof step?.agent === 'string' ? [step.agent] : [])
+        : typeof args.agent === 'string'
+          ? [args.agent]
+          : role
+            ? [role]
+            : []
+      return `Running ${roles.length ? roles.join(' → ') : 'sub-agent'}`
     }
     const preview = toolPreview(part)
     return `Running ${part.name}${preview ? `: ${boundText(preview, 60, '…')}` : ''}`

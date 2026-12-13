@@ -76,6 +76,7 @@ import { createSessionSummarySelector } from '@/components/inspector/session-sum
 import { nextLiveSpecialistId, useOpenSessionSpecialist, useSpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { reconcileSpecialists } from '@/lib/specialist-status'
 import { HARNESS_IDS, type CheckoutAction, type CheckoutCatalog, type GitStatus, type HarnessId, type InspectorTab, type ApexModelDescriptor, type ApexProviderDescriptor, type ProjectRecord, type AutomationScheduleRecord, type QueuedPrompt, type ScheduleTiming, type SessionRecord, type TerminalPromptContext, type TranscriptMessage, type VoiceTaskStarted, type WorkspaceView } from '@/types/api'
+import type { ResolvedEngineId } from '@/lib/native-engine'
 
 const TaskWorkflowDialogs = lazy(() => import('@/components/TaskWorkflowDialogs').then((module) => ({ default: module.TaskWorkflowDialogs })))
 const Transcript = lazy(() => import('@/components/Transcript').then((module) => ({ default: module.Transcript })))
@@ -102,6 +103,7 @@ const EMPTY_PROVIDERS: ApexProviderDescriptor[] = []
 const EMPTY_MESSAGES: TranscriptMessage[] = []
 const HARNESS_PROVIDER_DOCS: Record<HarnessId, string> = {
   pi: 'https://pi.dev',
+  native: 'https://developers.openai.com/codex',
 }
 const LoadingPanel = ({ label }: { label: string }) => <div className={`empty-state ${stylex.props(pagesStyles.emptyState).className ?? ""}`} role="status">Loading {label}…</div>
 const TerminalLoadingPanel = () => <div className={`terminal-drawer terminal-drawer--loading ${stylex.props(terminalStyles.terminalDrawer, terminalStyles.terminalDrawerLoading, [responsiveStyles.terminalDrawer, responsiveLayoutStyles.terminalDrawer]).className ?? ""}`} role="status">Loading terminal…</div>
@@ -180,8 +182,37 @@ export default function App() {
     else transitionWorkspace(() => commitView(next), next === 'session')
   })
   const activeHarness = settingsState.settings.activeHarness
+  const otherHarness: HarnessId = activeHarness === 'pi' ? 'native' : 'pi'
   const { queryClient, projects, sessions, setProjects, setSessions } = useSidebarCatalog(activeHarness, bridge ? [] : SAMPLE_PROJECTS, bridge ? [] : SAMPLE_SESSIONS)
+  const [otherHarnessSessions, setOtherHarnessSessions] = useState<SessionRecord[]>([])
+  const pendingHarnessSessionRef = useRef<{ harness: HarnessId; session: SessionRecord } | null>(null)
   const chatSessions = useMemo(() => sessions.filter((session) => session.role !== 'coordinator'), [sessions])
+  const sidebarSessions = useMemo(() => {
+    if (!otherHarnessSessions.length) return chatSessions
+    const byPath = new Map<string, SessionRecord>()
+    for (const session of chatSessions) byPath.set(session.filePath, session)
+    for (const session of otherHarnessSessions) {
+      if (session.role !== 'coordinator' && !byPath.has(session.filePath)) byPath.set(session.filePath, session)
+    }
+    return [...byPath.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  }, [chatSessions, otherHarnessSessions])
+  useEffect(() => {
+    if (!bridge || !settingsState.initialized) return
+    let cancelled = false
+    const refreshOther = () => {
+      void bridge.sessions.list(undefined, true, otherHarness).then((records) => {
+        if (!cancelled) setOtherHarnessSessions(records.filter((session) => session.role !== 'coordinator'))
+      }).catch(() => undefined)
+    }
+    refreshOther()
+    const unsubscribe = bridge.sessions.onChanged((event) => {
+      if (event.harness === otherHarness) refreshOther()
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [bridge, otherHarness, settingsState.initialized])
   // The shell handlers answer with false instead of rejecting, so the refusal
   // reaches the user as a toast rather than disappearing into a dropped result.
   const openExternal = useCallback((url: string) => {
@@ -224,7 +255,17 @@ export default function App() {
     })
   }, [activeHarness, settingsState.settings.lastSelectedModels, settingsState.updateSettings])
   const activeSession = useMemo(() => sessions.find((session) => session.id === workspace.activeSessionId), [sessions, workspace.activeSessionId])
+  const activeProject = useMemo(() => findProjectForSession(projects, activeSession)
+    ?? projects.find((project) => project.id === workspace.activeProjectId)
+    ?? projects[0], [projects, activeSession, workspace.activeProjectId])
   const busy = Boolean(isAgentBusy(agentTurn) || workspace.runtime?.isCompacting || workspace.messages.some((message) => message.streaming))
+  const handleCrossEngineModelSwitch = useCallback((_targetEngine: ResolvedEngineId) => {
+    const currentRuntime = workspace.runtime
+    // Never wipe or start a new chat; if a turn is currently streaming, let it finish and apply on next turn.
+    if (!currentRuntime || currentRuntime.isStreaming) return
+    // Detach the idle runtime from the previous native engine while keeping the exact same thread & transcript intact.
+    workspace.attachRuntime(undefined, workspace.workspaceGeneration)
+  }, [workspace])
   const provider = useProviderCatalog({
     bridge,
     ready: settingsState.initialized,
@@ -236,12 +277,10 @@ export default function App() {
     setSessions,
     lastSelectedModel: settingsState.settings.lastSelectedModels[activeHarness],
     rememberModel: rememberSelectedModel,
+    onCrossEngineModelSwitch: handleCrossEngineModelSwitch,
     syncRuntime: syncProviderRuntime,
     reportError,
   })
-  const activeProject = useMemo(() => findProjectForSession(projects, activeSession)
-    ?? projects.find((project) => project.id === workspace.activeProjectId)
-    ?? projects[0], [projects, activeSession, workspace.activeProjectId])
   const activeCwd = workspaceCwd(activeProject, activeSession)
   const mentionableSessions = useMemo(() => chatSessions.filter((session) => !session.archived
     && session.depth === 0
@@ -315,7 +354,7 @@ export default function App() {
     bridge, queryClient, ready: settingsState.initialized, harness: activeHarness, setProjects, setSessions, setSchedules, setScheduleError,
     runtimeSessionsRef: workspace.runtimeSessionsRef, workspaceRef: workspace.workspaceRef,
     activateWorkspace: workspace.activateWorkspace, attachRuntime: workspace.attachRuntime,
-    sessionHasOpenExtensionUi: extension.hasOpenRequestForSession, onHarnessSwitch, reportError,
+    sessionHasOpenExtensionUi: extension.hasOpenRequestForSession, onHarnessSwitch, pendingSessionRef: pendingHarnessSessionRef, reportError,
   })
   useRuntimePrewarm({
     bridge, ready: initialized && !catalogLoading && view === 'session' && !submitting,
@@ -461,7 +500,7 @@ export default function App() {
 
   const {
     toggleSidebar, toggleInspector, grantProject,
-    selectProject, selectSession, newSession, navigate, renameSession, setSessionArchived,
+    selectProject, selectSession, openSessionInHarness, newSession, navigate, renameSession, setSessionArchived,
     addProject, removeProject, togglePinProject, setProjectSortMode, sendPrompt, stopRuntime, installSkill, installExtension, setMcpSupport, connectMcp, setMcpEnabled, mutateCapability,
     createSchedule, updateSchedule, mutateSchedule, openScheduledSession,
     openBrowser, openChanges, openInspectorTab,
@@ -473,6 +512,9 @@ export default function App() {
     refreshSchedules,
     onProjectRemoved: (projectId) => {
       for (const terminal of terminalSessions) if (terminal.projectId === projectId) closeTerminal(terminal.id)
+    },
+    onSwitchHarnessForSession: (targetHarness, session) => {
+      pendingHarnessSessionRef.current = { harness: targetHarness, session }
     },
     resetBrowserView: () => setBrowserGeneration((value) => value + 1),
     clearSessionAttention, reportError,
@@ -731,8 +773,17 @@ export default function App() {
       navigateActivityScope('global')
     } else handleOpenSessionReference(endpoint.sessionId, 'pi')
   })
+  const activitySessions = useMemo(() => {
+    if (!otherHarnessSessions.length) return sessions
+    const byPath = new Map<string, SessionRecord>()
+    for (const session of sessions) byPath.set(session.filePath, session)
+    for (const session of otherHarnessSessions) {
+      if (!byPath.has(session.filePath)) byPath.set(session.filePath, session)
+    }
+    return [...byPath.values()]
+  }, [otherHarnessSessions, sessions])
   const openAlertSession = useStableCallback((sessionId: string) => {
-    const target = chatSessions.find((candidate) => candidate.id === sessionId && !candidate.archived)
+    const target = sidebarSessions.find((candidate) => candidate.id === sessionId && !candidate.archived)
     if (target) void selectSession(target)
     else handleOpenSessionReference(sessionId, 'pi')
   })
@@ -741,7 +792,7 @@ export default function App() {
     view,
     activeScopeId: activeActivityScope,
     activeSessionId: workspace.activeSessionId,
-    sessions: chatSessions,
+    sessions: sidebarSessions,
     liveBySession,
     onNavigateActivity: navigateActivityScope,
     onOpenSession: openAlertSession,
@@ -854,6 +905,12 @@ export default function App() {
     if (sessionVisible && terminalOpen) browserAnnotations.focusComposer?.()
     if (sessionVisible || !terminalOpen) void toggleTerminal()
   }
+  const switchHarness = useCallback((nextHarness: HarnessId) => {
+    if (nextHarness === activeHarness) return
+    pendingHarnessSessionRef.current = null
+    if (nextHarness === 'native' && (view === 'plugins' || view === 'scheduled')) navigate('session')
+    void settingsState.updateSettings({ activeHarness: nextHarness })
+  }, [activeHarness, navigate, settingsState, view])
   const sidebarActions = useSidebarActions({
     onSelectProject: selectProject, onSelectSession: selectSession, onNavigate: navigate, onNewSession: newSession,
     onAddProject: () => { void addProject() }, onRemoveProject: (project) => { void removeProject(project) },
@@ -861,6 +918,7 @@ export default function App() {
     onClose: toggleSidebar,
     onRenameSession: renameSession, onArchiveSession: (session) => setSessionArchived(session, true),
     onContinueInVsCode: (session) => { if (bridge) void bridge.sessions.continueInVsCode(session.filePath).then(() => setToast(`Opening “${session.title}” in VS Code…`), reportError) },
+    onOpenSessionInHarness: (session, targetHarness) => { void openSessionInHarness(session, targetHarness) },
     onOpenInVsCode: openPathInVsCode,
   })
 
@@ -913,7 +971,7 @@ export default function App() {
     : view === 'scheduled' ? <ScheduledPage harness={activeHarness} schedules={schedules} projects={projects} sessions={chatSessions} models={provider.catalog?.models ?? EMPTY_MODELS} lastSelectedModel={provider.model} error={scheduleError} initialProjectId={activeProject?.id} initialSessionId={activeSession?.id} selectedScheduleId={scheduleFocusId} onCreate={createSchedule} onUpdate={updateSchedule} onPause={(id: string) => mutateSchedule(() => bridge!.schedules.pause(id))} onResume={(id: string) => mutateSchedule(() => bridge!.schedules.resume(id))} onDelete={(id: string) => mutateSchedule(() => bridge!.schedules.delete(id))} onRunNow={(id: string) => mutateSchedule(() => bridge!.schedules.runNow(id))} onPreview={async (timing: ScheduleTiming) => bridge ? bridge.schedules.preview(timing, 3) : { timing, occurrences: [] }} onOpenSession={openScheduledSession} />
     : view === 'quota' ? <QuotaPage quota={bridge?.quota ?? null} onOpenExternal={openExternal} />
     : view === 'plugins' ? <PluginsPage harness={activeHarness} skills={pluginSkills.skills} warnings={pluginSkills.warnings} loading={pluginSkills.loading} activeProjectPath={activeProject?.primaryFolder} askUserEnabled={settingsState.settings.askUserEnabled} onSetAskUserEnabled={(enabled) => settingsState.updateSettings({ askUserEnabled: enabled })} browserEnabled={settingsState.settings.browserEnabled} onSetBrowserEnabled={(enabled) => settingsState.updateSettings({ browserEnabled: enabled })} computerUseEnabled={settingsState.settings.computerUseEnabled} onSetComputerUseEnabled={(enabled) => settingsState.updateSettings({ computerUseEnabled: enabled })} onOpenExternal={openExternal} onRefresh={pluginSkills.refresh} onInstall={installSkill} onInstallExtension={installExtension} onSetMcpSupport={setMcpSupport} onConnectMcp={connectMcp} onSetMcpEnabled={setMcpEnabled} onMutateCapability={mutateCapability} />
-    : view === 'settings' ? <SettingsPage initialSection={settingsSectionRequest.section} initialSectionRequestId={settingsSectionRequest.id} settings={settingsState.settings} meta={meta} providerCatalog={provider.catalog} voice={bridge?.voice ?? null} pets={bridge?.pets ?? null} updateState={appUpdates.state} onCheckForUpdates={appUpdates.check} onUpdate={settingsState.updateSettings} onRefreshHarnesses={refreshDetectedHarnesses} onRefreshProviders={() => provider.refresh(true)} onSetProviderEnabled={provider.setEnabled} onSetAllProvidersEnabled={provider.setAllEnabled} onSetAllProvidersDisabled={provider.setAllDisabled} onSetModelEnabled={provider.setModelEnabled} onResetBrowser={async () => {
+    : view === 'settings' ? <SettingsPage initialSection={settingsSectionRequest.section} initialSectionRequestId={settingsSectionRequest.id} settings={settingsState.settings} meta={meta} projects={projects} activeProjectPath={activeProject?.primaryFolder} providerCatalog={provider.catalog} voice={bridge?.voice ?? null} pets={bridge?.pets ?? null} updateState={appUpdates.state} onCheckForUpdates={appUpdates.check} onUpdate={settingsState.updateSettings} onRefreshHarnesses={refreshDetectedHarnesses} onRefreshProviders={() => provider.refresh(true)} onSetProviderEnabled={provider.setEnabled} onSetAllProvidersEnabled={provider.setAllEnabled} onSetAllProvidersDisabled={provider.setAllDisabled} onSetModelEnabled={provider.setModelEnabled} onResetBrowser={async () => {
         if (!bridge) throw new Error('Browser data can only be cleared in the desktop app.')
         if (!await bridge.settings.resetBrowserData()) { const error = new Error('Apex could not clear all browser data. Close active downloads and try again.'); reportError(error); throw error }
         setBrowserGeneration((value) => value + 1)
@@ -927,7 +985,7 @@ export default function App() {
   return <MotionConfig reducedMotion={settingsState.settings.reduceMotion ? 'always' : 'user'}><I18nProvider preference={settingsState.settings.locale}><InspectorWindowContext value={inspectorWindow}><TaskWorkflowContext.Provider value={taskWorkflow.context}><HandoffHub api={handoffs} open={openHandoff} notify={setToast} grantKey={grantKey}><div className={`app-shell ${stylex.props(workbenchStyles.appShell).className ?? ""}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px` } as CSSProperties} aria-busy={!initialized} data-platform={platform} data-ready={initialized ? 'true' : 'false'}>
     <AppRail onNavigate={navigate} vscodeProject={view === 'session' ? activeProject : undefined} activeProjectScriptKind={view === 'session' ? activeProjectScriptKind(activeProjectScriptRun, activeProject?.id) : undefined} onRunProjectScript={startProjectScript} onStopProjectScript={stopProjectScript} terminalOpen={sessionVisible && terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} voiceOpen={voiceOrbOpen} onToggleVoice={handleToggleVoice} view={view} platform={platform} />
     <AnimatePresence initial={false} custom={panelInstant} presenceAffectsLayout={false}>
-    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={chatSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} onContinueInVsCode={bridge ? sidebarActions.onContinueInVsCode : undefined} overlay={layout.compactLayout} platform={platform} /> : null}
+    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} onSwitchHarness={switchHarness} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} onContinueInVsCode={bridge ? sidebarActions.onContinueInVsCode : undefined} overlay={layout.compactLayout} platform={platform} /> : null}
     </AnimatePresence>
     {sidebarVisible && !layout.compactLayout ? <ResizeHandle orientation="vertical" edge="end" cssVariable="--sidebar-width" scopeSelector=".app-shell" label="Resize sidebar" value={layout.sidebarWidth} min={SIDEBAR_MIN} max={layout.sidebarMax} defaultValue={SIDEBAR_DEFAULT} onChange={layout.setSidebarWidth} /> : null}
     <AnimatePresence initial={false}>
@@ -956,7 +1014,7 @@ export default function App() {
           <main className={`conversation-pane ${stylex.props(workbenchStyles.conversationPane, [responsiveStyles.conversationPane, responsiveLayoutStyles.conversationPane]).className ?? ""}`}>
             <Suspense fallback={<LoadingPanel label="conversation" />}>
               <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession}>
-                <SessionControls projects={projects} sessions={chatSessions} liveBySession={liveBySession} specialistRosters={specialistRosters} clearedAttention={clearedAttention} activeSessionId={workspace.activeSessionId} platform={platform} onNewSession={newSession} onSelectSession={selectSession} />
+                <SessionControls projects={projects} sessions={sidebarSessions} liveBySession={liveBySession} specialistRosters={specialistRosters} clearedAttention={clearedAttention} activeSessionId={workspace.activeSessionId} activeSession={activeSession} platform={platform} onNewSession={newSession} onSelectSession={selectSession} onOpenSessionInHarness={bridge ? (session, targetHarness) => { void openSessionInHarness(session, targetHarness) } : undefined} />
               </TranscriptHeader>
               <SessionHistoryTransition sessionKey={historyKey} instant={panelInstant}>
                 {/* The outgoing transcript keeps its own task state during its exit. */}
@@ -970,7 +1028,7 @@ export default function App() {
             <div className={`conversation-bottom-dock ${stylex.props(workbenchStyles.conversationBottomDock, [responsiveStyles.conversationBottomDock, responsiveLayoutStyles.conversationBottomDock]).className ?? ""}`}>{activeOwner ? <RuntimeOwnerNotice owner={activeOwner} /> : null}
               {dockedQuestion ? <Suspense fallback={<LoadingPanel label="request" />}><ExtensionUiModal presentation="inline" request={dockedQuestion.request} deadline={dockedQuestion.deadline} onRespond={(response) => void extension.respondToExtensionUi(response, dockedQuestion.runtimeId)} platform={platform} /></Suspense> : null}
               {handoffSessionId ? <HandoffCards key={handoffSessionId} sessionId={handoffSessionId} /> : null}
-              <Composer handoffSessionId={handoffSessionId} onCreateSide={taskWorkflow.createSideWithQuestion} onReviewFinish={taskWorkflow.reviewFinish} insertDraft={extension.editorDraft ? { ...extension.editorDraft, prepend: true } : taskWorkflow.insertDraft} onDraftInserted={(id) => typeof id === 'string' ? extension.consumeEditorDraft(id) : taskWorkflow.draftInserted(id)} key={workspace.workspaceGeneration} draftKey={workspace.activeSessionId ? `${activeProject?.id ?? 'no-project'}:${workspace.activeSessionId}` : `${activeProject?.id ?? 'no-project'}:new`} busy={busy} admitting={submitting || isSubmissionAdmitting(agentTurn)} loading={workspace.loadingSession} disabled={!activeProject || Boolean(activeOwner)} messageEnterAction={settingsState.settings.messageEnterAction} voice={bridge?.voice} transcriptionProvider={settingsState.settings.voiceTranscriptionProvider} model={provider.model} effort={provider.effort} modelsByProvider={provider.modelsByProvider} providers={provider.catalog?.providers ?? EMPTY_PROVIDERS} reasoningLevels={provider.reasoningLevels} fast={provider.fast} fastSupported={provider.selectedModel?.fastModeSupported ?? false} fastAvailable={workspace.runtime?.fastModeAvailable !== false} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} harness={activeHarness} imageInputSupported={Boolean(provider.selectedModel?.input.includes('image'))} skills={pluginSkills.skills} sessions={mentionableSessions} fileRoot={activeCwd} runtimeCommands={composerCommands.runtimeCommands} onCommand={composerCommands.runCommand} annotations={browserAnnotations.annotations} designPins={designWorkspace.pins} designWorkspacePath={designWorkspace.activeWorkspace?.path} designSendSignal={designWorkspace.sendSignal} onRemoveDesignPin={designWorkspace.removePin} onClearDesignPins={() => designWorkspace.clearPins()} onFocusDesignPin={(pin) => { setView('session'); openInspectorTab('design'); designWorkspace.setActiveFile(pin.file) }} focusSignal={browserAnnotations.focusSignal} onRevealBrowserReference={revealBrowserReference} extensionTab={activeAgentTabs.find((tab) => tab.backend === 'extension' && tab.active && tab.selection) ?? activeAgentTabs.find((tab) => tab.backend === 'extension' && tab.selection) ?? activeAgentTabs.find((tab) => tab.backend === 'extension' && tab.active) ?? activeAgentTabs.find((tab) => tab.backend === 'extension')} browserExtension={agentBrowser.extension} terminalSelection={terminalSelection} queuedMessages={queuedMessages} onDeleteQueuedMessage={removeQueuedMessage} onEditQueuedMessage={removeQueuedMessage} sendSignal={browserAnnotations.sendSignal} onModelChange={provider.changeModel} onEffortChange={provider.changeEffort} onFastChange={provider.changeFast} contextUsage={workspace.runtime?.contextUsage} sessionUsage={workspace.runtime?.sessionUsage} executingModel={workspace.runtime?.executingModel} checkoutCatalog={checkoutCatalog} checkoutLabel={git.branch ?? activeProject?.gitBranch} checkoutsLoading={checkoutsLoading} onExecuteCheckout={bridge && activeProject && !activeProject.inferred && checkoutCatalog ? executeCheckout : undefined} onSend={sendPrompt} onStop={stopRuntime} onRemoveAnnotation={browserAnnotations.remove} onClearAnnotations={browserAnnotations.clear} onClearTerminalSelection={clearTerminalSelection} />
+              <Composer handoffSessionId={handoffSessionId} runtimeId={workspace.runtime?.runtimeId} permissionMode={workspace.runtime?.permissionMode} onCreateSide={taskWorkflow.createSideWithQuestion} onReviewFinish={taskWorkflow.reviewFinish} insertDraft={extension.editorDraft ? { ...extension.editorDraft, prepend: true } : taskWorkflow.insertDraft} onDraftInserted={(id) => typeof id === 'string' ? extension.consumeEditorDraft(id) : taskWorkflow.draftInserted(id)} key={workspace.workspaceGeneration} draftKey={workspace.activeSessionId ? `${activeProject?.id ?? 'no-project'}:${workspace.activeSessionId}` : `${activeProject?.id ?? 'no-project'}:new`} busy={busy} admitting={submitting || isSubmissionAdmitting(agentTurn)} loading={workspace.loadingSession} disabled={!activeProject || Boolean(activeOwner)} messageEnterAction={settingsState.settings.messageEnterAction} voice={bridge?.voice} transcriptionProvider={settingsState.settings.voiceTranscriptionProvider} model={provider.model} effort={provider.effort} modelsByProvider={provider.modelsByProvider} providers={provider.catalog?.providers ?? EMPTY_PROVIDERS} reasoningLevels={provider.reasoningLevels} fast={provider.fast} fastSupported={provider.selectedModel?.fastModeSupported ?? false} fastAvailable={workspace.runtime?.fastModeAvailable !== false} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} harness={activeHarness} imageInputSupported={Boolean(provider.selectedModel?.input.includes('image'))} skills={pluginSkills.skills} sessions={mentionableSessions} fileRoot={activeCwd} runtimeCommands={composerCommands.runtimeCommands} onCommand={composerCommands.runCommand} annotations={browserAnnotations.annotations} designPins={designWorkspace.pins} designWorkspacePath={designWorkspace.activeWorkspace?.path} designSendSignal={designWorkspace.sendSignal} onRemoveDesignPin={designWorkspace.removePin} onClearDesignPins={() => designWorkspace.clearPins()} onFocusDesignPin={(pin) => { setView('session'); openInspectorTab('design'); designWorkspace.setActiveFile(pin.file) }} focusSignal={browserAnnotations.focusSignal} onRevealBrowserReference={revealBrowserReference} extensionTab={activeAgentTabs.find((tab) => tab.backend === 'extension' && tab.active && tab.selection) ?? activeAgentTabs.find((tab) => tab.backend === 'extension' && tab.selection) ?? activeAgentTabs.find((tab) => tab.backend === 'extension' && tab.active) ?? activeAgentTabs.find((tab) => tab.backend === 'extension')} browserExtension={agentBrowser.extension} terminalSelection={terminalSelection} queuedMessages={queuedMessages} onDeleteQueuedMessage={removeQueuedMessage} onEditQueuedMessage={removeQueuedMessage} sendSignal={browserAnnotations.sendSignal} onModelChange={provider.changeModel} onEffortChange={provider.changeEffort} onFastChange={provider.changeFast} contextUsage={workspace.runtime?.contextUsage} sessionUsage={workspace.runtime?.sessionUsage} executingModel={workspace.runtime?.executingModel} checkoutCatalog={checkoutCatalog} checkoutLabel={git.branch ?? activeProject?.gitBranch} checkoutsLoading={checkoutsLoading} onExecuteCheckout={bridge && activeProject && !activeProject.inferred && checkoutCatalog ? executeCheckout : undefined} onSend={sendPrompt} onStop={stopRuntime} onRemoveAnnotation={browserAnnotations.remove} onClearAnnotations={browserAnnotations.clear} onClearTerminalSelection={clearTerminalSelection} />
             </div>
           </main>
           </> : null}
@@ -1018,13 +1076,13 @@ export default function App() {
       </div> : null}
       {/* Keep the boundary stable so a pointer transition captures the loaded page, not its fallback. */}
       <Suspense fallback={<LoadingPanel label={view} />}>
-      {view === 'activity' ? <ActivityWorkspace rowRef={layout.workspaceRowRef} inspectorVisible={inspectorVisible} instant={panelInstant} compact={layout.compactLayout} width={layout.inspectorWidth} maxWidth={layout.inspectorMax} defaultWidth={layout.inspectorDefaultWidth} expanded={layout.inspectorExpanded} onWidthChange={layout.setInspectorWidth} onToggleExpanded={layout.toggleInspectorExpanded} onClose={toggleInspector}>{(renderInspector) => <Suspense fallback={<ChiefOfStaffOpening />}><ActivityPage messageEnterAction={settingsState.settings.messageEnterAction} contentInert={layout.compactLayout && inspectorDocked} contentRef={layout.sessionWorkspaceRef} renderInspector={renderInspector} showReasoning={settingsState.settings.showReasoningSummaries} showTools={settingsState.settings.showToolCalls} bridge={bridge} sessions={sessions} projects={projects} controls={activityControls} liveBySession={liveBySession} onOpenSession={selectSession} onOpenSessionReference={handleOpenSessionReference} selectedScopeId={activityScopeRequest?.scopeId} scopeRequestToken={activityScopeRequest?.token} onSelectedScopeChange={setActiveActivityScope} unreadByScope={coordinatorAlerts.unreadByScope} /></Suspense>}</ActivityWorkspace> : page ? <div key={view} {...stylex.props(workbenchStyles.workspacePage)}><MotionConfig reducedMotion={panelInstant ? 'always' : 'user'}>{page}</MotionConfig></div> : null}
+      {view === 'activity' ? <ActivityWorkspace rowRef={layout.workspaceRowRef} inspectorVisible={inspectorVisible} instant={panelInstant} compact={layout.compactLayout} width={layout.inspectorWidth} maxWidth={layout.inspectorMax} defaultWidth={layout.inspectorDefaultWidth} expanded={layout.inspectorExpanded} onWidthChange={layout.setInspectorWidth} onToggleExpanded={layout.toggleInspectorExpanded} onClose={toggleInspector}>{(renderInspector) => <Suspense fallback={<ChiefOfStaffOpening />}><ActivityPage messageEnterAction={settingsState.settings.messageEnterAction} contentInert={layout.compactLayout && inspectorDocked} contentRef={layout.sessionWorkspaceRef} renderInspector={renderInspector} showReasoning={settingsState.settings.showReasoningSummaries} showTools={settingsState.settings.showToolCalls} bridge={bridge} sessions={activitySessions} projects={projects} controls={activityControls} liveBySession={liveBySession} onOpenSession={selectSession} onOpenSessionReference={handleOpenSessionReference} selectedScopeId={activityScopeRequest?.scopeId} scopeRequestToken={activityScopeRequest?.token} onSelectedScopeChange={setActiveActivityScope} unreadByScope={coordinatorAlerts.unreadByScope} /></Suspense>}</ActivityWorkspace> : page ? <div key={view} {...stylex.props(workbenchStyles.workspacePage)}><MotionConfig reducedMotion={panelInstant ? 'always' : 'user'}>{page}</MotionConfig></div> : null}
       </Suspense>
       </div></WorkspaceTransition>
     </div>
     {voiceOrbOpen && bridge ? <Suspense fallback={null}><VoiceOrb voice={bridge.voice} harness={activeHarness} onClose={() => { setFocusPetVoiceControl(false); setVoiceOrbOpen(false); setRestorePetVoiceFocus(settingsState.settings.petEnabled) }} onTaskStarted={handleVoiceTaskStarted} pet={{ pets: bridge.pets, petId: settingsState.settings.petId, petSize: settingsState.settings.petSize, agentBusy: busy, reduceMotion: settingsState.settings.reduceMotion }} focusPetControl={focusPetVoiceControl} onPetControlFocused={() => setFocusPetVoiceControl(false)} /></Suspense> : null}
     {settingsState.settings.petEnabled && bridge && !voiceOrbOpen ? <Suspense fallback={null}><DesktopPet defaultToRail={view === 'session' && (layout.compactLayout || !inspectorDocked)} pets={bridge.pets} petId={settingsState.settings.petId} petSize={settingsState.settings.petSize} agentBusy={busy} voiceActive={false} reduceMotion={settingsState.settings.reduceMotion} focusVoiceControl={restorePetVoiceFocus} onVoiceControlFocused={() => setRestorePetVoiceFocus(false)} onDismiss={() => { setRestorePetVoiceFocus(false); void settingsState.updateSettings({ petEnabled: false }) }} onOpenVoice={() => { setRestorePetVoiceFocus(false); setFocusPetVoiceControl(true); setVoiceOrbOpen(true) }} /></Suspense> : null}
-    {paletteOpen ? <Suspense fallback={null}><CommandPalette open liveBySession={liveBySession} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onNewSession={newSession} onPreviousSession={selectPreviousSession} onBackToSession={view === 'session' ? undefined : backToSession} onToggleSidebar={handleUserToggleSidebar} onToggleTerminal={handleUserToggleTerminal} onOpenBrowser={openBrowser} onOpenInspectorTab={showInspectorTab} harness={activeHarness} projects={projects} sessions={chatSessions} activeProject={activeProject} activeSessionId={workspace.activeSessionId} onSelectSession={(session) => void selectSession(session)} onSelectProject={selectProject} onOpenFile={bridge ? openPathInVsCode : undefined} platform={platform} /></Suspense> : null}
+    {paletteOpen ? <Suspense fallback={null}><CommandPalette open liveBySession={liveBySession} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onNewSession={newSession} onPreviousSession={selectPreviousSession} onBackToSession={view === 'session' ? undefined : backToSession} onToggleSidebar={handleUserToggleSidebar} onToggleTerminal={handleUserToggleTerminal} onOpenBrowser={openBrowser} onOpenInspectorTab={showInspectorTab} harness={activeHarness} projects={projects} sessions={sidebarSessions} activeProject={activeProject} activeSessionId={workspace.activeSessionId} onSelectSession={(session) => void selectSession(session)} onSelectProject={selectProject} onOpenFile={bridge ? openPathInVsCode : undefined} platform={platform} /></Suspense> : null}
     <AnimatePresence initial={false}>{extension.extensionUi && !dockedQuestion ? <Suspense key={`${extension.extensionUi.runtimeId}:${extension.extensionUi.request.id}`} fallback={<LoadingPanel label="request" />}><ExtensionUiModal request={extension.extensionUi.request} deadline={extension.extensionUi.deadline} onRespond={(response) => void extension.respondToExtensionUi(response)} platform={platform} /></Suspense> : null}</AnimatePresence>
     <AnimatePresence initial={false}>{meta && !detectedHarnesses.length && !noHarnessPromptDismissed ? (
       <Suspense key="no-harness-prompt" fallback={null}><NoHarnessPrompt

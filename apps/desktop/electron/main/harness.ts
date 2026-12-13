@@ -43,4 +43,6 @@ export const HARNESSES = {
     agentDir: (home) => join(home, '.pi', 'agent'),
     sessionRoot: (home) => join(home, '.pi', 'agent', 'sessions'),
   },
-} satisfies Record<'pi', HarnessDescriptor>
+  // Native uses two independent daemon resolvers, not the Pi CLI launcher.
+  native: { id: 'native', productName: 'Native', agentName: 'Native' },
+} satisfies { pi: HarnessDescriptor; native: Pick<HarnessDescriptor, 'id' | 'productName' | 'agentName'> }

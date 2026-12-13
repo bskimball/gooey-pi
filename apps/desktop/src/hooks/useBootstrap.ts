@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { createCatalogQueryClient, projectCatalogKey, sessionCatalogKey } from './useSidebarCatalog'
 import { errorMessage } from '@/lib/errors'
-import { findRuntimeForWorkspace, selectStartupWorkspace } from '@/lib/workspace'
+import { findProjectForSession, findRuntimeForWorkspace, selectStartupWorkspace } from '@/lib/workspace'
 import type { WorkspaceSnapshot } from '@/app/workspace'
 import { hasRendererStatusProvenance, isSessionWaiting } from '@/app/session-attention'
 import type {
@@ -33,6 +33,8 @@ interface UseBootstrapOptions {
   sessionHasOpenExtensionUi?(filePath: string): boolean
   /** Runs when the effect notices a harness change, before refetching (view reset). Must be identity-stable. */
   onHarnessSwitch?(): void
+  /** Optional target session requested across a harness switch; takes precedence over startup selection once. */
+  pendingSessionRef?: React.MutableRefObject<{ harness: HarnessId; session: SessionRecord } | null>
   reportError(error: unknown): void
 }
 
@@ -149,6 +151,7 @@ export function useBootstrap({
   attachRuntime,
   sessionHasOpenExtensionUi = NO_OPEN_EXTENSION_UI,
   onHarnessSwitch,
+  pendingSessionRef,
   reportError,
 }: UseBootstrapOptions) {
   const [localQueryClient] = useState(createCatalogQueryClient)
@@ -249,7 +252,15 @@ export function useBootstrap({
 
       let selectedGeneration: number | undefined
       if (projectResult.status === 'fulfilled' && workspaceRef.current.generation === startupGeneration) {
-        const selected = selectStartupWorkspace(nextProjects, nextSessions, [])
+        const pending = pendingSessionRef?.current?.harness === harness ? pendingSessionRef.current : null
+        if (pending && pendingSessionRef) pendingSessionRef.current = null
+        const targetSession = pending
+          ? nextSessions.find((candidate) => candidate.filePath === pending.session.filePath || candidate.id === pending.session.id) ?? pending.session
+          : undefined
+        const targetProject = targetSession ? findProjectForSession(nextProjects, targetSession) : undefined
+        const selected = targetProject && targetSession
+          ? { project: targetProject, session: targetSession }
+          : selectStartupWorkspace(nextProjects, nextSessions, [])
         selectedGeneration = activateWorkspace(selected.project, selected.session)
       }
       setInitialized(true)
@@ -271,6 +282,7 @@ export function useBootstrap({
     bridge,
     harness,
     onHarnessSwitch,
+    pendingSessionRef,
     reportError,
     ready,
     queryClient,

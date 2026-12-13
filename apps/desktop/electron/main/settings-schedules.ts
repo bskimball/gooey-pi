@@ -19,7 +19,7 @@ export class SettingsService {
     // One validator per AppSettings field, compiler-enforced: adding a field
     // without a validator (or vice versa) is a type error, so a patch can
     // never be silently rejected or silently dropped.
-    const validators: { [K in keyof AppSettings]: (value: unknown) => AppSettings[K] } = {
+    const validators: { [K in keyof AppSettings]: (value: unknown, current: AppSettings) => AppSettings[K] } = {
       theme: (value) => {
         if (value !== 'system' && value !== 'light' && value !== 'dark') throw new TypeError('Invalid theme')
         return value
@@ -62,11 +62,12 @@ export class SettingsService {
         if (value !== 'queue' && value !== 'steer') throw new TypeError('Invalid message Enter action')
         return value
       },
-      runtimePaths: (value) => {
+      runtimePaths: (value, current) => {
         if (!isRecord(value)) throw new TypeError('runtimePaths must be an object')
         rejectUnknownKeys(value, HARNESS_IDS, 'runtimePaths')
-        const paths = {} as AppSettings['runtimePaths']
+        const paths = { ...current.runtimePaths }
         for (const harness of HARNESS_IDS) {
+          if (!Object.hasOwn(value, harness)) continue
           const path = requireString(value[harness], `runtimePaths.${harness}`, { max: 4_096 })
           if (path && !isAbsolute(path)) throw new TypeError(`runtimePaths.${harness} must be absolute`)
           paths[harness] = path
@@ -76,7 +77,7 @@ export class SettingsService {
       enabledHarnesses: (value) => {
         if (!Array.isArray(value) || value.length > HARNESS_IDS.length) throw new TypeError('enabledHarnesses must be a bounded array')
         const enabled = [...new Set(value.map((entry, index) => {
-          if (entry !== 'pi') throw new TypeError(`enabledHarnesses[${index}] is invalid`)
+          if (entry !== 'pi' && entry !== 'native') throw new TypeError(`enabledHarnesses[${index}] is invalid`)
           return entry
         }))]
         if (!enabled.length) throw new TypeError('At least one harness must be enabled')
@@ -85,7 +86,7 @@ export class SettingsService {
       browserHome: (value) => requireWebUrl(value),
       terminalShell: (value) => this.validateShell(value),
       activeHarness: (value) => {
-        if (value !== 'pi') throw new TypeError('Invalid harness')
+        if (value !== 'pi' && value !== 'native') throw new TypeError('Invalid harness')
         return value
       },
       petEnabled: (value) => requireBoolean(value, 'petEnabled'),
@@ -125,11 +126,12 @@ export class SettingsService {
         }))]
       },
       piDisabledModels: (value) => this.disabledModels(value, 'piDisabledModels'),
-      lastSelectedModels: (value) => {
+      lastSelectedModels: (value, current) => {
         if (!isRecord(value)) throw new TypeError('lastSelectedModels must be an object')
         rejectUnknownKeys(value, HARNESS_IDS, 'lastSelectedModels')
-        const models = {} as AppSettings['lastSelectedModels']
+        const models = { ...current.lastSelectedModels }
         for (const harness of HARNESS_IDS) {
+          if (!Object.hasOwn(value, harness)) continue
           const model = requireString(value[harness], `lastSelectedModels.${harness}`, { max: 385, trim: true })
           if (model && !isModelKey(model)) throw new TypeError(`lastSelectedModels.${harness} is not a valid model key`)
           models[harness] = model
@@ -139,16 +141,13 @@ export class SettingsService {
     }
     const keys = Object.keys(validators) as Array<keyof AppSettings>
     rejectUnknownKeys(raw, keys, 'settings patch')
-    const patch: Partial<AppSettings> = {}
-    const applyField = <K extends keyof AppSettings>(key: K): void => {
-      if (raw[key] !== undefined) patch[key] = validators[key](raw[key])
-    }
-    for (const key of keys) applyField(key)
     let previous: AppSettings | undefined
     const next = await this.store.update((state) => {
       previous = structuredClone(state.settings)
-      const next = { ...state.settings, ...patch }
-      Object.assign(state.settings, next)
+      const applyField = <K extends keyof AppSettings>(key: K): void => {
+        if (raw[key] !== undefined) state.settings[key] = validators[key](raw[key], state.settings)
+      }
+      for (const key of keys) applyField(key)
       return state.settings
     })
     await this.onDidUpdate(previous!, next)

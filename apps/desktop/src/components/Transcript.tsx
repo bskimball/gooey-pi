@@ -31,6 +31,20 @@ import type { BrowserReference } from '@/lib/browser-annotations'
 
 const styles = stylex.create({
   hidden: { display: 'none' },
+  settledRow: {
+    contentVisibility: 'auto',
+    containIntrinsicSize: 'auto 120px',
+  },
+  threadUserTurn: {
+    marginTop: 28,
+    paddingTop: 18,
+    borderTopWidth: 1,
+    borderTopStyle: 'solid',
+    borderTopColor: 'var(--border-subtle)',
+  },
+  chatUserTurn: {
+    marginTop: 18,
+  },
 })
 
 export { classifyTool, formatWorkedDuration } from './transcript/timeline'
@@ -155,7 +169,10 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
               if (startedAt !== undefined && completedAt !== undefined && completedAt >= startedAt) turnLabel = formatWorkedDuration(completedAt - startedAt)
             }
           }
-          return <ErrorBoundary key={message.id} fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
+          const isSettled = !message.streaming && message.id !== activeAssistantId && !turnRunning
+          const isSubsequentUserTurn = messageIndex > 0 && message.role === 'user' && message.kind !== 'steer-read-marker'
+          return <div key={message.id} {...stylex.props(isSettled && styles.settledRow, isSubsequentUserTurn && (variant === 'chat' ? styles.chatUserTurn : styles.threadUserTurn))}>
+            <ErrorBoundary fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
           {message.kind === 'steer-read-marker' ? <SteerReadMarker message={message} />
             : message.role === 'user' ? <UserMessage message={message} turnLabel={turnLabel} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />
             : message.role === 'assistant' ? <AssistantMessage live={Boolean(message.streaming) || message.id === activeAssistantId} message={message} harness={harness} shortName={workingName} showReasoning={showReasoning} showTools={showTools} git={message.id === latestSettledAssistantId && git.files.length ? git : undefined} onOpenChanges={onOpenChanges} variant={variant} />
@@ -163,7 +180,8 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
             : message.role === 'goal' ? <GoalMessage message={message} />
             : message.role === 'tool' || message.role === 'system' ? <ActivityMessage message={message} harness={harness} />
             : <div className={[`message message--${message.role}`, stylex.props(transcriptStyles.message, ((message.role === "user")) && transcriptStyles.messageUser, ((message.role === "steer-read")) && transcriptStyles.messageSteerRead, ((message.role === "assistant")) && transcriptStyles.messageAssistant, ((message.role === "activity")) && transcriptStyles.messageActivity, ((message.role === "agent")) && transcriptStyles.messageAgent, ((message.role === "goal")) && transcriptStyles.messageGoal, ((message.role === "user")) && [responsiveStyles.messageUser, responsiveLayoutStyles.messageUser]).className].filter(Boolean).join(' ')}>{message.parts.map((part, partIndex) => part.type === 'text' ? <span key={partIndex}>{part.text}</span> : null)}</div>}
-          </ErrorBoundary>
+            </ErrorBoundary>
+          </div>
         })}
         {active && !activeAssistantId ? <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} aria-live="polite">{workingName} is working</div> : null}
         <div />

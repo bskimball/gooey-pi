@@ -185,11 +185,15 @@ const api: ApexApi = {
 		runtimeOwners: () => invoke("sessions:runtime-owners"),
 		continueInVsCode: (filePath, mode) =>
 			invoke("sessions:continue-in-vscode", filePath, mode),
+		openInHarness: (filePath, targetHarness, engine) =>
+			invoke("sessions:open-in-harness", filePath, targetHarness, engine),
 	},
 	specialists: {
 		list: (sessionFile) => invoke("specialists:list", sessionFile),
 		track: (sessionFiles) => invoke("specialists:track", sessionFiles),
 		watchWorkers: (workerFiles) => invoke("specialists:watch-workers", workerFiles),
+		messageNativeTask: (taskId, message) =>
+			invoke("specialists:message-native-task", taskId, message),
 		onChanged: (callback) =>
 			subscribe<SpecialistRosterChange>("specialists:changed", callback),
 		onWorkerChanged: (callback) =>
@@ -197,6 +201,15 @@ const api: ApexApi = {
 	},
 	runtime: {
 		effectiveConfig: (cwd) => invoke("runtime:effective-config", cwd),
+	},
+	mcpHub: {
+		list: (projectPath) => invoke("mcp-hub:list", projectPath),
+		upsert: (input) => invoke("mcp-hub:upsert", input),
+		remove: (id, target) => invoke("mcp-hub:remove", id, target),
+		setEnabled: (id, enabled, target) => invoke("mcp-hub:set-enabled", id, enabled, target),
+		test: (id, target) => invoke("mcp-hub:test", id, target),
+		search: (query, server, limit, projectPath) => invoke("mcp-hub:search", query, server, limit, projectPath),
+		onChanged: (callback) => subscribe<void>("mcp-hub:changed", () => callback()),
 	},
 	agent: {
 		start: (options) => invoke("agent:start", options),
@@ -206,6 +219,11 @@ const api: ApexApi = {
 		list: () => invoke("agent:list"),
 		onEvent: (callback) =>
 			subscribe<ApexEventEnvelope>("agent:event", callback),
+	},
+	nativeHarnesses: {
+		status: () => invoke("native-harnesses:status"),
+		catalog: (engine, cwd) => invoke("native-harnesses:catalog", engine, cwd),
+		relay: (request) => invoke("native-harnesses:relay", request),
 	},
 	providers: {
 		catalog: (force, harness) => invoke("providers:catalog", force, harness),

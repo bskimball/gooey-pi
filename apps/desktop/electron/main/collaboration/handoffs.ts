@@ -5,6 +5,8 @@ import { isRecord, requireId, requireInteger, requireString } from 'apex-core/va
 import type { HandoffDestination, HandoffDraft, HandoffEndpoint, HandoffRecord, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
 import { assertNoMcpAuthenticationCommand } from '../../../src/lib/mcp-policy'
 import type { AgentRpcManager } from '../agent-rpc'
+import type { CollaborationAgentManager } from './agent-bridge'
+import { normalizeSessionPath, requireSessionId } from './composite-harness'
 import type { ProjectService } from '../projects'
 import type { SessionService } from '../sessions'
 import type { ActivityCoordinatorService } from './coordinator'
@@ -18,7 +20,8 @@ interface Services {
   filePath: string
   projects: Pick<ProjectService, 'collaborationScope'>
   sessions: Pick<SessionService, 'list'>
-  agents: Pick<AgentRpcManager, 'getForSession' | 'start' | 'pinAttachment' | 'command' | 'sessionSnapshot'>
+  agents: Pick<CollaborationAgentManager, 'getForSession' | 'sessionSnapshot'> & Pick<AgentRpcManager, 'start' | 'pinAttachment' | 'command'>
+  native?: CollaborationAgentManager
   coordinator: Pick<ActivityCoordinatorService, 'open' | 'close'>
   globalPath(): string | undefined
   grants(): Array<{ id: string; name: string; readOnly?: boolean }>
@@ -27,13 +30,13 @@ interface Participant {
   endpoint: HandoffEndpoint
   session: SessionRecord
 }
-const identity = ({ endpoint, session }: Participant) => JSON.stringify([endpoint.sessionId, endpoint.projectId, endpoint.kind, resolve(session.filePath), resolve(session.projectPath)])
+const identity = ({ endpoint, session }: Participant) => JSON.stringify([endpoint.sessionId, endpoint.projectId, endpoint.kind, normalizeSessionPath(session.filePath), resolve(session.projectPath)])
 
 export function parseHandoffDraft(value: unknown): HandoffDraft {
   if (!isRecord(value) || (value.intent !== 'queue' && value.intent !== 'steer')) throw new TypeError('Invalid handoff intent')
   const assignment = requireString(value.assignment, 'Assignment', { trim: true, min: 1, max: 4000 })
   assertNoMcpAuthenticationCommand(assignment, 'pi')
-  const draft: HandoffDraft = { assignment, targetSessionId: requireId(value.targetSessionId, 'destination'), intent: value.intent }
+  const draft: HandoffDraft = { assignment, targetSessionId: requireSessionId(value.targetSessionId, 'destination'), intent: value.intent }
   for (const key of ['context', 'due', 'deliverable', 'sourceLabel'] as const) {
     if (value[key] == null) continue
     const max = { context: 8000, due: 100, deliverable: 2000, sourceLabel: 200 }[key]
@@ -92,7 +95,7 @@ export class HandoffService {
     const all = await this.deps.sessions.list(undefined, false, true)
     const unique = new Map<string, SessionRecord | null>()
     for (const session of all) {
-      if (session.harness !== 'pi' || session.archived || session.depth !== 0 || session.id === 'chief' || (only && !only.has(session.id))) continue
+      if ((session.harness !== 'pi' && !(session.harness === 'native' && this.deps.native)) || session.archived || session.depth !== 0 || session.id === 'chief' || (only && !only.has(session.id))) continue
       unique.set(session.id, unique.has(session.id) ? null : session)
     }
     const grants = new Map(
@@ -105,7 +108,7 @@ export class HandoffService {
     const entries = new Map<string, Participant>()
     for (const [sessionId, session] of unique) {
       if (!session) continue
-      const global = Boolean(globalPath && resolve(globalPath) === resolve(session.filePath))
+      const global = Boolean(globalPath && normalizeSessionPath(globalPath) === normalizeSessionPath(session.filePath))
       if (!global && session.role === 'coordinator') continue
       const cwd = session.projectPath
       if (!folders.has(cwd)) {
@@ -133,7 +136,7 @@ export class HandoffService {
   }
 
   async destinations(sourceValue: unknown): Promise<HandoffDestination[]> {
-    const id = requireId(sourceValue)
+    const id = requireSessionId(sourceValue)
     const directory = await this.directory()
     const source = directory.get(id)
     if (!source) throw new Error(unavailable)
@@ -187,7 +190,7 @@ export class HandoffService {
 
   /** Only the verified desktop renderer can approve, revise or return a brief. */
   async send(sourceValue: unknown, value: unknown, proposalValue: unknown, verify: () => void) {
-    const sourceId = requireId(sourceValue)
+    const sourceId = requireSessionId(sourceValue)
     const { targetSessionId, intent, ...brief } = parseHandoffDraft(value)
     const token = requireId(isRecord(value) ? value.reviewToken : undefined, 'review token')
     const review = this.reviews.get(token)
@@ -230,20 +233,23 @@ export class HandoffService {
     const message = envelope(record, returning)
     const session = await validate()
     const agents = this.deps.agents
-    const runtime = agents.getForSession(session.filePath) ?? (await agents.start({ cwd: session.projectPath, sessionPath: session.filePath }))
-    const release = agents.pinAttachment(runtime.runtimeId)
+    const native = session.harness === 'native' ? this.deps.native : undefined
+    const runtime = agents.getForSession(session.filePath) ?? (await (native ?? agents).start({ cwd: session.projectPath, sessionPath: session.filePath }))
+    const release = native ? undefined : agents.pinAttachment(runtime.runtimeId)
     try {
       const refreshed = await validate()
       const live = agents.getForSession(refreshed.filePath)
-      if (!live?.sessionFile || live.runtimeId !== runtime.runtimeId || resolve(live.sessionFile) !== resolve(session.filePath)) throw new Error(unavailable)
+      if (!live?.sessionFile || live.runtimeId !== runtime.runtimeId || normalizeSessionPath(live.sessionFile) !== normalizeSessionPath(session.filePath)) throw new Error(unavailable)
       const state = this.status(live)
       if (state === 'waiting') throw new Error('This session needs a human decision before delivery.')
       const intent = returning ? 'queue' : record.intent
-      const response = await agents.command(live.runtimeId, { type: 'attached_prompt', message, intent })
+      const response = native
+        ? await native.command(live.runtimeId, { type: state === 'running' ? (intent === 'queue' ? 'follow_up' : 'steer') : 'prompt', message })
+        : await agents.command(live.runtimeId, { type: 'attached_prompt', message, intent })
       if (response.success !== true) throw new Error('The session declined this handoff.')
       return state === 'running' && intent === 'queue' ? 'queued' : 'delivered'
     } finally {
-      release()
+      release?.()
     }
   }
 
@@ -266,7 +272,7 @@ export class HandoffService {
   /** Agent requests are suggestions only. The broker supplies identity, never tool arguments. */
   async agentAction(actor: SessionRecord, method: string, params: Record<string, unknown>, verify: () => Promise<void>) {
     const source = (await this.directory(new Set([actor.id]))).get(actor.id)
-    if (!source || resolve(actor.filePath) !== resolve(source.session.filePath)) throw new Error(unavailable)
+    if (!source || normalizeSessionPath(actor.filePath) !== normalizeSessionPath(source.session.filePath)) throw new Error(unavailable)
     if (method === 'handoff_list') {
       const offset = params.offset === undefined ? 0 : requireInteger(params.offset, 'offset', 0, 1000)
       const rows = (await this.list()).filter(

@@ -47,12 +47,13 @@ const piRuntime: RuntimeInfo = { runtimeId: 'pi-runtime', harness: 'pi', cwd: '/
 
 const meta: AppMeta = {
   version: '1', platform: 'darwin', homeDir: '/Users/you',
-  harnesses: { pi: { path: null, version: null } },
+  harnesses: { pi: { path: null, version: null }, native: { path: null, version: null } },
 }
 const allDetectedMeta: AppMeta = {
   ...meta,
   harnesses: {
     pi: { path: '/usr/local/bin/pi', version: '0.84.1' },
+    native: { path: '/usr/local/bin/codex', version: '1.0.0' },
   },
 }
 
@@ -1434,5 +1435,47 @@ describe('harness settings surfaces', () => {
     // Toggling a provider only asks the desktop app to hide it; auth stays with the pi CLI.
     await click(toggles[0])
     expect(onSetEnabled).toHaveBeenCalledWith('openai-codex', false)
+  })
+
+  it('switches between Pi and Native in the Sidebar and hides Pi-only destinations in Native mode', async () => {
+    const onSwitchHarness = vi.fn()
+    const baseProps = {
+      projects: [piProject],
+      sessions: [piSession],
+      activeProjectId: piProject.id,
+      activeSessionId: piSession.id,
+      activeView: 'session' as const,
+      onSwitchHarness,
+      onSelectProject: vi.fn(),
+      onSelectSession: vi.fn(),
+      onNavigate: vi.fn(),
+      onNewSession: vi.fn(),
+      onAddProject: vi.fn(),
+      onRemoveProject: vi.fn(),
+      onClose: vi.fn(),
+      onRenameSession: vi.fn(async () => undefined),
+      onArchiveSession: vi.fn(async () => undefined),
+    }
+
+    await act(async () => {
+      root.render(<Sidebar {...baseProps} activeHarness="pi" />)
+    })
+
+    expect(container.querySelector('[title="Scheduled"]')).not.toBeNull()
+    expect(container.querySelector('[title="Capabilities"]')).not.toBeNull()
+    const nativeOption = [...container.querySelectorAll('button, [role="radio"]')].find((el) => el.textContent?.trim() === 'Native')
+    expect(nativeOption).toBeTruthy()
+    await click(nativeOption!)
+    expect(onSwitchHarness).toHaveBeenCalledWith('native')
+
+    await act(async () => {
+      root.render(<Sidebar {...baseProps} activeHarness="native" />)
+    })
+
+    expect(container.querySelector('[title="Scheduled"]')).toBeNull()
+    expect(container.querySelector('[title="Capabilities"]')).toBeNull()
+    expect(container.querySelector('[title="Projects"]')).not.toBeNull()
+    expect(container.querySelector('[title="Activity"]')).not.toBeNull()
+    expect(container.querySelector('[title="Quota"]')).not.toBeNull()
   })
 })

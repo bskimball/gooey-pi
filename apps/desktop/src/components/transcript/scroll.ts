@@ -12,6 +12,7 @@ export function useTranscriptScroll(messages: TranscriptMessage[], active = fals
   const previousStreamingRef = useRef(false)
   const pinnedToBottomRef = useRef(true)
   const lastScrollTopRef = useRef(0)
+  const lastBottomRef = useRef(-1)
   const [pausedAt, setPausedAt] = useState<{ lastId?: string; live: boolean } | null>(null)
   const [visibleLimit, setVisibleLimit] = useState(250)
   const [announcement, setAnnouncement] = useState('')
@@ -28,6 +29,8 @@ export function useTranscriptScroll(messages: TranscriptMessage[], active = fals
     const top = scroller.scrollTop
     // A streamed render may land between the browser moving the viewport and its scroll event.
     if (top < lastScrollTopRef.current && bottom - top > BOTTOM_SLOP) return
+    if (bottom === lastBottomRef.current && Math.abs(top - bottom) <= 1) return
+    lastBottomRef.current = bottom
     if (Math.abs(top - bottom) > 1) scroller.scrollTop = bottom
     lastScrollTopRef.current = scroller.scrollTop
   }, [scrollRef])
@@ -60,7 +63,9 @@ export function useTranscriptScroll(messages: TranscriptMessage[], active = fals
     observer.observe(scroller)
     const inner = scroller.querySelector('.transcript__inner')
     if (live && inner) observer.observe(inner)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+    }
   }, [live, pinToBottom, scrollRef])
 
   const updatePinnedState = () => {

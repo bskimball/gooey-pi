@@ -21,15 +21,15 @@ export function createStorySettings(): AppSettings {
     showReasoningSummaries: true,
     showToolCalls: true,
     messageEnterAction: 'queue',
-    runtimePaths: { pi: '' },
-    enabledHarnesses: ['pi'],
+    runtimePaths: { pi: '', native: '' },
+    enabledHarnesses: ['pi', 'native'],
     telemetry: false,
     askUserEnabled: true,
     browserEnabled: true,
     computerUseEnabled: false,
     piDisabledProviders: [],
     piDisabledModels: [],
-    lastSelectedModels: { pi: 'fixture/story-model' },
+    lastSelectedModels: { pi: 'fixture/story-model', native: '' },
     activeHarness: 'pi',
     petEnabled: false,
     petId: 'orb',
@@ -48,7 +48,7 @@ export function createStorySettings(): AppSettings {
   }
 }
 export function createStoryMeta(): AppMeta {
-  return { version: '0.0.0-storybook', platform: 'linux', homeDir: '/storybook', harnesses: { pi: { path: null, version: 'fixture' } } }
+  return { version: '0.0.0-storybook', platform: 'linux', homeDir: '/storybook', harnesses: { pi: { path: null, version: 'fixture' }, native: { path: null, version: 'fixture' } } }
 }
 export function createStoryModelCatalog(): ApexModelCatalog {
   return {

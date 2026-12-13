@@ -24,13 +24,15 @@ import { usePluginOperation } from './pluginOperationMachine'
 
 const MCP_STDIO_HELP: Record<HarnessId, string> = {
   pi: 'Pi starts this stdio MCP server through the pi-mcp-adapter extension (pi install npm:pi-mcp-adapter) in each new session.',
+  native: 'Native harnesses load MCP servers configured in Codex or Antigravity.',
 }
 
 type DirectoryTab = 'plugins' | 'skills'
 
-const PACKAGE_LABELS: Record<HarnessId, string> = { pi: 'Pi package' }
+const PACKAGE_LABELS: Record<HarnessId, string> = { pi: 'Pi package', native: 'Native package' }
 const PACKAGE_HELP: Record<HarnessId, string> = {
   pi: 'Install a Pi package containing extensions, skills, prompts, or themes with Pi’s package manager.',
+  native: 'Native harnesses manage capabilities through their own CLI configuration.',
 }
 const GITHUB_ISSUES_URL = 'https://github.com/am-will/gooey-pi/issues/new'
 const MCP_SUPPORT_SKILL_ID = 'gooeypi-pi-mcp'

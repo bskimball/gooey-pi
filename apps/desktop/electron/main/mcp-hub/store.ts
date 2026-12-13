@@ -1,0 +1,200 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, resolve, sep } from 'node:path'
+import type { McpHubScope, McpHubServerSummary, McpHubServerTarget } from 'apex-core/types/api'
+import * as S from 'effect/Schema'
+
+export const serverId = S.String.check(S.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), S.makeFilter(id => !['__proto__', 'prototype', 'constructor'].includes(id)))
+export const serverScope = S.Literals(['global', 'project'])
+const strings = (limit: number) => S.Record(S.String, S.String).check(S.makeFilter(value => Object.keys(value).length <= limit))
+const command = S.String.check(S.isMaxLength(1024), S.makeFilter(value => Boolean(value.trim()) && !value.includes('\0')))
+const projectPathSchema = S.String.check(S.isMaxLength(1024), S.makeFilter(value => Boolean(value.trim()) && !value.includes('\0')))
+const url = S.String.check(S.isMaxLength(2048), S.makeFilter(value => URL.canParse(value) && ['http:', 'https:'].includes(new URL(value).protocol)))
+export const serverFields = {
+  scope: S.optional(serverScope),
+  projectPath: S.optional(projectPathSchema),
+  enabled: S.optional(S.Boolean), description: S.optional(S.String),
+  command: S.optional(command), args: S.optional(S.Array(S.String).check(S.isMaxLength(64))),
+  env: S.optional(strings(64)), cwd: S.optional(S.String), url: S.optional(url), headers: S.optional(strings(32)),
+}
+const common = {
+  id: serverId,
+  scope: serverFields.scope,
+  projectPath: serverFields.projectPath,
+  enabled: serverFields.enabled,
+  description: serverFields.description,
+}
+const stdio = { ...common, transport: S.Literal('stdio'), command, args: serverFields.args, env: serverFields.env, cwd: serverFields.cwd }
+const http = { ...common, transport: S.Literal('http'), url, headers: serverFields.headers }
+const stored = { enabled: S.Boolean, updatedAt: S.NonEmptyString }
+const persistedRecordSchema = S.Union([S.Struct({ ...stdio, ...stored }), S.Struct({ ...http, ...stored })])
+type PersistedMcpHubServerRecord = typeof persistedRecordSchema.Type
+export type McpHubServerRecord =
+  | (Omit<Extract<PersistedMcpHubServerRecord, { transport: 'stdio' }>, 'scope' | 'projectPath'> & { scope: McpHubScope; projectPath?: string })
+  | (Omit<Extract<PersistedMcpHubServerRecord, { transport: 'http' }>, 'scope' | 'projectPath'> & { scope: McpHubScope; projectPath?: string })
+const strict = { onExcessProperty: 'error' } as const
+const input = S.decodeUnknownOption(S.Union([S.Struct(stdio), S.Struct(http)]), strict)
+const readRecords = S.decodeUnknownOption(S.fromJsonString(S.Array(persistedRecordSchema)), strict)
+
+export function normalizeMcpProjectPath(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed || trimmed.includes('\0')) throw new TypeError('Invalid project path for MCP server')
+  return resolve(trimmed)
+}
+
+export function mcpProjectPathKey(rawPath: string): string {
+  const resolved = normalizeMcpProjectPath(rawPath)
+  const stripped = resolved.length > 3 && resolved.endsWith(sep) ? resolved.slice(0, -1) : resolved
+  return process.platform === 'win32' ? stripped.toLowerCase() : stripped
+}
+
+export function mcpHubRecordKey(id: string, scope: McpHubScope = 'global', projectPath?: string): string {
+  if (scope === 'project') {
+    if (!projectPath) throw new TypeError('Project-scoped MCP server requires projectPath')
+    return `project:${mcpProjectPathKey(projectPath)}:${id}`
+  }
+  return `global:${id}`
+}
+
+export function isCwdWithinProject(cwd: string, projectPath: string): boolean {
+  const cwdKey = mcpProjectPathKey(cwd)
+  const rootKey = mcpProjectPathKey(projectPath)
+  if (cwdKey === rootKey) return true
+  const prefix = rootKey.endsWith(sep) ? rootKey : `${rootKey}${sep}`
+  return cwdKey.startsWith(prefix)
+}
+
+function normalizeScope(scope?: McpHubScope, projectPath?: string): { scope: McpHubScope; projectPath?: string } {
+  const resolvedScope: McpHubScope = scope ?? (projectPath ? 'project' : 'global')
+  if (resolvedScope === 'project') {
+    if (!projectPath?.trim()) throw new TypeError('Project-scoped MCP server requires projectPath')
+    return { scope: 'project', projectPath: normalizeMcpProjectPath(projectPath) }
+  }
+  if (projectPath?.trim()) throw new TypeError('Global MCP server must not specify projectPath')
+  return { scope: 'global' }
+}
+
+export function redactError(record: McpHubServerRecord, error: unknown) {
+  let message = error instanceof Error ? error.message : String(error)
+  for (const value of Object.values((record.transport === 'http' ? record.headers : record.env) ?? {})) {
+    if (value) message = message.replaceAll(value, '[redacted]').replaceAll(value.replace(/^Bearer /i, '') || value, '[redacted]')
+  }
+  return message.slice(0, 2048)
+}
+
+export function summarizeMcpHubServer(record: McpHubServerRecord, runtime?: Pick<McpHubServerSummary, 'status' | 'toolCount' | 'lastError'>): McpHubServerSummary {
+  const { id, scope, projectPath, transport, enabled, description, updatedAt } = record
+  return {
+    id, scope, ...(projectPath ? { projectPath } : {}), transport, enabled, description, updatedAt,
+    ...(record.transport === 'stdio'
+      ? { command: record.command, args: record.args?.slice(), cwd: record.cwd, envKeys: Object.keys(record.env ?? {}).sort() }
+      : { url: record.url, headerKeys: Object.keys(record.headers ?? {}).sort() }),
+    status: enabled ? runtime?.status ?? 'idle' : 'disabled', toolCount: enabled ? runtime?.toolCount ?? 0 : 0,
+    ...(enabled && runtime?.lastError ? { lastError: redactError(record, runtime.lastError) } : {}),
+  }
+}
+
+export class McpHubStore {
+  private records = new Map<string, McpHubServerRecord>()
+
+  constructor(private readonly filePath: string) {
+    if (!existsSync(filePath)) return
+    const decoded = readRecords(readFileSync(filePath, 'utf8'))
+    if (decoded._tag === 'None') throw new Error('Invalid MCP Hub configuration')
+    for (const rawRecord of decoded.value) {
+      const scoped = normalizeScope(rawRecord.scope, rawRecord.projectPath)
+      const record: McpHubServerRecord = { ...rawRecord, ...scoped }
+      const key = mcpHubRecordKey(record.id, record.scope, record.projectPath)
+      if (this.records.has(key)) throw new Error('Duplicate MCP Hub server id')
+      this.records.set(key, record)
+    }
+  }
+
+  list(projectPath?: string): McpHubServerRecord[] {
+    const all = [...this.records.values()]
+    const filtered = projectPath?.trim()
+      ? all.filter(record => record.scope === 'global' || (record.projectPath ? isCwdWithinProject(projectPath, record.projectPath) : false))
+      : all
+    return [
+      ...filtered.filter(record => record.scope === 'global'),
+      ...filtered.filter(record => record.scope === 'project'),
+    ]
+  }
+
+  effectiveForProject(cwd?: string): McpHubServerRecord[] {
+    const byId = new Map<string, McpHubServerRecord>()
+    for (const record of this.records.values()) {
+      if (record.scope === 'global') byId.set(record.id, record)
+    }
+    if (cwd?.trim()) {
+      const matchingProject = [...this.records.values()]
+        .filter((record): record is McpHubServerRecord & { projectPath: string } =>
+          record.scope === 'project' && Boolean(record.projectPath) && isCwdWithinProject(cwd, record.projectPath!))
+        .sort((a, b) => mcpProjectPathKey(a.projectPath).length - mcpProjectPathKey(b.projectPath).length)
+      for (const record of matchingProject) byId.set(record.id, record)
+    }
+    return [...byId.values()]
+  }
+
+  get(id: string, target?: McpHubServerTarget): McpHubServerRecord | undefined {
+    if (target?.scope === 'project') {
+      if (!target.projectPath?.trim()) return undefined
+      return this.records.get(mcpHubRecordKey(id, 'project', target.projectPath))
+    }
+    if (target?.scope === 'global') return this.records.get(mcpHubRecordKey(id, 'global'))
+    if (target?.projectPath?.trim()) {
+      const exact = this.records.get(mcpHubRecordKey(id, 'project', target.projectPath))
+      if (exact) return exact
+      const enclosing = [...this.records.values()]
+        .filter((record): record is McpHubServerRecord & { projectPath: string } =>
+          record.id === id && record.scope === 'project' && Boolean(record.projectPath) && isCwdWithinProject(target.projectPath!, record.projectPath!))
+        .sort((a, b) => mcpProjectPathKey(b.projectPath).length - mcpProjectPathKey(a.projectPath).length)[0]
+      if (enclosing) return enclosing
+    }
+    return this.records.get(mcpHubRecordKey(id, 'global'))
+  }
+
+  upsert(raw: unknown) {
+    const parsed = input(raw)
+    if (parsed._tag === 'None') throw new TypeError('Invalid MCP server: check id, transport, command or HTTP(S) URL and options')
+    const value = parsed.value
+    const scoped = normalizeScope(value.scope, value.projectPath)
+    const key = mcpHubRecordKey(value.id, scoped.scope, scoped.projectPath)
+    const previous = this.records.get(key)
+    const metadata = { enabled: value.enabled ?? previous?.enabled ?? true, updatedAt: new Date().toISOString() }
+    const record: McpHubServerRecord = value.transport === 'stdio'
+      ? { ...value, ...scoped, ...metadata, env: value.env ?? (previous?.transport === 'stdio' ? previous.env : undefined) }
+      : { ...value, ...scoped, ...metadata, headers: value.headers ?? (previous?.transport === 'http' ? previous.headers : undefined) }
+    this.persist(new Map(this.records).set(key, record))
+    return record
+  }
+
+  setEnabled(id: string, enabled: boolean, target?: McpHubServerTarget) {
+    const previous = this.get(id, target)
+    if (!previous) throw new Error('Unknown MCP server')
+    const { updatedAt: _, ...config } = previous
+    return this.upsert({ ...config, enabled })
+  }
+
+  remove(id: string, target?: McpHubServerTarget) {
+    const existing = this.get(id, target)
+    if (!existing) return false
+    const key = mcpHubRecordKey(existing.id, existing.scope, existing.projectPath)
+    const next = new Map(this.records)
+    if (!next.delete(key)) return false
+    this.persist(next)
+    return true
+  }
+
+  private persist(records: Map<string, McpHubServerRecord>) {
+    mkdirSync(dirname(this.filePath), { recursive: true })
+    const temp = `${this.filePath}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(temp, JSON.stringify([...records.values()], null, 2), { mode: 0o600, flag: 'wx' })
+      renameSync(temp, this.filePath)
+      this.records = records
+    } finally {
+      rmSync(temp, { force: true })
+    }
+  }
+}

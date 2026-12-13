@@ -615,6 +615,55 @@ describe('registerIpc verify gate', () => {
     registration.dispose()
   })
 
+  it('validates native provider mutations against the native catalog and preserves Pi exclusions', async () => {
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const update = vi.fn()
+    stubs.settings = { get: () => ({ piDisabledProviders: ['pi-only', 'codex'], piDisabledModels: ['pi-only/a', 'codex/b'] }), update }
+    stubs.nativeHarnesses = { nativeCatalog: async () => ({
+      providers: [{ id: 'codex', enabled: false }], models: [{ provider: 'codex', key: 'codex/b' }],
+    }) }
+    for (const [channel, args] of [
+      ['providers:set-enabled', ['codex', true]], ['providers:set-disabled', [[]]], ['providers:set-model-enabled', ['codex/b', true]],
+    ] as const) {
+      await handlers.get(channel)!(event, ...args, 'native')
+      expect(update).toHaveBeenLastCalledWith({ piDisabledProviders: ['pi-only'], piDisabledModels: ['pi-only/a'] })
+    }
+    await expect(handlers.get('providers:set-disabled')!(event, ['pi-only'], 'native')).rejects.toThrow('Provider was not found')
+    registration.dispose()
+  })
+
+  it('keeps catalogs, starts and session lists separate while sharing project grants', async () => {
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const start = vi.fn(async (options) => options)
+    const nativeCatalog = vi.fn(async () => 'native')
+    const rows = [{ projectPath: '/repo' }, { projectPath: '/other' }]
+    stubs.nativeHarnesses = { start, listSessions: async () => rows, nativeCatalog }
+    stubs.projects = { list: async () => [{ path: '/repo', harness: 'pi', sessionCount: 9 }] }
+    stubs.sessions = { list: async () => ['pi'] }
+    stubs.settings = { get: () => ({ piDisabledProviders: [], piDisabledModels: [] }) }
+    stubs.catalog = { catalog: async () => 'pi' }
+    stubs.agents = { start: async () => 'pi' }
+    expect(await handlers.get('providers:catalog')!(event)).toBe('pi')
+    expect(await handlers.get('providers:catalog')!(event, true, 'native')).toBe('native')
+    expect(nativeCatalog).toHaveBeenCalledExactlyOnceWith(new Set(), new Set(), true)
+    expect(await handlers.get('sessions:list')!(event)).toEqual(['pi'])
+    expect(await handlers.get('sessions:list')!(event, undefined, false, 'native')).toEqual(rows)
+    expect(await handlers.get('projects:list')!(event, 'native')).toEqual([{ path: '/repo', harness: 'native', sessionCount: 1 }])
+    expect(await handlers.get('agent:start')!(event, { cwd: '/repo', model: 'codex/model' })).toBe('pi')
+    await handlers.get('agent:start')!(event, { cwd: '/repo', harness: 'native', model: 'antigravity/neon' })
+    expect(start).toHaveBeenCalledWith({ cwd: '/repo', model: 'antigravity/neon', engine: 'antigravity-acp' })
+    await handlers.get('agent:start')!(event, { cwd: '/repo', sessionPath: 'native://codex/t' })
+    expect(start).toHaveBeenLastCalledWith({ cwd: '/repo', engine: 'codex-app-server', sessionId: 't', threadFile: 'native://codex/t' })
+    await handlers.get('agent:start')!(event, { cwd: '/repo', harness: 'native', sessionPath: 'native://codex/t', model: 'antigravity/neon' })
+    expect(start).toHaveBeenLastCalledWith({ cwd: '/repo', model: 'antigravity/neon', engine: 'antigravity-acp', threadFile: 'native://codex/t' })
+    expect(await handlers.get('sessions:side-list')!(event, 'native://codex/t')).toEqual([])
+    expect(await handlers.get('sessions:side-get')!(event, 'native://codex/t')).toBeNull()
+    expect(await handlers.get('sessions:run-receipts')!(event, 'native://codex/t')).toEqual([])
+    registration.dispose()
+  })
+
   it('routes omitted harnesses to Pi and rejects removed runtime identifiers', async () => {
     const event = fakeEvent()
     const start = vi.fn(async (options) => ({ harness: 'pi', ...options }))

@@ -1,15 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { normalizeSessionPath as resolve, requireSessionId } from './composite-harness'
 import * as Schema from 'effect/Schema'
 import { createActor, type ActorRefFrom } from 'xstate'
 import type { ApexEventEnvelope, CoordinatorAlertEvent, RuntimeInfo, SessionRecord, SessionStatus, SessionWatchEventKind, SessionWatchRecord, TranscriptMessage } from 'apex-core/types/api'
 import { requireId } from 'apex-core/validation'
-import type { AgentRpcManager } from '../agent-rpc'
 import type { SessionService } from '../sessions'
 import type { ProjectService } from '../projects'
 import { type DesktopState, type JsonStateStore, watchEvents } from '../store'
 import type { ActivityCoordinatorService } from './coordinator'
-import { AgentCollaborationBridge } from './agent-bridge'
+import { AgentCollaborationBridge, type CollaborationAgentManager } from './agent-bridge'
 import { nextWatchState, watchBatchMachine, type WatchEvidence } from './sessionWatchMachine'
 
 const ids = Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(16))
@@ -48,7 +47,7 @@ const nativeClock = {
 interface Options {
   store: Pick<JsonStateStore, 'snapshot' | 'update' | 'getProjects'>
   projects: Pick<ProjectService, 'collaborationScope'>
-  agents: Pick<AgentRpcManager, 'list' | 'getForSession' | 'sessionSnapshot' | 'subscribe'>
+  agents: Pick<CollaborationAgentManager, 'list' | 'getForSession' | 'sessionSnapshot' | 'subscribe'>
   sessions: Pick<SessionService, 'list' | 'read'> & Partial<Pick<SessionService, 'onDidChange'>>
   coordinator: Pick<ActivityCoordinatorService, 'open' | 'close' | 'followUp'>
   clock?: typeof nativeClock
@@ -71,7 +70,7 @@ function scopeOf(value: unknown) {
   return value === undefined ? 'global' : requireId(value, 'spaceId')
 }
 function targets(values: readonly string[]) {
-  const result = values.map((id) => requireId(id, 'target_session_id'))
+  const result = values.map((id) => requireSessionId(id, 'target_session_id'))
   if (new Set(result).size !== result.length) throw new TypeError('Duplicate watch targets')
   return result
 }
@@ -335,17 +334,26 @@ export class SessionWatchService {
     // The projection adds an absolute deadline to a raw request carrying a relative timeout.
     const dialog = event.type === 'extension_ui_request' && valid(event) ? (snapshot?.dialogs.find((d) => d.id === event.id && valid(d)) ?? event) : snapshot?.dialogs.find(valid)
     if (dialog) return { status: 'waiting', dialog, assistant: detail, messages: snapshot?.messages }
-    if (isBusy(runtime) || event.type === 'extension_ui_resolved') return { status: 'running' }
+    // ACP clears its active turn after notifying subscribers of agent_end.
+    const nativeEnd = event.type === 'agent_end' && runtime.harness === 'native'
+    if (nativeEnd && event.stopReason === 'error') return { status: 'failed', error: assistant?.errorMessage, messages: snapshot?.messages }
+    if ((isBusy(runtime) && !nativeEnd) || event.type === 'extension_ui_resolved') return { status: 'running' }
     if (!snapshot) return undefined
     const error = snapshot.messages.at(-1)?.errorMessage
     return { status: error ? 'failed' : 'complete', error, assistant: detail, messages: snapshot.messages }
   }
 
-  private onRuntime({ runtimeId, event }: ApexEventEnvelope) {
+  private onRuntime({ runtimeId, event, harness }: ApexEventEnvelope) {
     if (typeof event.type !== 'string' || !runtimeEvents.has(event.type)) return
     if (event.type === 'extension_ui_request' && !blocking.has(String(event.method))) return
     const runtime = this.options.agents.list().find((r) => r.runtimeId === runtimeId)
-    if (!runtime?.sessionFile) return
+    if (!runtime?.sessionFile) {
+      if (harness === 'native' && event.type === 'runtime_exit' && typeof event.sessionFile === 'string') {
+        const path = resolve(event.sessionFile)
+        this.schedule(() => this.apply(path, event.expected === true ? { status: 'unknown' } : { status: 'failed', error: typeof event.error === 'string' ? event.error : 'Runtime exited unexpectedly' }))
+      }
+      return
+    }
     const path = resolve(runtime.sessionFile)
     if (event.type === 'agent_end' || ['error', 'transport_error', 'extension_error', 'runtime_exit'].includes(event.type)) {
       for (const [id, batch] of this.pending) {

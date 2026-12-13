@@ -1,8 +1,8 @@
 import { parseMcpAuthenticationCommand } from '@/lib/mcp-policy'
 import type { HarnessId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
 
-/** Where a slash command comes from: Apex itself, or the Pi runtime's `get_commands` listing. */
-export type ComposerCommandSource = 'builtin' | 'extension' | 'prompt' | 'skill'
+/** Where a slash command comes from: Apex itself, or the runtime's `get_commands` listing. */
+export type ComposerCommandSource = 'builtin' | 'extension' | 'prompt' | 'skill' | 'runtime'
 
 export interface ComposerCommand {
   /** Name without the leading slash, e.g. `compact` or `skill:unslop`. */
@@ -104,7 +104,7 @@ export function parseBashCommand(text: string): BashCommand | undefined {
   return match && command ? { command, excludeFromContext: match[1] === '!' } : undefined
 }
 
-const SOURCES: ReadonlySet<string> = new Set(['extension', 'prompt', 'skill'])
+const SOURCES: ReadonlySet<string> = new Set(['extension', 'prompt', 'skill', 'runtime'])
 
 /** Reads Pi's `get_commands` response; malformed entries are skipped. */
 export function parseRuntimeCommands(response: unknown): ComposerCommand[] {
@@ -138,7 +138,7 @@ export function catalogCommands(skills: readonly SkillRecord[]): ComposerCommand
  */
 export function availableCommands(harness: HarnessId, runtimeCommands: readonly ComposerCommand[] | undefined, skills: readonly SkillRecord[]): ComposerCommand[] {
   const fallback = [...(harness === 'pi' ? PI_MODE_COMMANDS : []), ...catalogCommands(skills)]
-  const sourceOrder: Record<ComposerCommandSource, number> = { builtin: 0, prompt: 1, extension: 2, skill: 3 }
+  const sourceOrder: Record<ComposerCommandSource, number> = { builtin: 0, runtime: 1, prompt: 2, extension: 3, skill: 4 }
   const listed = [...(runtimeCommands ?? fallback)].sort((left, right) => sourceOrder[left.source] - sourceOrder[right.source])
   const seen = new Set<string>()
   return [...BUILTIN_COMPOSER_COMMANDS, ...(harness === 'pi' ? PI_TASK_COMMANDS : []), ...listed].filter((command) => {
