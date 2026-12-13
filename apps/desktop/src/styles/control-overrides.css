@@ -164,6 +164,22 @@ body:not([class*='vscode-']) .button--primary:enabled {
 .transcript--chat .message--user > .message__turn-status:not(.is-failed) { display: none; }
 .transcript--chat .message--assistant { display: flex; flex-direction: column; align-items: flex-start; }
 .transcript--chat .message--assistant > .message__content {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	width: 100%;
+}
+.transcript--chat .message--assistant > .message__content > .work-disclosure.is-running {
+	width: 100%;
+	margin: 0;
+	padding: 0;
+}
+.transcript--chat .message--assistant > .message__content > .work-disclosure.is-running > .work-disclosure__live {
+	align-items: flex-start;
+	gap: 8px;
+}
+.transcript--chat .message--assistant .message__bubble {
 	position: relative;
 	width: fit-content;
 	max-width: min(88%, 680px);
@@ -172,37 +188,49 @@ body:not([class*='vscode-']) .button--primary:enabled {
 	border-radius: 16px 16px 16px 4px;
 	background: var(--surface-raised);
 }
-.transcript--chat .message--assistant > .message__content .prose { margin-bottom: 10px; }
-.transcript--chat .message--assistant > .message__content .prose:last-child { margin-bottom: 0; }
-.transcript--chat .message--assistant > .message__content :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote) {
+.transcript--chat .message--assistant .message__bubble .prose { margin-bottom: 10px; }
+.transcript--chat .message--assistant .message__bubble .prose:last-child,
+.transcript--chat .message--assistant .message__bubble .prose:has(+ .message-actions) { margin-bottom: 0; }
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote) {
 	margin-top: 10px;
 	margin-bottom: 10px;
 }
-.transcript--chat .message--assistant > .message__content :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):first-child {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):first-child {
 	margin-top: 0;
 }
-.transcript--chat .message--assistant > .message__content :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):last-child {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):last-child {
 	margin-bottom: 0;
 }
-.transcript--chat .message--assistant > .message__content :is(.prose, .markdown) :is(ul, ol) {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(ul, ol) {
 	padding-inline-start: 20px;
 }
-.transcript--chat .message--assistant > .message__content :is(.prose, .markdown) li + li {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) li + li {
 	margin-top: 4px;
 }
-.transcript--chat .message--assistant > .message__content .work-group {
-	margin-top: 0;
-	margin-bottom: 8px;
+.transcript--chat .message--assistant .work-group {
+	width: 100%;
+	max-width: min(88%, 680px);
+	margin: 0;
 }
-.transcript--chat .message--assistant > .message__content .work-group:last-child {
-	margin-bottom: 0;
+.transcript--chat .message--assistant .work-timeline {
+	width: 100%;
+	max-width: min(88%, 680px);
+	padding-block: 2px;
 }
-.transcript--chat .message--assistant > .message__content .turn-receipt {
-	margin-top: 10px;
-	padding-top: 8px;
-	border-top: 1px solid var(--border-subtle);
+.transcript--chat .message--assistant .turn-receipt {
+	margin-top: 2px;
 }
-.transcript--chat .message--assistant > .message__content > .message-actions { position: absolute; bottom: 0; left: 100%; margin: 0 0 0 4px; }
+.transcript--chat .message--assistant .message__bubble > .message-actions {
+	position: absolute;
+	bottom: 0;
+	left: 100%;
+	margin: 0 0 0 4px;
+	opacity: 0;
+}
+.transcript--chat .message--assistant .message__bubble:hover > .message-actions,
+.transcript--chat .message--assistant .message__bubble:focus-within > .message-actions {
+	opacity: 1;
+}
 
 /* Back-to-back collapsed work groups (separate tool calls with no prose between) stack as one list. */
 .work-group:has(+ .work-group) { margin-bottom: 2px; }

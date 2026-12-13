@@ -52,34 +52,75 @@ function isPinnedPart(parts: MessagePart[], index: number): boolean {
   return !(call.name === 'task_wait' && result?.type === 'toolResult' && result.isError)
 }
 
+interface NarrativeBubbleOptions {
+  message: TranscriptMessage
+  showActions: boolean
+}
+
+function partsText(parts: MessagePart[]): string {
+  return parts
+    .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n')
+}
+
 /**
  * The turn as it happened: narrative and work segments in order. Subagent follow-ups pair across the
  * whole turn; work stays live until the turn settles, and only the newest narrative streams.
  * `condensed` folds each work run into a WorkGroup summary so the chat reads as narrative; plan updates and
  * subagent lanes stay visible between them because they carry progress and the worker's status and report.
+ * When `chatBubbles` is supplied (chat variant), each narrative message renders in its own `.message__bubble`
+ * with intervening work rows between bubbles chronologically.
  */
-export function renderNarrativeWithActivity(parts: MessagePart[], keyPrefix: string, showReasoning: boolean, showTools: boolean, streaming = false, condensed: boolean | 'current-step' = false, source = 'Assistant narrative') {
+export function renderNarrativeWithActivity(
+  parts: MessagePart[],
+  keyPrefix: string,
+  showReasoning: boolean,
+  showTools: boolean,
+  streaming = false,
+  condensed: boolean | 'current-step' = false,
+  source = 'Assistant narrative',
+  chatBubbles?: NarrativeBubbleOptions,
+) {
   const subagents = pairSubagentCalls(parts)
   const groups: Array<{ activity: boolean; pinned: boolean; parts: MessagePart[] }> = []
   parts.forEach((part, index) => {
     if (subagents.absorbed.has(part)) return
     const activity = part.type !== 'text' && part.type !== 'image'
+    if (chatBubbles && part.type === 'text' && !part.text.trim()) return
     const pinned = condensed && isPinnedPart(parts, index)
     const current = groups.at(-1)
-    if (current?.activity === activity && current.pinned === pinned) current.parts.push(part)
+    const splitBubble = Boolean(
+      chatBubbles &&
+      !activity &&
+      current &&
+      !current.activity &&
+      part.type === 'text' &&
+      current.parts.some((candidate) => candidate.type === 'text'),
+    )
+    if (!splitBubble && current?.activity === activity && current.pinned === pinned) current.parts.push(part)
     else groups.push({ activity, pinned, parts: [part] })
   })
+  const narrativeGroupCount = chatBubbles ? groups.filter((group) => !group.activity).length : 0
   return groups.map((group, index) => {
     if (group.activity && !group.pinned && condensed) {
       return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={streaming && index === groups.length - 1} subagents={subagents} />
     }
     // Models often emit bare newlines between tool calls; rendering them leaves an empty gap between work rows.
     if (!group.activity && group.parts.every((part) => part.type === 'text' && !part.text.trim())) return null
-    return group.activity ? (
-      <WorkTimeline key={`${keyPrefix}-activity-${index}`} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} subagents={subagents} />
-    ) : (
-      <div key={`${keyPrefix}-narrative-${index}`}>{renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}</div>
-    )
+    if (group.activity) {
+      return <WorkTimeline key={`${keyPrefix}-activity-${index}`} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} subagents={subagents} />
+    }
+    if (chatBubbles) {
+      const bubbleText = partsText(group.parts)
+      return (
+        <div key={`${keyPrefix}-narrative-${index}`} className="message__bubble">
+          {renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}
+          {!streaming && (chatBubbles.showActions || narrativeGroupCount > 1) && bubbleText ? <MessageActions message={chatBubbles.message} text={bubbleText} /> : null}
+        </div>
+      )
+    }
+    return <div key={`${keyPrefix}-narrative-${index}`}>{renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}</div>
   })
 }
 
@@ -165,7 +206,7 @@ function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePa
 }
 
 export const AssistantMessage = memo(
-  function AssistantMessage({ message, live = Boolean(message.streaming), harness = 'pi', shortName = HARNESS_SHORT_NAMES[harness], showReasoning, showTools, git, onOpenChanges }: { message: TranscriptMessage; /** The session's running turn, even before `streaming` is set; the same article settles in place. */ live?: boolean; harness?: HarnessId; shortName?: string; showReasoning: boolean; showTools: boolean; git?: GitStatus; onOpenChanges?(): void }) {
+  function AssistantMessage({ message, live = Boolean(message.streaming), harness = 'pi', shortName = HARNESS_SHORT_NAMES[harness], showReasoning, showTools, git, onOpenChanges, variant = 'thread' }: { message: TranscriptMessage; /** The session's running turn, even before `streaming` is set; the same article settles in place. */ live?: boolean; harness?: HarnessId; shortName?: string; showReasoning: boolean; showTools: boolean; git?: GitStatus; onOpenChanges?(): void; variant?: 'thread' | 'chat' }) {
     const counts = workCounts(message.parts)
     const hasVisibleActivity = message.parts.some(
       (part) => part.type === 'agentMessage' || part.type === 'compaction' || (part.type === 'thinking' && showReasoning) || ((part.type === 'toolCall' || part.type === 'toolResult') && showTools),
@@ -174,13 +215,14 @@ export const AssistantMessage = memo(
     const copyableText = messageText(message)
     const running = live && hasVisibleActivity
     const { parts: displayParts, footer: deliveryFooter } = live ? { parts: message.parts, footer: null } : extractTrailingDeliveryFooter(message.parts)
+    const chatBubbles = variant === 'chat' ? { message, showActions: !showReceipt } : undefined
     return (
       <article className={`message message--assistant${live ? ' message--streaming' : ''} ${stylex.props(transcriptStyles.message, transcriptStyles.messageAssistant).className ?? ""}`}>
         <div className={`message__content ${stylex.props(transcriptStyles.messageContent).className ?? ""}`}>
           {message.errorMessage ? <div className={`activity-line activity-line--result is-error ${stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineResult, transcriptStyles.activityLineResultIsError).className ?? ""}`} role="alert">{message.errorMessage}</div> : null}
           <section {...liveFrame(running, `work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`)} aria-label={running ? 'Agent work activity' : undefined}>
             <div {...liveFrame(running, `work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`)}>
-              {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`)}
+              {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles)}
               {running ? <LiveWorkStatus parts={message.parts} showReasoning={showReasoning} showTools={showTools} /> : null}
             </div>
           </section>
@@ -201,13 +243,13 @@ export const AssistantMessage = memo(
               onReviewChanges={onOpenChanges}
               copy={copyableText ? <CopyMessageButton className={`turn-receipt__action turn-receipt__copy ${stylex.props(transcriptStyles.turnReceiptAction, transcriptStyles.turnReceiptCopy).className ?? ""}`} message={message} text={copyableText} /> : undefined}
             />
-          ) : !live ? <MessageActions key="actions" message={message} text={copyableText} /> : null}
+          ) : !live && variant !== 'chat' ? <MessageActions key="actions" message={message} text={copyableText} /> : null}
           </AnimatePresence>
         </div>
       </article>
     )
   },
-  (previous, next) => previous.message === next.message && previous.live === next.live && previous.harness === next.harness && previous.shortName === next.shortName && previous.showReasoning === next.showReasoning && previous.showTools === next.showTools && previous.git === next.git && previous.onOpenChanges === next.onOpenChanges,
+  (previous, next) => previous.message === next.message && previous.live === next.live && previous.harness === next.harness && previous.shortName === next.shortName && previous.showReasoning === next.showReasoning && previous.showTools === next.showTools && previous.git === next.git && previous.onOpenChanges === next.onOpenChanges && previous.variant === next.variant,
 )
 
 function SessionReferenceText({ text, references, onOpen }: { text: string; references: RoutedSessionReference[]; onOpen?(sessionId: string, harness: HarnessId): void }) {

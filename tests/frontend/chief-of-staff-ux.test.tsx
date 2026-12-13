@@ -12,6 +12,7 @@ import { I18nProvider } from '../../apps/desktop/src/lib/i18n'
 import { appendSessionRouting } from '../../apps/desktop/src/lib/session-mentions'
 import type {
   ApexApi,
+  ApexEventEnvelope,
   CoordinatorAlertEvent,
   CoordinatorOpenAlertPayload,
   ProjectRecord,
@@ -262,6 +263,145 @@ describe('ActivityCoordinator operational starter chips and session links', () =
       expect(refButton).toBeDefined()
       await act(async () => refButton?.click())
       expect(onOpenSessionReference).toHaveBeenCalledWith('s1', 'pi')
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('renders consecutive Chief of Staff messages in separate chat bubbles with tool calls chronologically between them', async () => {
+    const bridge = {
+      agent: { onEvent: () => () => {}, command: vi.fn().mockResolvedValue({ success: true }) },
+      providers: { catalog: vi.fn().mockResolvedValue({ providers: [], models: [] }) },
+      coordinator: {
+        open: vi.fn(async () => ({
+          attachmentId: 'chief-bubbles',
+          eventSequence: 0,
+          session: { id: 'chief-s-bubbles', projectPath: '/alpha' },
+          runtime: { runtimeId: 'chief-r-bubbles', cwd: '/alpha' },
+          messages: [
+            { id: 'u1', role: 'user', timestamp: '2026-01-01T00:00:00.000Z', parts: [{ type: 'text', text: 'Check threads and watch them' }] },
+            {
+              id: 'a1',
+              role: 'assistant',
+              timestamp: '2026-01-01T00:00:01.000Z',
+              completedAt: '2026-01-01T00:00:05.000Z',
+              parts: [
+                { type: 'text', text: 'Checking active threads now.' },
+                { type: 'toolCall', id: 'c1', name: 'gooeypi_session_list', args: {} },
+                { type: 'toolResult', toolCallId: 'c1', name: 'gooeypi_session_list', text: '[]' },
+                { type: 'text', text: 'Found 2 running threads. Arming watches.' },
+                { type: 'toolCall', id: 'c2', name: 'gooeypi_session_watch', args: { target_session_ids: ['s1'] } },
+                { type: 'toolResult', toolCallId: 'c2', name: 'gooeypi_session_watch', text: 'ok' },
+                { type: 'text', text: 'All set! I will alert you.' },
+              ],
+            },
+          ],
+          pendingDialogs: [],
+        })),
+        close: vi.fn().mockResolvedValue(true),
+      },
+    } as unknown as ApexApi
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(<ActivityCoordinator bridge={bridge} embedded />))
+
+      const bubbles = [...container.querySelectorAll('.message--assistant .message__bubble')]
+      expect(bubbles.map((bubble) => bubble.querySelector('.prose')?.textContent?.trim())).toEqual([
+        'Checking active threads now.',
+        'Found 2 running threads. Arming watches.',
+        'All set! I will alert you.',
+      ])
+
+      const workGroups = [...container.querySelectorAll('.message--assistant .work-group')]
+      expect(workGroups).toHaveLength(2)
+      // Tool work rows must sit outside bubbles, chronologically between them.
+      for (const group of workGroups) expect(group.closest('.message__bubble')).toBeNull()
+
+      const orderedNodes = [...container.querySelectorAll('.message--assistant .message__bubble, .message--assistant .work-group')]
+      expect(orderedNodes.map((node) => (node.classList.contains('message__bubble') ? 'bubble' : 'work'))).toEqual([
+        'bubble',
+        'work',
+        'bubble',
+        'work',
+        'bubble',
+      ])
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('opens a new chat bubble for consecutive live Chief of Staff turns and reloaded back-to-back messages', async () => {
+    let listener: ((envelope: ApexEventEnvelope) => void) | null = null
+    let seq = 0
+    const emit = (event: Record<string, unknown>) => {
+      listener?.({ runtimeId: 'chief-r-live', event, sequence: ++seq })
+    }
+    const bridge = {
+      agent: {
+        onEvent: (cb: (envelope: ApexEventEnvelope) => void) => {
+          listener = cb
+          return () => {
+            listener = null
+          }
+        },
+        command: vi.fn().mockResolvedValue({ success: true }),
+      },
+      providers: { catalog: vi.fn().mockResolvedValue({ providers: [], models: [] }) },
+      coordinator: {
+        open: vi.fn(async () => ({
+          attachmentId: 'chief-live',
+          eventSequence: 0,
+          session: { id: 'chief-s-live', projectPath: '/alpha' },
+          runtime: { runtimeId: 'chief-r-live', cwd: '/alpha' },
+          messages: [
+            { id: 'u1', role: 'user', timestamp: '2026-01-01T00:00:00.000Z', parts: [{ type: 'text', text: 'Keep me posted' }] },
+            {
+              id: 'a-reloaded',
+              role: 'assistant',
+              timestamp: '2026-01-01T00:00:01.000Z',
+              completedAt: '2026-01-01T00:00:02.000Z',
+              parts: [
+                { type: 'text', text: 'First saved reply.' },
+                { type: 'text', text: 'Second saved reply.' },
+              ],
+            },
+          ],
+          pendingDialogs: [],
+        })),
+        close: vi.fn().mockResolvedValue(true),
+      },
+    } as unknown as ApexApi
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(<ActivityCoordinator bridge={bridge} embedded />))
+
+      expect([...container.querySelectorAll('.message--assistant .message__bubble .prose')].map((el) => el.textContent?.trim())).toEqual([
+        'First saved reply.',
+        'Second saved reply.',
+      ])
+
+      await act(async () => {
+        emit({ type: 'agent_start' })
+        emit({ type: 'message_start', message: { role: 'assistant' } })
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Live follow-up update.' } })
+        emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } })
+        emit({ type: 'agent_end' })
+      })
+
+      expect(container.querySelectorAll('.message--assistant')).toHaveLength(2)
+      expect([...container.querySelectorAll('.message--assistant .message__bubble .prose')].map((el) => el.textContent?.trim())).toEqual([
+        'First saved reply.',
+        'Second saved reply.',
+        'Live follow-up update.',
+      ])
     } finally {
       await act(async () => root.unmount())
       container.remove()

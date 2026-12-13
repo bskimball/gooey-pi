@@ -368,11 +368,30 @@ export function replayApexEvents(
       rebase(applyCompactionEvent(next, raw) ?? next)
       continue
     }
-    if (type === 'agent_start' || type === 'turn_start') {
+    if (type === 'agent_start') {
+      // A fresh agent run opens a new assistant message rather than reopening
+      // a previously settled one; provider auto-retries reopen the tail
+      // assistant explicitly in `auto_retry_start` before `agent_start`.
+      if (lastStreamingAssistant < 0) appendAssistant('assistant')
+      continue
+    }
+    if (type === 'turn_start') {
       // Gate on a streaming *assistant* to match the sequential reducer: a
       // compaction system row carried over from a previous batch may still be
       // streaming, yet a new turn must open a fresh assistant message.
       if (lastStreamingAssistant < 0 && resumeTailAssistant() === undefined) appendAssistant('assistant')
+      continue
+    }
+    if (type === 'message_start') {
+      const message = record(raw.message)
+      if (message?.role === 'assistant' && lastStreamingAssistant >= 0) {
+        const draft = partDrafts.get(lastStreamingAssistant)
+        const tailPart = draft ? draft.tail?.part : next[lastStreamingAssistant].parts.at(-1)
+        if (tailPart?.type === 'text' && tailPart.text.trim()) {
+          finalizeStreaming(Date.now(), false)
+          appendAssistant('assistant')
+        }
+      }
       continue
     }
     if (type === 'auto_retry_start') {

@@ -85,7 +85,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
   const specialists = useMemo(() => reconcileSpecialists(rawSpecialists, trackedSpecialists), [rawSpecialists, trackedSpecialists])
   const subagentContext = useMemo(() => ({ specialists, onOpen: onOpenSpecialist }), [specialists, onOpenSpecialist])
   const [coalesce] = useState(createAssistantTurnCoalescer)
-  const groupedMessages = useMemo(() => coalesce(messages), [coalesce, messages])
+  const groupedMessages = useMemo(() => (variant === 'chat' ? messages : coalesce(messages)), [coalesce, messages, variant])
   const { announcement, hiddenCount, isPinned, live, newOutput, scrollRef, scrollToBottom, showEarlier, updatePinnedState, visibleMessages } = useTranscriptScroll(groupedMessages, active, externalScrollRef)
   const activeAssistantId = useMemo(() => active && groupedMessages.at(-1)?.role === 'assistant' ? groupedMessages.at(-1)?.id : undefined, [active, groupedMessages])
   // Workspace changes belong to the newest settled turn; older turns cannot claim the current working tree.
@@ -158,7 +158,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
           return <ErrorBoundary key={message.id} fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
           {message.kind === 'steer-read-marker' ? <SteerReadMarker message={message} />
             : message.role === 'user' ? <UserMessage message={message} turnLabel={turnLabel} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />
-            : message.role === 'assistant' ? <AssistantMessage live={Boolean(message.streaming) || message.id === activeAssistantId} message={message} harness={harness} shortName={workingName} showReasoning={showReasoning} showTools={showTools} git={message.id === latestSettledAssistantId && git.files.length ? git : undefined} onOpenChanges={onOpenChanges} />
+            : message.role === 'assistant' ? <AssistantMessage live={Boolean(message.streaming) || message.id === activeAssistantId} message={message} harness={harness} shortName={workingName} showReasoning={showReasoning} showTools={showTools} git={message.id === latestSettledAssistantId && git.files.length ? git : undefined} onOpenChanges={onOpenChanges} variant={variant} />
             : message.role === 'agent' ? <AgentMessage message={message} />
             : message.role === 'goal' ? <GoalMessage message={message} />
             : message.role === 'tool' || message.role === 'system' ? <ActivityMessage message={message} harness={harness} />

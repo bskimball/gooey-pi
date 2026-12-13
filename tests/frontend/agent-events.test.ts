@@ -1,7 +1,7 @@
 import type { TranscriptMessage } from 'apex-core/types/api'
 import { describe, expect, it } from 'vitest'
 import { AGENT_EVENT_QUEUE_LIMIT, admitAgentEvent, contextUsageFromEvent, sessionUsageFromEvent, type PendingAgentEvent } from '../../apps/desktop/src/app/agent-events'
-import { replayApexEvents } from '../../apps/desktop/src/lib/events'
+import { applyApexEvent, replayApexEvents } from '../../apps/desktop/src/lib/events'
 import { contextDialLabel, formatSessionCost } from '../../apps/desktop/src/lib/format-cost'
 
 describe('context usage events', () => {
@@ -169,5 +169,47 @@ describe('provider fallback events', () => {
       streaming: true,
       parts: [{ type: 'text', text: 'beforeafter', partId: expect.any(String) }],
     })
+  })
+})
+
+describe('consecutive assistant runs and messages', () => {
+  it('opens a new assistant message on agent_start after a settled turn', () => {
+    const events: Record<string, unknown>[] = [
+      { type: 'agent_start' },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First update.' } },
+      { type: 'agent_end' },
+      { type: 'agent_start' },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Second update.' } },
+      { type: 'agent_end' },
+    ]
+    const batched = replayApexEvents([], events)
+    const sequential = events.reduce<TranscriptMessage[]>((current, event) => applyApexEvent(current, event), [])
+
+    for (const result of [batched, sequential]) {
+      expect(result).toHaveLength(2)
+      expect(result[0]).toMatchObject({ role: 'assistant', streaming: false, parts: [{ type: 'text', text: 'First update.' }] })
+      expect(result[1]).toMatchObject({ role: 'assistant', streaming: false, parts: [{ type: 'text', text: 'Second update.' }] })
+    }
+  })
+
+  it('starts a new assistant message on message_start after a text-only assistant message', () => {
+    const events: Record<string, unknown>[] = [
+      { type: 'agent_start' },
+      { type: 'message_start', message: { role: 'assistant' } },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First message.' } },
+      { type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } },
+      { type: 'message_start', message: { role: 'assistant' } },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Second message.' } },
+      { type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } },
+      { type: 'agent_end' },
+    ]
+    const batched = replayApexEvents([], events)
+    const sequential = events.reduce<TranscriptMessage[]>((current, event) => applyApexEvent(current, event), [])
+
+    for (const result of [batched, sequential]) {
+      expect(result).toHaveLength(2)
+      expect(result[0]).toMatchObject({ role: 'assistant', streaming: false, parts: [{ type: 'text', text: 'First message.' }] })
+      expect(result[1]).toMatchObject({ role: 'assistant', streaming: false, parts: [{ type: 'text', text: 'Second message.' }] })
+    }
   })
 })
