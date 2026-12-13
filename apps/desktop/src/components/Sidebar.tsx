@@ -58,6 +58,14 @@ const sidebarLayoutStyles = stylex.create({
   searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   instantDestination: { '::before': { transition: 'none' } },
   quotaSelected: { '--i': '4' },
+  navCountUrgent: {
+    color: 'var(--warning)',
+    backgroundColor: 'var(--warning-soft)',
+    borderTopColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
+    borderRightColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
+    borderBottomColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
+    borderLeftColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
+  },
   windowsOverlayTitlebar: { columnGap: 2 },
   projectToggle: {
     display: 'flex', alignItems: 'center', gap: 7, width: '100%', minHeight: 32,
@@ -136,6 +144,8 @@ export interface SidebarProps {
   activeSessionId?: string
   activeView: WorkspaceView
   activeHarness?: HarnessId
+  activityAlertCount?: number
+  activityAlertUrgent?: boolean
   clearedAttention?: Record<string, string>
   /** Live phase and pending questions keyed by session file path; running means live or stored status. */
   liveBySession?: SessionLiveMap
@@ -258,7 +268,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -473,7 +483,18 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
               </div>
               <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, skipEnter && sidebarLayoutStyles.instantDestination, activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
                 <button type="button" title={t('nav.projects')} aria-current={activeView === 'projects' ? 'page' : undefined} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
-                <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}><Stack size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span></button>
+                <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}>
+                  <Stack size={16} />
+                  {activityAlertCount > 0 ? (
+                    <span
+                      className={`nav-count ${activityAlertUrgent ? 'nav-count--urgent' : ''} ${stylex.props(sidebarStyles.navCount, activityAlertUrgent && sidebarLayoutStyles.navCountUrgent).className ?? ""}`}
+                      aria-label={`${activityAlertCount} unread Chief of Staff ${activityAlertCount === 1 ? 'alert' : 'alerts'}`}
+                    >
+                      {activityAlertCount > 99 ? '99+' : activityAlertCount}
+                    </span>
+                  ) : null}
+                  <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span>
+                </button>
                 <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
                 <button type="button" title={t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
                 <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
@@ -696,6 +717,8 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.activeSessionId === next.activeSessionId
     && previous.activeView === next.activeView
     && previous.activeHarness === next.activeHarness
+    && previous.activityAlertCount === next.activityAlertCount
+    && previous.activityAlertUrgent === next.activityAlertUrgent
     && previous.clearedAttention === next.clearedAttention
     && previous.liveBySession === next.liveBySession
     && previous.specialistRosters === next.specialistRosters

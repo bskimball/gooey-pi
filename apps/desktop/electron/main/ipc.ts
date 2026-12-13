@@ -18,6 +18,7 @@ import type {
 	ThemeMode,
 } from "../../src/types/api";
 import type { AgentRpcManager } from "./agent-rpc";
+import type { SessionWatchService } from "./collaboration/session-watch";
 import type { ActivityCoordinatorService } from "./collaboration/coordinator";
 import type { HandoffService } from "./collaboration/handoffs";
 import type { AgentBrowserService } from "./browser/agent-service";
@@ -82,6 +83,8 @@ interface Services {
 	extensionPathContext: ExtensionPathContext;
 	agents: AgentRpcManager;
 	coordinator: ActivityCoordinatorService;
+	watches?: SessionWatchService;
+	isShutdownStarted?: () => boolean;
 	handoffs: HandoffService;
 	terminals: TerminalService;
 	backgroundJobs: Pick<BackgroundJobBridge, "list" | "stopJob" | "dismissJob">;
@@ -513,6 +516,12 @@ export function registerIpc(
 			throw error;
 		}
 	});
+	handle("coordinator:watches:list", (_event, spaceId) => services.watches?.list(spaceId) ?? []);
+	handle("coordinator:watches:watch", (_event, input) => {
+		if (!services.watches) throw new Error("Session watches unavailable");
+		return services.watches.watch(input);
+	});
+	handle("coordinator:watches:unwatch", (_event, input) => services.watches?.unwatch(input) ?? false);
 	handle("coordinator:close", (event, attachmentId) => services.coordinator.close(event.sender.id, attachmentId));
 	handle("coordinator:reset", (_event, spaceId) => services.coordinator.reset(spaceId));
 	handle("sessions:rename", async (_event, filePath, title) =>
@@ -957,6 +966,15 @@ export function registerIpc(
 		typeof scheduleSubscription === "function"
 			? scheduleSubscription
 			: () => undefined;
+	const forwardWatchEvent = (channel: string, payload: unknown) => {
+		if (closed || services.isShutdownStarted?.()) return;
+		for (const contents of authorized.values()) {
+			if (!contents.isDestroyed() && isTrustedRendererUrl(contents.getURL(), expectedRendererUrl)
+				&& isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)) contents.send(channel, payload);
+		}
+	};
+	const unsubscribeWatches = services.watches?.onChanged((rows) => forwardWatchEvent("coordinator:watches:changed", rows));
+	const unsubscribeAlerts = services.watches?.onAlert((alert) => forwardWatchEvent("coordinator:alert", alert));
 	const unsubscribeHandoffs = services.handoffs?.onChanged(() => {
 		for (const contents of authorized.values()) {
 			if (!contents.isDestroyed() && isTrustedRendererUrl(contents.getURL(), expectedRendererUrl)
@@ -1064,6 +1082,8 @@ export function registerIpc(
 			unsubscribeExtensionStatus?.();
 			unsubscribeDesignChanges?.();
 			unsubscribeSessionChanges();
+			unsubscribeWatches?.();
+			unsubscribeAlerts?.();
 			unsubscribeHandoffs?.();
 			unsubscribeQuotaChanges?.();
 			specialists.dispose();

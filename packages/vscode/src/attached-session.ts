@@ -3,8 +3,9 @@ import * as vscode from 'vscode'
 import { connectDesktopSession, type DesktopSessionClient } from 'apex-core/sessions/desktop-link'
 import { DEFAULT_MESSAGE_ENTER_ACTION } from 'apex-core/types/api'
 import { isRecord } from 'apex-core/validation'
-import type { HostMessage, HostState, ModelDescriptor, WebviewMessage } from './protocol'
+import type { HostMessage, HostState, InkBloomConfig, ModelDescriptor, WebviewMessage } from './protocol'
 import { editorPromptContext, scopedEditorRequest } from './editor'
+import { readInkBloomConfig } from './ink-bloom-config'
 import { apexSessionTurnMachine, isRunActive, type ApexTurnEvent } from './apexSessionMachine'
 import {
   attachedSessionMachine,
@@ -38,7 +39,31 @@ export class AttachedSession {
   }
 
   constructor(readonly path: string, private readonly cwd: string, private readonly publish: (message: HostMessage) => void, private readonly onDisconnected: (error: string) => void) {
-    this.state = { status: 'starting', connection: 'desktop', homeDir: homedir(), cwd, isStreaming: false, thinkingLevel: 'off', thinkingLevels: ['off'], models: [], providers: [], commands: [], statuses: {}, queued: [], messageEnterAction: vscode.workspace.getConfiguration('apex').get('messageEnterAction', DEFAULT_MESSAGE_ENTER_ACTION) }
+    const config = vscode.workspace.getConfiguration('apex')
+    this.state = {
+      status: 'starting',
+      connection: 'desktop',
+      homeDir: homedir(),
+      cwd,
+      isStreaming: false,
+      thinkingLevel: 'off',
+      thinkingLevels: ['off'],
+      models: [],
+      providers: [],
+      commands: [],
+      statuses: {},
+      queued: [],
+      messageEnterAction: config.get('messageEnterAction', DEFAULT_MESSAGE_ENTER_ACTION),
+      inkBloom: readInkBloomConfig(config),
+    }
+  }
+
+  syncConfiguration(patch?: { messageEnterAction?: 'queue' | 'steer'; inkBloom?: InkBloomConfig }) {
+    const config = vscode.workspace.getConfiguration('apex')
+    this.update({
+      messageEnterAction: patch?.messageEnterAction ?? config.get('messageEnterAction', DEFAULT_MESSAGE_ENTER_ACTION),
+      inkBloom: patch?.inkBloom ?? readInkBloomConfig(config),
+    })
   }
 
   async connect(): Promise<boolean> {

@@ -132,6 +132,7 @@ async function fixture(
   global = false,
   onSessionCreated?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['onSessionCreated'],
   handoffs?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['handoffs'],
+  watches?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['watches'],
 ) {
   const records = [source, target, foreign, child, archived]
   const apexSessions = service(records, {
@@ -145,6 +146,7 @@ async function fixture(
     extensionPath: '/app/extensions/apex-collaboration.ts',
     onSessionCreated,
     handoffs,
+    watches,
     ...(global ? { globalCoordinatorPath: () => source.filePath, authorizedProjects: () => [{ id: 'a', name: 'A', primaryFolder: '/project' }, { id: 'b', name: 'B', primaryFolder: '/other' }] } : {}),
     sessions: { pi: apexSessions },
     agents: { pi: apexManager as unknown as AgentRpcManager },
@@ -214,6 +216,26 @@ describe('AgentCollaborationBridge', () => {
     expect((await setup.call('list')).body.result).toEqual(expect.arrayContaining([expect.objectContaining({ id: target.id, status: 'waiting' })]))
     expect((await setup.call('list', { offset: 100 })).body.result).toHaveLength(6)
     expect((await setup.call('list', { offset: -1 })).body.ok).toBe(false)
+  })
+
+  it('binds watch operations to the authenticated Chief, ignoring forged scope and source fields', async () => {
+    const requests: string[] = []
+    const setup = await fixture(true, defaultTargetTranscript, undefined, undefined, true, undefined, undefined, {
+      scopeFor: (path) => path === source.filePath ? 'global' : undefined,
+      list: () => [],
+      agentAction: async (scope, method, _params, verify) => {
+        await verify()
+        requests.push(`${scope}:${method}`)
+        return []
+      },
+    })
+    const peer = setup.bridge.environmentFor({ cwd: target.projectPath, sessionPath: target.filePath, harness: 'pi' })
+    const forged = { source_session_id: source.id, spaceId: 'other', target_session_ids: [target.id] }
+    for (const method of ['watch', 'list_watches', 'unwatch']) {
+      expect((await setup.call(method, forged, peer.GOOEYPI_COLLABORATION_TOKEN)).body.ok).toBe(false)
+      expect((await setup.call(method, forged)).body.ok).toBe(true)
+    }
+    expect(requests).toEqual(['global:watch', 'global:list_watches', 'global:unwatch'])
   })
 
   it('binds handoff tools to the caller, never accepts agent approvals and fences direct Chief dispatch during review', async () => {

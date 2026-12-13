@@ -3,7 +3,7 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMachine } from '@xstate/react'
 import { spacesPageMachine } from './spacesPageMachine'
 import { Check, Folder, Globe, Plus, PencilSimple, Stack, X } from '@/components/icons'
@@ -11,8 +11,12 @@ import { styles } from './spaces-page.stylex'
 import { ActivityCoordinator } from './ActivityCoordinator'
 import { HandoffCards, useHandoffs } from '@/components/handoffs/HandoffHub'
 import { ChiefOfStaffOpening } from './ChiefOfStaffOpening'
+import { resolveWatchVisualKind, WatchStrip, watchStatusLabel } from './WatchStrip'
+import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
+import { useCoordinatorWatches } from '@/hooks/useCoordinatorWatches'
 import { ApexButton, IconButton, SelectControl } from '@/components/ui'
 import type { ActivityPageProps } from '@/pages/ActivityPage'
+import type { SessionRecord } from '@/types/api'
 
 function rememberSelection(id: string) {
   try {
@@ -24,7 +28,25 @@ function rememberSelection(id: string) {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-export function SpacesPage({ bridge, sessions, projects, controls, showReasoning, showTools, messageEnterAction, renderInspector, contentRef, contentInert }: ActivityPageProps) {
+export function SpacesPage({
+  bridge,
+  sessions,
+  projects,
+  controls,
+  liveBySession,
+  showReasoning,
+  showTools,
+  messageEnterAction,
+  renderInspector,
+  contentRef,
+  contentInert,
+  onOpenSession,
+  onOpenSessionReference,
+  selectedScopeId,
+  scopeRequestToken,
+  onSelectedScopeChange,
+  unreadByScope,
+}: ActivityPageProps) {
   const instant =
     Boolean(useReducedMotion()) ||
     (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) ||
@@ -40,6 +62,8 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
   const pendingHandoffs = handoffs?.records.filter((r) => r.status === 'proposed' || r.status === 'needs_user' || (r.status === 'ready' && !r.returnedAt)).length ?? 0
   // The embedded Chief portals its chat actions here so they share the toolbar line.
   const [chatActions, setChatActions] = useState<HTMLSpanElement | null>(null)
+  const [watchPickerOpen, setWatchPickerOpen] = useState(false)
+  const handledScopeTokenRef = useRef<number | undefined>(undefined)
   const setObjective = (objective: string) => send({ type: 'CHANGE', fields: { objective } })
   const retryList = () => send({ type: 'RETRY_LIST' })
   useEffect(() => {
@@ -56,7 +80,8 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
           } catch {
             /* storage can be unavailable */
           }
-          const resolved = saved && (saved === 'global' || records.some((item) => item.id === saved)) ? saved : (records[0]?.id ?? 'global')
+          const preferred = selectedScopeId ?? saved
+          const resolved = preferred && (preferred === 'global' || records.some((item) => item.id === preferred)) ? preferred : (records[0]?.id ?? 'global')
           send({ type: 'LOADED', spaces: records, selectedId: resolved })
           rememberSelection(resolved)
         }
@@ -68,6 +93,22 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
       active = false
     }
   }, [bridge, listRevision, send])
+  useEffect(() => {
+    if (!selectedScopeId || scopeRequestToken === undefined) return
+    if (handledScopeTokenRef.current === scopeRequestToken) return
+    if (loading) return
+    handledScopeTokenRef.current = scopeRequestToken
+    if (selectedScopeId === 'global' || spaces.some((item) => item.id === selectedScopeId)) {
+      send({ type: 'SELECT', id: selectedScopeId })
+      rememberSelection(selectedScopeId)
+    }
+  }, [selectedScopeId, scopeRequestToken, loading, spaces, send])
+  useEffect(() => {
+    if (!loading) onSelectedScopeChange?.(selectedId)
+  }, [loading, selectedId, onSelectedScopeChange])
+  useEffect(() => {
+    setWatchPickerOpen(false)
+  }, [selectedId])
   useEffect(() => {
     if (!bridge || loading || listError) return
     let active = true
@@ -95,6 +136,53 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
     () => sessions.filter((session) => session.role !== 'coordinator' && session.depth === 0 && !!project && [project.path, project.primaryFolder, ...project.folders].includes(session.projectPath)),
     [sessions, project],
   )
+  const scopeSessions = useMemo(
+    () => (space ? scoped : sessions.filter((session) => session.role !== 'coordinator' && session.depth === 0)),
+    [space, scoped, sessions],
+  )
+  const activeSpaceId = space?.id
+  const coordinatorWatches = useCoordinatorWatches(bridge, activeSpaceId)
+  const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions])
+  const projectNameByPath = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of projects) {
+      for (const path of [item.path, item.primaryFolder, ...item.folders]) {
+        if (path) map.set(path, item.name)
+      }
+    }
+    return map
+  }, [projects])
+  const activeWatches = useMemo(
+    () => coordinatorWatches.watches.filter((watch) => watch.state !== 'resolved'),
+    [coordinatorWatches.watches],
+  )
+  const watchedSessionIds = useMemo(
+    () => new Set(activeWatches.map((watch) => watch.targetSessionId)),
+    [activeWatches],
+  )
+  const watchCandidates = useMemo(() => {
+    const rank = (session: SessionRecord) => {
+      const live = liveBySession?.[session.filePath]
+      if (isSessionWaiting(session) || Boolean(live?.pendingQuestion)) return 0
+      if (isSessionRunning(session, live)) return 1
+      return 2
+    }
+    return scopeSessions
+      .filter((session) => !session.archived && !watchedSessionIds.has(session.id))
+      .sort((a, b) => {
+        const diff = rank(a) - rank(b)
+        if (diff !== 0) return diff
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '')
+      })
+  }, [scopeSessions, watchedSessionIds, liveBySession])
+  const openSessionById = (sessionId: string) => {
+    const target = sessionsById.get(sessionId)
+    if (target && onOpenSession) {
+      onOpenSession(target)
+      return
+    }
+    onOpenSessionReference?.(sessionId, target?.harness ?? 'pi')
+  }
   const linked = scoped.filter((session) => space?.sessionIds.includes(session.id))
   const candidates = scoped.filter((session) => !session.archived && !space?.sessionIds.includes(session.id) && session.title.toLowerCase().includes(threadQuery.trim().toLowerCase()))
   const save = async (changes: { objective?: string; addSessionIds?: string[]; removeSessionIds?: string[] }) => {
@@ -130,19 +218,32 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
           <span {...stylex.props(styles.count)}>{spaces.length}</span>
         </div>
         <nav {...stylex.props(styles.nav)} aria-label="Choose a space">
-          <button
-            type="button"
-            {...stylex.props(styles.navButton, selectedId === 'global' && styles.navSelected)}
-            disabled={saving}
-            onClick={() => choose('global')}
-            aria-pressed={selectedId === 'global'}
-          >
-            <span {...stylex.props(styles.navContent)}>
-              <Globe size={16} />
-              <span {...stylex.props(styles.navLabel)}>Global Chief</span>
-              {selectedId === 'global' ? <Check size={13} {...stylex.props(styles.selectedIcon)} /> : null}
-            </span>
-          </button>
+          {(() => {
+            const globalUnread = selectedId !== 'global' ? unreadByScope?.global : undefined
+            return (
+              <button
+                type="button"
+                {...stylex.props(styles.navButton, selectedId === 'global' && styles.navSelected)}
+                disabled={saving}
+                onClick={() => choose('global')}
+                aria-pressed={selectedId === 'global'}
+              >
+                <span {...stylex.props(styles.navContent)}>
+                  <Globe size={16} />
+                  <span {...stylex.props(styles.navLabel)}>Global Chief</span>
+                  {globalUnread && globalUnread.count > 0 ? (
+                    <span
+                      {...stylex.props(styles.navAlert, globalUnread.urgent && styles.navAlertUrgent)}
+                      aria-label={`${globalUnread.count} unread ${globalUnread.count === 1 ? 'alert' : 'alerts'}`}
+                    >
+                      {globalUnread.count > 99 ? '99+' : globalUnread.count}
+                    </span>
+                  ) : null}
+                  {selectedId === 'global' ? <Check size={13} {...stylex.props(styles.selectedIcon)} /> : null}
+                </span>
+              </button>
+            )
+          })()}
           {loading || listError ? (
             <div {...stylex.props(styles.section)}>
               <p {...stylex.props(styles.muted)} role="status">
@@ -155,23 +256,34 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
               ) : null}
             </div>
           ) : (
-            spaces.map((item) => (
-              <button
-                type="button"
-                key={item.id}
-                {...stylex.props(styles.navButton, selectedId === item.id && styles.navSelected)}
-                disabled={saving}
-                onClick={() => choose(item.id)}
-                aria-pressed={selectedId === item.id}
-                title={item.name}
-              >
-                <span {...stylex.props(styles.navContent)}>
-                  <Stack size={16} />
-                  <span {...stylex.props(styles.navLabel)}>{item.name}</span>
-                  {selectedId === item.id ? <Check size={13} {...stylex.props(styles.selectedIcon)} /> : null}
-                </span>
-              </button>
-            ))
+            spaces.map((item) => {
+              const unread = selectedId !== item.id ? unreadByScope?.[item.id] : undefined
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  {...stylex.props(styles.navButton, selectedId === item.id && styles.navSelected)}
+                  disabled={saving}
+                  onClick={() => choose(item.id)}
+                  aria-pressed={selectedId === item.id}
+                  title={item.name}
+                >
+                  <span {...stylex.props(styles.navContent)}>
+                    <Stack size={16} />
+                    <span {...stylex.props(styles.navLabel)}>{item.name}</span>
+                    {unread && unread.count > 0 ? (
+                      <span
+                        {...stylex.props(styles.navAlert, unread.urgent && styles.navAlertUrgent)}
+                        aria-label={`${unread.count} unread ${unread.count === 1 ? 'alert' : 'alerts'}`}
+                      >
+                        {unread.count > 99 ? '99+' : unread.count}
+                      </span>
+                    ) : null}
+                    {selectedId === item.id ? <Check size={13} {...stylex.props(styles.selectedIcon)} /> : null}
+                  </span>
+                </button>
+              )
+            })
           )}
         </nav>
         {refreshError ? (
@@ -196,6 +308,111 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
                 ? 'Chief of Staff can work across this project. Linked threads give it shared context.'
                 : 'Chief of Staff coordinates work across your projects. Choose a Space for a focused objective.'}
             </p>
+          </section>
+          <section {...stylex.props(styles.section, styles.divider)} aria-label="Watched threads">
+            <div {...stylex.props(styles.sectionHeading)}>
+              <h3 {...stylex.props(styles.sectionTitle)}>Watched threads</h3>
+              <span {...stylex.props(styles.count)}>{activeWatches.length}</span>
+            </div>
+            {activeWatches.length > 0 ? (
+              <div {...stylex.props(styles.threadList)}>
+                {activeWatches.map((watch) => {
+                  const targetSession = sessionsById.get(watch.targetSessionId)
+                  const kind = resolveWatchVisualKind(watch, targetSession, liveBySession)
+                  const statusText = watchStatusLabel(kind)
+                  const projectLabel = watch.projectName ?? (targetSession ? projectNameByPath.get(targetSession.projectPath) : undefined)
+                  return (
+                    <div key={watch.id} {...stylex.props(styles.watchRow)}>
+                      <ApexButton
+                        variant="quiet"
+                        xstyle={styles.watchOpenButton}
+                        onClick={() => openSessionById(watch.targetSessionId)}
+                      >
+                        <span {...stylex.props(styles.watchInfo)}>
+                          <span {...stylex.props(styles.threadTitle)}>{watch.targetTitle}</span>
+                          <span {...stylex.props(styles.watchMeta)}>
+                            {projectLabel ? <span>{projectLabel}</span> : null}
+                            <span
+                              {...stylex.props(
+                                kind === 'running' && styles.watchStatusRunning,
+                                kind === 'waiting' && styles.watchStatusWaiting,
+                                kind === 'failed' && styles.watchStatusFailed,
+                                kind === 'resolved' && styles.watchStatusResolved,
+                              )}
+                            >
+                              {statusText}
+                            </span>
+                          </span>
+                        </span>
+                      </ApexButton>
+                      <IconButton
+                        label={`Unwatch ${watch.targetTitle}`}
+                        title="Unwatch thread"
+                        xstyle={styles.remove}
+                        disabled={saving || coordinatorWatches.isMutating}
+                        onClick={() => void coordinatorWatches.unwatch({ targetSessionIds: [watch.targetSessionId] })}
+                      >
+                        <X size={13} />
+                      </IconButton>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p {...stylex.props(styles.muted)}>No watched threads yet. Chief alerts you when watched work finishes or needs input.</p>
+            )}
+            <ApexButton
+              variant="quiet"
+              compact
+              xstyle={styles.manageButton}
+              icon={<Plus size={13} />}
+              aria-expanded={watchPickerOpen}
+              disabled={!bridge?.coordinator?.watches || saving || coordinatorWatches.isMutating}
+              onClick={() => setWatchPickerOpen((open) => !open)}
+            >
+              {watchPickerOpen ? 'Hide active threads' : 'Watch active thread'}
+            </ApexButton>
+            {watchPickerOpen ? (
+              <div {...stylex.props(styles.watchPickerList)}>
+                {watchCandidates.length > 0 ? (
+                  watchCandidates.slice(0, 20).map((session) => {
+                    const live = liveBySession?.[session.filePath]
+                    const statusText =
+                      isSessionWaiting(session) || Boolean(live?.pendingQuestion)
+                        ? 'Waiting for input'
+                        : isSessionRunning(session, live)
+                          ? 'Running'
+                          : session.status === 'failed'
+                            ? 'Failed'
+                            : 'Idle'
+                    const projectLabel = projectNameByPath.get(session.projectPath)
+                    return (
+                      <ApexButton
+                        key={session.id}
+                        variant="quiet"
+                        xstyle={styles.watchCandidateButton}
+                        disabled={saving || coordinatorWatches.isMutating}
+                        aria-label={`Watch ${session.title}`}
+                        icon={<Plus size={13} />}
+                        onClick={() => {
+                          setWatchPickerOpen(false)
+                          void coordinatorWatches.watch([session.id])
+                        }}
+                      >
+                        <span>
+                          <span>{session.title}</span>
+                          <span {...stylex.props(styles.watchCandidateMeta)}>
+                            {[projectLabel, statusText].filter(Boolean).join(' · ')}
+                          </span>
+                        </span>
+                      </ApexButton>
+                    )
+                  })
+                ) : (
+                  <p {...stylex.props(styles.muted)}>No unwatched threads in this scope.</p>
+                )}
+              </div>
+            ) : null}
           </section>
           {space ? (
             <>
@@ -285,45 +502,68 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
     <>
       <div ref={contentRef} inert={contentInert} className={['activity-main', stylex.props(styles.page).className].filter(Boolean).join(' ')}>
         <header {...stylex.props(styles.toolbar)}>
-          <div {...stylex.props(styles.identity)}>
-            <span {...stylex.props(styles.kicker)}>{tracking ? 'Activity' : 'Spaces'}</span>
-            <h2 {...stylex.props(styles.title)}>{tracking ? 'Handoffs' : creating ? 'New space' : (space?.name ?? 'Global Chief of Staff')}</h2>
-            {!creating && !tracking ? (
-              <div {...stylex.props(styles.scope)}>
-                {space ? <Folder size={13} /> : <Globe size={13} />}
-                <span>{space ? 'Project: ' + (project?.name ?? 'Unavailable project') : 'All authorized projects'}</span>
-              </div>
-            ) : null}
-          </div>
-          <div {...stylex.props(styles.actions)}>
-            <span ref={setChatActions} {...stylex.props(styles.chatActions)} />
-            {handoffs && !creating && (
-              <ApexButton compact variant="quiet" icon={<Stack size={14} />} aria-pressed={tracking} disabled={saving} onClick={() => send({ type: 'TRACK' })}>
-                {tracking ? 'Back to Chief' : pendingHandoffs ? 'Handoffs (' + pendingHandoffs + ')' : 'Handoffs'}
+          <div {...stylex.props(styles.toolbarInner)}>
+            <div {...stylex.props(styles.identity)}>
+              <span {...stylex.props(styles.kicker)}>{tracking ? 'Activity' : 'Spaces'}</span>
+              <h2 {...stylex.props(styles.title)}>{tracking ? 'Handoffs' : creating ? 'New space' : (space?.name ?? 'Global Chief of Staff')}</h2>
+              {!creating && !tracking ? (
+                <div {...stylex.props(styles.scope)}>
+                  {space ? <Folder size={13} /> : <Globe size={13} />}
+                  <span>{space ? 'Project: ' + (project?.name ?? 'Unavailable project') : 'All authorized projects'}</span>
+                </div>
+              ) : null}
+            </div>
+            <div {...stylex.props(styles.actions)}>
+              <span ref={setChatActions} {...stylex.props(styles.chatActions)} />
+              {handoffs && !creating && (
+                <ApexButton compact variant="quiet" icon={<Stack size={14} />} aria-pressed={tracking} disabled={saving} onClick={() => send({ type: 'TRACK' })}>
+                  {tracking ? 'Back to Chief' : pendingHandoffs ? 'Handoffs (' + pendingHandoffs + ')' : 'Handoffs'}
+                </ApexButton>
+              )}
+              <ApexButton variant="quiet" compact icon={<Plus size={14} />} disabled={saving} onClick={() => send({ type: 'CREATE' })}>
+                New space
               </ApexButton>
-            )}
-            <ApexButton variant="quiet" compact icon={<Plus size={14} />} disabled={saving} onClick={() => send({ type: 'CREATE' })}>
-              New space
-            </ApexButton>
+            </div>
           </div>
         </header>
-        {creating && error ? <Banner status="error" role="alert" title={error} /> : null}
+        {!creating && !tracking && !loading && !listError && (selectedId === 'global' || Boolean(space)) ? (
+          <WatchStrip
+            watches={coordinatorWatches.watches}
+            sessions={sessions}
+            liveBySession={liveBySession}
+            disabled={saving || coordinatorWatches.isMutating}
+            onOpenSession={openSessionById}
+            onUnwatch={(sessionId) => void coordinatorWatches.unwatch({ targetSessionIds: [sessionId] })}
+            onUnwatchAll={() => void coordinatorWatches.unwatch({ all: true })}
+          />
+        ) : null}
+        {creating && error ? (
+          <div {...stylex.props(styles.rail)}>
+            <Banner status="error" role="alert" title={error} />
+          </div>
+        ) : null}
         {listError ? (
-          <>
+          <div {...stylex.props(styles.rail)}>
             <Banner status="error" role="alert" title={`Could not load Spaces: ${listError}`} />
-            <ApexButton compact onClick={retryList}>
-              Retry
-            </ApexButton>
-          </>
+            <div>
+              <ApexButton compact onClick={retryList}>
+                Retry
+              </ApexButton>
+            </div>
+          </div>
         ) : null}
         {tracking && handoffs ? (
-          <HandoffCards />
+          <div {...stylex.props(styles.rail, styles.railScroll)}>
+            <HandoffCards />
+          </div>
         ) : loading ? (
           <div {...stylex.props(styles.content)}>
             <ChiefOfStaffOpening />
           </div>
         ) : listError ? null : selectedId !== 'global' && !space && !creating ? (
-          <Banner status="error" role="alert" title="This Space is no longer available. Choose another Space or Global Chief." />
+          <div {...stylex.props(styles.rail)}>
+            <Banner status="error" role="alert" title="This Space is no longer available. Choose another Space or Global Chief." />
+          </div>
         ) : (
           <AnimatePresence mode="wait" initial={false}>
             {creating ? (
@@ -380,11 +620,14 @@ export function SpacesPage({ bridge, sessions, projects, controls, showReasoning
                   actionsTarget={chatActions}
                   bridge={bridge ?? null}
                   controls={controls}
+                  sessions={scopeSessions}
+                  liveBySession={liveBySession}
                   showReasoning={showReasoning}
                   showTools={showTools}
                   messageEnterAction={messageEnterAction}
                   spaceId={space?.id}
                   projectName={project?.name}
+                  onOpenSessionReference={onOpenSessionReference}
                 />
               </motion.div>
             )}

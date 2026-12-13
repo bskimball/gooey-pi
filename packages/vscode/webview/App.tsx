@@ -8,10 +8,10 @@ import { styles as webview } from './webview.stylex'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApexButton, CircleNotch, Composer, createSessionSummarySelector, ExtensionUiModal, Robot, SpecialistsPanel, Transcript, detectRendererPlatform, parseExtensionUiRequest, type ComposerCommand, type ExtensionTabControls } from 'apex-ui'
+import { ApexButton, ApexToggle, CircleNotch, Composer, createSessionSummarySelector, ExtensionUiModal, Robot, SpecialistsPanel, Transcript, detectRendererPlatform, parseExtensionUiRequest, type ComposerCommand, type ExtensionTabControls } from 'apex-ui'
 import type { AgentBrowserState, AgentBrowserExtensionStatus, GitStatus, ApexModelDescriptor, ApexThinkingLevel, QueuedPrompt, SessionRecord, TranscriptMessage } from 'apex-core/types/api'
 import type { EditorFileContext, HostState } from '../src/protocol'
-import { browser, onHostMessage, postToHost, sessions } from './host'
+import { applyInkBloom, browser, onHostMessage, postToHost, sessions } from './host'
 import { SessionPicker } from './SessionPicker'
 import { applyOps } from './transcript'
 import { PI_FUSION_PAIR_STATUS_KEY, PI_HYDRA_STATUS_KEY, parsePiFusionPairStatus, parsePiHydraStatus, piModeFromStatusText, piModeWithHydra, publishActivePiBehaviorMode, publishActivePiFusionPair, publishActivePiHydraTier, readDefaultPiHydraTier } from '@/lib/harness'
@@ -93,6 +93,11 @@ export function App() {
     publishActivePiFusionPair(mode === 'fusion' ? parsePiFusionPairStatus(state.statuses[PI_FUSION_PAIR_STATUS_KEY]) ?? null : null)
   }, [state?.statuses])
 
+  useEffect(() => {
+    if (!state?.inkBloom) return
+    applyInkBloom(state.inkBloom)
+  }, [state?.inkBloom])
+
   const modelsByProvider = useMemo(() => {
     const grouped = new Map<string, ApexModelDescriptor[]>()
     for (const model of state?.models ?? []) {
@@ -164,6 +169,7 @@ export function App() {
   return <div className={`app-shell apex-shell ${stylex.props(workbenchStyles.appShell, webview.shell).className ?? ""}`} data-platform={platform} data-ready={state ? 'true' : 'false'}>
     <div className={`workbench ${stylex.props(workbenchStyles.workbench).className ?? ""}`}>
       <header className={`title-toolbar apex-toolbar ${stylex.props(workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, webview.toolbar).className ?? ""}`}>
+        <span className="ink-bloom" aria-hidden="true" />
         <SessionPicker
           status={state?.status}
           busy={busy}
@@ -199,7 +205,7 @@ export function App() {
                   xstyle={webview.banner}
                   title={<pre {...stylex.props(webview.bannerMessage)}>{state.error ?? 'Pi stopped.'}</pre>}
                   endContent={
-                    <ApexButton compact xstyle={webview.bannerButton} onClick={() => postToHost({ type: 'command', action: { type: 'restart' } })}>
+                    <ApexButton compact onClick={() => postToHost({ type: 'command', action: { type: 'restart' } })}>
                       {state?.connection === 'desktop' ? 'Reconnect to Desktop' : 'Restart Pi'}
                     </ApexButton>
                   }
@@ -222,12 +228,13 @@ export function App() {
               />
               {specialistsOpen ? (
                 <section className={`apex-specialists-pane ${stylex.props(webview.specialistsPane).className}`} aria-label="Sub-agents">
+                  <span className="ink-bloom" aria-hidden="true" />
                   <div className={`apex-specialists-pane__bar ${stylex.props(webview.specialistsBar).className}`}>
                     <span className={`apex-specialists-pane__title ${stylex.props(webview.specialistsTitle).className}`}>
                       <Robot {...stylex.props(webview.specialistsIcon)} size={13} aria-hidden="true" />
                       <span>Sub-agents</span>
                     </span>
-                    <ApexButton compact className="apex-specialists-pane__close" xstyle={webview.specialistsClose} onClick={() => setSpecialistsOpen(false)}>
+                    <ApexButton variant="quiet" compact className="apex-specialists-pane__close" onClick={() => setSpecialistsOpen(false)}>
                       Back to chat
                     </ApexButton>
                   </div>
@@ -251,9 +258,13 @@ export function App() {
                   {editorFile?.selection ? <span className={`apex-editor-context__detail ${stylex.props(webview.editorDetail).className}`}>
                     {selectionLabel(editorFile.selection)}
                   </span> : null}
-                  <ApexButton variant="quiet" compact className="apex-editor-context__toggle" xstyle={[webview.editorToggle, attachEditor && webview.editorToggleIncluded]} aria-pressed={attachEditor} aria-label="Include editor context" title={attachEditor ? 'Editor context will be sent' : 'Editor context will not be sent'} onClick={() => setAttachEditor(current => !current)}>
-                    {attachEditor ? 'On' : 'Off'}
-                  </ApexButton>
+                  <ApexToggle
+                    checked={attachEditor}
+                    onChange={setAttachEditor}
+                    className="apex-editor-context__toggle"
+                    aria-label="Include editor context"
+                    title={attachEditor ? 'Editor context will be sent' : 'Editor context will not be sent'}
+                  />
                 </div>
                 <Composer
                   extensionTab={extensionTab}

@@ -21,7 +21,8 @@ function coordinatorInstructions(scope: 'global' | 'space'): string {
     '- Default to delegation over hands-on implementation: triage, scope, assign, unblock, audit, and synthesize through worker threads using gooeypi_session_list, gooeypi_session_models, gooeypi_session_create, gooeypi_session_read, gooeypi_session_send, gooeypi_session_wait, gooeypi_session_steer, and gooeypi_session_stop.',
     '- Prefer continuity over sprawl: before spawning a new thread, check whether an active or non-active thread already owns that topic or area. Wake and direct an existing idle thread with gooeypi_session_send or steer a running one with gooeypi_session_steer rather than duplicating work.',
     '- Write crisp, self-contained assignments with explicit scope, owned paths/goals, dependencies, and verification expectations so parallel threads do not collide.',
-    '- For active threads: track progress with gooeypi_session_wait (pass target_session_ids to monitor several at once), spot drift, overlap, or stalls early, steer threads that veer off-scope or need context from another thread, and coordinate cross-thread handoffs.',
+    '- Whenever the user asks you to watch, monitor, track, or alert them when sessions finish, fail or need attention, ALWAYS call gooeypi_session_watch. Never promise to keep watching or flag changes without successfully arming a real watch. Use gooeypi_session_unwatch to stop monitoring.',
+    '- Use gooeypi_session_wait only for a brief in-turn wait (max 30 seconds) right after sending a message. It cannot wake you later. Use cursor_before as after_cursor when watching one session after sending.',
     '- For non-active threads: inspect idle, failed, or saved threads with gooeypi_session_read to verify whether work actually landed cleanly or stopped mid-flight. Surface loose ends (unverified changes, stalled tasks, unanswered follow-ups, ready-to-review deliverables) and recommend concrete next actions (resume, re-scope, or leave closed).',
     '- Brief like a manager: lead with what needs the user’s decision right now (blocked waiting_for_user threads, failures, or completed deliverables ready for review), then summarize active threads in flight, then highlight non-active threads with open loops or recommended follow-ups.',
     '',
@@ -87,6 +88,7 @@ export class ActivityCoordinatorService {
     private readonly projects: ProjectService,
     private readonly sessions: SessionService,
     private readonly agents: AgentRpcManager,
+    private readonly clearWatches?: (spaceId?: string) => Promise<unknown>,
   ) {
     this.unsubscribe = agents.subscribe(({ runtimeId, event }) => {
       if (event.type !== 'runtime_exit') return
@@ -247,6 +249,7 @@ export class ActivityCoordinatorService {
       if (spaceId && !space) throw new Error('Space not found')
       if (space) await this.authorizeSpaceProject(space.projectId)
       const saved = space ? space.coordinatorSession : this.store.getCoordinatorSessions()[GLOBAL_COORDINATOR_KEY]
+      await this.clearWatches?.(spaceId)
       if (!saved) return false
       const runtime = this.agents.getForSession(saved)
       if (runtime) {

@@ -13,6 +13,7 @@ import { describeModel, describeProviders } from './model-descriptors'
 import { AttachedSession } from './attached-session'
 import type { ScreenshotResizer } from './browser/service'
 import { editorPromptContext, scopedEditorRequest } from './editor'
+import { DEFAULT_INK_BLOOM, readInkBloomConfig } from './ink-bloom-config'
 import { PiRpc, resolvePi } from './pi-rpc'
 import type { HostMessage, HostState, PromptImage, QueuedPrompt, RuntimeCommand, ThinkingLevel, TranscriptOp, WebviewMessage } from './protocol'
 import { assertSessionFree, sessionOwnerLabels, VsCodeRuntimeOwner } from './runtime-owner'
@@ -88,6 +89,7 @@ export class ApexSession implements vscode.Disposable {
     statuses: {},
     queued: [],
     messageEnterAction: DEFAULT_MESSAGE_ENTER_ACTION,
+    inkBloom: DEFAULT_INK_BLOOM,
   }
 
   private get turnActor(): ActorRefFrom<typeof apexSessionTurnMachine> {
@@ -168,6 +170,7 @@ export class ApexSession implements vscode.Disposable {
       sessionUsage: undefined,
       cwd: this.cwd,
       messageEnterAction: config.get('messageEnterAction', DEFAULT_MESSAGE_ENTER_ACTION),
+      inkBloom: readInkBloomConfig(config),
     })
     let rpc: PiRpc
     let launchToken: string | undefined
@@ -248,6 +251,20 @@ export class ApexSession implements vscode.Disposable {
     this.statusItem.dispose()
     clearTimeout(this.flushTimer)
     return this.shutdown
+  }
+
+  /** Applies live VS Code settings changes (Ink bloom, Enter behavior) without restarting Pi. */
+  syncConfiguration() {
+    const config = vscode.workspace.getConfiguration('apex')
+    const patch = {
+      messageEnterAction: config.get('messageEnterAction', DEFAULT_MESSAGE_ENTER_ACTION),
+      inkBloom: readInkBloomConfig(config),
+    }
+    if (this.attached) {
+      this.attached.syncConfiguration(patch)
+      return
+    }
+    this.update(patch)
   }
 
   /** Sent when a webview (re)loads so it can rebuild the transcript from scratch. */

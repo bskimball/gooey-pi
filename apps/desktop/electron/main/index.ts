@@ -21,6 +21,7 @@ import {
 	Menu,
 	nativeImage,
 	nativeTheme,
+	Notification,
 	protocol,
 	safeStorage,
 	session,
@@ -53,6 +54,7 @@ import { SideConversations } from "./side-conversations";
 import { FinishTaskService } from "./finish-task";
 import { WorktreeProvenance } from "./worktree-provenance";
 import { AgentCollaborationBridge } from "./collaboration/agent-bridge";
+import { SessionWatchService } from "./collaboration/session-watch";
 import { HandoffService } from "./collaboration/handoffs";
 import { ActivityCoordinatorService, buildCoordinatorInstructions, linkSpaceSession } from "./collaboration/coordinator";
 import { BackgroundJobBridge } from "./background-jobs";
@@ -136,6 +138,7 @@ let mainWindow: BrowserWindow | null = null;
 let ipc: IpcRegistration | null = null;
 let piAgents: AgentRpcManager | null = null;
 let activityCoordinator: ActivityCoordinatorService | null = null;
+let sessionWatches: SessionWatchService | null = null;
 let terminals: TerminalService | null = null;
 let downloads: BrowserDownloadGuard | null = null;
 let updateService: UpdateService | null = null;
@@ -1207,7 +1210,10 @@ async function bootstrap(): Promise<void> {
 		extensionPath: piBrowserExtensionPath,
 		skillPath: browserSkillPath,
 	});
-	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager);
+	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager,
+		async (spaceId) => sessionWatches?.unwatch({ spaceId, all: true }));
+	const watches = new SessionWatchService({ store: stateStore, projects: piProjects, sessions: piSessions, agents: piManager, coordinator });
+	sessionWatches = watches;
 	activityCoordinator = coordinator;
 	const handoffs = new HandoffService({
 		filePath: join(userDataPath, "handoffs.json"),
@@ -1219,6 +1225,7 @@ async function bootstrap(): Promise<void> {
 		grants: () => stateStore.getProjects(),
 	});
 	const collaborationBridge = new AgentCollaborationBridge({
+		watches,
 		handoffs,
     onSessionCreated: (sourcePath, session, projectId) => linkSpaceSession(stateStore, sourcePath, session, projectId),
 		globalCoordinatorPath: () => stateStore.snapshot().globalCoordinatorSession,
@@ -1425,6 +1432,8 @@ async function bootstrap(): Promise<void> {
 			extensionPathContext,
 			agents: piManager,
 			coordinator,
+			watches,
+			isShutdownStarted: () => isShutdownStarted(shutdown),
 			handoffs,
 			terminals,
 			backgroundJobs: jobsBridge,
@@ -1447,6 +1456,25 @@ async function bootstrap(): Promise<void> {
 		},
 		trustedRendererUrl,
 	);
+	watches.onAlert((alert) => {
+		if (isShutdownStarted(shutdown) || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !mainWindow.isMinimized()) || !Notification.isSupported()) return;
+		const single = alert.items.length === 1 ? alert.items[0] : undefined;
+		const labels = { waiting_for_user: "Needs your input", failed: "Session failed", completed: "Completed" };
+		const notification = new Notification({
+			title: single ? `${labels[single.event]} · ${single.sessionTitle}` : `Chief of Staff · ${alert.spaceName || "Activity"}`,
+			body: alert.digest,
+			silent: alert.items.every((item) => item.event === "completed"),
+		});
+		notification.on("click", () => requestWindow("activation", (window) => {
+			const renderer = window.webContents;
+			if (!renderer.isDestroyed() && isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl)
+				&& isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)) {
+				renderer.send("coordinator:open-alert", { scopeId: alert.scopeId, sessionId: single?.event === "waiting_for_user" ? single.sessionId : undefined });
+			}
+		}));
+		notification.show();
+	});
+	watches.start();
 	// Runtime events share one trusted renderer forwarding path.
 	const forwardAgentEvent = (envelope: ApexEventEnvelope): void => {
 		const renderer = mainWindow?.webContents;
@@ -1667,6 +1695,8 @@ app.on("before-quit", (event) => {
 
 	const registration = ipc;
 	ipc = null;
+	sessionWatches?.dispose();
+	sessionWatches = null;
 	const ipcShutdown = registration?.dispose();
 	backgroundMode?.dispose();
 	updateService?.dispose();

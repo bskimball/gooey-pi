@@ -3,22 +3,24 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
-import { AnimatePresence } from 'motion/react'
-import { useCallback, useEffect, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Composer } from '@/components/Composer'
+import { useInstantMotion } from '@/components/ContentMotion'
 import { HandoffCards } from '@/components/handoffs/HandoffHub'
 import { Transcript } from '@/components/Transcript'
 import { InteractiveChatProvider } from '@/components/InteractiveChatContext'
 import { ExtensionUiModal } from '@/components/ExtensionUiModal'
 import { Banner } from '@astryxdesign/core/Banner'
 import { ApexButton, IconButton, Modal } from '@/components/ui'
-import { questionFromPendingExtensionUi } from '@/app/session-live'
+import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
+import { questionFromPendingExtensionUi, type SessionLiveMap } from '@/app/session-live'
 import { useCoordinatorRuntime } from '@/hooks/useCoordinatorRuntime'
 import { useProviderCatalog } from '@/hooks/useProviderCatalog'
 import { EMPTY_GIT_STATUS } from '@/lib/workspace'
 import type { ActivityControls } from '@/hooks/useActivityControls'
-import type { ApexApi, MessageEnterAction } from '@/types/api'
+import type { ApexApi, HarnessId, MessageEnterAction, SessionRecord } from '@/types/api'
 import { ArrowCounterClockwise, ArrowsClockwise, ChatCircleDots, WarningCircle } from '@/components/icons'
 import { ActivityQuestionCard } from './ActivityQuestionCard'
 import { ChiefOfStaffOpening } from './ChiefOfStaffOpening'
@@ -27,6 +29,8 @@ import { styles as chiefStyles } from './chief-of-staff.stylex'
 interface ActivityCoordinatorProps {
   bridge: ApexApi | null
   controls?: ActivityControls
+  sessions?: readonly SessionRecord[]
+  liveBySession?: SessionLiveMap
   showReasoning?: boolean
   showTools?: boolean
   messageEnterAction?: MessageEnterAction
@@ -35,6 +39,7 @@ interface ActivityCoordinatorProps {
   embedded?: boolean
   /** Host toolbar slot for chat actions when embedded, so they sit inline instead of on their own row. */
   actionsTarget?: HTMLElement | null
+  onOpenSessionReference?(sessionId: string, harness: HarnessId): void
 }
 
 const spaceStyles = stylex.create({
@@ -44,7 +49,14 @@ const spaceStyles = stylex.create({
   identity: { flexDirection: 'row', alignItems: 'baseline', columnGap: 8 },
   scope: { color: 'var(--text-tertiary)', fontSize: 'var(--fs-meta)' },
   pane: { minWidth: 0, backgroundColor: 'transparent', backgroundImage: 'none' },
-  dock: { maxWidth: 800, paddingInline: 0, paddingBottom: 0 },
+  // Lock bottom dock to the shared transcript rail across desktop (28px) and mobile (15px),
+  // overriding responsiveLayoutStyles.conversationBottomDock (24px / 9px).
+  dockRail: {
+    boxSizing: 'border-box',
+    paddingLeft: { default: '28px', '@media (max-width: 720px)': '15px' },
+    paddingRight: { default: '28px', '@media (max-width: 720px)': '15px' },
+    paddingBottom: { default: '14px', '@media (max-width: 720px)': '10px' },
+  },
   headerActions: { marginLeft: 'auto' },
 })
 
@@ -52,7 +64,21 @@ const spaceStyles = stylex.create({
 // EMPTY_GIT_STATUS prevents it from rendering any changes action.
 const unreachableTranscriptAction = () => undefined
 
-export function ActivityCoordinator({ bridge, controls, showReasoning, showTools, messageEnterAction, spaceId, projectName, embedded = false, actionsTarget }: ActivityCoordinatorProps) {
+export function ActivityCoordinator({
+  bridge,
+  controls,
+  sessions,
+  liveBySession,
+  showReasoning,
+  showTools,
+  messageEnterAction,
+  spaceId,
+  projectName,
+  embedded = false,
+  actionsTarget,
+  onOpenSessionReference,
+}: ActivityCoordinatorProps) {
+  const instant = useInstantMotion()
   const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId)
   const { state } = coordinator
   const ready = state.phase === 'ready'
@@ -74,6 +100,23 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
         <ArrowCounterClockwise size={14} />
       </IconButton>
     ) : null
+
+  const starterChips = useMemo(() => {
+    const eligible = (sessions ?? []).filter((session) => session.role !== 'coordinator' && !session.archived && session.depth === 0)
+    let runningCount = 0
+    let waitingCount = 0
+    for (const session of eligible) {
+      const live = liveBySession?.[session.filePath]
+      if (isSessionRunning(session, live)) runningCount += 1
+      else if (isSessionWaiting(session) || Boolean(live?.pendingQuestion)) waitingCount += 1
+    }
+    const activeCount = runningCount + waitingCount
+    const chips: string[] = []
+    if (activeCount > 0) chips.push(`Brief me on active threads (${activeCount})`)
+    if (runningCount >= 1) chips.push('Watch running sessions and alert me')
+    chips.push('Check recent threads for loose ends')
+    return chips.slice(0, 3)
+  }, [sessions, liveBySession])
 
   useEffect(() => {
     if (!pending?.deadline) return
@@ -152,14 +195,16 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
           </div>
         ) : null}
         {ready && state.disconnected ? (
-          <div role="status" {...stylex.props(chiefStyles.noticeBar)}>
-            <div {...stylex.props(chiefStyles.noticeLead)}>
-              <WarningCircle size={15} aria-hidden="true" {...stylex.props(chiefStyles.noticeIcon)} />
-              <p {...stylex.props(chiefStyles.noticeCopy)}>The coordinator runtime has stopped. Its conversation is saved.</p>
+          <div {...stylex.props(chiefStyles.railRow)}>
+            <div role="status" {...stylex.props(chiefStyles.noticeBar)}>
+              <div {...stylex.props(chiefStyles.noticeLead)}>
+                <WarningCircle size={15} aria-hidden="true" {...stylex.props(chiefStyles.noticeIcon)} />
+                <p {...stylex.props(chiefStyles.noticeCopy)}>The coordinator runtime has stopped. Its conversation is saved.</p>
+              </div>
+              <ApexButton compact icon={<ArrowsClockwise size={12} />} onClick={coordinator.reconnect}>
+                Reconnect
+              </ApexButton>
             </div>
-            <ApexButton compact icon={<ArrowsClockwise size={12} />} onClick={coordinator.reconnect}>
-              Reconnect
-            </ApexButton>
           </div>
         ) : null}
         {history ? (
@@ -179,6 +224,20 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
                   </span>
                   <h3 {...stylex.props(chiefStyles.emptyTitle, chiefStyles.enter)}>What should we move forward?</h3>
                   <p {...stylex.props(chiefStyles.emptyCopy, chiefStyles.enter)}>Plan the next step, check progress, or ask Chief of Staff to coordinate the work.</p>
+                  <div {...stylex.props(chiefStyles.starterChips, chiefStyles.enter)} role="group" aria-label="Suggested actions">
+                    {starterChips.map((prompt) => (
+                      <ApexButton
+                        key={prompt}
+                        variant="quiet"
+                        compact
+                        xstyle={chiefStyles.starterChip}
+                        disabled={!ready || state.disconnected || busy || coordinator.sending}
+                        onClick={() => void coordinator.send(prompt, [])}
+                      >
+                        {prompt}
+                      </ApexButton>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <div className={`activity-coordinator__empty ${stylex.props(activityStyles.activityCoordinatorEmpty).className ?? ''}`}>
@@ -198,6 +257,7 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
                   showTools={showTools}
                   onOpenChanges={unreachableTranscriptAction}
                   onSuggestion={unreachableTranscriptAction}
+                  onOpenSessionReference={onOpenSessionReference}
                   showPinnedChanges={false}
                   variant="chat"
                   shortName="Chief of Staff"
@@ -208,7 +268,16 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
         ) : null}
         <AnimatePresence initial={false}>
           {pending && pending.request.method !== 'questionnaire' ? (
-            <ActivityQuestionCard key={`${pending.runtimeId}:${pending.request.id}`} question={questionFromPendingExtensionUi(pending)} pendingUi={pending} now={now} onRespond={respond} onOpenModal={() => setShowQuestionModal(true)} />
+            <motion.div
+              key={`${pending.runtimeId}:${pending.request.id}`}
+              initial={instant ? false : { opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={instant ? undefined : { opacity: 0, y: -2, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
+              transition={instant ? { duration: 0 } : { duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+              {...stylex.props(chiefStyles.railRow)}
+            >
+              <ActivityQuestionCard question={questionFromPendingExtensionUi(pending)} pendingUi={pending} now={now} onRespond={respond} onOpenModal={() => setShowQuestionModal(true)} />
+            </motion.div>
           ) : null}
         </AnimatePresence>
         <AnimatePresence initial={false}>
@@ -225,7 +294,7 @@ export function ActivityCoordinator({ bridge, controls, showReasoning, showTools
           ) : null}
         </AnimatePresence>
         <div
-          className={`conversation-bottom-dock ${stylex.props(workbenchStyles.conversationBottomDock, [responsiveStyles.conversationBottomDock, responsiveLayoutStyles.conversationBottomDock], embedded && spaceStyles.dock).className ?? ''}`}
+          className={`conversation-bottom-dock ${stylex.props(workbenchStyles.conversationBottomDock, [responsiveStyles.conversationBottomDock, responsiveLayoutStyles.conversationBottomDock], spaceStyles.dockRail).className ?? ''}`}
         >
           {state.phase === 'opening' && history ? (
             <div role="status" {...stylex.props(chiefStyles.noticeBar)}>

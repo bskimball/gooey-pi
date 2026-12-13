@@ -2,18 +2,66 @@
 @layer apex-responsive {
 body { padding: 0; }
 
+/* Establish clean stacking contexts so Ink blooms stay above --canvas and never
+   cover interactive controls, transcript prose, or popovers. */
+.apex-shell .conversation-pane {
+  isolation: isolate;
+}
+
+.apex-shell .conversation-pane::before {
+  z-index: 0;
+}
+
+.apex-shell .transcript {
+  z-index: 1;
+}
+
 .apex-shell .conversation-bottom-dock > .composer-wrap {
   inset: auto;
   width: 100%;
 }
 
 .apex-shell .composer {
-  border-color: var(--vscode-input-border, color-mix(in srgb, var(--text) 28%, var(--surface-raised)));
+  border-color: var(--vscode-input-border, color-mix(in srgb, var(--text) 22%, var(--surface-raised)));
 }
 
 .apex-shell .composer:focus-within,
 .apex-shell .composer:has(.composer-drop-feedback) {
   border-color: var(--focus);
+}
+
+/* Sub-agents pane Ink bloom mirrors Desktop's .inspector > .ink-bloom::before. */
+.apex-specialists-pane > .ink-bloom::before {
+  width: min(207%, 870px);
+  right: max(-98%, -412px);
+  bottom: -67px;
+  transform: rotate(-31deg);
+  mask-image: linear-gradient(121deg, transparent 26%, #0002 42%, black 62%);
+}
+
+@media (max-height: 865px) {
+  .apex-specialists-pane > .ink-bloom::before {
+    bottom: -142px;
+  }
+}
+
+/* Narrow VS Code sidebars (280-480px): keep Ink blooms atmospheric without crowding text. */
+@media (max-width: 520px) {
+  .apex-shell .title-toolbar > .ink-bloom::before {
+    width: min(190%, 540px);
+    top: -192px;
+    right: -88px;
+    opacity: calc(var(--ink-bloom-strength, 0) * 0.34);
+  }
+}
+
+@container (width < 480px) {
+  .apex-shell .conversation-pane::before {
+    height: min(100%, clamp(136px, 38cqw, 200px));
+    background-size: clamp(440px, 145%, 640px) auto;
+    background-position: left -96px bottom -168px;
+    opacity: calc(var(--ink-bloom-strength, 0) * 0.52);
+  }
 }
 
 /* These rows have no desktop sidebar actions to reveal on hover. */
@@ -24,7 +72,13 @@ body { padding: 0; }
 
 .apex-session-picker__list .session-row-wrap:hover .session-row__meta,
 .apex-session-picker__list .session-row-wrap:focus-within .session-row__meta {
+  display: block;
   visibility: visible;
+}
+
+.apex-session-picker__list .session-row-wrap.is-selected .session-row__title {
+  color: var(--text);
+  font-weight: 560;
 }
 
 body[class*='vscode-'] {
@@ -43,10 +97,14 @@ body[class*='vscode-'] {
   --border: var(--vscode-widget-border, color-mix(in srgb, var(--text) 12%, transparent));
   --border-subtle: color-mix(in srgb, var(--text) 7%, transparent);
   --border-strong: var(--vscode-input-border, color-mix(in srgb, var(--text) 18%, transparent));
-  --interaction-accent: initial;
+  --edge: color-mix(in srgb, var(--text) 12%, transparent);
+  --edge-highlight: rgba(255, 255, 255, 0.04);
+  --interaction-accent: var(--vscode-button-background, var(--vscode-focusBorder, #007fd4));
   --focus: var(--vscode-focusBorder, #007fd4);
   --apex: var(--vscode-textLink-foreground, #3794ff);
   --apex-soft: color-mix(in srgb, var(--apex) 14%, var(--canvas));
+  --canvas-glow: color-mix(in srgb, var(--apex) 11%, transparent);
+  --transcript-header: color-mix(in srgb, var(--canvas) 48%, transparent);
   --accent: var(--apex);
   --annotation: var(--apex);
   --primary-fill: var(--vscode-button-background, var(--apex));
@@ -58,10 +116,14 @@ body[class*='vscode-'] {
   --danger: var(--vscode-editorError-foreground, #f87171);
   --danger-soft: color-mix(in srgb, var(--danger) 15%, var(--canvas));
   --shadow-popover: 0 12px 32px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+  --shadow-toolbar: 0 1px 2px color-mix(in srgb, var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36)) 65%, transparent), 0 6px 16px -6px color-mix(in srgb, var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36)) 80%, transparent);
 }
 
 body.vscode-light,
 body.vscode-high-contrast-light {
   --surface-user: color-mix(in srgb, var(--surface-hover) 82%, var(--surface-selected));
+  --edge-highlight: rgba(255, 255, 255, 0.65);
+  --canvas-glow: color-mix(in srgb, var(--apex) 6%, transparent);
+  --transcript-header: rgba(15, 23, 42, 0.04);
 }
 }

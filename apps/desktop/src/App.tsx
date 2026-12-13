@@ -65,6 +65,7 @@ import { INSPECTOR_MIN, SIDEBAR_DEFAULT, SIDEBAR_MIN, TERMINAL_DEFAULT, TERMINAL
 import { usePluginSkills } from '@/hooks/usePluginSkills'
 import { useProviderCatalog } from '@/hooks/useProviderCatalog'
 import { useSidebarActions } from '@/hooks/useSidebarActions'
+import { useCoordinatorAlerts } from '@/hooks/useCoordinatorAlerts'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import { useToast } from '@/hooks/useToast'
 import { useComposerCommands } from '@/hooks/useComposerCommands'
@@ -706,13 +707,45 @@ export default function App() {
     if (session) void selectSession(session)
     else setToast('That referenced session is archived or no longer available.')
   })
-  const [chiefRequest, setChiefRequest] = useState(0)
+  const [activeActivityScope, setActiveActivityScope] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('apex.activity.selected-space') || 'global'
+    } catch {
+      return 'global'
+    }
+  })
+  const [activityScopeRequest, setActivityScopeRequest] = useState<{ scopeId: string; token: number }>()
+  const navigateActivityScope = useStableCallback((scopeId: string) => {
+    const resolved = scopeId || 'global'
+    try {
+      window.localStorage.setItem('apex.activity.selected-space', resolved)
+    } catch {
+      /* storage is optional */
+    }
+    setActiveActivityScope(resolved)
+    setActivityScopeRequest((previous) => ({ scopeId: resolved, token: (previous?.token ?? 0) + 1 }))
+    navigate('activity')
+  })
   const openHandoff = useStableCallback((endpoint: HandoffEndpoint) => {
     if (endpoint.kind === 'chief') {
-      try { window.localStorage.setItem('apex.activity.selected-space', 'global') } catch { /* storage is optional */ }
-      setChiefRequest(value => value + 1)
-      navigate('activity')
+      navigateActivityScope('global')
     } else handleOpenSessionReference(endpoint.sessionId, 'pi')
+  })
+  const openAlertSession = useStableCallback((sessionId: string) => {
+    const target = chatSessions.find((candidate) => candidate.id === sessionId && !candidate.archived)
+    if (target) void selectSession(target)
+    else handleOpenSessionReference(sessionId, 'pi')
+  })
+  const coordinatorAlerts = useCoordinatorAlerts({
+    bridge,
+    view,
+    activeScopeId: activeActivityScope,
+    activeSessionId: workspace.activeSessionId,
+    sessions: chatSessions,
+    liveBySession,
+    onNavigateActivity: navigateActivityScope,
+    onOpenSession: openAlertSession,
+    setToast,
   })
   const startProjectScript = useCallback(async (target: ProjectScriptTarget) => {
     if (!bridge || !activeProject || !activeCwd) throw new Error('Project scripts are available in the desktop app for an active project.')
@@ -894,7 +927,7 @@ export default function App() {
   return <MotionConfig reducedMotion={settingsState.settings.reduceMotion ? 'always' : 'user'}><I18nProvider preference={settingsState.settings.locale}><InspectorWindowContext value={inspectorWindow}><TaskWorkflowContext.Provider value={taskWorkflow.context}><HandoffHub api={handoffs} open={openHandoff} notify={setToast} grantKey={grantKey}><div className={`app-shell ${stylex.props(workbenchStyles.appShell).className ?? ""}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px` } as CSSProperties} aria-busy={!initialized} data-platform={platform} data-ready={initialized ? 'true' : 'false'}>
     <AppRail onNavigate={navigate} vscodeProject={view === 'session' ? activeProject : undefined} activeProjectScriptKind={view === 'session' ? activeProjectScriptKind(activeProjectScriptRun, activeProject?.id) : undefined} onRunProjectScript={startProjectScript} onStopProjectScript={stopProjectScript} terminalOpen={sessionVisible && terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} voiceOpen={voiceOrbOpen} onToggleVoice={handleToggleVoice} view={view} platform={platform} />
     <AnimatePresence initial={false} custom={panelInstant} presenceAffectsLayout={false}>
-    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={chatSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} onContinueInVsCode={bridge ? sidebarActions.onContinueInVsCode : undefined} overlay={layout.compactLayout} platform={platform} /> : null}
+    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={chatSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} onContinueInVsCode={bridge ? sidebarActions.onContinueInVsCode : undefined} overlay={layout.compactLayout} platform={platform} /> : null}
     </AnimatePresence>
     {sidebarVisible && !layout.compactLayout ? <ResizeHandle orientation="vertical" edge="end" cssVariable="--sidebar-width" scopeSelector=".app-shell" label="Resize sidebar" value={layout.sidebarWidth} min={SIDEBAR_MIN} max={layout.sidebarMax} defaultValue={SIDEBAR_DEFAULT} onChange={layout.setSidebarWidth} /> : null}
     <AnimatePresence initial={false}>
@@ -985,7 +1018,7 @@ export default function App() {
       </div> : null}
       {/* Keep the boundary stable so a pointer transition captures the loaded page, not its fallback. */}
       <Suspense fallback={<LoadingPanel label={view} />}>
-      {view === 'activity' ? <ActivityWorkspace rowRef={layout.workspaceRowRef} inspectorVisible={inspectorVisible} instant={panelInstant} compact={layout.compactLayout} width={layout.inspectorWidth} maxWidth={layout.inspectorMax} defaultWidth={layout.inspectorDefaultWidth} expanded={layout.inspectorExpanded} onWidthChange={layout.setInspectorWidth} onToggleExpanded={layout.toggleInspectorExpanded} onClose={toggleInspector}>{(renderInspector) => <Suspense fallback={<ChiefOfStaffOpening />}><ActivityPage key={chiefRequest} messageEnterAction={settingsState.settings.messageEnterAction} contentInert={layout.compactLayout && inspectorDocked} contentRef={layout.sessionWorkspaceRef} renderInspector={renderInspector} showReasoning={settingsState.settings.showReasoningSummaries} showTools={settingsState.settings.showToolCalls} bridge={bridge} sessions={sessions} projects={projects} controls={activityControls} /></Suspense>}</ActivityWorkspace> : page ? <div key={view} {...stylex.props(workbenchStyles.workspacePage)}><MotionConfig reducedMotion={panelInstant ? 'always' : 'user'}>{page}</MotionConfig></div> : null}
+      {view === 'activity' ? <ActivityWorkspace rowRef={layout.workspaceRowRef} inspectorVisible={inspectorVisible} instant={panelInstant} compact={layout.compactLayout} width={layout.inspectorWidth} maxWidth={layout.inspectorMax} defaultWidth={layout.inspectorDefaultWidth} expanded={layout.inspectorExpanded} onWidthChange={layout.setInspectorWidth} onToggleExpanded={layout.toggleInspectorExpanded} onClose={toggleInspector}>{(renderInspector) => <Suspense fallback={<ChiefOfStaffOpening />}><ActivityPage messageEnterAction={settingsState.settings.messageEnterAction} contentInert={layout.compactLayout && inspectorDocked} contentRef={layout.sessionWorkspaceRef} renderInspector={renderInspector} showReasoning={settingsState.settings.showReasoningSummaries} showTools={settingsState.settings.showToolCalls} bridge={bridge} sessions={sessions} projects={projects} controls={activityControls} liveBySession={liveBySession} onOpenSession={selectSession} onOpenSessionReference={handleOpenSessionReference} selectedScopeId={activityScopeRequest?.scopeId} scopeRequestToken={activityScopeRequest?.token} onSelectedScopeChange={setActiveActivityScope} unreadByScope={coordinatorAlerts.unreadByScope} /></Suspense>}</ActivityWorkspace> : page ? <div key={view} {...stylex.props(workbenchStyles.workspacePage)}><MotionConfig reducedMotion={panelInstant ? 'always' : 'user'}>{page}</MotionConfig></div> : null}
       </Suspense>
       </div></WorkspaceTransition>
     </div>

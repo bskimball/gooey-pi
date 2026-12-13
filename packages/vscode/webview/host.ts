@@ -1,5 +1,7 @@
-import type { BrowserMethod, HostMessage, SessionSummary, WebviewMessage } from '../src/protocol'
+import type { BrowserMethod, HostMessage, InkBloomConfig, SessionSummary, WebviewMessage } from '../src/protocol'
 import type { AgentBrowserState, AgentBrowserTabRecord, AgentBrowserExtensionStatus, ProjectFileListing, TranscriptMessage } from 'apex-core/types/api'
+
+const DEFAULT_INK_BLOOM: InkBloomConfig = { enabled: true, intensity: 80 }
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void }
 
@@ -158,4 +160,16 @@ export function syncTheme() {
   }
   apply()
   new MutationObserver(apply).observe(document.body, { attributes: true, attributeFilter: ['class'] })
+}
+
+/** Sync VS Code's Ink bloom preferences onto root CSS state, matching Desktop's defaults. */
+export function applyInkBloom(config?: Partial<InkBloomConfig>) {
+  const enabled = typeof config?.enabled === 'boolean' ? config.enabled : DEFAULT_INK_BLOOM.enabled
+  const rawIntensity = config?.intensity
+  const intensity = typeof rawIntensity === 'number' && Number.isFinite(rawIntensity)
+    ? Math.max(0, Math.min(100, rawIntensity))
+    : DEFAULT_INK_BLOOM.intensity
+  const root = document.documentElement
+  root.classList.toggle('ink-bloom-off', !enabled)
+  root.style.setProperty('--ink-bloom-intensity', String(intensity / 100))
 }

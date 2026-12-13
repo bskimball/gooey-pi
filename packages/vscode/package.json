@@ -2,7 +2,7 @@
   "name": "apex-vscode",
   "displayName": "Apex",
   "description": "The Apex workspace for Pi, inside VS Code.",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "publisher": "bdkinc",
   "license": "MIT",
   "private": true,
@@ -135,6 +135,18 @@
           ],
           "default": "steer",
           "description": "What Enter does while Pi is working: queue the message for after the turn, or steer the running turn."
+        },
+        "apex.inkBloom.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the atmospheric Ink bloom wash behind the toolbar, composer, and sub-agents pane."
+        },
+        "apex.inkBloom.intensity": {
+          "type": "number",
+          "default": 80,
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Opacity of the Ink bloom artwork (0–100)."
         }
       }
     }

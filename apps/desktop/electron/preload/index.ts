@@ -139,6 +139,14 @@ const api: ApexApi = {
 		update: (id, input) => invoke("spaces:update", id, input),
 	},
 	coordinator: {
+		watches: {
+			list: (spaceId) => invoke("coordinator:watches:list", spaceId),
+			watch: (input) => invoke("coordinator:watches:watch", input),
+			unwatch: (input) => invoke("coordinator:watches:unwatch", input),
+			onChanged: (listener) => subscribe("coordinator:watches:changed", listener),
+		},
+		onAlert: (listener) => subscribe("coordinator:alert", listener),
+		onOpenAlert: (listener) => subscribe("coordinator:open-alert", listener),
 		open: (spaceId, onHistory) => {
 			if (!onHistory) return spaceId === undefined ? invoke("coordinator:open") : invoke("coordinator:open", spaceId);
 			if (typeof onHistory !== "function") throw new TypeError("onHistory must be a function");

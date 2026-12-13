@@ -164,6 +164,9 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('apex.piPath')) void vscode.window.showInformationMessage('Apex: restart Pi to use the new pi path.', 'Restart Pi').then((choice) => { if (choice) provider.session.start() })
+      if (event.affectsConfiguration('apex.inkBloom') || event.affectsConfiguration('apex.messageEnterAction')) {
+        provider.session.syncConfiguration()
+      }
     }),
   )
 }

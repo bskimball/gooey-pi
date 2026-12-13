@@ -15,7 +15,9 @@ import {
   type ScheduleTarget,
   type ScheduleTiming,
   type SpaceRecord,
+  type SessionWatchRecord,
 } from '../../src/types/api'
+import * as Schema from 'effect/Schema'
 import { normalizeScheduleRunHistory } from './schedules/retention'
 import { isModelKey, isRecord } from 'apex-core/validation'
 import { nodeFileSystem, renameStateFile, type JsonStateStoreFileSystem } from './state-file-system'
@@ -57,6 +59,43 @@ export interface DesktopState {
   coordinatorSessions?: Record<string, string>
   globalCoordinatorSession?: string
   spaces?: SpaceRecord[]
+  sessionWatches?: SessionWatchRecord[]
+}
+
+const watchText = (limit: number) => Schema.String.check(Schema.isMaxLength(limit))
+const watchId = watchText(256).check(Schema.isPattern(/^[A-Za-z0-9_.:@-]+$/))
+const watchTime = watchText(40).check(Schema.makeFilter((s) => Number.isFinite(Date.parse(s))))
+export const watchEvent = Schema.Literals(['waiting_for_user', 'completed', 'failed'])
+export const watchEvents = Schema.Array(watchEvent).check(Schema.isMinLength(1), Schema.isMaxLength(3))
+const decodeWatch = Schema.decodeUnknownOption(Schema.Struct({
+  id: watchId, scopeId: watchId, coordinatorSessionPath: watchText(4096), targetSessionId: watchId,
+  targetSessionPath: watchText(4096).check(Schema.isMinLength(1)), targetTitle: watchText(4096), projectName: Schema.optional(watchText(1024)),
+  events: watchEvents, persistent: Schema.Boolean, note: Schema.optional(watchText(500)),
+  state: Schema.Literals(['watching', 'triggered', 'resolved']), lastStatus: Schema.Literals(['idle', 'running', 'waiting', 'complete', 'failed', 'unknown']),
+  baselineCursor: Schema.optional(watchText(256)), lastDialogId: Schema.optional(watchText(1024)),
+  lastEventKind: Schema.optional(watchEvent), lastEventSummary: Schema.optional(watchText(1024)),
+  createdAt: watchTime, updatedAt: watchTime, triggeredAt: Schema.optional(watchTime),
+}))
+
+function normalizeWatches(value: unknown, startup = false): SessionWatchRecord[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const result: SessionWatchRecord[] = []
+  const scopes = new Map<string, Set<string>>()
+  for (const raw of value) {
+    const decoded = decodeWatch(raw)
+    if (decoded._tag === 'None') continue
+    const row = decoded.value
+    if (row.state === 'resolved') {
+      if (startup) continue
+    } else {
+      const targets = scopes.get(row.scopeId) ?? new Set<string>()
+      if (targets.size >= 32 || targets.has(row.targetSessionId)) continue
+      targets.add(row.targetSessionId)
+      scopes.set(row.scopeId, targets)
+    }
+    result.push({ ...row, events: [...row.events] })
+  }
+  return result
 }
 
 export const CURRENT_DESKTOP_STATE_FILENAME = 'prime-work-state-v4.json'
@@ -473,6 +512,7 @@ function parseState(value: unknown, statePath: string): { sourceVersion: Support
     version: CURRENT_DESKTOP_STATE_VERSION,
     projects: Array.isArray(value.projects) ? value.projects.map((project) => parseProject(project, preHarnessProjectState)).filter((item): item is StoredProject => item !== null) : [],
     settings: parseSettings(value.settings),
+    sessionWatches: normalizeWatches(value.sessionWatches, true),
     coordinatorSessions: isRecord(value.coordinatorSessions) ? Object.fromEntries(Object.entries(value.coordinatorSessions)
       .filter((entry): entry is [string, string] => entry[0].length > 0 && entry[0].length <= 200 && typeof entry[1] === 'string' && entry[1].length > 0 && entry[1].length <= 4096).slice(0, 500)) : {},
     globalCoordinatorSession: typeof value.globalCoordinatorSession === 'string' && value.globalCoordinatorSession.length > 0 && value.globalCoordinatorSession.length <= 4096 ? value.globalCoordinatorSession : undefined,
@@ -623,6 +663,7 @@ export class JsonStateStore {
       if (this.initializationFailure) throw this.initializationFailure
       const draft = structuredClone(this.state)
       const result = mutator(draft)
+      if (draft.sessionWatches) draft.sessionWatches = normalizeWatches(draft.sessionWatches)
       capUnboundedCollections(draft)
       await this.persist(draft)
       this.state = draft

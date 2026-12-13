@@ -44,6 +44,11 @@ export interface EditorFileContext {
   selection: { startLine: number; endLine: number; count: number } | null
 }
 
+export interface InkBloomConfig {
+  enabled: boolean
+  intensity: number
+}
+
 export interface HostState {
   connection?: 'standalone' | 'desktop'
   pendingCount?: number
@@ -64,6 +69,7 @@ export interface HostState {
   contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null }
   sessionUsage?: { cost: number | null; tokens?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number } }
   messageEnterAction: 'queue' | 'steer'
+  inkBloom?: InkBloomConfig
 }
 
 /**

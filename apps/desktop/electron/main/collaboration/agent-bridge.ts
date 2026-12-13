@@ -12,6 +12,7 @@ import { requireBoolean, requireExistingDirectory, requireId, requireInteger, re
 import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { recentOperations, type CollaborationOperations } from './session-summary'
 import type { HandoffService } from './handoffs'
+import type { SessionWatchService } from './session-watch'
 
 const MAX_LISTED_SESSIONS = 100
 const MAX_MESSAGES = 40
@@ -62,6 +63,7 @@ export interface AgentCollaborationBridgeOptions {
   projects?: Pick<ProjectService, 'collaborationScope'>
   onSessionCreated?: (sourceSessionPath: string, session: SessionRecord, projectId?: string) => Promise<void>
   handoffs?: Pick<HandoffService, 'agentAction' | 'coordinating'>
+  watches?: Pick<SessionWatchService, 'scopeFor' | 'agentAction' | 'list'>
   globalCoordinatorPath?: () => string | undefined
   authorizedProjects?: () => Array<{ id: string; name: string; primaryFolder: string; readOnly?: boolean }>
 }
@@ -86,7 +88,7 @@ interface CollaborationSnapshot {
   operations: CollaborationOperations
 }
 
-function waitingForUser(manager: AgentRpcManager, runtime?: RuntimeInfo): CollaborationSnapshot['waiting_for_user'] {
+function waitingForUser(manager: Pick<AgentRpcManager, 'sessionSnapshot'>, runtime?: RuntimeInfo): CollaborationSnapshot['waiting_for_user'] {
   if (!runtime) return undefined
   try {
     const dialogs = manager.sessionSnapshot(runtime.runtimeId).dialogs.filter((dialog) => typeof dialog.deadline !== 'number' || dialog.deadline > Date.now())
@@ -272,6 +274,16 @@ export class AgentCollaborationBridge extends CapabilityBridge {
         if (refreshed.globalCoordinator !== global || signal?.aborted) throw new Error('The collaboration authority changed')
       })
     }
+    if (method === 'watch' || method === 'unwatch' || method === 'list_watches') {
+      const watches = this.options.watches
+      const scopeId = watches?.scopeFor(source.session.filePath, source.projectId)
+      if (!watches || !scopeId) throw new Error('Only an authorized Chief of Staff can manage watches')
+      const verify = async () => {
+        const current = await this.sourceFor(claim)
+        if (signal?.aborted || watches.scopeFor(current.session.filePath, current.projectId) !== scopeId) throw new Error('The collaboration authority changed')
+      }
+      return watches.agentAction(scopeId, method, params, verify)
+    }
     if (method === 'list' || method === 'projects') {
       const wasGlobal = source.globalCoordinator
       const result = method === 'list' ? await this.listPeers(source, params.offset) : await this.listProjects(source)
@@ -374,6 +386,8 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   private async listPeers(source: CollaborationTarget, offsetValue?: unknown): Promise<Array<Record<string, unknown>>> {
     const offset = offsetValue === undefined ? 0 : requireInteger(offsetValue, 'offset', 0, 1_000_000)
     const peers = (await this.peersFor(source)).filter(({ session }) => session.role !== 'coordinator')
+    const scopeId = this.options.watches?.scopeFor(source.session.filePath, source.projectId)
+    const watched = new Set(scopeId ? this.options.watches?.list(scopeId).filter((row) => row.state !== 'resolved').map((row) => row.targetSessionId) : [])
     // Keep attached runtimes ahead of newer saved history, without treating attachment as activity.
     peers.sort((left, right) => Number(Boolean(right.manager.getForSession(right.session.filePath))) - Number(Boolean(left.manager.getForSession(left.session.filePath))))
     return peers.slice(offset, offset + MAX_LISTED_SESSIONS).map(({ session, manager, projectId, cwd }) => {
@@ -382,6 +396,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       const busy = runtime && (runtime.isStreaming || runtime.isCompacting || runtime.sessionActions?.active || (runtime.sessionActions?.queuedCount ?? 0) > 0)
       return {
         id: session.id,
+        watched: watched.has(session.id),
         project_id: projectId,
         cwd,
         harness: session.harness,
@@ -534,14 +549,18 @@ export class AgentCollaborationBridge extends CapabilityBridge {
 
   private async snapshot(target: CollaborationTarget, tokenLimit = MAX_CONTEXT_TOKENS, operationLimit = 6_000): Promise<CollaborationSnapshot> {
     const transcript = await target.service.read(target.session.filePath)
-    const context = boundedMessages(transcript, tokenLimit * TOKEN_ESTIMATE_CHARS)
-    const operations = recentOperations(transcript, operationLimit)
     const refreshed = (await target.service.list(target.session.projectPath, true, false))
       .find((candidate) => candidate.id === target.session.id) ?? target.session
     target.session = refreshed
-    const runtime = target.manager.getForSession(refreshed.filePath)
-    const waiting = waitingForUser(target.manager, runtime)
-    const error = this.lastErrors.get(resolve(refreshed.filePath)) ?? transcript.at(-1)?.errorMessage
+    return AgentCollaborationBridge.collaborationSnapshot(refreshed, transcript, target.manager, this.lastErrors.get(resolve(refreshed.filePath)), tokenLimit, operationLimit)
+  }
+
+  static collaborationSnapshot(refreshed: SessionRecord, transcript: TranscriptMessage[], manager: Pick<AgentRpcManager, 'sessionSnapshot' | 'getForSession'>, runtimeError?: string, tokenLimit = MAX_CONTEXT_TOKENS, operationLimit = 6_000): CollaborationSnapshot {
+    const context = boundedMessages(transcript, tokenLimit * TOKEN_ESTIMATE_CHARS)
+    const operations = recentOperations(transcript, operationLimit)
+    const runtime = manager.getForSession(refreshed.filePath)
+    const waiting = waitingForUser(manager, runtime)
+    const error = runtimeError ?? transcript.at(-1)?.errorMessage
     const lastError = typeof error === 'string' ? error.slice(0, 2_000) : undefined
     const busy = runtime && (runtime.isStreaming || runtime.isCompacting || runtime.sessionActions?.active || (runtime.sessionActions?.queuedCount ?? 0) > 0)
     let status = refreshed.status

@@ -4,10 +4,27 @@ export const styles = stylex.create({
   page: {
     display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, height: '100%',
     boxSizing: 'border-box', overflow: 'hidden', backgroundColor: 'var(--canvas)',
-    paddingInline: { default: 24, '@media (max-width: 720px)': 14 }, paddingBlock: { default: 12, '@media (max-width: 720px)': 10 }, gap: 10,
+    paddingInline: 0, paddingBlock: 0, gap: 0, containerType: 'inline-size',
   },
-  // One quiet line: title, scope, and the New space action. No kicker or display-size heading.
-  toolbar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', flexShrink: 0, minHeight: 32 },
+  // One quiet full-bleed header aligned to the shared transcript reading rail.
+  toolbar: {
+    width: '100%', flexShrink: 0,
+    borderBottom: '1px solid var(--border-subtle)',
+    backgroundColor: 'var(--transcript-header, transparent)',
+  },
+  toolbarInner: {
+    width: '100%', maxWidth: 'var(--transcript-measure)', marginInline: 'auto', boxSizing: 'border-box',
+    paddingInline: { default: 28, '@media (max-width: 720px)': 15 }, paddingBlock: 6, minHeight: 42,
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap',
+  },
+  rail: {
+    width: '100%', maxWidth: 'var(--transcript-measure)', marginInline: 'auto', boxSizing: 'border-box',
+    paddingInline: { default: 28, '@media (max-width: 720px)': 15 }, paddingBlock: 16,
+    display: 'flex', flexDirection: 'column', gap: 12, flexShrink: 0,
+  },
+  railScroll: {
+    flex: 1, minHeight: 0, overflowY: 'auto',
+  },
   identity: { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 10, rowGap: 2, minWidth: 0, flex: '1 1 220px' },
   kicker: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' },
   title: { margin: 0, color: 'var(--text)', fontSize: 'var(--fs-body)', fontWeight: 600, lineHeight: 1.3, overflowWrap: 'anywhere' },
@@ -15,8 +32,12 @@ export const styles = stylex.create({
   chatActions: { display: 'contents' },
   scope: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 6, rowGap: 4, color: 'var(--text-tertiary)', fontSize: 12 },
   objectiveText: { margin: 0, color: 'var(--text-secondary)', fontSize: 13, lineHeight: 1.6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  content: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, borderTop: '1px solid var(--border)' },
-  form: { display: 'flex', flexDirection: 'column', gap: 18, width: '100%', maxWidth: 480, marginInline: 'auto', paddingBlock: 28, overflowY: 'auto' },
+  content: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 },
+  form: {
+    display: 'flex', flexDirection: 'column', gap: 18, width: '100%', maxWidth: 480,
+    marginInline: 'auto', boxSizing: 'border-box',
+    paddingInline: { default: 28, '@media (max-width: 720px)': 15 }, paddingBlock: 28, overflowY: 'auto',
+  },
   formTitle: { margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: '-0.02em' },
   field: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 8, color: 'var(--text-secondary)', fontSize: 12 },
   editForm: { display: 'flex', flexDirection: 'column', gap: 10, width: '100%', minWidth: 0 },
@@ -37,6 +58,17 @@ export const styles = stylex.create({
   navSelected: { backgroundColor: { default: 'var(--surface-selected)', ':hover': 'var(--surface-selected)' }, color: 'var(--interaction-accent, var(--text))', borderColor: 'var(--border)', fontWeight: 600 },
   navContent: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, width: '100%' },
   navLabel: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  navAlert: {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    minWidth: 18, height: 18, paddingInline: 5, borderRadius: 999, flexShrink: 0,
+    fontSize: 11, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
+    color: 'var(--apex)', backgroundColor: 'var(--apex-soft)',
+    border: '1px solid color-mix(in srgb, var(--apex) 24%, transparent)',
+  },
+  navAlertUrgent: {
+    color: 'var(--warning)', backgroundColor: 'var(--warning-soft)',
+    borderColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
+  },
   selectedIcon: { color: 'var(--interaction-accent, var(--accent))', flexShrink: 0 },
   divider: { borderTop: '1px solid var(--border)', paddingTop: 18 },
   manageButton: { alignSelf: 'flex-start', justifyContent: 'flex-start' },
@@ -46,4 +78,27 @@ export const styles = stylex.create({
   remove: { flexShrink: 0, width: 36, height: 40, color: 'var(--text-tertiary)' },
   linkList: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8, minWidth: 0 },
   linkButton: { justifyContent: 'flex-start', textAlign: 'left', whiteSpace: 'normal', minHeight: 40, boxShadow: 'none' },
+  watchRow: {
+    display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0,
+    paddingBlock: 6, paddingInlineStart: 8, paddingInlineEnd: 2, borderRadius: 7,
+    backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
+  },
+  watchOpenButton: {
+    flex: 1, minWidth: 0, paddingBlock: 2, paddingInline: 2, minHeight: 0, height: 'auto',
+    justifyContent: 'flex-start', textAlign: 'left', alignItems: 'flex-start',
+    backgroundColor: { default: 'transparent', ':hover': 'transparent' },
+    boxShadow: 'none',
+  },
+  watchInfo: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, width: '100%' },
+  watchMeta: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, color: 'var(--text-tertiary)' },
+  watchStatusRunning: { color: 'var(--apex)', fontWeight: 550 },
+  watchStatusWaiting: { color: 'var(--warning)', fontWeight: 550 },
+  watchStatusFailed: { color: 'var(--danger)', fontWeight: 550 },
+  watchStatusResolved: { color: 'var(--success)', fontWeight: 550 },
+  watchPickerList: { display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 4, minWidth: 0 },
+  watchCandidateButton: {
+    width: '100%', justifyContent: 'flex-start', textAlign: 'left', whiteSpace: 'normal',
+    minHeight: 36, paddingBlock: 6, paddingInline: 8, boxShadow: 'none',
+  },
+  watchCandidateMeta: { display: 'block', fontSize: 11, color: 'var(--text-tertiary)', fontWeight: 400 },
 })

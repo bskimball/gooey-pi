@@ -1007,6 +1007,56 @@ export interface CoordinatorAttachment extends CoordinatorHistory {
   pendingDialogs: Record<string, unknown>[]
 }
 
+export type SessionWatchEventKind = 'waiting_for_user' | 'completed' | 'failed'
+export type SessionWatchState = 'watching' | 'triggered' | 'resolved'
+
+export interface SessionWatchRecord {
+  id: string
+  /** 'global' for Global Chief of Staff, or a Space id. */
+  scopeId: string
+  coordinatorSessionPath: string
+  targetSessionId: string
+  targetSessionPath: string
+  targetTitle: string
+  projectName?: string
+  events: SessionWatchEventKind[]
+  persistent: boolean
+  note?: string
+  state: SessionWatchState
+  lastStatus: SessionStatus
+  baselineCursor?: string
+  lastDialogId?: string
+  lastEventKind?: SessionWatchEventKind
+  lastEventSummary?: string
+  createdAt: string
+  updatedAt: string
+  triggeredAt?: string
+}
+
+export interface CoordinatorAlertItem {
+  watchId: string
+  sessionId: string
+  sessionTitle: string
+  projectName?: string
+  event: SessionWatchEventKind
+  summary: string
+}
+
+export interface CoordinatorAlertEvent {
+  batchId: string
+  /** 'global' for Global Chief of Staff, or a Space id. */
+  scopeId: string
+  spaceName?: string
+  items: CoordinatorAlertItem[]
+  digest: string
+  createdAt: string
+}
+
+export interface CoordinatorOpenAlertPayload {
+  scopeId: string
+  sessionId?: string
+}
+
 export type QuotaProviderId = 'openai' | 'anthropic' | 'meta' | 'google' | 'xai' | string
 export type QuotaTrackingMode = 'official_quota' | 'local_activity'
 export type QuotaPaceStatus = 'on_track' | 'burning_fast' | 'under_pace' | 'exhausted' | 'unknown'
@@ -1156,6 +1206,14 @@ export interface ApexApi {
     close(attachmentId: string): Promise<boolean>
     /** Archives the saved Chief of Staff session so the next open starts a fresh chat. */
     reset(spaceId?: string): Promise<boolean>
+    watches?: {
+      list(spaceId?: string): Promise<SessionWatchRecord[]>
+      watch(input: { spaceId?: string; targetSessionIds: string[]; events?: SessionWatchEventKind[]; persistent?: boolean; note?: string }): Promise<SessionWatchRecord[]>
+      unwatch(input: { spaceId?: string; targetSessionIds?: string[]; all?: boolean }): Promise<boolean>
+      onChanged(callback: (watches: SessionWatchRecord[]) => void): () => void
+    }
+    onAlert?(callback: (alert: CoordinatorAlertEvent) => void): () => void
+    onOpenAlert?(callback: (payload: CoordinatorOpenAlertPayload) => void): () => void
   }
   app: { getMeta(): Promise<AppMeta>; refreshHarnesses(): Promise<{ meta: AppMeta; settings: AppSettings }>; openExternal(url: string): Promise<boolean>; revealPath(path: string): Promise<boolean>; openInVsCode(path: string, line?: number): Promise<boolean>; resolveBrowserSource(cwd: string, hint: BrowserSourceHint): Promise<BrowserSourceResult>; readWorkspaceImage(cwd: string, path: string): Promise<PromptImage>; popupMenu(menu: ApplicationMenuName, x: number, y: number): Promise<boolean>; prepareInspectorWindow(): Promise<string>; setTitleBarTheme(theme: Exclude<ThemeMode, 'system'>): Promise<boolean>; onOpenSettings(callback: () => void): () => void; /** Absolute path of a dropped or picked file; empty for clipboard data that never existed on disk. */ pathForFile(file: File): string }
   updates: {

@@ -1,8 +1,10 @@
 import * as stylex from '@stylexjs/stylex'
 import type { ReactNode, Ref } from 'react'
+import type { SessionLiveMap } from '@/app/session-live'
 import { SpacesPage } from '@/components/activity/SpacesPage'
+import type { ScopeAlertUnread } from '@/hooks/coordinatorAlertsMachine'
 import type { ActivityControls } from '@/hooks/useActivityControls'
-import type { ApexApi, MessageEnterAction, ProjectRecord, SessionRecord } from '@/types/api'
+import type { ApexApi, HarnessId, MessageEnterAction, ProjectRecord, SessionRecord } from '@/types/api'
 
 export interface ActivityPageProps {
   renderInspector?(content: ReactNode): ReactNode
@@ -12,9 +14,16 @@ export interface ActivityPageProps {
   sessions: SessionRecord[]
   projects: ProjectRecord[]
   controls?: ActivityControls
+  liveBySession?: SessionLiveMap
   showReasoning?: boolean
   showTools?: boolean
   messageEnterAction?: MessageEnterAction
+  onOpenSession?(session: SessionRecord): void
+  onOpenSessionReference?(sessionId: string, harness: HarnessId): void
+  selectedScopeId?: string
+  scopeRequestToken?: number
+  onSelectedScopeChange?(scopeId: string): void
+  unreadByScope?: Readonly<Record<string, ScopeAlertUnread>>
 }
 
 const styles = stylex.create({ content: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } })
