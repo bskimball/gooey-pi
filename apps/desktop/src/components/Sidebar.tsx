@@ -49,6 +49,11 @@ import { SidebarSubagents, sidebarSubagentRows } from './SidebarSubagents'
 
 const sidebarLayoutStyles = stylex.create({
   titleActions: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flexGrow: 1, justifyContent: 'flex-end' },
+  inlineTitleActions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 },
+  collapsedTitlebar: { height: 0, flexBasis: 0, overflow: 'hidden' },
+  topPrimary: { paddingTop: 8 },
+  searchRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
+  searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   instantDestination: { '::before': { transition: 'none' } },
   quotaSelected: { '--i': '4' },
   windowsOverlayTitlebar: { columnGap: 2 },
@@ -427,34 +432,52 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
           : { x: SIDEBAR_DOCK_TRANSITION, opacity: SIDEBAR_OPACITY_TRANSITION }}
       >
       <span className="ink-bloom" aria-hidden="true" />
-      <div className={`sidebar__titlebar drag-region ${stylex.props(baseStyles.dragRegion, sidebarStyles.sidebarTitlebar, overlay && platform === 'win32' && sidebarLayoutStyles.windowsOverlayTitlebar).className ?? ""}`}>
-        <div className={`traffic-light-clearance ${stylex.props(workbenchStyles.trafficLightClearance).className ?? ""}`} aria-hidden="true" />
-        {/* Compact navigation also provides a close button within its focus trap. */}
-        {overlay ? <IconButton className={`sidebar__toggle no-drag ${stylex.props(baseStyles.noDrag).className}`}  label={`Hide sidebar (${sidebarShortcut})`} onClick={onClose}><SidebarLeft size={16} /></IconButton> : null}
-        <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.titleActions).className ?? ''}`}>
-          {activeView !== 'session' && projects.length > 0 ? (
-            <IconButton className={stylex.props(baseStyles.noDrag).className} label={`New session (${shortcutLabel(platform, ['Primary', 'N'])})`} onClick={() => onNewSession()}><NotePencil size={16} /></IconButton>
-          ) : null}
-        </div>
-      </div>
+      {(() => {
+        const showNewSession = activeView !== 'session' && projects.length > 0
+        const collapseTitlebar = !overlay && platform !== 'darwin'
+        const newSessionButton = showNewSession ? (
+          <IconButton className={stylex.props(baseStyles.noDrag).className} label={`New session (${shortcutLabel(platform, ['Primary', 'N'])})`} onClick={() => onNewSession()}><NotePencil size={16} /></IconButton>
+        ) : null
+        return (
+          <>
+            <div className={`sidebar__titlebar drag-region ${stylex.props(baseStyles.dragRegion, sidebarStyles.sidebarTitlebar, overlay && platform === 'win32' && sidebarLayoutStyles.windowsOverlayTitlebar, collapseTitlebar && sidebarLayoutStyles.collapsedTitlebar).className ?? ""}`}>
+              <div className={`traffic-light-clearance ${stylex.props(workbenchStyles.trafficLightClearance).className ?? ""}`} aria-hidden="true" />
+              {/* Compact navigation also provides a close button within its focus trap. */}
+              {overlay ? <IconButton className={`sidebar__toggle no-drag ${stylex.props(baseStyles.noDrag).className}`}  label={`Hide sidebar (${sidebarShortcut})`} onClick={onClose}><SidebarLeft size={16} /></IconButton> : null}
+              {!collapseTitlebar ? (
+                <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.titleActions).className ?? ''}`}>
+                  {newSessionButton}
+                </div>
+              ) : null}
+            </div>
 
-      <nav className={`sidebar__primary ${stylex.props(sidebarStyles.sidebarPrimary).className ?? ""}`} aria-label="Primary">
-        <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch).className ?? ""}`}>
-          <MagnifyingGlass size={13} />
-          <input id="session-search" ref={searchRef} value={query}
-            onChange={(event) => { setQuery(event.target.value); setSearchLimits({}) }}
-            placeholder="Search projects and sessions" aria-label="Search projects and sessions"
-            aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
-          {query ? <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton> : null}
-        </div>
-        <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, skipEnter && sidebarLayoutStyles.instantDestination, activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
-          <button type="button" title={t('nav.projects')} aria-current={activeView === 'projects' ? 'page' : undefined} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
-          <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}><Stack size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span></button>
-          <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
-          <button type="button" title={t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
-          <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
-        </div>
-      </nav>
+            <nav className={`sidebar__primary ${stylex.props(sidebarStyles.sidebarPrimary, collapseTitlebar && sidebarLayoutStyles.topPrimary).className ?? ""}`} aria-label="Primary">
+              <div {...stylex.props(sidebarLayoutStyles.searchRow)}>
+                <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch, sidebarLayoutStyles.searchField).className ?? ""}`}>
+                  <MagnifyingGlass size={13} />
+                  <input id="session-search" ref={searchRef} value={query}
+                    onChange={(event) => { setQuery(event.target.value); setSearchLimits({}) }}
+                    placeholder="Search projects and sessions" aria-label="Search projects and sessions"
+                    aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
+                  {query ? <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton> : null}
+                </div>
+                {collapseTitlebar && newSessionButton ? (
+                  <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.inlineTitleActions).className ?? ''}`}>
+                    {newSessionButton}
+                  </div>
+                ) : null}
+              </div>
+              <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, skipEnter && sidebarLayoutStyles.instantDestination, activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
+                <button type="button" title={t('nav.projects')} aria-current={activeView === 'projects' ? 'page' : undefined} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
+                <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}><Stack size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span></button>
+                <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
+                <button type="button" title={t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
+                <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
+              </div>
+            </nav>
+          </>
+        )
+      })()}
 
       <motion.div ref={scrollRef} layoutScroll className={`sidebar__scroll scroll-area ${stylex.props(baseStyles.scrollArea, sidebarStyles.sidebarScroll).className ?? ""}`}>
         {normalized ? null : (

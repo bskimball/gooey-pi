@@ -19,7 +19,7 @@ import {
   type PiHydraTier,
 } from '@/lib/harness'
 import { ModelPicker } from './ModelPicker'
-import { CaretDown, Lightning, SlidersHorizontal, Warning } from './icons'
+import { CaretDown, Check, Lightning, SlidersHorizontal, Warning } from './icons'
 
 export interface ActiveConfigOverviewProps {
   dock?: boolean
@@ -59,8 +59,36 @@ const styles = stylex.create({
     gap: 2,
   },
   dockTrigger: {
-    height: 30, fontSize: 'var(--fs-ui)', color: 'var(--text-secondary)',
-    flexShrink: 0, maxWidth: '55%',
+    height: 30,
+    paddingInline: 6,
+    borderWidth: 0,
+    fontSize: 'var(--fs-ui)',
+    fontWeight: 540,
+    color: { default: 'var(--text-secondary)', ':hover:not(:disabled)': 'var(--text)' },
+    backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
+    cursor: { default: 'pointer', ':disabled': 'default' },
+    opacity: { default: 1, ':disabled': 0.6 },
+  },
+  dockLabel: { flexShrink: 0, maxWidth: '38%' },
+  effortList: {
+    left: 'auto',
+    right: 0,
+    width: 'min(160px, calc(100vw - 24px))',
+    paddingBlock: 5,
+    paddingInline: 5,
+    gap: 2,
+  },
+  effortOption: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 30,
+    paddingInline: 8,
+    borderRadius: 'var(--radius-sm)',
+    color: 'var(--text)',
+    fontSize: 'var(--fs-ui)',
+    backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)', ':focus-visible': 'var(--surface-hover)' },
+    cursor: 'pointer',
   },
   trigger: {
     display: 'inline-flex',
@@ -326,6 +354,14 @@ function EffortDetents({ levels, effort, onChange, disabled, instant }: {
   )
 }
 
+function positionDockMenu(trigger: HTMLButtonElement) {
+  const composer = trigger.closest('.composer')
+  if (!composer) return
+  const { top } = composer.getBoundingClientRect()
+  const distance = top > 340 ? trigger.getBoundingClientRect().top - top + 10 : 8
+  trigger.parentElement?.style.setProperty('--overview-gap', distance + 'px')
+}
+
 function resolveModel(
   key: string,
   modelsByProvider: ReadonlyMap<string, ApexModelDescriptor[]>,
@@ -378,7 +414,11 @@ export function ActiveConfigOverview({
   reasoningLevels, onModelChange, onEffortChange, disabled,
   onOpenSettings,
 }: ActiveConfigOverviewProps) {
-  const [open, setOpen] = useState(false)
+  const [menu, setMenu] = useState<'setup' | 'effort' | null>(null)
+  const open = menu === 'setup'
+  const effortOpen = menu === 'effort'
+  const effortRef = useRef<HTMLButtonElement>(null)
+  const effortListId = useId()
   // React capture includes ModelPicker’s portaled Astryx layer, unlike DOM.contains().
   const insidePress = useRef<PointerEvent | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -390,16 +430,17 @@ export function ActiveConfigOverview({
     || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
 
   useEffect(() => {
-    if (!open) return
+    if (!menu) return
     const onPointerDown = (event: PointerEvent) => {
-      if (event !== insidePress.current) setOpen(false)
+      if (event !== insidePress.current) setMenu(null)
       insidePress.current = null
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
-        setOpen(false)
-        triggerRef.current?.focus()
+        setMenu(null)
+        const trigger = menu === 'effort' ? effortRef : triggerRef
+        trigger.current?.focus()
       }
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -408,7 +449,7 @@ export function ActiveConfigOverview({
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [open])
+  }, [menu])
 
   const showMode = harness === 'pi' && !conversationOnly
   const modeOption = useMemo(
@@ -445,27 +486,20 @@ export function ActiveConfigOverview({
   const tooltipText = modeSummary ? `${modeSummary} — ${modelSummary}` : modelSummary
 
   const directPicker = dock && onModelChange && !(showMode && mode === 'fusion')
-  const showSummary = modeSummary && (!directPicker || mode !== 'apex')
+  const showSetup = !directPicker || showMode
+  const canChooseEffort = directPicker && !disabled && onEffortChange && reasoningLevels && reasoningLevels.length > 1
+  useEffect(() => {
+    if ((effortOpen && !canChooseEffort) || (open && !showSetup)) setMenu(null)
+  }, [canChooseEffort, effortOpen, open, showSetup])
+
   if (!showMode && !model) return null
 
   return (
     <div onPointerDownCapture={(event) => { insidePress.current = event.nativeEvent }} className={`active-config-overview ${stylex.props(styles.root, directPicker && styles.dockRoot).className ?? ''}`}>
-      {directPicker && (
-        <ModelPicker
-          value={model}
-          providers={providers}
-          modelsByProvider={modelsByProvider}
-          onChange={onModelChange}
-          onOpenSettings={onOpenSettings}
-          onOpen={() => setOpen(false)}
-          disabled={disabled}
-          unavailableLabel={activeModel.label}
-        />
-      )}
-      <button
+      {showSetup && <button
         ref={triggerRef}
         type="button"
-        className={`active-config-overview__trigger ${stylex.props(styles.trigger, directPicker && styles.dockTrigger, open && styles.triggerOpen).className ?? ''}`}
+        className={`active-config-overview__trigger ${stylex.props(styles.trigger, dock && styles.dockTrigger, directPicker && styles.dockLabel, open && styles.triggerOpen).className ?? ''}`}
         aria-label="Active mode and models"
         aria-description={tooltipText}
         aria-haspopup="dialog"
@@ -473,21 +507,98 @@ export function ActiveConfigOverview({
         aria-controls={open ? popoverId : undefined}
         title={tooltipText}
         onClick={(event) => {
-          const trigger = event.currentTarget
-          const composer = trigger.closest('.composer')
-          if (dock && composer) {
-            const { top } = composer.getBoundingClientRect()
-            const distance = top > 340 ? trigger.getBoundingClientRect().top - top + 10 : 8
-            trigger.parentElement?.style.setProperty('--overview-gap', distance + 'px')
-          }
-          setOpen((current) => !current)
+          if (dock) positionDockMenu(event.currentTarget)
+          setMenu(open ? null : 'setup')
         }}
       >
-        {showSummary ? <span {...stylex.props(styles.mode)}>{modeSummary}</span> : null}
-        {showSummary ? <span {...stylex.props(styles.sep)} aria-hidden="true">·</span> : null}
-        <span {...stylex.props(styles.model)}>{directPicker ? THINKING_LABELS[effort] : modelSummary}</span>
+        {modeSummary && <span {...stylex.props(directPicker ? styles.model : styles.mode)}>{modeSummary}</span>}
+        {modeSummary && !directPicker && <span {...stylex.props(styles.sep)} aria-hidden="true">·</span>}
+        {!directPicker && <span {...stylex.props(styles.model)}>{modelSummary}</span>}
         {dock && <CaretDown size={11} aria-hidden="true" />}
-      </button>
+      </button>}
+      {directPicker && (
+        <>
+          <ModelPicker
+            value={model}
+            providers={providers}
+            modelsByProvider={modelsByProvider}
+            onChange={onModelChange}
+            onOpenSettings={onOpenSettings}
+            onOpen={() => setMenu(null)}
+            disabled={disabled}
+            unavailableLabel={activeModel.label}
+          />
+          <button
+            ref={effortRef}
+            type="button"
+            {...stylex.props(styles.trigger, styles.dockTrigger, styles.dockLabel, effortOpen && styles.triggerOpen)}
+            aria-label={`Reasoning effort: ${THINKING_LABELS[effort]}`}
+            aria-haspopup="listbox"
+            aria-expanded={effortOpen}
+            aria-controls={effortOpen ? effortListId : undefined}
+            disabled={!canChooseEffort}
+            onClick={(event) => {
+              positionDockMenu(event.currentTarget)
+              setMenu(effortOpen ? null : 'effort')
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                event.preventDefault()
+                event.currentTarget.click()
+              }
+            }}
+          >
+            <span {...stylex.props(styles.model)}>{THINKING_LABELS[effort]}</span>
+            {canChooseEffort && <CaretDown size={11} aria-hidden="true" />}
+          </button>
+          {effortOpen && canChooseEffort && (
+            <div
+              id={effortListId}
+              role="listbox"
+              aria-label="Reasoning effort"
+              {...stylex.props(styles.popover, styles.effortList)}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== effortRef.current) setMenu(null)
+              }}
+            >
+              {reasoningLevels.map((level, index) => (
+                <button
+                  key={level}
+                  type="button"
+                  role="option"
+                  aria-selected={level === effort}
+                  autoFocus={index === Math.max(0, reasoningLevels.indexOf(effort))}
+                  tabIndex={-1}
+                  {...stylex.props(styles.effortOption)}
+                  onClick={() => {
+                    if (level !== effort) onEffortChange(level)
+                    setMenu(null)
+                    effortRef.current?.focus()
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Tab' && event.shiftKey) {
+                      event.preventDefault()
+                      setMenu(null)
+                      effortRef.current?.focus()
+                      return
+                    }
+                    const count = reasoningLevels.length
+                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1
+                      : event.key === 'ArrowUp' ? (index + count - 1) % count
+                      : event.key === 'ArrowDown' ? (index + 1) % count : undefined
+                    if (next === undefined) return
+                    event.preventDefault()
+                    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+                  }}
+                >
+                  {THINKING_LABELS[level]}
+                  {level === effort && <Check size={14} aria-hidden="true" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
       <AnimatePresence initial={false}>
         {open ? (
           <motion.div
@@ -506,7 +617,7 @@ export function ActiveConfigOverview({
                 type="button"
                 {...stylex.props(styles.configure)}
                 onClick={() => {
-                  setOpen(false)
+                  setMenu(null)
                   onOpenSettings()
                 }}
               >

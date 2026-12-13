@@ -1,11 +1,9 @@
-import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
-import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { ArrowLineDown, ArrowsClockwise, ArrowUUpLeft, CircleNotch, File, FileCode, GitBranch, Sparkle } from '../icons'
+import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, File, FileCode, GitBranch, Sparkle } from '../icons'
 import { AnimatePresence } from 'motion/react'
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSplitDiffRows, parseUnifiedDiffWithLineNumbers, type EnrichedDiffLine } from '@/lib/word-diff'
@@ -16,12 +14,77 @@ import type { GitStatus } from '@/types/api'
 import { boundLines } from '@/lib/render-bounds'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { EmptyState, ApexButton, IconButton, Modal, Segmented } from '../ui'
+import { EmptyState, ApexButton, IconButton, Modal } from '../ui'
 import { changesPanelMachine } from './changesPanelMachine'
 import { ContextExcerpt } from '../ContextExcerpt'
 
 const MAX_RENDERED_DIFF_CHARACTERS = 2 * 1024 * 1024
 const MAX_RENDERED_DIFF_LINES = 4_000
+
+const styles = stylex.create({
+  toolbar: {
+    flexWrap: 'nowrap',
+    columnGap: 6,
+    paddingTop: 0,
+    paddingBottom: 0,
+    paddingRight: 8,
+    borderBottomColor: 'var(--border-subtle)',
+  },
+  branch: { minWidth: 0, color: 'var(--text-secondary)', whiteSpace: 'nowrap' },
+  branchName: { fontSize: 'var(--fs-meta)', fontWeight: 500 },
+  scope: { display: 'flex', alignSelf: 'stretch', columnGap: 10, marginRight: 6 },
+  scopeButton: {
+    paddingInline: 2,
+    paddingTop: 2,
+    borderBottomWidth: 2,
+    borderBottomStyle: 'solid',
+    borderBottomColor: 'transparent',
+    backgroundColor: 'transparent',
+    fontSize: 'var(--fs-meta)',
+    fontWeight: 550,
+    color: { default: 'var(--text-secondary)', ':hover': 'var(--text)' },
+    ':focus-visible': { outline: '2px solid var(--focus)', outlineOffset: -2 },
+  },
+  selectedScope: { color: 'var(--text)', borderBottomColor: 'var(--interaction-accent, var(--apex))' },
+  action: { fontSize: 'var(--fs-meta)', paddingInline: 6, whiteSpace: 'nowrap' },
+  commit: {
+    backgroundColor: {
+      default: 'var(--surface-selected)',
+      ':hover': 'var(--surface-hover)',
+      ':disabled': 'transparent',
+    },
+  },
+  body: {
+    gridTemplateColumns: {
+      default: 'minmax(0, 1fr)',
+      '@container changes-panel (width > 520px)': {
+        default: '190px minmax(0, 1fr)',
+        '@media (max-width: 1180px)': '155px minmax(0, 1fr)',
+      },
+    },
+  },
+  files: {
+    borderRightWidth: { default: 1, '@container changes-panel (max-width: 520px)': 0 },
+    borderRightColor: 'var(--border-subtle)',
+    borderBottomColor: 'var(--border-subtle)',
+  },
+  header: {
+    // Keep the sticky headers opaque so scrolling content never shows through.
+    backgroundColor: 'var(--sidebar)',
+    borderBottomWidth: 0,
+    paddingRight: 6,
+    color: 'var(--text-secondary)',
+  },
+  fileCount: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' },
+  diffPane: { container: 'changes-diff / inline-size' },
+  diffHeader: { paddingTop: 5, paddingBottom: 5, columnGap: 6, rowGap: 4 },
+  diffPath: {
+    flexGrow: 1,
+    flexBasis: { default: 0, '@container changes-diff (max-width: 420px)': '100%' },
+    minHeight: 22,
+  },
+  diffActions: { marginLeft: 'auto', columnGap: 2 },
+})
 
 function generateCommitSummary(files: GitStatus['files']): string {
   const staged = files.filter((file) => file.staged)
@@ -216,22 +279,43 @@ export function ChangesPanel({ cwd, git, readOnly = false, onGrantProject, onRef
   }
   return (
     <div className={`changes-panel ${stylex.props(inspectorStyles.changesPanel).className ?? ""}`}>
-      <div className={`changes-toolbar ${stylex.props(inspectorStyles.changesToolbar).className ?? ""}`}>
-        <div className={`changes-toolbar__branch ${stylex.props(inspectorStyles.changesToolbarBranch).className ?? ""}`} title={`${git.branch ?? 'Repository'}${git.ahead ? ` · ${git.ahead} ahead` : ''}`}><GitBranch size={13} /><strong>{git.branch ?? 'Repository'}</strong>{git.ahead ? <small>{git.ahead} ahead</small> : null}</div>
-        <Segmented value={scope} label="Diff scope" options={[{ value: 'unstaged', label: 'Unstaged' }, { value: 'staged', label: 'Staged' }]} onChange={(value) => { if (value === 'unstaged' || value === 'staged') send({ type: 'SET_SCOPE', scope: value }) }} />
-        <ApexButton compact disabled={readOnly || !git.files.some((file) => file.staged)} onClick={() => send({ type: 'OPEN_COMMIT' })}>Commit</ApexButton>
-        <IconButton label="Refresh changes" onClick={() => void refreshGit()}><ArrowsClockwise className={[spinning ? 'spin' : '', stylex.props(spinning && activityStyles.spin, spinning && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={14} /></IconButton>
+      <div className={`changes-toolbar ${stylex.props(inspectorStyles.changesToolbar, styles.toolbar).className ?? ''}`}>
+        <div className={`changes-toolbar__branch ${stylex.props(inspectorStyles.changesToolbarBranch, styles.branch).className ?? ''}`} title={`${git.branch ?? 'Repository'}${git.ahead ? ` · ${git.ahead} ahead` : ''}`}>
+          <GitBranch size={13} />
+          <strong {...stylex.props(styles.branchName)}>{git.branch ?? 'Repository'}</strong>
+          {git.ahead ? <small aria-label={`${git.ahead} ahead`}>↑{git.ahead}</small> : null}
+        </div>
+        <div role="group" aria-label="Diff scope" {...stylex.props(styles.scope)}>
+          <button type="button" aria-pressed={scope === 'unstaged'} {...stylex.props(styles.scopeButton, scope === 'unstaged' && styles.selectedScope)} onClick={() => send({ type: 'SET_SCOPE', scope: 'unstaged' })}>Unstaged</button>
+          <button type="button" aria-pressed={scope === 'staged'} {...stylex.props(styles.scopeButton, scope === 'staged' && styles.selectedScope)} onClick={() => send({ type: 'SET_SCOPE', scope: 'staged' })}>Staged</button>
+        </div>
+        <ApexButton variant="quiet" compact xstyle={[styles.action, styles.commit]} disabled={readOnly || !git.files.some((file) => file.staged)} onClick={() => send({ type: 'OPEN_COMMIT' })}>Commit</ApexButton>
+        <IconButton size="small" label="Refresh changes" onClick={() => void refreshGit()}><ArrowsClockwise className={[spinning ? 'spin' : '', stylex.props(spinning && activityStyles.spin, spinning && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={14} /></IconButton>
       </div>
       {readOnly ? <div className={`changes-read-only ${stylex.props(inspectorStyles.changesReadOnly).className ?? ""}`} role="note"><span>This project is read-only because it was discovered from session history.</span>{onGrantProject ? <ApexButton compact onClick={() => void onGrantProject()}>Add project</ApexButton> : null}</div> : null}
       {actionError ? <Banner status="error" role="alert" title={actionError} /> : null}
-      <div className={`changes-body ${stylex.props(inspectorStyles.changesBody, [responsiveStyles.changesBody, responsiveLayoutStyles.changesBody]).className ?? ""}`}>
-        <div className={`file-changes scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.fileChanges).className ?? ""}`}>
-          <div className={`file-changes__header ${stylex.props(inspectorStyles.fileChangesHeader).className ?? ""}`}><span>{visibleFiles.length} changed {visibleFiles.length === 1 ? 'file' : 'files'}</span>{visibleFiles.length ? <ApexButton variant="quiet" compact disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', visibleFiles.map((file) => file.path))}>{scope === 'staged' ? 'Unstage all' : 'Stage all'}</ApexButton> : null}</div>
+      <div className={`changes-body ${stylex.props(inspectorStyles.changesBody, styles.body).className ?? ''}`}>
+        <div className={`file-changes scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.fileChanges, styles.files).className ?? ''}`}>
+          <div className={`file-changes__header ${stylex.props(inspectorStyles.fileChangesHeader, styles.header).className ?? ''}`}>
+            <span {...stylex.props(styles.fileCount)}>{visibleFiles.length} changed {visibleFiles.length === 1 ? 'file' : 'files'}</span>
+            {visibleFiles.length ? <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', visibleFiles.map((file) => file.path))}>{scope === 'staged' ? 'Unstage all' : 'Stage all'}</ApexButton> : null}
+          </div>
           {visibleFiles.map((file) => <button type="button" key={file.path} className={selectedPath === file.path ? 'is-selected' : ''} onClick={() => send({ type: 'SELECT_PATH', path: file.path })}><File size={13} /><FilePathLabel path={file.path} /><small className="additions">+{file.additions}</small><small className="deletions">−{file.deletions}</small><span className={`file-status ${stylex.props(inspectorStyles.fileStatus).className ?? ""}`}>{file.status}</span></button>)}
           {visibleFiles.length === 0 ? <div className="compact-state"><EmptyState title={`No ${scope} changes.`}>{null}</EmptyState></div> : null}
         </div>
-        <div className={`diff-pane scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.diffPane).className ?? ""}`}>
-          {selectedPath ? <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader).className ?? ""}`}><div><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>{!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}<div>{scope === 'unstaged' ? <ApexButton compact icon={<ArrowLineDown size={12} />} disabled={readOnly} onClick={() => void mutate('stage', [selectedPath])}>Stage</ApexButton> : <ApexButton compact icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => void mutate('unstage', [selectedPath])}>Unstage</ApexButton>}<ApexButton compact className="danger-action" icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => send({ type: 'OPEN_CONFIRM_UNDO', path: selectedPath })}>Undo changes</ApexButton></div></div> : null}
+        <div className={`diff-pane scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.diffPane, styles.diffPane).className ?? ''}`}>
+          {selectedPath ? (
+            <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader, styles.header, styles.diffHeader).className ?? ''}`}>
+              <div {...stylex.props(styles.diffPath)}><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>
+              {!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}
+              <div {...stylex.props(styles.diffActions)}>
+                <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', [selectedPath])}>
+                  {scope === 'staged' ? 'Unstage' : 'Stage'}
+                </ApexButton>
+                <ApexButton variant="quiet" compact xstyle={styles.action} className="danger-action" icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => send({ type: 'OPEN_CONFIRM_UNDO', path: selectedPath })}>Undo changes</ApexButton>
+              </div>
+            </div>
+          ) : null}
           {loading ? <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div> : <DiffView text={diff} path={activeSelectedPath} scope={scope} mode={mode} />}
         </div>
       </div>

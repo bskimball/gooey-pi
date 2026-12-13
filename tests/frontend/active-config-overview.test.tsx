@@ -122,6 +122,63 @@ describe('ActiveConfigOverview', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('shows Apex before the dock model and changes only effort from its own list', () => {
+    const onModelChange = vi.fn()
+    const onEffortChange = vi.fn()
+    const { onOpenSettings } = renderOverview({
+      dock: true, onModelChange, onEffortChange, reasoningLevels: ['off', 'medium', 'high'],
+    })
+    const triggers = [...container.querySelectorAll('button')]
+    expect(triggers.map((trigger) => trigger.textContent)).toEqual(['Apex', 'Claude Sonnet 4.5', 'Medium'])
+    const [mode, model, effort] = triggers
+    act(() => mode.click())
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Active setup')
+    act(() => effort.click())
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    const options = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.map((option) => option.textContent)).toEqual(['Off', 'Medium', 'High'])
+    expect(options[1].getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(options[1])
+    act(() => options[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })))
+    expect(document.activeElement).toBe(options[2])
+    expect(onEffortChange).not.toHaveBeenCalled()
+    act(() => options[2].click())
+    expect(onEffortChange).toHaveBeenCalledWith('high')
+    expect(onModelChange).not.toHaveBeenCalled()
+    expect(onOpenSettings).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(effort)
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+    act(() => effort.click())
+    act(() => model.click())
+    expect(effort.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[aria-label="Search models"]')).not.toBeNull()
+  })
+
+  it('dismisses dock effort without changing it and disables it when no choice is available', () => {
+    const config: Partial<ActiveConfigOverviewProps> = {
+      dock: true, onModelChange: vi.fn(), onEffortChange: vi.fn(), reasoningLevels: ['medium', 'high'],
+    }
+    renderOverview(config)
+    const effort = container.querySelector<HTMLButtonElement>('[aria-label="Reasoning effort: Medium"]')!
+    act(() => effort.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })))
+    expect(effort.getAttribute('aria-expanded')).toBe('true')
+    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(effort.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(effort)
+    act(() => effort.click())
+    act(() => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })))
+    expect(effort.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(effort)
+    act(() => effort.click())
+    act(() => document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+    expect(effort.getAttribute('aria-expanded')).toBe('false')
+    expect(config.onEffortChange).not.toHaveBeenCalled()
+    renderOverview({ ...config, disabled: true })
+    expect(effort.disabled).toBe(true)
+    renderOverview({ ...config, reasoningLevels: ['medium'] })
+    expect(effort.disabled).toBe(true)
+  })
+
   it('selects a model inside the nested picker without dismissing the overview', () => {
     const onModelChange = vi.fn()
     renderOverview({ onModelChange })
@@ -175,17 +232,17 @@ describe('ActiveConfigOverview', () => {
     expect(container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!.disabled).toBe(true)
   })
 
-  it('renders Fusion lead and sidekick models and closes on Escape', () => {
+  it.each([false, true])('renders Fusion lead and sidekick models and closes on Escape (dock: %s)', (dock) => {
     renderOverview({
-      mode: 'fusion', onModelChange: vi.fn(), onEffortChange: vi.fn(), reasoningLevels: ['off', 'medium'],
+      dock, mode: 'fusion', onModelChange: vi.fn(), onEffortChange: vi.fn(), reasoningLevels: ['off', 'medium'],
       fusionPair: {
         lead: { provider: 'anthropic', modelId: 'claude-opus-4-6', thinking: 'high' },
         sidekick: { provider: 'openai', modelId: 'gpt-5.4', thinking: 'medium' },
       },
     })
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Active mode and models"]')!
-    expect(trigger.textContent).toContain('Fusion')
-    expect(trigger.textContent).toContain('Claude Opus 4.6 + GPT-5.4')
+    expect(trigger.textContent).toMatch(/^Fusion.*Claude Opus 4.6 \+ GPT-5.4/)
+    expect(container.querySelector('[aria-haspopup="listbox"]')).toBeNull()
 
     act(() => trigger.click())
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!

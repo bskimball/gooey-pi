@@ -7,6 +7,51 @@ import { CaretRight, Check, WarningCircle } from '../icons'
 import { collapseMotionProps, useInstantMotion } from '../ContentMotion'
 import type { EffectiveCapability, EffectiveInstructionSource, EffectiveRunConfig, RuntimeInfo } from '@/types/api'
 
+const styles = stylex.create({
+  body: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', rowGap: 14, paddingTop: 8, paddingBottom: 4 },
+  metadata: {
+    display: 'grid',
+    gridTemplateColumns: 'max-content minmax(0, 1fr)',
+    alignItems: 'baseline',
+    columnGap: 12,
+    rowGap: 4,
+    margin: 0,
+    color: 'var(--text-tertiary)',
+    fontSize: 'var(--fs-ui)',
+  },
+  value: { margin: 0, color: 'var(--text)', textAlign: 'right', overflowWrap: 'anywhere' },
+  subhead: { flexWrap: 'wrap', rowGap: 2, marginTop: 0, marginBottom: 6 },
+  heading: { color: 'var(--text-secondary)' },
+  list: {
+    display: 'grid',
+    columnGap: 12,
+    rowGap: 2,
+    margin: 0,
+    padding: 0,
+    listStyle: 'none',
+    color: 'var(--text-secondary)',
+    fontSize: 'var(--fs-ui)',
+  },
+  sources: { gridTemplateColumns: 'minmax(0, 1fr) max-content max-content' },
+  source: { display: 'grid', gridColumn: '1 / -1', gridTemplateColumns: 'subgrid', columnGap: 'normal' },
+  path: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  scope: { color: 'var(--text-tertiary)', fontSize: 'var(--fs-meta)' },
+  size: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' },
+  extensions: { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' },
+  extension: {
+    minWidth: 0,
+    columnGap: 6,
+    padding: 0,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
+    fontSize: 'inherit',
+    fontWeight: 400,
+    overflowWrap: 'anywhere',
+  },
+  check: { flexShrink: 0, color: 'var(--text-tertiary)' },
+  warning: { flexShrink: 0, color: 'var(--warning)' },
+})
+
 const NOT_REPORTED = 'Not yet reported'
 
 const CAPABILITY_LABELS: Record<string, string> = {
@@ -106,60 +151,62 @@ export function RunConfigSection({ runtime, behaviorMode, cwd, sessionKey }: Run
       <AnimatePresence initial={false}>
         {open ? (
           <motion.div {...collapseMotionProps(instant)}>
-            <div id={bodyId} className={`run-config__body ${stylex.props(inspectorStyles.runConfigBody).className ?? ""}`}>
-              <dl className={`run-config__grid ${stylex.props(inspectorStyles.runConfigGrid).className ?? ""}`}>
-                <div className={`run-config__stat run-config__stat--wide ${stylex.props(inspectorStyles.runConfigStat, inspectorStyles.runConfigStatWide).className ?? ""}`}>
-                  <dt>Model</dt>
-                  <dd title={model ?? undefined}>{model ?? NOT_REPORTED}</dd>
-                </div>
-                <div className={`run-config__stat ${stylex.props(inspectorStyles.runConfigStat).className ?? ""}`}>
-                  <dt>Effort</dt>
-                  <dd>{effort ?? NOT_REPORTED}</dd>
-                </div>
-                <div className={`run-config__stat ${stylex.props(inspectorStyles.runConfigStat).className ?? ""}`}>
-                  <dt>Mode</dt>
-                  <dd>{behaviorMode ?? NOT_REPORTED}</dd>
-                </div>
+            <div id={bodyId} className={`run-config__body ${stylex.props(styles.body).className ?? ''}`}>
+              <dl {...stylex.props(styles.metadata)}>
+                <dt>Model</dt>
+                <dd {...stylex.props(styles.value)} title={model ?? undefined}>{model ?? NOT_REPORTED}</dd>
+                <dt>Effort</dt>
+                <dd {...stylex.props(styles.value)}>{effort ?? NOT_REPORTED}</dd>
+                <dt>Mode</dt>
+                <dd {...stylex.props(styles.value)}>{behaviorMode ?? NOT_REPORTED}</dd>
               </dl>
               {config === undefined ? null : config === null ? <p className={`run-config__empty ${stylex.props(inspectorStyles.runConfigEmpty).className ?? ""}`}>Loading…</p> : (
                 <>
-                  <div className={`run-config__subhead ${stylex.props(inspectorStyles.runConfigSubhead).className ?? ""}`}>
-                    <h4>Instructions &amp; skills</h4>
-                    <span>
-                      {config.instructionSources.length} {config.instructionSources.length === 1 ? 'file' : 'files'}
-                      {totalSkills > 0 ? ` · ${totalSkills} ${totalSkills === 1 ? 'skill' : 'skills'}` : ''}
-                    </span>
+                  <div>
+                    <div className={`run-config__subhead ${stylex.props(inspectorStyles.runConfigSubhead, styles.subhead).className ?? ''}`}>
+                      <h4 {...stylex.props(styles.heading)}>Instructions &amp; skills</h4>
+                      <span>
+                        {config.instructionSources.length} {config.instructionSources.length === 1 ? 'file' : 'files'}
+                        {totalSkills > 0 ? ` · ${totalSkills} ${totalSkills === 1 ? 'skill' : 'skills'}` : ''}
+                      </span>
+                    </div>
+                    {config.instructionSources.length || config.skillDirs.length ? (
+                      <ul className={`run-config__items ${stylex.props(styles.list, styles.sources).className ?? ''}`}>
+                        {config.instructionSources.map((source) => (
+                          <li key={source.path} title={source.path} {...stylex.props(styles.source)}>
+                            <span {...stylex.props(styles.path)}>{source.scope === 'user' ? source.kind : shortPath(source.path, cwd)}</span>
+                            <span {...stylex.props(styles.scope)}>{SCOPE_LABELS[source.scope]}</span>
+                            <small {...stylex.props(styles.size)}>{formatBytes(source.bytes)}</small>
+                          </li>
+                        ))}
+                        {config.skillDirs.map((dir) => (
+                          <li key={dir.path} title={dir.path} {...stylex.props(styles.source)}>
+                            <span {...stylex.props(styles.path)}>{shortPath(dir.path, cwd)}</span>
+                            <span {...stylex.props(styles.scope)}>Skills</span>
+                            <small {...stylex.props(styles.size)}>{dir.count}</small>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <p {...stylex.props(inspectorStyles.runConfigEmpty)}>No instruction files found</p>}
                   </div>
-                  {config.instructionSources.length || config.skillDirs.length ? (
-                    <ul className={`run-config__items ${stylex.props(inspectorStyles.runConfigItems).className ?? ""}`}>
-                      {config.instructionSources.map((source) => (
-                        <li key={source.path} title={source.path}>
-                          <span className={`run-config__path ${stylex.props(inspectorStyles.runConfigPath).className ?? ""}`}>{source.scope === 'user' ? source.kind : shortPath(source.path, cwd)}</span>
-                          <span className={[`run-config__scope is-${source.scope}`, stylex.props(inspectorStyles.runConfigScope, source.scope === "project" && inspectorStyles.runConfigScopeIsProject).className].filter(Boolean).join(' ')}>{SCOPE_LABELS[source.scope]}</span>
-                          <small>{formatBytes(source.bytes)}</small>
-                        </li>
-                      ))}
-                      {config.skillDirs.map((dir) => (
-                        <li key={dir.path} title={dir.path}>
-                          <span className={`run-config__path ${stylex.props(inspectorStyles.runConfigPath).className ?? ""}`}>{shortPath(dir.path, cwd)}</span>
-                          <span className={`run-config__scope is-skills ${stylex.props(inspectorStyles.runConfigScope, inspectorStyles.runConfigScopeIsSkills).className ?? ""}`}>Skills</span>
-                          <small>{dir.count}</small>
+                  <div>
+                    <div className={`run-config__subhead ${stylex.props(inspectorStyles.runConfigSubhead, styles.subhead).className ?? ''}`}>
+                      <h4 {...stylex.props(styles.heading)}>Bundled extensions</h4>
+                      <span>{presentExtensions}/{config.injectedCapabilities.length} bundled</span>
+                    </div>
+                    <ul className={`run-config__chips ${stylex.props(styles.list, styles.extensions).className ?? ''}`}>
+                      {config.injectedCapabilities.map((item) => (
+                        <li
+                          key={item.capability}
+                          title={`${item.filename} (${item.present ? 'bundled' : 'missing'})`}
+                          className={`${item.present ? 'is-present' : 'is-missing'} ${stylex.props(styles.extension).className ?? ''}`}
+                        >
+                          {item.present ? <Check size={12} aria-hidden="true" {...stylex.props(styles.check)} /> : <WarningCircle size={12} aria-hidden="true" {...stylex.props(styles.warning)} />}
+                          <span>{capabilityLabel(item)}</span>
                         </li>
                       ))}
                     </ul>
-                  ) : <p className={`run-config__empty ${stylex.props(inspectorStyles.runConfigEmpty).className ?? ""}`}>No instruction files found</p>}
-                  <div className={`run-config__subhead ${stylex.props(inspectorStyles.runConfigSubhead).className ?? ""}`}>
-                    <h4>Bundled extensions</h4>
-                    <span>{presentExtensions}/{config.injectedCapabilities.length} bundled</span>
                   </div>
-                  <ul className={`run-config__chips ${stylex.props(inspectorStyles.runConfigChips).className ?? ""}`}>
-                    {config.injectedCapabilities.map((item) => (
-                      <li key={item.capability} title={`${item.filename} (${item.present ? 'bundled' : 'missing'})`} className={item.present ? 'is-present' : 'is-missing'}>
-                        {item.present ? <Check size={11} aria-hidden="true" /> : <WarningCircle size={11} aria-hidden="true" />}
-                        <span>{capabilityLabel(item)}</span>
-                      </li>
-                    ))}
-                  </ul>
                 </>
               )}
             </div>

@@ -1340,7 +1340,9 @@ describe("Composer sendSignal", () => {
 			reasoningLevels: ["low", "medium"],
 		} satisfies Partial<ComponentProps<typeof Composer>>;
 		renderComposer({ composerProps });
-		expect([...document.querySelectorAll('.composer__controls button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Add context', 'Chat settings', 'Choose model: Vision', 'Active mode and models']);
+		expect([...document.querySelectorAll('.composer__controls button')].map((button) => button.getAttribute('aria-label'))).toEqual([
+			'Add context', 'Chat settings', 'Active mode and models', 'Choose model: Vision', 'Reasoning effort: Medium',
+		]);
 		act(() => document.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
 		const container = document.body;
 		const labels = () =>
