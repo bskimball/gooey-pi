@@ -48,12 +48,14 @@ export function useSharedBrowserSelection(tab: AgentBrowserTabRecord | undefined
   } : undefined
   return {
     annotation, processing, error: (capture?.key === captureKey && !element?.preview ? capture.error : undefined) ?? (clearError?.key === captureKey ? clearError.error : undefined),
-    consume: () => {
-      if (!tab) return
-      consumedCaptures.set(tab.tabId, captureKey)
+    captureKey: active ? captureKey : '',
+    consume: (target?: { tabId: string; sessionFile: string; captureKey: string; captureId?: string }) => {
+      const submitted = target ?? (tab && { tabId: tab.tabId, sessionFile: tab.sessionFile, captureKey, captureId: element?.captureId })
+      if (!submitted) return
+      consumedCaptures.set(submitted.tabId, submitted.captureKey)
       setDeliveryRevision((revision) => revision + 1)
-      void window.apex?.browser?.clearSelection?.(tab.sessionFile, tab.tabId, element?.captureId)?.catch(
-        (err: unknown) => setClearError({ key: captureKey, error: err instanceof Error ? err.message : String(err) }),
+      void window.apex?.browser?.clearSelection?.(submitted.sessionFile, submitted.tabId, submitted.captureId)?.catch(
+        (err: unknown) => setClearError({ key: submitted.captureKey, error: err instanceof Error ? err.message : String(err) }),
       )
     },
   }

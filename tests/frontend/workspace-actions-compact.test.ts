@@ -228,7 +228,8 @@ describe('image prompt admission', () => {
     { streaming: false, owned: false, intent: 'queue' as const, commandType: 'prompt' },
     { streaming: true, owned: true, intent: 'steer' as const, commandType: 'steer' },
     { streaming: true, owned: false, intent: 'queue' as const, commandType: 'follow_up' },
-  ])('rejects $commandType when an extension handles the message without delivery', async ({ streaming, owned, intent, commandType }) => {
+    { streaming: true, owned: true, intent: 'queue' as const, commandType: 'follow_up' },
+  ])('rejects $commandType when an extension handles the message without delivery (owned: $owned)', async ({ streaming, owned, intent, commandType }) => {
     const state = fixture({ runtime: runtime('image-runtime', streaming), ownsStreaming: owned })
     state.command.mockResolvedValue({ data: { disposition: 'handled' } })
     await expect(state.actions.sendPrompt('Explain this screenshot', images, intent)).rejects.toThrow('extension')
@@ -240,11 +241,16 @@ describe('image prompt admission', () => {
     { streaming: false, owned: false, intent: 'queue' as const, disposition: 'started', commandType: 'prompt' },
     { streaming: true, owned: true, intent: 'steer' as const, disposition: 'queued', commandType: 'steer' },
     { streaming: true, owned: false, intent: 'queue' as const, disposition: 'queued', commandType: 'follow_up' },
-  ])('delivers text and images together through $commandType', async ({ streaming, owned, intent, disposition, commandType }) => {
+    { streaming: true, owned: true, intent: 'queue' as const, disposition: 'queued', commandType: 'follow_up' },
+  ])('delivers text and images together through $commandType (owned: $owned)', async ({ streaming, owned, intent, disposition, commandType }) => {
     const state = fixture({ runtime: runtime('image-runtime', streaming), ownsStreaming: owned })
     state.command.mockResolvedValue({ data: { disposition } })
     await expect(state.actions.sendPrompt('Explain this screenshot', images, intent)).resolves.toBeUndefined()
     expect(state.command).toHaveBeenCalledWith('image-runtime', expect.objectContaining({ type: commandType, message: 'Explain this screenshot', images }))
+    if (commandType === 'follow_up') {
+      expect(state.queuePrompt).not.toHaveBeenCalled()
+      expect(state.messages()).toMatchObject([{ role: 'user', parts: [{ type: 'text', text: 'Explain this screenshot' }, ...images] }])
+    }
   })
 
   it('completes a text-only queued input handled by an extension without scheduling retries', async () => {

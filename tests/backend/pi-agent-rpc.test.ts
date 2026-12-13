@@ -466,6 +466,38 @@ describe('finish task', () => {
 })
 
 describe('run receipts', () => {
+  it('returns the accepted prompt response when clearing finished status fails', async () => {
+    const fake = fakePiAgent({ receipts: true })
+    const manager = piManager(fake.executable)
+    const runtime = await manager.start({ cwd: fake.cwd })
+    const failure = new Error('Cannot clear finished status')
+    manager.setPromptAcceptedListener(() => { throw failure })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(manager.command(runtime.runtimeId, { type: 'prompt', message: 'resume' })).resolves.toMatchObject({ success: true, data: { disposition: 'started' } })
+      expect(log).toHaveBeenCalledWith('Prompt was accepted but finished status could not be cleared:', failure)
+    } finally { log.mockRestore() }
+  })
+
+  it('returns the accepted prompt response when the final receipt write fails', async () => {
+    const fake = fakePiAgent({ receipts: true })
+    const manager = piManager(fake.executable)
+    const runtime = await manager.start({ cwd: fake.cwd })
+    const storage = join(fake.cwd, 'run-receipts')
+    manager.setRunReceipts(new RunReceipts(storage, async (path) => path))
+    writeFileSync(join(fake.cwd, 'allow-baseline'), '')
+    const receiptsDir = join(storage, 'receipts')
+    manager.setPromptAcceptedListener(() => rmSync(receiptsDir, { recursive: true }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(manager.command(runtime.runtimeId, { type: 'prompt', message: 'resume' })).resolves.toMatchObject({ success: true, data: { disposition: 'started' } })
+      expect(log).toHaveBeenCalledWith('Could not finalize run receipt after prompt delivery:', expect.objectContaining({ code: 'ENOENT' }))
+    } finally {
+      log.mockRestore()
+      mkdirSync(receiptsDir, { recursive: true })
+    }
+  })
+
   it('preserves attached intent for an already busy runtime without an open receipt', async () => {
     const fake = fakePiAgent({ receipts: true })
     const manager = piManager(fake.executable)

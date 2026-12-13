@@ -53,6 +53,18 @@ export function createSteerPickupEvent(prompts: QueuedPrompt[]): Record<string, 
   return { type: 'gooeypi_steer_pickup', prompts, [LOCAL_STEER_PICKUP]: true }
 }
 
+function userContent(parts: unknown[]) {
+  const text: string[] = []
+  const images: Array<{ mimeType: string; data: string }> = []
+  for (const value of parts) {
+    const part = record(value)
+    if (part?.type === 'text' && typeof part.text === 'string') text.push(part.text)
+    else if (part?.type === 'image' && typeof part.mimeType === 'string' && typeof part.data === 'string') images.push({ mimeType: part.mimeType, data: part.data })
+    else return undefined
+  }
+  return { text: text.join(''), images }
+}
+
 export function replayApexEvents(
   messages: TranscriptMessage[],
   events: Record<string, unknown>[],
@@ -284,10 +296,29 @@ export function replayApexEvents(
   for (const raw of events) {
     if (stats) stats.eventScans += 1
     const type = string(raw.type) ?? string(raw.event)
-    if (type === 'desktop_user_message' && Array.isArray(raw.messages) && raw.messages.every((row) => { const item = record(row); return item && typeof item.id === 'string' && ['user', 'assistant', 'system'].includes(String(item.role)) && Array.isArray(item.parts) })) {
-      // Main-process projection replaces optimistic rows without guessing which client sent identical text.
+    if (type === 'desktop_user_message' && Array.isArray(raw.messages) && raw.messages.every((row) => {
+      const item = record(row)
+      return item && typeof item.id === 'string' && typeof item.role === 'string' && ['user', 'assistant', 'agent', 'goal', 'tool', 'system'].includes(item.role) && Array.isArray(item.parts)
+    })) {
       materializeDrafts()
-      rebase(raw.messages as TranscriptMessage[])
+      const snapshot = raw.messages as TranscriptMessage[]
+      const pending = next.filter((row) => row.role === 'user' && row.steerState === 'accepted')
+      if (!pending.length) {
+        rebase(snapshot)
+        continue
+      }
+      // The projection assigns fresh IDs. Only this delivery can consume a pending steer.
+      const message = record(raw.message)
+      const delivered = message?.role === 'user' && typeof message.id === 'string' && Array.isArray(message.parts) ? userContent(message.parts) : undefined
+      const pickedUp = delivered ? pending.findIndex((row) => {
+        const content = userContent(row.parts)
+        return content?.text === delivered.text && content.images.length === delivered.images.length && content.images.every((image, index) =>
+          image.mimeType === delivered.images[index]?.mimeType && image.data === delivered.images[index]?.data,
+        )
+      }) : -1
+      const ids = new Set(snapshot.map((row) => row.id))
+      const remaining = pending.filter((row, index) => index !== pickedUp && !ids.has(row.id))
+      rebase(remaining.length ? [...snapshot, ...remaining] : snapshot)
       continue
     }
     if (!type) continue

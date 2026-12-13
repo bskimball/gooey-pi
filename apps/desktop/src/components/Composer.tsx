@@ -209,6 +209,7 @@ interface ComposerProps {
 const reasoningLabels = APEX_THINKING_LABELS;
 
 const MAX_IMAGE_PROMPT_BYTES = 2 * 1024 * 1024;
+const MAX_RPC_IMAGES = 8;
 
 const EMPTY_ANNOTATIONS: BrowserAnnotation[] = [];
 const noop = () => undefined;
@@ -387,12 +388,19 @@ export const Composer = memo(function Composer({
 	const submittingRef = useRef(false); // single-flight guard until the admitting prop re-renders
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const imageStatusId = useId();
-	const { annotation: sharedSelection, consume: consumeSharedSelection, processing: processingSelection, error: selectionError } = useSharedBrowserSelection(extensionTab, fileRoot);
+	const { annotation: sharedSelection, captureKey: sharedCaptureKey, consume: consumeSharedSelection, processing: processingSelection, error: selectionError } = useSharedBrowserSelection(extensionTab, fileRoot);
+	const [pendingAnnotationIds, setPendingAnnotationIds] = useState(() => new Set<string>());
+	const [pendingSharedCaptureKeys, setPendingSharedCaptureKeys] = useState(() => new Set<string>());
+	const localAnnotationsRef = useRef(annotations);
+	localAnnotationsRef.current = annotations;
+	const visibleAnnotations = annotations.filter((a) => !pendingAnnotationIds.has(a.id));
+	const visibleSharedSelection = sharedSelection && !pendingSharedCaptureKeys.has(sharedCaptureKey) ? sharedSelection : undefined;
+	const visibleSelections = visibleSharedSelection ? [...visibleAnnotations, visibleSharedSelection] : visibleAnnotations;
 	useEffect(() => {
 		if (focusSignal || sharedSelection) textareaRef.current?.focus();
 	}, [focusSignal, sharedSelection?.id, sharedSelection?.element.captureId]);
-	const annotationsRef = useRef(annotations);
-	annotationsRef.current = sharedSelection ? [...annotations, sharedSelection] : annotations;
+	const annotationsRef = useRef(visibleSelections);
+	annotationsRef.current = visibleSelections;
 	const designPinsRef = useRef(designPins);
 	designPinsRef.current = designPins;
 	const mountedRef = useRef(true);
@@ -768,6 +776,10 @@ export const Composer = memo(function Composer({
 			data,
 			mimeType,
 		}));
+		if (submittedImages.length > MAX_RPC_IMAGES) {
+			setAttachmentError("You can attach at most 8 images per message. Remove an attachment or selected element and try again.");
+			return;
+		}
 		// Recognized mentions carry explicit routing semantics; annotations then
 		// ride along inside the prompt as their own delimited plain-text block.
 		const referencedSessions = findSessionMentions(
@@ -796,6 +808,13 @@ export const Composer = memo(function Composer({
 			),
 		);
 		const sentAnnotations = commandDraft ? [] : currentAnnotations;
+		const sentLocalAnnotationIds = commandDraft ? [] : visibleAnnotations.map((a) => a.id);
+		const sentSharedCapture = visibleSharedSelection && !commandDraft && extensionTab ? {
+			tabId: extensionTab.tabId,
+			sessionFile: extensionTab.sessionFile,
+			captureKey: sharedCaptureKey,
+			captureId: extensionTab.selection?.captureId,
+		} : undefined;
 		const sentDesignPins = commandDraft ? [] : currentDesignPins;
 		const promptWithDesignPins = appendDesignPinsToPrompt(
 			appendAnnotationsToPrompt(promptWithCapabilities, sentAnnotations, currentImages.length),
@@ -809,7 +828,7 @@ export const Composer = memo(function Composer({
 					commandDraft ? undefined : currentTerminalContext,
 				);
 		const promptWithContext = appendTaskContext(promptWithExistingContext, currentExcerpts);
-		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: promptWithContext, ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
+		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: promptWithContext, streamingBehavior: intent === "steer" ? "steer" : "followUp", ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
 		if (new TextEncoder().encode(frame).byteLength > MAX_IMAGE_PROMPT_BYTES) {
 			setAttachmentError(
 				"This message and its attachments are too large to send. Shorten the message or remove an attachment.",
@@ -825,16 +844,23 @@ export const Composer = memo(function Composer({
 		imageAttachments.clear();
 		setAttachmentError("");
 		setMenu(null);
+		if (sentLocalAnnotationIds.length) setPendingAnnotationIds((ids) => new Set([...ids, ...sentLocalAnnotationIds]));
+		if (sentSharedCapture) setPendingSharedCaptureKeys((keys) => new Set(keys).add(sentSharedCapture.captureKey));
 		try {
 			await onSend(promptWithContext, submittedImages, intent);
 			if (mountedRef.current && submittedValue.trim() && submittedRevision === recallRevision.current) {
 				lastSentRef.current = { text: submittedValue, sentAt: Date.now(), draftKey: draftKeyRef.current ?? "" };
 			}
-			if (sharedSelection && !commandDraft) consumeSharedSelection();
+			if (sentSharedCapture) consumeSharedSelection(sentSharedCapture);
 			if (draftKeyRef.current && mountedRef.current && !textareaRef.current?.value)
 				clearComposerDraft(draftKeyRef.current, true);
-			// The annotations were delivered: clear the attachment and page markers.
-			if (sentAnnotations.length > 0) onClearAnnotations();
+			if (sentLocalAnnotationIds.length) {
+				if (localAnnotationsRef.current.every((a) => sentLocalAnnotationIds.includes(a.id))) {
+					onClearAnnotations();
+				} else {
+					for (const id of sentLocalAnnotationIds) onRemoveAnnotation(id);
+				}
+			}
 			if (sentDesignPins.length > 0) onClearDesignPins();
 			if (currentExcerpts.length) removeExcerpts?.(currentExcerpts.map((excerpt) => excerpt.id));
 		} catch (error) {
@@ -859,7 +885,19 @@ export const Composer = memo(function Composer({
 			}
 		} finally {
 			submittingRef.current = false;
-			if (mountedRef.current) textareaRef.current?.focus();
+			if (mountedRef.current) {
+				if (sentLocalAnnotationIds.length) setPendingAnnotationIds((ids) => {
+					const next = new Set(ids);
+					for (const id of sentLocalAnnotationIds) next.delete(id);
+					return next;
+				});
+				if (sentSharedCapture) setPendingSharedCaptureKeys((keys) => {
+					const next = new Set(keys);
+					next.delete(sentSharedCapture.captureKey);
+					return next;
+				});
+				textareaRef.current?.focus();
+			}
 		}
 	};
 
@@ -889,9 +927,8 @@ export const Composer = memo(function Composer({
 		(!value.trim() &&
 			images.length === 0 &&
 			unsupportedFiles.length === 0 &&
-			annotations.length === 0 &&
+			visibleSelections.length === 0 &&
 			designPins.length === 0 &&
-			!sharedSelection &&
 			!terminalSelection?.text &&
 			excerpts.length === 0) ||
 		processingImages ||
@@ -955,7 +992,7 @@ export const Composer = memo(function Composer({
 						</AnimatePresence>
 					</div>
 				) : null}
-				<BrowserSelectionTray annotations={sharedSelection ? [...annotations, sharedSelection] : annotations} processing={processingSelection} error={selectionError} onClear={() => { onClearAnnotations(); if (sharedSelection) consumeSharedSelection(); }} onRemove={(id) => { if (id === sharedSelection?.id) consumeSharedSelection(); else onRemoveAnnotation(id); }} onReveal={onRevealBrowserReference} />
+				<BrowserSelectionTray annotations={visibleSelections} processing={processingSelection} error={selectionError} onClear={() => { onClearAnnotations(); if (visibleSharedSelection) consumeSharedSelection(); }} onRemove={(id) => { if (id === visibleSharedSelection?.id) consumeSharedSelection(); else onRemoveAnnotation(id); }} onReveal={onRevealBrowserReference} />
 				<DesignPinTray pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
 				{images.length ||
 				unsupportedFiles.length ||
@@ -963,7 +1000,7 @@ export const Composer = memo(function Composer({
 				(extensionTab && browserExtension) ? (
 					<div {...stylex.props(styles.attachments)} aria-label="Attachments">
 						{extensionTab && browserExtension ? (
-							<ExtensionTabPill tab={sharedSelection || processingSelection ? extensionTab : { ...extensionTab, selection: undefined }} extension={browserExtension} />
+							<ExtensionTabPill tab={visibleSharedSelection || processingSelection ? extensionTab : { ...extensionTab, selection: undefined }} extension={browserExtension} />
 						) : null}
 						<AnimatePresence initial={false}>
 							{terminalSelection?.text ? (

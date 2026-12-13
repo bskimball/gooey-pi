@@ -1,3 +1,4 @@
+import type { TranscriptMessage } from 'apex-core/types/api'
 import { describe, expect, it } from 'vitest'
 import { AGENT_EVENT_QUEUE_LIMIT, admitAgentEvent, contextUsageFromEvent, sessionUsageFromEvent, type PendingAgentEvent } from '../../apps/desktop/src/app/agent-events'
 import { replayApexEvents } from '../../apps/desktop/src/lib/events'
@@ -82,6 +83,32 @@ describe('agent event admission bound', () => {
     expect(admitAgentEvent(1, { type: 'message_update' }, null, queue)).toBe('frame')
     expect(admitAgentEvent(1, { type: 'message_update' }, null, queue)).toBe('overflow')
     expect(queue).toHaveLength(AGENT_EVENT_QUEUE_LIMIT)
+  })
+})
+
+describe('desktop user message snapshots', () => {
+  const image = { type: 'image', mimeType: 'image/png', data: 'YQ==' } as const
+  const text = { type: 'text', text: 'Inspect this button' } as const
+  const message: TranscriptMessage = { id: 'desktop-user', role: 'user', parts: [text, image] }
+
+  it('shows a browser annotation after agent, goal and tool rows', () => {
+    const previous: TranscriptMessage[] = [
+      { id: 'agent', role: 'agent', parts: [] },
+      { id: 'goal', role: 'goal', parts: [] },
+      { id: 'tool', role: 'tool', parts: [] },
+    ]
+    const messages = [...previous, message]
+    expect(replayApexEvents(previous, [{ type: 'desktop_user_message', message, messages }])).toEqual(messages)
+  })
+
+  it('keeps unrelated accepted steers and consumes only one matching text and image delivery', () => {
+    const first: TranscriptMessage = { ...message, id: 'first', steerState: 'accepted', parts: [{ type: 'text', text: 'Inspect ' }, { type: 'text', text: 'this button' }, image] }
+    const second = { ...first, id: 'second' }
+    const unrelated: TranscriptMessage = { ...message, id: 'other', parts: [text, { ...image, data: 'Yg==' }] }
+    const pending = replayApexEvents([first, second], [{ type: 'desktop_user_message', message: unrelated, messages: [unrelated] }])
+    expect(pending).toEqual([unrelated, first, second])
+    const messages = [unrelated, message]
+    expect(replayApexEvents(pending, [{ type: 'desktop_user_message', message, messages }])).toEqual([...messages, second])
   })
 })
 

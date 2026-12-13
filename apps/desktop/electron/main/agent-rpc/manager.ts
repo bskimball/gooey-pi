@@ -468,7 +468,7 @@ export class AgentRpcManager {
       const disposition = isRecord(response.data) ? response.data.disposition : undefined
       if (response.success === true && disposition !== 'handled' && session) {
         try { this.promptAccepted(session) }
-        catch (error) { throw new Error(`Prompt was accepted but finished status could not be cleared: ${error instanceof Error ? error.message : String(error)}`) }
+        catch (error) { console.error('Prompt was accepted but finished status could not be cleared:', error) }
       }
       return response
     }

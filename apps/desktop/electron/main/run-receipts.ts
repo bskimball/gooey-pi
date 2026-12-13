@@ -172,8 +172,12 @@ export class RunReceipts {
         admitted.run.receipt.finishedAt = new Date().toISOString()
         if (this.open.get(id) === admitted.run) this.open.delete(id)
       }
-      this.save(admitted.run.receipt)
-      if (wasOpen && admitted.run.receipt.state === 'incomplete') this.notifyTerminal(admitted.run.receipt)
+      try {
+        this.save(admitted.run.receipt)
+        if (wasOpen && admitted.run.receipt.state === 'incomplete') this.notifyTerminal(admitted.run.receipt)
+      } catch (error) {
+        console.error('Could not finalize run receipt after prompt delivery:', error)
+      }
       if (admitted.run.hinted) this.schedule(runtime)
     }
   }

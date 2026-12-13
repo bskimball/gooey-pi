@@ -302,6 +302,76 @@ describe('Composer task context', () => {
 });
 
 describe("Composer shared browser selection", () => {
+	const preview: PromptImage = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+	const composerProps = {
+		extensionTab: {
+			tabId: 'pending-tab', sessionFile: '/sessions/pending.jsonl', backend: 'extension' as const,
+			attached: false, active: true, canGoBack: false, canGoForward: false,
+			url: 'https://example.com/', title: 'Pending tab',
+			selection: { ...annotation('chrome').element, captureId: 'pending-capture', preview },
+		},
+		browserExtension: { status: null, setPaused: vi.fn(), popOut: vi.fn(), focus: vi.fn() },
+	};
+
+	it('hides both previews and the pill selection during send, restores on failure and clears on retry', async () => {
+		let resolve!: () => void;
+		let reject!: (error: Error) => void;
+		const onSend = vi.fn(() => new Promise<void>((done, fail) => { resolve = done; reject = fail; }));
+		const onClearAnnotations = vi.fn(() => { renderComposer({ composerProps, onSend }); });
+		renderComposer({ annotations: [annotation('local', { preview })], composerProps, onSend, onClearAnnotations });
+		const previews = () => container.querySelectorAll('.browser-selection-card img');
+		const pillSelection = () => container.querySelector('[data-testid="composer-extension-tab-pill"] [title="#chrome"]');
+		await setDraft('Update both');
+		expect(previews()).toHaveLength(2);
+		expect(pillSelection()).not.toBeNull();
+		await clickSend();
+		expect(previews()).toHaveLength(0);
+		expect(pillSelection()).toBeNull();
+		expect(onClearAnnotations).not.toHaveBeenCalled();
+		expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(true);
+		await act(async () => reject(new Error('offline')));
+		expect(composerTextarea().value).toBe('Update both');
+		expect(previews()).toHaveLength(2);
+		expect(pillSelection()).not.toBeNull();
+		await clickSend();
+		expect(previews()).toHaveLength(0);
+		await act(async () => resolve());
+		expect(onClearAnnotations).toHaveBeenCalledOnce();
+		expect(previews()).toHaveLength(0);
+		expect(pillSelection()).toBeNull();
+	});
+
+	it('removes only the submitted local annotation when another is added during send', async () => {
+		let resolve!: () => void;
+		const onSend = vi.fn(() => new Promise<void>((done) => { resolve = done; }));
+		const first = annotation('first', { preview });
+		const next = annotation('next', { preview });
+		const onRemoveAnnotation = vi.fn((_id: string) => { renderComposer({ annotations: [next], onSend }); });
+		const { onClearAnnotations } = renderComposer({ annotations: [first], onSend, onRemoveAnnotation });
+		await clickSend();
+		expect(container.querySelector('.browser-selection-card')).toBeNull();
+		renderComposer({ annotations: [first, next], onSend, onRemoveAnnotation, onClearAnnotations });
+		expect(container.querySelectorAll('.browser-selection-card')).toHaveLength(1);
+		await act(async () => resolve());
+		expect(onClearAnnotations).not.toHaveBeenCalled();
+		expect(onRemoveAnnotation).toHaveBeenCalledExactlyOnceWith('first');
+		expect(container.querySelectorAll('.browser-selection-card')).toHaveLength(1);
+	});
+
+	it('rejects more than eight combined local and Chrome images without clearing the draft or selections', async () => {
+		const annotations = Array.from({ length: 8 }, (_, index) => annotation(`local-${index}`, { preview }));
+		const { onSend, onClearAnnotations } = renderComposer({ annotations, composerProps: {
+			...composerProps, extensionTab: { ...composerProps.extensionTab, tabId: 'over-limit' },
+		} });
+		await setDraft('Too many images');
+		await clickSend();
+		expect(onSend).not.toHaveBeenCalled();
+		expect(onClearAnnotations).not.toHaveBeenCalled();
+		expect(composerTextarea().value).toBe('Too many images');
+		expect(container.querySelectorAll('.browser-selection-card img')).toHaveLength(9);
+		expect(container.textContent).toContain('You can attach at most 8 images per message.');
+	});
+
 	it("reuses a captured Chrome preview and treats a superseded clear as a no-op", async () => {
 		const previous = window.apex;
 		const descriptor = Object.getOwnPropertyDescriptor(window, 'apex');

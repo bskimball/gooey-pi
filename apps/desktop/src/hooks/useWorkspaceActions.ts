@@ -256,9 +256,11 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     const bashCommand = parseBashCommand(prompt)
     const requireMessageDelivery = (response: Awaited<ReturnType<ApexApi['agent']['command']>>) => {
       const data = response.data
-      if (images.length > 0 && data && typeof data === 'object' && 'disposition' in data && data.disposition === 'handled') {
+      const disposition = data && typeof data === 'object' && 'disposition' in data ? data.disposition : undefined
+      if (images.length > 0 && disposition === 'handled') {
         throw new Error('An extension handled this input without admitting an agent message. Check the extension notification before retrying.')
       }
+      return disposition
     }
     if (mcpCommand?.type === 'authenticate') {
       const target = mcpCommand.server ? ` to sign in to ${mcpCommand.server}` : ' to authenticate network MCP servers'
@@ -310,9 +312,39 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         }
         if (images.length === 0 && await runExtensionCommandNow(bridge, currentRuntime.runtimeId, prompt, ownsCurrentRuntime, { setMessages: workspace.setMessages, isCurrent: ownsCurrentRuntime })) { completeQueuedFlush(); return }
       } catch (error) { reportError(error); throw error }
-      if (intent === 'queue' && images.length === 0) {
-        if (!queuedFlushPromptId) workspace.queuePrompt(prompt, intent)
-        return
+      if (intent === 'queue') {
+        if (images.length === 0) {
+          if (!queuedFlushPromptId) workspace.queuePrompt(prompt, intent)
+          return
+        }
+        const sentAt = Date.now()
+        try {
+          const response = await bridge.agent.command(currentRuntime.runtimeId, { type: 'follow_up', message: prompt, images })
+          const disposition = requireMessageDelivery(response)
+          const actions = parseSessionActionSnapshot(response.sessionActions)
+          if (actions) workspace.setRuntime((current) => current?.runtimeId === currentRuntime.runtimeId ? { ...current, sessionActions: actions } : current)
+          if (currentWorkspace.sessionFile) {
+            const sentAtIso = new Date(sentAt).toISOString()
+            setSessions((items) => items.map((session) => session.filePath === currentWorkspace.sessionFile ? { ...session, lastUserMessageAt: sentAtIso } : session))
+          }
+          if (disposition !== 'handled' && workspace.workspaceRef.current.generation === currentWorkspace.generation) {
+            workspace.setMessages((items) => [
+              ...items,
+              { id: `user-${sentAt}`, role: 'user', timestamp: sentAt, parts: [{ type: 'text', text: prompt }, ...images] },
+            ])
+          }
+          completeQueuedFlush()
+          return
+        } catch (error) {
+          if (workspace.workspaceRef.current.generation === currentWorkspace.generation) {
+            workspace.setMessages((items) => [
+              ...items,
+              { id: `error-${Date.now()}`, role: 'system', timestamp: Date.now(), parts: [{ type: 'text', text: `Follow-up was not delivered: ${requestFailureMessage(error)} Your draft was restored.` }] },
+            ])
+          }
+          reportError(error)
+          throw error
+        }
       }
       if (intent === 'steer') {
         const sentAt = Date.now()
@@ -547,15 +579,16 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
           // row so pickup can move them into history without redelivery.
           if (intent === 'steer') queuedPromptId = workspace.queuePrompt(prompt, intent, userMessage.parts, sentAt)
           const response = await bridge.agent.command(activeRuntime.runtimeId, { type: intent === 'steer' ? 'steer' : 'follow_up', message: prompt, ...(images.length ? { images } : {}) })
-          requireMessageDelivery(response)
+          const disposition = requireMessageDelivery(response)
           const actions = parseSessionActionSnapshot(response.sessionActions)
           if (actions) {
             workspace.setRuntime((current) => current?.runtimeId === activeRuntime.runtimeId
               ? { ...current, sessionActions: actions }
               : current)
           }
-          const disposition = (response.data as { disposition?: unknown } | undefined)?.disposition
-          if (intent === 'steer' && queuedPromptId) {
+          if (intent !== 'steer') {
+            if (disposition !== 'handled') appendUserMessage()
+          } else if (queuedPromptId) {
             if (disposition === 'handled') {
               workspace.removeQueuedPrompt(queuedPromptId)
             } else {
@@ -573,10 +606,9 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
             streamingBehavior: streamingBehaviorForIntent(intent),
             ...(images.length ? { images } : {}),
           })
-          requireMessageDelivery(response)
+          const disposition = requireMessageDelivery(response)
           if (submissionIsCurrent() && workspace.runtimeIdRef.current === activeRuntime.runtimeId) agentTurn.send({ type: 'PROMPT_SETTLED' })
           if (selected.sessionFile) createdSessionFiles.delete(selected.sessionFile)
-          const disposition = (response.data as { disposition?: unknown } | undefined)?.disposition
           if (disposition === 'handled' && submissionIsCurrent() && workspace.runtimeIdRef.current === activeRuntime.runtimeId) {
             agentTurn.send({ type: 'RUNTIME_IDLE' })
             workspace.setMessages((items) => items.filter((item) => item.id !== assistantId || item.parts.length > 0))
