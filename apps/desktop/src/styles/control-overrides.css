@@ -10,7 +10,7 @@
 /* Quiet dock uses the same keyboard-accessible pickers as the settings page,
    but the row is the control surface rather than a stack of boxed inputs. */
 .composer .dock-model__trigger,
-.chat-settings :is(.model-picker__trigger, .worktree-picker__trigger, .select-control__box) {
+.chat-settings :is(.model-picker__trigger, .worktree-picker__trigger, .select-control, .select-control__box) {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
@@ -21,8 +21,11 @@
 .chat-settings__field { border-radius: 8px; }
 .chat-settings__field > span:first-child { padding-inline-start: 6px; color: var(--text); }
 .chat-settings__field :is(.model-picker__trigger, .worktree-picker__trigger) { justify-content: flex-end; }
-.chat-settings__field .select-control { padding-inline: 0; }
+.chat-settings__field .select-control { padding-inline: 9px; }
+.chat-settings__field .select-control__box { gap: 8px; }
+.chat-settings__field .select-control.select-control--full-width .select-control__box > [role="combobox"],
 .chat-settings__field .select-control__box > [role="combobox"] { justify-content: flex-end; text-align: right; }
+.chat-settings__field .select-control__box > [role="combobox"] > span { text-align: right; }
 .chat-settings__field .model-picker__trigger svg:not(:last-child),
 .chat-settings__field .worktree-picker__trigger svg:not(.worktree-picker__chevron) { display: none; }
 .chat-settings__field :is(.select-control__box,.model-picker__trigger,.worktree-picker__trigger):has(:disabled),
