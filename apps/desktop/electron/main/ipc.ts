@@ -62,6 +62,16 @@ import {
 import type { McpHubService } from "./mcp-hub/service";
 import type { VoiceService } from "./voice";
 
+const coordinatorHarness = S.Literals(['pi', 'native']);
+const decodeCoordinatorHarness = S.decodeUnknownSync(S.UndefinedOr(coordinatorHarness));
+const decodeCoordinatorOptions = S.decodeUnknownSync(S.UndefinedOr(S.Struct({
+	harness: S.optional(coordinatorHarness),
+	model: S.optional(S.NonEmptyString.check(S.isMaxLength(512))),
+	thinking: S.optional(S.NonEmptyString.check(S.isMaxLength(64))),
+	fast: S.optional(S.Boolean),
+	permissionMode: S.optional(S.Literals(['full', 'supervised'])),
+})), { onExcessProperty: 'error' });
+
 interface Services {
 	meta: AppMeta;
 	refreshHarnesses(): Promise<{
@@ -639,7 +649,8 @@ export function registerIpc(
 	handle("spaces:list", () => services.coordinator.listSpaces());
 	handle("spaces:create", (_event, input) => services.coordinator.createSpace(input));
 	handle("spaces:update", (_event, id, input) => services.coordinator.updateSpace(id, input));
-	handle("coordinator:open", async (event, spaceId, requestIdValue) => {
+	handle("coordinator:open", async (event, spaceId, requestIdValue, optionsValue) => {
+		const options = decodeCoordinatorOptions(optionsValue);
 		const requestId = requestIdValue === undefined ? undefined : requireString(requestIdValue, "requestId", { min: 1, max: 64 });
 		const frame = event.senderFrame;
 		const attachment = await services.coordinator.open(event.sender.id, spaceId, requestId === undefined ? undefined : (history) => {
@@ -647,7 +658,7 @@ export function registerIpc(
 				verify(event);
 				if (frame && event.senderFrame === frame) frame.send("coordinator:history", { requestId, history });
 			} catch { /* Early history is optional if the renderer is no longer reachable. */ }
-		});
+		}, options);
 		try {
 			verify(event);
 			return attachment;
@@ -663,7 +674,7 @@ export function registerIpc(
 	});
 	handle("coordinator:watches:unwatch", (_event, input) => services.watches?.unwatch(input) ?? false);
 	handle("coordinator:close", (event, attachmentId) => services.coordinator.close(event.sender.id, attachmentId));
-	handle("coordinator:reset", (_event, spaceId) => services.coordinator.reset(spaceId));
+	handle("coordinator:reset", (_event, spaceId, harness) => services.coordinator.reset(spaceId, decodeCoordinatorHarness(harness)));
 	handle("sessions:rename", async (_event, filePath, title) =>
 		services.nativeHarnesses && isNativeSessionFile(filePath)
 			? services.nativeHarnesses.renameSession(filePath, requireString(title, "title", { min: 1, max: 200, trim: true }))

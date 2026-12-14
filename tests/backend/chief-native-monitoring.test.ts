@@ -106,14 +106,20 @@ it('lists both engines alongside Pi, reads supervised operations, waits and cont
   expect(sendCommand.mock.calls.map(([, command]) => command).filter((command) => (command as { type?: string }).type !== 'set_permission_mode')).toMatchObject([{ type: 'prompt' }, { type: 'steer' }, { type: 'extension_ui_response' }, { type: 'abort' }])
 })
 
-it.each(['global', 'space'])('persists %s watches and wakes the Pi Chief for Native decisions, failures and completions', async (scope) => {
+it.each([
+  ['global', 'pi'], ['space', 'pi'], ['global', 'native'], ['space', 'native'],
+] as const)('persists %s watches and wakes the %s Chief for Native decisions, failures and completions', async (scope, harness) => {
   const { cwd, native, piAgents, piSessions, chief, projects, codex, agy, emit } = await fixture()
   const path = join(cwd, 'state.json')
   const store = new JsonStateStore(path)
   await store.ready()
+  const nativeChief = 'native://codex/monitoring-chief'
   await store.update((state) => {
-    if (scope === 'global') state.globalCoordinatorSession = chief.filePath
-    else state.spaces = [{ id: scope, name: 'Work', objective: '', projectId: 'project', sessionIds: [], coordinatorSession: chief.filePath, createdAt: chief.createdAt, updatedAt: chief.updatedAt }]
+    state.settings.activeHarness = harness
+    if (scope === 'global') {
+      state.globalCoordinatorSession = chief.filePath
+      state.nativeGlobalCoordinatorSession = nativeChief
+    } else state.spaces = [{ id: scope, name: 'Work', objective: '', projectId: 'project', sessionIds: [], coordinatorSession: chief.filePath, nativeCoordinatorSession: nativeChief, createdAt: chief.createdAt, updatedAt: chief.updatedAt }]
   })
   const followUp = vi.fn(async () => true)
   const service = new SessionWatchService({
@@ -145,7 +151,7 @@ it.each(['global', 'space'])('persists %s watches and wakes the Pi Chief for Nat
   await vi.advanceTimersByTimeAsync(7500)
   expect(alerts[1]).toMatchObject({ scopeId: scope, items: [{ sessionId: codexId, event: 'failed' }, { sessionId: agyId, event: 'completed' }] })
   expect(followUp).toHaveBeenCalledTimes(2)
-  expect(followUp).toHaveBeenCalledWith(chief.filePath, expect.stringContaining(agyId), 'queue')
+  expect(followUp).toHaveBeenCalledWith(harness === 'native' ? nativeChief : chief.filePath, expect.stringContaining(agyId), 'queue')
 })
 
 it('persists a reviewed Native handoff and delivers through the selected manager', async () => {

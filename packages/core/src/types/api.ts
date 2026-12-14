@@ -1045,8 +1045,17 @@ export interface SpaceRecord {
   projectId: string
   sessionIds: string[]
   coordinatorSession?: string
+  nativeCoordinatorSession?: string
   createdAt: string
   updatedAt: string
+}
+
+export interface CoordinatorOpenOptions {
+  harness?: HarnessId
+  model?: string
+  thinking?: string
+  fast?: boolean
+  permissionMode?: NativePermissionMode
 }
 
 export interface CoordinatorHistory {
@@ -1313,10 +1322,10 @@ export interface ApexApi {
     update(id: string, input: { name?: string; objective?: string; sessionIds?: string[]; addSessionIds?: string[]; removeSessionIds?: string[] }): Promise<SpaceRecord>
   }
   coordinator: {
-    open(spaceId?: string, onHistory?: (history: CoordinatorHistory) => void): Promise<CoordinatorAttachment>
+    open(spaceId?: string, onHistory?: (history: CoordinatorHistory) => void, options?: CoordinatorOpenOptions): Promise<CoordinatorAttachment>
     close(attachmentId: string): Promise<boolean>
     /** Archives the saved Chief of Staff session so the next open starts a fresh chat. */
-    reset(spaceId?: string): Promise<boolean>
+    reset(spaceId?: string, harness?: HarnessId): Promise<boolean>
     watches?: {
       list(spaceId?: string): Promise<SessionWatchRecord[]>
       watch(input: { spaceId?: string; targetSessionIds: string[]; events?: SessionWatchEventKind[]; persistent?: boolean; note?: string }): Promise<SessionWatchRecord[]>

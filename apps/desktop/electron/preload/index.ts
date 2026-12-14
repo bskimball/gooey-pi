@@ -147,17 +147,17 @@ const api: ApexApi = {
 		},
 		onAlert: (listener) => subscribe("coordinator:alert", listener),
 		onOpenAlert: (listener) => subscribe("coordinator:open-alert", listener),
-		open: (spaceId, onHistory) => {
-			if (!onHistory) return spaceId === undefined ? invoke("coordinator:open") : invoke("coordinator:open", spaceId);
+		open: (spaceId, onHistory, options) => {
+			if (!onHistory) return options !== undefined ? invoke("coordinator:open", spaceId, undefined, options) : spaceId === undefined ? invoke("coordinator:open") : invoke("coordinator:open", spaceId);
 			if (typeof onHistory !== "function") throw new TypeError("onHistory must be a function");
 			const requestId = String(++nextCoordinatorOpen);
 			const unsubscribe = subscribe<{ requestId: string; history: CoordinatorHistory }>("coordinator:history", (payload) => {
 				if (payload.requestId === requestId) onHistory(payload.history);
 			});
-			return invoke<CoordinatorAttachment>("coordinator:open", spaceId, requestId).finally(unsubscribe);
+			return (options === undefined ? invoke<CoordinatorAttachment>("coordinator:open", spaceId, requestId) : invoke<CoordinatorAttachment>("coordinator:open", spaceId, requestId, options)).finally(unsubscribe);
 		},
 		close: (attachmentId) => invoke("coordinator:close", attachmentId),
-		reset: (spaceId) => spaceId === undefined ? invoke("coordinator:reset") : invoke("coordinator:reset", spaceId),
+		reset: (spaceId, harness) => harness !== undefined ? invoke("coordinator:reset", spaceId, harness) : spaceId === undefined ? invoke("coordinator:reset") : invoke("coordinator:reset", spaceId),
 	},
 	sessions: {
 		create: (projectPath, harness) => invoke("sessions:create", projectPath, harness),

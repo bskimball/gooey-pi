@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { isRecord, requireId, requireInteger, requireString } from 'apex-core/validation'
-import type { HandoffDestination, HandoffDraft, HandoffEndpoint, HandoffRecord, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
+import type { HandoffDestination, HandoffDraft, HandoffEndpoint, HandoffRecord, HarnessId, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
 import { assertNoMcpAuthenticationCommand } from '../../../src/lib/mcp-policy'
 import type { AgentRpcManager } from '../agent-rpc'
 import type { CollaborationAgentManager } from './agent-bridge'
@@ -24,6 +24,8 @@ interface Services {
   native?: CollaborationAgentManager
   coordinator: Pick<ActivityCoordinatorService, 'open' | 'close'>
   globalPath(): string | undefined
+  nativeGlobalPath?(): string | undefined
+  activeHarness?(): HarnessId
   grants(): Array<{ id: string; name: string; readOnly?: boolean }>
 }
 interface Participant {
@@ -91,7 +93,7 @@ export class HandoffService {
 
   // The directory is host-only. Even matching UUIDs are ambiguous across two session files.
   private async directory(only?: Set<string>): Promise<Map<string, Participant>> {
-    const globalPath = this.deps.globalPath()
+    const globalPaths = { pi: this.deps.globalPath(), native: this.deps.nativeGlobalPath?.() }
     const all = await this.deps.sessions.list(undefined, false, true)
     const unique = new Map<string, SessionRecord | null>()
     for (const session of all) {
@@ -108,6 +110,7 @@ export class HandoffService {
     const entries = new Map<string, Participant>()
     for (const [sessionId, session] of unique) {
       if (!session) continue
+      const globalPath = globalPaths[session.harness]
       const global = Boolean(globalPath && normalizeSessionPath(globalPath) === normalizeSessionPath(session.filePath))
       if (!global && session.role === 'coordinator') continue
       const cwd = session.projectPath
@@ -143,8 +146,9 @@ export class HandoffService {
     const result: HandoffDestination[] = []
     const reviewToken = randomUUID()
     const targets = new Map<string, string>()
+    const harness = this.deps.activeHarness?.() ?? 'pi'
     for (const { endpoint, session } of directory.values()) {
-      if (endpoint.sessionId === id) continue
+      if (endpoint.sessionId === id || (endpoint.kind === 'chief' && session.harness !== harness)) continue
       // A session switching runtimes may temporarily have no stable snapshot.
       // Omit it rather than claiming it is idle or failing the entire picker.
       let status: HandoffDestination['status']
@@ -158,7 +162,7 @@ export class HandoffService {
       if (endpoint.kind === 'chief') result.unshift(target)
       else result.push(target)
     }
-    if (!this.deps.globalPath()) {
+    if (source.endpoint.kind !== 'chief' && !(harness === 'native' ? this.deps.nativeGlobalPath?.() : this.deps.globalPath())) {
       result.unshift({ ...chief, reviewToken, status: 'saved' })
       targets.set('chief', 'chief')
     }
@@ -207,7 +211,7 @@ export class HandoffService {
         const source = (await this.directory(new Set([sourceId]))).get(sourceId)
         if (source?.endpoint.kind !== 'session' || identity(source) !== review.source || (proposal && !same(source.endpoint, proposal.source))) throw new Error(unavailable)
         verify()
-        const attachment = await this.deps.coordinator.open(-1)
+        const attachment = await this.deps.coordinator.open(-1, undefined, undefined, { harness: this.deps.activeHarness?.() ?? 'pi' })
         this.deps.coordinator.close(-1, attachment.attachmentId)
         targetId = attachment.session.id
       }
@@ -234,9 +238,15 @@ export class HandoffService {
     const session = await validate()
     const agents = this.deps.agents
     const native = session.harness === 'native' ? this.deps.native : undefined
-    const runtime = agents.getForSession(session.filePath) ?? (await (native ?? agents).start({ cwd: session.projectPath, sessionPath: session.filePath }))
-    const release = native ? undefined : agents.pinAttachment(runtime.runtimeId)
+    const endpoint = returning ? record.source : record.target
+    const attached = native && endpoint.kind === 'chief' && !agents.getForSession(session.filePath)
+      ? await this.deps.coordinator.open(-1, undefined, undefined, { harness: 'native' })
+      : undefined
+    let release = attached ? () => { this.deps.coordinator.close(-1, attached.attachmentId) } : undefined
     try {
+      if (attached && attached.session.filePath !== session.filePath) throw new Error(unavailable)
+      const runtime = attached?.runtime ?? agents.getForSession(session.filePath) ?? (await (native ?? agents).start({ cwd: session.projectPath, sessionPath: session.filePath }))
+      if (!native) release = agents.pinAttachment(runtime.runtimeId)
       const refreshed = await validate()
       const live = agents.getForSession(refreshed.filePath)
       if (!live?.sessionFile || live.runtimeId !== runtime.runtimeId || normalizeSessionPath(live.sessionFile) !== normalizeSessionPath(session.filePath)) throw new Error(unavailable)

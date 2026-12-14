@@ -14,6 +14,7 @@ import type {
   RuntimeInfo,
   SessionChangeEvent,
   SessionRecord,
+  SpaceRecord,
   TranscriptMessage,
 } from 'apex-core/types/api'
 import {
@@ -28,6 +29,7 @@ import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, strip
 import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry } from './orchestration'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, defaultModelForEngine, type RelayGitReader } from './relay'
+import { buildCoordinatorInstructions } from '../collaboration/coordinator'
 import { DesktopSessionProjection } from '../desktop-link-projection'
 import { NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
 
@@ -37,6 +39,13 @@ const promptSchema = S.Struct({
   message: S.String,
   images: S.optional(S.Array(S.Struct({ type: S.Literal('image'), mimeType: S.String, data: S.String }))),
 })
+
+const decodeAttachedPrompt = S.decodeUnknownSync(S.Struct({
+  ...promptSchema.fields,
+  intent: S.optional(S.Literals(['queue', 'steer'])),
+}))
+
+type CoordinatorContext = { space?: Pick<SpaceRecord, 'name' | 'objective'> }
 
 const NativeStartSchema = S.Struct({
   cwd: S.NonEmptyString,
@@ -163,6 +172,7 @@ export class NativeHarnessManager {
     backendSessionId: string
     backendId: string
     options: NativeStartOptions
+    coordinator?: CoordinatorContext
     anchorEngine: NativeExternalEngineId
     anchorId: string
     threadFile: string
@@ -174,6 +184,9 @@ export class NativeHarnessManager {
   }>()
   private readonly sessionListeners = new Set<(event: SessionChangeEvent) => void>()
   private readonly tenantReleases = new Map<string, () => void>()
+  private readonly attachmentPins = new Map<string, { count: number }>()
+  private coordinatorContext?: (filePath: string) => CoordinatorContext | undefined
+  private eventSequence = 0
   private readonly workspaceLeases = new Map<string, { release(): void }>()
   private workspaceUseProvider?: (
     cwd: string,
@@ -227,6 +240,18 @@ export class NativeHarnessManager {
     return this.delegation.sendMessage(taskId, message, scope)
   }
 
+  setCoordinatorContextProvider(provider: (filePath: string) => CoordinatorContext | undefined): void {
+    this.coordinatorContext = provider
+  }
+
+  setCollaborationBridge(bridge: NativeMcpServices['collaboration']): void {
+    this.mcpBridge.setCollaborationBridge(bridge)
+  }
+
+  private isCoordinator(filePath: string): boolean {
+    return Boolean(this.coordinatorContext?.(filePath) || [...this.projections.values()].some((live) => live.threadFile === filePath && live.coordinator))
+  }
+
   setWorkspaceUseProvider(
     provider: (
       cwd: string,
@@ -261,6 +286,24 @@ export class NativeHarnessManager {
 
   sessionSnapshot(runtimeId: string) {
     return { messages: this.currentMessages(runtimeId), dialogs: this.projections.get(runtimeId)?.projection.pendingDialogs() ?? [] }
+  }
+
+  sessionSnapshotWithMeta(runtimeId: string) {
+    const runtime = this.list().find((item) => item.runtimeId === runtimeId)
+    if (!runtime) throw new Error('Native runtime is not available')
+    return structuredClone({ runtime, ...this.sessionSnapshot(runtimeId), eventSequence: this.eventSequence })
+  }
+
+  pinAttachment(runtimeId: string): () => void {
+    const pin = this.attachmentPins.get(runtimeId) ?? { count: 0 }
+    this.attachmentPins.set(runtimeId, pin)
+    pin.count++
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      if (--pin.count === 0 && this.attachmentPins.get(runtimeId) === pin) this.attachmentPins.delete(runtimeId)
+    }
   }
 
   onSessionsChanged(listener: (event: SessionChangeEvent) => void): () => void {
@@ -324,7 +367,8 @@ export class NativeHarnessManager {
     for (const [filePath, record] of records) {
       if (this.childFiles.has(filePath) || record.isSubagent || (record.archived && !includeArchived) || (project && workspaceKey(record.cwd) !== project)) continue
       const runtime = live.get(filePath)
-      if (!runtime && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()) continue
+      const coordinator = this.isCoordinator(filePath)
+      if (!runtime && !coordinator && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()) continue
       const effectiveEngine = record.activeEngine ?? record.engine
       const outcome = runtime && this.projections.get(runtime.runtimeId)?.turn.value
       const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : !outcome || outcome === 'running' ? 'idle' : outcome === 'complete' ? 'complete' : 'failed'
@@ -332,7 +376,7 @@ export class NativeHarnessManager {
         id: filePath, filePath, harness: 'native' as const, projectPath: record.cwd, depth: 0,
         provider: effectiveEngine === 'codex-app-server' ? 'codex' : 'antigravity',
         model: runtime?.model?.id ?? record.model, thinkingLevel: runtime?.thinkingLevel ?? record.thinking,
-        status,
+        status, ...(coordinator ? { role: 'coordinator' as const } : {}),
         title: record.title || record.firstPrompt || 'New session', firstPrompt: record.firstPrompt,
         preview: record.firstPrompt, archived: record.archived ?? false, messageCount: record.messageCount ?? 0,
         createdAt: new Date(record.createdAt ?? record.updatedAt).toISOString(),
@@ -351,8 +395,10 @@ export class NativeHarnessManager {
       const all = await this.listSessions(undefined, true)
       return all.find((row) => row.filePath === filePath)
     }
+    if (existing.isSubagent || this.childFiles.has(filePath)) return undefined
     const effectiveEngine = existing.activeEngine ?? existing.engine
     return {
+      ...(this.isCoordinator(filePath) ? { role: 'coordinator' } : {}),
       id: filePath,
       filePath,
       harness: 'native',
@@ -519,16 +565,17 @@ export class NativeHarnessManager {
           // A disk error must not swallow the daemon's terminal event.
           process.emitWarning(`Could not persist native transcript: ${String(error)}`)
         }
-        if (event.type === 'runtime_exit') {
-          this.tenantReleases.get(runtimeId)?.()
-          this.tenantReleases.delete(runtimeId)
-          this.releaseWorkspaceLease(runtimeId)
-          this.aliases.delete(envelope.runtimeId)
-          this.projections.delete(runtimeId)
-        }
       }
     }
-    const native = { ...envelope, runtimeId, harness: 'native' as const,
+    if (event.type === 'runtime_exit') {
+      this.tenantReleases.get(runtimeId)?.()
+      this.tenantReleases.delete(runtimeId)
+      this.releaseWorkspaceLease(runtimeId)
+      this.aliases.delete(envelope.runtimeId)
+      this.projections.delete(runtimeId)
+      this.attachmentPins.delete(runtimeId)
+    }
+    const native = { ...envelope, runtimeId, harness: 'native' as const, sequence: ++this.eventSequence,
       event: event.type === 'runtime_exit' && live ? { ...event, sessionFile: live.threadFile } : event }
     this.eventSink(native)
     for (const subscriber of this.subscribers) subscriber(native)
@@ -612,13 +659,20 @@ export class NativeHarnessManager {
     return this.startAuthorized({ ...options, cwd: await this.authorizeCwd(options.cwd) })
   }
 
+  async startCoordinator(options: Omit<NativeStartOptions, 'isSubagent' | 'parentRuntimeId' | 'parentTurnId' | 'sessionId' | 'resume'>, space?: CoordinatorContext['space']): Promise<RuntimeInfo> {
+    const cwd = await this.authorizeCwd(options.cwd)
+    const context = options.threadFile ? this.coordinatorContext?.(options.threadFile) : undefined
+    return this.startAuthorized({ ...options, cwd }, undefined, false, context ?? { space })
+  }
+
   resumeSession(cwd: string, threadFile: string): Promise<RuntimeInfo> {
     const engine = this.sessionStore.getByFilePath(threadFile)?.activeEngine ?? parseNativeSessionFile(threadFile)?.engine
     if (!engine) throw new Error('Invalid Native session path')
+    if (this.coordinatorContext?.(threadFile)) return this.startCoordinator({ cwd, engine, threadFile })
     return this.start({ cwd, engine, threadFile })
   }
 
-  private async startAuthorized(options: NativeStartOptions, replacing?: RuntimeInfo, overflow = false): Promise<RuntimeInfo> {
+  private async startAuthorized(options: NativeStartOptions, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
     const { cwd, engine, parentRuntimeId } = options
     const configuredSupervision = engine === 'codex-app-server' ? this.codexApprovalPolicy === 'on-request' : !this.antigravityAutoApprove
     const permissionMode: NativePermissionMode = replacing?.permissionMode ?? options.permissionMode ?? (configuredSupervision ? 'supervised' : 'full')
@@ -630,6 +684,11 @@ export class NativeHarnessManager {
     const persisted = threadFile ? this.sessionStore.getByFilePath(threadFile) ?? this.discovered.get(threadFile) : undefined
     if (persisted && workspaceKey(persisted.cwd) !== workspaceKey(cwd)) throw new Error('Native session belongs to another workspace')
     const isSubagent = persisted?.isSubagent ?? options.isSubagent
+    if (coordinator && isSubagent) throw new Error('A delegated session cannot be a coordinator')
+    if (!coordinator && anchor && threadFile && (this.isCoordinator(threadFile) || this.sessionStore.list().some((record) =>
+      record.bindings?.[anchor.engine]?.sessionId === anchor.nativeSessionId && this.isCoordinator(toNativeSessionFile(record.engine, record.nativeSessionId))))) {
+      throw new Error('Open a coordinator session through Activity')
+    }
     const binding = persisted?.bindings?.[engine]
     const isImportedUnbound = Boolean(persisted?.importedFrom && !binding)
     const targetSessionId = replacing || isImportedUnbound
@@ -640,15 +699,16 @@ export class NativeHarnessManager {
       for (const old of this.list()) {
         if (old.sessionFile !== threadFile || old.engine === engine) continue
         if (old.isStreaming) throw new Error('Cannot switch engines while the thread is streaming')
-        await this.stop(old.runtimeId).catch(() => undefined)
+        if (!(await this.stop(old.runtimeId))) throw new Error('Could not detach the previous native engine')
       }
     }
     const model = resolveEngineModel(engine, options.model ?? persisted?.model)
     const thinking = options.thinking ?? persisted?.thinking
 
     await this.mcpBridge.start()
-    const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent)
-    const instructions = buildNativeOrchestrationInstructions(engine, { isSubagent })
+    const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
+    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent })
+    const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
     const launch = async (sessionId?: string) => {
       if (engine === 'codex-app-server') {
         const client = this.ensureCodex()
@@ -695,7 +755,7 @@ export class NativeHarnessManager {
           { kind: 'agent', harness: 'native', runtimeId: runtime.runtimeId },
           async () => {
             const live = this.list().find((item) => item.runtimeId === runtime.runtimeId)
-            if (!live || live.isStreaming) return false
+            if (!live || live.isStreaming || this.attachmentPins.has(runtime.runtimeId)) return false
             return this.stop(runtime.runtimeId)
           },
         )
@@ -732,7 +792,7 @@ export class NativeHarnessManager {
           createdAt: existing?.createdAt ?? existing?.updatedAt ?? now, updatedAt: now,
         })
         this.projections.set(runtime.runtimeId, {
-          engine, backendSessionId, backendId, options, anchorEngine, anchorId, threadFile: runtime.sessionFile,
+          engine, backendSessionId, backendId, options, coordinator, anchorEngine, anchorId, threadFile: runtime.sessionFile,
           projection: new DesktopSessionProjection(messages), turn: initialTurn,
           pendingContinuityFrom: messages.length > syncedCount ? syncedCount : undefined,
         })
@@ -750,11 +810,29 @@ export class NativeHarnessManager {
     const runtime = this.list().find(row => row.runtimeId === runtimeId)
     if (!live || !runtime || runtime.isStreaming) throw new Error('Cannot reset an unavailable or streaming thread')
     await this.startAuthorized({ ...live.options, threadFile: live.threadFile, sessionId: undefined, model: runtime.model?.id ?? live.options.model,
-      thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, runtime, overflow)
+      thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, runtime, overflow,
+      live.coordinator && (this.coordinatorContext?.(live.threadFile) ?? live.coordinator))
   }
 
   async command(runtimeId: string, rawCommand: Record<string, unknown>): Promise<Record<string, unknown>> {
     const commandType = typeof rawCommand.type === 'string' ? rawCommand.type : ''
+    if (commandType === 'attached_prompt') {
+      const { message, images, intent = 'queue' } = decodeAttachedPrompt(rawCommand)
+      const runtime = this.list().find((item) => item.runtimeId === runtimeId)
+      if (!runtime) throw new Error('Native runtime is not available')
+      const type = runtime.isStreaming ? (intent === 'steer' ? 'steer' : 'follow_up') : 'prompt'
+      const command = { type, message, ...(images ? { images } : {}) }
+      if (type !== 'prompt' || runtime.engine !== 'antigravity-acp') return this.command(runtimeId, command)
+      // ACP resolves an idle prompt at turn end; attachments only wait for admission.
+      let unsubscribe = () => {}
+      const admitted = new Promise<Record<string, unknown>>((resolve) => {
+        unsubscribe = this.subscribe(({ runtimeId: id, event }) => {
+          if (id === runtimeId && event.type === 'agent_start') resolve({ success: true })
+        })
+      })
+      try { return await Promise.race([admitted, this.command(runtimeId, command)]) }
+      finally { unsubscribe() }
+    }
     if (commandType === 'abort') await this.delegation.cancelChildrenOf(runtimeId)
     if (commandType === 'set_permission_mode') {
       const mode = S.decodeUnknownSync(S.Literals(['full', 'supervised']))(rawCommand.mode)
@@ -770,7 +848,9 @@ export class NativeHarnessManager {
         const admit = () => {
           const current = this.projections.get(runtimeId)
           if (!current) return
-          current.projection.apply({ type: 'message_end', message: { role: 'user', content } })
+          const event = { type: 'message_end', message: { role: 'user', content } }
+          if (current.coordinator) this.forwardEvent({ runtimeId, event })
+          else current.projection.apply(event)
           this.persist(runtimeId, message)
         }
         if (commandType !== 'prompt') {
@@ -926,15 +1006,8 @@ export class NativeHarnessManager {
       if (!this.codex) return false
       const stopped = await this.codex.stopThread(backendId)
       if (stopped) {
-        this.releaseWorkspaceLease(runtimeId)
-        this.aliases.delete(backendId)
-        // Codex unsubscribes without emitting runtime_exit, even for interrupted turns.
-        const live = this.projections.get(runtimeId)
-        if (live?.projection.messages.some((message) => message.streaming)) {
-          live.projection.apply({ type: 'runtime_exit', expected: true })
-          this.persist(runtimeId)
-        }
-        this.projections.delete(runtimeId)
+        // Codex unsubscribes without emitting runtime_exit.
+        this.forwardEvent({ runtimeId: backendId, event: { type: 'runtime_exit', expected: true } })
       }
       await this.sessionStore.flush()
       return stopped
@@ -942,9 +1015,7 @@ export class NativeHarnessManager {
     if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) {
       if (!this.antigravity) return false
       await this.antigravity.stopSession(backendId)
-      this.releaseWorkspaceLease(runtimeId)
-      this.aliases.delete(backendId)
-      this.projections.delete(runtimeId)
+      if (this.projections.has(runtimeId)) this.forwardEvent({ runtimeId: backendId, event: { type: 'runtime_exit', expected: true } })
       await this.sessionStore.flush()
       return true
     }
@@ -1054,6 +1125,7 @@ export class NativeHarnessManager {
     await this.mcpBridge.close().catch(() => undefined)
     this.catalogCache.clear()
     this.projections.clear()
+    this.attachmentPins.clear()
     this.aliases.clear()
     this.sessionListeners.clear()
     await this.sessionStore.flush()

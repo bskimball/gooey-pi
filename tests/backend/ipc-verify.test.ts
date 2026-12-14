@@ -89,6 +89,28 @@ describe('registerIpc verify gate', () => {
     registration = registerIpc(stubs as never, EXPECTED_URL)
   })
 
+  it('validates coordinator harness options without accepting renderer authority', async () => {
+    const open = vi.fn(async () => ({ attachmentId: 'attachment' }))
+    const reset = vi.fn(async () => true)
+    stubs.coordinator = { open, reset, dispose: vi.fn(), releaseOwner: vi.fn() }
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const invokeOpen = handlers.get('coordinator:open')!
+    const invokeReset = handlers.get('coordinator:reset')!
+    for (const options of [{ harness: 'other' }, { harness: 'native', role: 'coordinator' }, { permissionMode: 'never' }, { fast: 'false' }]) {
+      await expect(invokeOpen(event, 'space', undefined, options)).rejects.toThrow()
+    }
+    expect(() => invokeReset(event, 'space', { harness: 'native' })).toThrow()
+    expect(open).not.toHaveBeenCalled()
+    expect(reset).not.toHaveBeenCalled()
+    const options = { harness: 'native', model: 'codex/gpt-6.3-astra', permissionMode: 'supervised' }
+    await expect(invokeOpen(event, 'space', undefined, options)).resolves.toEqual({ attachmentId: 'attachment' })
+    expect(open).toHaveBeenCalledWith(event.sender.id, 'space', undefined, options)
+    await expect(invokeReset(event, 'space', 'native')).resolves.toBe(true)
+    expect(reset).toHaveBeenCalledWith('space', 'native')
+    await registration.dispose()
+  })
+
   it('validates run receipt IPC arguments before forwarding', async () => {
     const list = vi.fn(() => [])
     const file = vi.fn(() => ({ before: null, after: null }))

@@ -63,8 +63,16 @@ interface Observation {
 }
 type Batch = ActorRefFrom<typeof watchBatchMachine>
 
+function scopePaths(state: DesktopState, scope: string) {
+  const space = scope === 'global' ? undefined : state.spaces?.find((item) => item.id === scope)
+  return scope === 'global'
+    ? { pi: state.globalCoordinatorSession, native: state.nativeGlobalCoordinatorSession }
+    : { pi: space?.coordinatorSession, native: space?.nativeCoordinatorSession }
+}
+
 function pathFor(state: DesktopState, scope: string) {
-  return scope === 'global' ? state.globalCoordinatorSession : state.spaces?.find((s) => s.id === scope)?.coordinatorSession
+  const paths = scopePaths(state, scope)
+  return state.settings.activeHarness === 'native' ? paths.native ?? paths.pi : paths.pi ?? paths.native
 }
 function scopeOf(value: unknown) {
   return value === undefined ? 'global' : requireId(value, 'spaceId')
@@ -182,8 +190,9 @@ export class SessionWatchService {
   }
   scopeFor(path: string, projectId?: string) {
     const state = this.options.store.snapshot()
-    if (state.globalCoordinatorSession && resolve(state.globalCoordinatorSession) === resolve(path)) return 'global'
-    return state.spaces?.find((s) => s.projectId === projectId && s.coordinatorSession && resolve(s.coordinatorSession) === resolve(path))?.id
+    const matches = (scope: string) => Object.values(scopePaths(state, scope)).some((candidate) => candidate && resolve(candidate) === resolve(path))
+    if (matches('global')) return 'global'
+    return state.spaces?.find((space) => space.projectId === projectId && matches(space.id))?.id
   }
 
   private async authorize(scope: string, id: string, catalog: SessionRecord[], expectedPath?: string) {
@@ -521,9 +530,10 @@ export class SessionWatchService {
       batch.actor.send({ type: 'FINISH' })
       return
     }
-    let path = pathFor(store.snapshot(), scope)
+    const state = store.snapshot()
+    let path = pathFor(state, scope)
     if (!path) {
-      const attachment = await coordinator.open(-1, scope === 'global' ? undefined : scope)
+      const attachment = await coordinator.open(-1, scope === 'global' ? undefined : scope, undefined, { harness: state.settings.activeHarness })
       path = attachment.session.filePath
       coordinator.close(-1, attachment.attachmentId)
     }

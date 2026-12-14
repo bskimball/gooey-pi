@@ -75,6 +75,7 @@ export interface AgentCollaborationBridgeOptions {
   handoffs?: Pick<HandoffService, 'agentAction' | 'coordinating'>
   watches?: Pick<SessionWatchService, 'scopeFor' | 'agentAction' | 'list'>
   globalCoordinatorPath?: () => string | undefined
+  nativeGlobalCoordinatorPath?: () => string | undefined
   authorizedProjects?: () => Array<{ id: string; name: string; primaryFolder: string; readOnly?: boolean }>
 }
 
@@ -188,6 +189,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   private readonly waking = new Map<string, Promise<RuntimeInfo>>()
   private readonly deliveries = new Map<string, Promise<void>>()
   private readonly sourcesByToken = new Map<string, CollaborationTarget>()
+  private readonly nativeCoordinatorTokens = new Set<string>()
   private readonly activeWaitsByToken = new Map<string, number>()
   private readonly activeWaitTargets = new Set<string>()
   private readonly creationQueues = new Map<string, { active: boolean; pending: Array<{ run: () => void; reject: (error: Error) => void }> }>()
@@ -238,9 +240,37 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     }
   }
 
+  registerNativeClaim(cwd: string, coordinator: boolean): string | undefined {
+    const token = this.environmentFor({ cwd, harness: 'native' }).GOOEYPI_COLLABORATION_TOKEN
+    if (coordinator && token) this.nativeCoordinatorTokens.add(token)
+    return token
+  }
+
+  revokeToken(token: string): boolean {
+    return this.revoke(token)
+  }
+
+  async invokeDirect(token: string, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    const claim = this.claimForToken(token)
+    const now = Date.now()
+    if (!claim || claim.expiresAt <= now) {
+      this.revoke(token)
+      throw new Error('Capability expired')
+    }
+    signal?.throwIfAborted()
+    // Both entry points charge the same claim's rate window.
+    if (now - claim.windowStartedAt >= 60_000) {
+      claim.windowStartedAt = now
+      claim.requests = 0
+    }
+    if (++claim.requests > this.rateLimit) throw new Error(this.rateLimitError)
+    return this.dispatch(method, params, claim, signal)
+  }
+
   protected onClaimRevoked(claim: CapabilityClaim): void {
     const { token } = claim
     this.sourcesByToken.delete(token)
+    this.nativeCoordinatorTokens.delete(token)
     this.activeWaitsByToken.delete(token)
     for (const cancel of this.waitCancellations.get(token) ?? []) cancel()
     this.waitCancellations.delete(token)
@@ -303,7 +333,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       if (wasGlobal !== source.globalCoordinator) throw new Error('The collaboration authority changed')
       return result
     }
-    if (method === 'models') return this.listModels(source, params.query)
+    if (method === 'models') return this.listModels(params.query)
     if (method === 'create') return this.withCreationAdmission(claim, async () => this.create(await this.sourceFor(claim), params, claim))
     if (method === 'wait') {
       const many = params.target_session_ids !== undefined
@@ -344,15 +374,17 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   }
 
   private async sourceFor(claim: CapabilityClaim): Promise<CollaborationTarget> {
-    if (claim.harness !== 'pi' || !claim.sessionPath) throw new Error('Session collaboration is not available yet for this thread; try again in a moment')
+    const { harness, sessionPath } = claim
+    const service = harness && this.options.sessions[harness]
+    const manager = harness && this.options.agents[harness]
+    if (!service || !manager || !sessionPath) throw new Error('Session collaboration is not available yet for this thread; try again in a moment')
     let source = this.sourcesByToken.get(claim.token)
     if (!source) {
-      const sessions = await this.options.sessions[claim.harness].list(undefined, true, true)
-      const sessionPath = normalizeSessionPath(claim.sessionPath)
-      const session = sessions.find((candidate) => normalizeSessionPath(candidate.filePath) === sessionPath)
+      const sessions = await service.list(undefined, true, true)
+      const session = sessions.find((candidate) => candidate.harness === harness && normalizeSessionPath(candidate.filePath) === normalizeSessionPath(sessionPath))
       if (!session) throw new Error('The current collaboration session was not found')
       if (session.depth !== 0) throw new Error('Session collaboration is available only to top-level sessions')
-      source = { cwd: claim.cwd, session, service: this.options.sessions[claim.harness], manager: this.options.agents[claim.harness] }
+      source = { cwd: claim.cwd, session, service, manager }
     }
     if (this.options.projects) {
       const claimed = await this.options.projects.collaborationScope(claim.cwd)
@@ -363,15 +395,18 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       throw new Error('The session does not belong to its runtime working directory')
     }
     if (this.claimForToken(claim.token) !== claim || claim.expiresAt <= Date.now()) throw new Error('Capability expired')
-    const globalPath = this.options.globalCoordinatorPath?.()
-    source.globalCoordinator = Boolean(globalPath && normalizeSessionPath(globalPath) === normalizeSessionPath(claim.sessionPath))
+    const globalPath = harness === 'native' ? this.options.nativeGlobalCoordinatorPath?.() : this.options.globalCoordinatorPath?.()
+    const global = Boolean(globalPath && normalizeSessionPath(globalPath) === normalizeSessionPath(sessionPath))
+    if (harness === 'native' && !this.nativeCoordinatorTokens.has(claim.token) && (global || source.session.role === 'coordinator' || this.options.watches?.scopeFor(sessionPath, source.projectId))) {
+      throw new Error('This runtime does not have coordinator authority')
+    }
+    source.globalCoordinator = global
     this.sourcesByToken.set(claim.token, source)
     return source
   }
 
   private async peersFor(source: CollaborationTarget): Promise<CollaborationTarget[]> {
     const peers: CollaborationTarget[] = []
-    if (source.session.harness !== 'pi') throw new Error('Invalid collaboration harness')
     const scope = this.options.projects ? await this.options.projects.collaborationScope(source.cwd) : undefined
     if (scope && source.projectId && scope.projectId !== source.projectId) throw new Error('The collaboration project grant changed')
     for (const harness of ['pi', 'native'] as const) {
@@ -441,9 +476,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     return projects
   }
 
-  private async modelsFor(source: CollaborationTarget): Promise<ApexModelDescriptor[]> {
-    const harness = source.session.harness
-    if (harness !== 'pi') throw new Error('Invalid collaboration harness')
+  private async modelsFor(): Promise<ApexModelDescriptor[]> {
     const { catalogs, disabledProviders, disabledModels } = this.options
     const models = [availableModels(catalogs.pi, disabledProviders.pi(), disabledModels.pi())]
     if (catalogs.native && disabledProviders.native && disabledModels.native) {
@@ -452,9 +485,9 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     return (await Promise.all(models)).flat()
   }
 
-  private async listModels(source: CollaborationTarget, rawQuery: unknown): Promise<Record<string, unknown>> {
+  private async listModels(rawQuery: unknown): Promise<Record<string, unknown>> {
     const query = rawQuery === undefined ? '' : requireString(rawQuery, 'query', { max: 256, trim: true })
-    const available = await this.modelsFor(source)
+    const available = await this.modelsFor()
     const matches = query ? rankedModelMatches(query, available) : available
     const models = matches.slice(0, 100).map((model) => ({
       key: model.key,
@@ -472,7 +505,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     const modelQuery = params.model === undefined ? undefined : requireString(params.model, 'model', { min: 1, max: 512, trim: true })
     const reasoningQuery = params.reasoning === undefined ? undefined : requireString(params.reasoning, 'reasoning', { min: 1, max: 64, trim: true })
     const fast = params.fast === undefined ? undefined : requireBoolean(params.fast, 'fast')
-    const selectedModel = modelQuery ? resolveModel(modelQuery, await this.modelsFor(source)) : undefined
+    const selectedModel = modelQuery ? resolveModel(modelQuery, await this.modelsFor()) : undefined
     const selectedReasoning = selectedModel && reasoningQuery
       ? resolveReasoning(reasoningQuery, selectedModel.availableThinkingLevels)
       : undefined
@@ -492,13 +525,16 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     } else if (resolve(requestedCwd) !== resolve(source.cwd)) {
       throw new TypeError('cwd must match the source working directory')
     }
-    const nativeManager = selectedModel && /^(codex|antigravity)\//.test(selectedModel.key) ? this.options.agents.native : undefined
-    const manager = nativeManager ?? source.manager
-    const service = nativeManager ? this.options.sessions.native : source.service
-    if (!service) throw new Error('Native sessions unavailable')
+    const harness = selectedModel ? (/^(codex|antigravity)\//.test(selectedModel.key) ? 'native' : 'pi') : source.session.harness
+    const manager = this.options.agents[harness]
+    const service = this.options.sessions[harness]
+    if (!manager || !service) throw new Error('The selected session harness is unavailable')
+    assertNoMcpAuthenticationCommand(prompt, harness)
+    // Without an explicit model, keep Antigravity callers on their own engine.
+    const model = selectedModel?.key ?? (harness === 'native' && source.session.provider === 'antigravity' && source.session.model ? `antigravity/${source.session.model}` : undefined)
     const runtime = await manager.start({
       cwd,
-      ...(selectedModel ? { model: selectedModel.key } : {}),
+      ...(model ? { model } : {}),
       ...(selectedReasoning ? { thinking: selectedReasoning } : {}),
       ...(fast !== undefined ? { fast } : {}),
     })

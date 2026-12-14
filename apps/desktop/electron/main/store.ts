@@ -50,6 +50,7 @@ export function isPiSchedule(task: StoredSchedule): task is AutomationScheduleRe
 }
 
 export const GLOBAL_COORDINATOR_KEY = 'activity-global'
+export const NATIVE_GLOBAL_COORDINATOR_KEY = 'native-activity-global'
 
 export interface DesktopState {
   version: 4
@@ -60,6 +61,7 @@ export interface DesktopState {
   schedules: StoredSchedule[]
   coordinatorSessions?: Record<string, string>
   globalCoordinatorSession?: string
+  nativeGlobalCoordinatorSession?: string
   spaces?: SpaceRecord[]
   sessionWatches?: SessionWatchRecord[]
 }
@@ -504,7 +506,8 @@ function parseStateVersion(value: Record<string, unknown>, statePath: string): S
 function parseSpace(value: unknown): SpaceRecord | null {
   if (!isRecord(value) || !boundedString(value.id, 200) || !boundedString(value.name, 200) || !boundedString(value.objective, 10_000, true) || !boundedString(value.projectId, 256) || !boundedString(value.createdAt, 100) || !boundedString(value.updatedAt, 100) || !Array.isArray(value.sessionIds) || value.sessionIds.length > 500 || !value.sessionIds.every((id) => boundedString(id, 256))) return null
   if (value.coordinatorSession !== undefined && !boundedString(value.coordinatorSession, 4096)) return null
-  return { id: value.id, name: value.name, objective: value.objective, projectId: value.projectId, sessionIds: value.sessionIds, coordinatorSession: value.coordinatorSession, createdAt: value.createdAt, updatedAt: value.updatedAt }
+  const nativeCoordinatorSession = boundedString(value.nativeCoordinatorSession, 4096) ? value.nativeCoordinatorSession : undefined
+  return { id: value.id, name: value.name, objective: value.objective, projectId: value.projectId, sessionIds: value.sessionIds, coordinatorSession: value.coordinatorSession, nativeCoordinatorSession, createdAt: value.createdAt, updatedAt: value.updatedAt }
 }
 
 function parseState(value: unknown, statePath: string): { sourceVersion: SupportedDesktopStateVersion; state: DesktopState } {
@@ -523,6 +526,7 @@ function parseState(value: unknown, statePath: string): { sourceVersion: Support
     coordinatorSessions: isRecord(value.coordinatorSessions) ? Object.fromEntries(Object.entries(value.coordinatorSessions)
       .filter((entry): entry is [string, string] => entry[0].length > 0 && entry[0].length <= 200 && typeof entry[1] === 'string' && entry[1].length > 0 && entry[1].length <= 4096).slice(0, 500)) : {},
     globalCoordinatorSession: typeof value.globalCoordinatorSession === 'string' && value.globalCoordinatorSession.length > 0 && value.globalCoordinatorSession.length <= 4096 ? value.globalCoordinatorSession : undefined,
+    nativeGlobalCoordinatorSession: boundedString(value.nativeGlobalCoordinatorSession, 4096) ? value.nativeGlobalCoordinatorSession : undefined,
     spaces: Array.isArray(value.spaces) ? value.spaces.map(parseSpace).filter((space): space is SpaceRecord => space !== null).slice(0, 500) : [],
     archivedSessions: Array.isArray(value.archivedSessions) ? value.archivedSessions.filter((item): item is string => typeof item === 'string') : [],
     dismissedProjectPaths: Array.isArray(value.dismissedProjectPaths) ? value.dismissedProjectPaths.filter((item): item is string => typeof item === 'string') : [],
@@ -650,6 +654,14 @@ export class JsonStateStore {
   getCoordinatorSessions(): Record<string, string> {
     this.assertCompatible()
     return { ...this.state.coordinatorSessions, ...Object.fromEntries((this.state.spaces ?? []).filter((space) => space.coordinatorSession).map((space) => [`space:${space.id}`, space.coordinatorSession!])), ...(this.state.globalCoordinatorSession ? { [GLOBAL_COORDINATOR_KEY]: this.state.globalCoordinatorSession } : {}) }
+  }
+
+  getNativeCoordinatorSessions(): Record<string, string> {
+    this.assertCompatible()
+    const paths: Record<string, string> = {}
+    if (this.state.nativeGlobalCoordinatorSession) paths[NATIVE_GLOBAL_COORDINATOR_KEY] = this.state.nativeGlobalCoordinatorSession
+    for (const space of this.state.spaces ?? []) if (space.nativeCoordinatorSession) paths[`space:${space.id}`] = space.nativeCoordinatorSession
+    return paths
   }
 
   getProjects(): PersistedProject[] {

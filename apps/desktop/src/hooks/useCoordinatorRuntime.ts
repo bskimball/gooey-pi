@@ -4,7 +4,7 @@ import { coordinatorRuntimeMachine, coordinatorState, type CoordinatorState } fr
 import type { ExtensionUiResponse } from '@/components/ExtensionUiModal'
 import type { PendingExtensionUi } from './useExtensionUi'
 import { parseExtensionUiRequest } from '@/lib/extension-ui'
-import type { ApexApi, ApexEventEnvelope, CoordinatorAttachment, PromptDeliveryIntent, PromptImage } from '@/types/api'
+import type { ApexApi, ApexEventEnvelope, CoordinatorAttachment, CoordinatorOpenOptions, PromptDeliveryIntent, PromptImage } from '@/types/api'
 
 /**
  * One coordinator attachment, kept open while Activity is unmounted so switching back is instant.
@@ -13,7 +13,7 @@ import type { ApexApi, ApexEventEnvelope, CoordinatorAttachment, PromptDeliveryI
  */
 interface Connection {
   readonly bridge: ApexApi
-  readonly projectId: string
+  readonly key: string
   readonly actor: ActorRefFrom<typeof coordinatorRuntimeMachine>
   users: number
   idleTimer?: ReturnType<typeof setTimeout>
@@ -33,13 +33,13 @@ function setActionError(connection: Connection, error: string | null) {
   if (!connection.closed) connection.actor.send({ type: 'ACTION_ERROR', error })
 }
 
-function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): Connection {
+function open(bridge: ApexApi, key: string, spaceId: string | undefined, options: CoordinatorOpenOptions): Connection {
   let attachment: CoordinatorAttachment | undefined
   const buffered: ApexEventEnvelope[] = []
   let overflow = false
   const connection: Connection = {
     bridge,
-    projectId,
+    key,
     actor: createActor(coordinatorRuntimeMachine).start(),
     users: 0,
     get closed() {
@@ -50,7 +50,7 @@ function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): 
       connection.actor.send({ type: 'CLOSE' })
       clearTimeout(connection.idleTimer)
       unsubscribe()
-      if (connections.get(projectId) === connection) connections.delete(projectId)
+      if (connections.get(key) === connection) connections.delete(key)
       if (attachment) void bridge.coordinator.close(attachment.attachmentId).catch(() => undefined)
     },
   }
@@ -75,7 +75,7 @@ function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): 
   void bridge.coordinator
     .open(spaceId, (history) => {
       if (!connection.closed) connection.actor.send({ type: 'HISTORY', history })
-    })
+    }, options)
     .then((opened) => {
       if (connection.closed) {
         void bridge.coordinator.close(opened.attachmentId).catch(() => undefined)
@@ -99,12 +99,12 @@ function open(bridge: ApexApi, projectId: string, spaceId: string | undefined): 
   return connection
 }
 
-function acquire(bridge: ApexApi, projectId: string, spaceId: string | undefined): Connection {
-  let connection = connections.get(projectId)
+function acquire(bridge: ApexApi, key: string, spaceId: string | undefined, options: CoordinatorOpenOptions): Connection {
+  let connection = connections.get(key)
   if (connection && connection.bridge !== bridge) connection.close()
   if (!connection || connection.closed) {
-    connection = open(bridge, projectId, spaceId)
-    connections.set(projectId, connection)
+    connection = open(bridge, key, spaceId, options)
+    connections.set(key, connection)
   }
   clearTimeout(connection.idleTimer)
   connection.users += 1
@@ -119,8 +119,14 @@ function release(connection: Connection) {
   else connection.idleTimer = setTimeout(() => connection.close(), WARM_MS)
 }
 
-export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?: (runtimeId: string, event: Record<string, unknown>) => void, spaceId?: string) {
+export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?: (runtimeId: string, event: Record<string, unknown>) => void, spaceId?: string, options?: CoordinatorOpenOptions) {
+  const harness = options?.harness ?? 'pi'
   const projectId = spaceId ?? 'global-chief'
+  const key = `${harness}:${projectId}`
+  const selection = useRef(options)
+  selection.current = options
+  const engineSwitch = useRef<{ key: string; model: string; previousModel?: string } | undefined>(undefined)
+  if (engineSwitch.current && (engineSwitch.current.key !== key || engineSwitch.current.previousModel !== options?.model)) engineSwitch.current = undefined
   const [connection, setConnection] = useState<Connection | null>(null)
   const [revision, setRevision] = useState(0)
   const [sending, setSending] = useState(false)
@@ -138,12 +144,13 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
       setConnection(null)
       return
     }
-    const acquired = acquire(bridge, projectId, spaceId)
+    const { model, thinking, fast, permissionMode } = selection.current ?? {}
+    const acquired = acquire(bridge, key, spaceId, { harness, model: engineSwitch.current?.model ?? model, thinking, fast, permissionMode })
     acquired.recoverQuestion = (runtimeId, event) => recoverQuestionRef.current?.(runtimeId, event)
     setActionError(acquired, null)
     setConnection(acquired)
     return () => release(acquired)
-  }, [bridge, projectId, revision, spaceId])
+  }, [bridge, harness, key, revision, spaceId])
 
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -154,7 +161,7 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
     [connection],
   )
   const snapshot = useSyncExternalStore(subscribe, () => connection?.actor.getSnapshot())
-  const current = connection && connection.projectId === projectId && connection.bridge === bridge ? snapshot : undefined
+  const current = connection && connection.key === key && connection.bridge === bridge ? snapshot : undefined
   const state = useMemo<CoordinatorState>(() => (!bridge ? { phase: 'closed' } : current ? coordinatorState(current, projectId) : { phase: 'opening', projectId }), [bridge, current, projectId])
   const actionError = current?.context.actionError ?? null
   const stateRef = useRef(state)
@@ -164,7 +171,7 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
     async (message: string, images: PromptImage[], intent: PromptDeliveryIntent = 'queue') => {
       const current = stateRef.current
       const target = connectionRef.current
-      if (!bridge || !target || current.phase !== 'ready' || current.projectId !== projectId || current.disconnected || sending) throw new Error('Chief of Staff is not ready to receive messages.')
+      if (!bridge || !target || target.closed || current.phase !== 'ready' || current.projectId !== projectId || current.disconnected || sending) throw new Error('Chief of Staff is not ready to receive messages.')
       const generation = generationRef.current
       setSending(true)
       setActionError(target, null)
@@ -251,6 +258,23 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
     setRevision((value) => value + 1)
   }, [])
 
+  const switchEngine = useCallback((modelKey: string) => {
+    if (!bridge || harness !== 'native') return
+    const engine = modelKey.startsWith('antigravity/') ? 'antigravity-acp' : modelKey.startsWith('codex/') ? 'codex-app-server' : undefined
+    const current = stateRef.current
+    if (!engine) return
+    if (current.phase === 'ready' && !current.disconnected) {
+      if (current.attachment.runtime.engine === engine) return
+      if (current.attachment.runtime.isStreaming) {
+        const target = connectionRef.current
+        if (target) setActionError(target, 'Stop the current turn before switching Native engines.')
+        return
+      }
+    }
+    engineSwitch.current = { key, model: modelKey, previousModel: selection.current?.model }
+    reconnect()
+  }, [bridge, harness, key, reconnect])
+
   // Archives the saved conversation in the main process, then reopens on a fresh session.
   const [clearing, setClearing] = useState(false)
   const clear = useCallback(async () => {
@@ -259,16 +283,18 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
     setClearing(true)
     try {
       if (target) setActionError(target, null)
-      await bridge.coordinator.reset(spaceId)
-      connectionRef.current?.close()
-      setRevision((value) => value + 1)
+      await bridge.coordinator.reset(spaceId, harness)
+      if (connectionRef.current === target) {
+        target?.close()
+        setRevision((value) => value + 1)
+      }
     } catch (error) {
       if (target && !target.closed) setActionError(target, errorText(error))
     } finally {
       setClearing(false)
     }
-  }, [bridge, clearing, spaceId])
+  }, [bridge, clearing, harness, spaceId])
 
   const ready = state.phase === 'ready'
-  return { state, sending: ready && sending, error: ready ? actionError : null, pending: ready ? pending : undefined, send, stop, respond, syncRuntime, reconnect, clear, clearing }
+  return { state, sending: ready && sending, error: ready ? actionError : null, pending: ready ? pending : undefined, send, stop, respond, syncRuntime, reconnect, switchEngine, clear, clearing }
 }

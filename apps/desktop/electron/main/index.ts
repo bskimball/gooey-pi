@@ -1346,7 +1346,13 @@ async function bootstrap(): Promise<void> {
 	const agents = createCompositeAgentManager(piManager, nativeHarnessesInstance);
 	const nativeAgents = createNativeCollaborationAdapter(nativeHarnessesInstance);
 	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager,
-		async (spaceId) => sessionWatches?.unwatch({ spaceId, all: true }), sessions);
+		async (spaceId) => sessionWatches?.unwatch({ spaceId, all: true }), sessions, nativeHarnessesInstance);
+	const nativeGlobalPath = () => stateStore.snapshot().nativeGlobalCoordinatorSession;
+	nativeHarnessesInstance.setCoordinatorContextProvider((path) => {
+		const state = stateStore.snapshot();
+		const space = state.spaces?.find((item) => item.nativeCoordinatorSession === path);
+		return space ? { space } : state.nativeGlobalCoordinatorSession === path ? {} : undefined;
+	});
 	const watches = new SessionWatchService({ store: stateStore, projects: piProjects, sessions, agents, coordinator });
 	sessionWatches = watches;
 	activityCoordinator = coordinator;
@@ -1358,6 +1364,8 @@ async function bootstrap(): Promise<void> {
 		native: nativeAgents,
 		coordinator,
 		globalPath: () => stateStore.snapshot().globalCoordinatorSession,
+		nativeGlobalPath,
+		activeHarness: () => stateStore.getSettings().activeHarness,
 		grants: () => stateStore.getProjects(),
 	});
 	const collaborationBridge = new AgentCollaborationBridge({
@@ -1365,6 +1373,7 @@ async function bootstrap(): Promise<void> {
 		handoffs,
     onSessionCreated: (sourcePath, session, projectId) => linkSpaceSession(stateStore, sourcePath, session, projectId),
 		globalCoordinatorPath: () => stateStore.snapshot().globalCoordinatorSession,
+		nativeGlobalCoordinatorPath: nativeGlobalPath,
 		authorizedProjects: () => stateStore.getProjects(),
 		extensionPath: collaborationExtensionPath,
 		projects: piProjects,
@@ -1398,6 +1407,7 @@ async function bootstrap(): Promise<void> {
 	agentScheduleBridges = [piScheduleBridge];
 	agentBrowserBridge = browserBridge;
 	agentCollaborationBridge = collaborationBridge;
+	nativeHarnessesInstance.setCollaborationBridge(collaborationBridge);
 	const revokeRuntimeCapabilities = (
 		environment: NodeJS.ProcessEnv,
 		runtimeScheduleBridge: AgentScheduleBridge,

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { ActivityCoordinator } from '../../apps/desktop/src/components/activity/ActivityCoordinator'
 import { useCoordinatorRuntime } from '../../apps/desktop/src/hooks/useCoordinatorRuntime'
-import type { ApexApi } from '../../apps/desktop/src/types/api'
+import type { ApexApi, CoordinatorOpenOptions } from '../../apps/desktop/src/types/api'
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 it('sends current Space context and refuses a send after switching scope', async () => {
@@ -78,6 +78,46 @@ it('reuses the open coordinator when Activity remounts and closes it after the w
     vi.advanceTimersByTime(1)
     expect(close).toHaveBeenCalledWith('warm')
   } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps Pi and Native warm attachments separate and reopens Native only for an explicit engine switch', async () => {
+  vi.useFakeTimers()
+  const open = vi.fn(async (_space: unknown, _history: unknown, options: CoordinatorOpenOptions) => {
+    const id = `${options.harness}-${options.model ?? 'default'}`
+    const engine = options.harness === 'native' ? (options.model?.startsWith('antigravity/') ? 'antigravity-acp' : 'codex-app-server') : 'pi'
+    return { attachmentId: id, eventSequence: 0, session: { id }, runtime: { runtimeId: id, engine, isStreaming: false }, messages: [], pendingDialogs: [] }
+  })
+  const close = vi.fn().mockResolvedValue(true)
+  const reset = vi.fn().mockResolvedValue(true)
+  const bridge = { agent: { onEvent: () => () => {} }, coordinator: { open, close, reset } } as unknown as ApexApi
+  let runtime!: ReturnType<typeof useCoordinatorRuntime>
+  function Harness({ options }: { options: CoordinatorOpenOptions }) {
+    runtime = useCoordinatorRuntime(bridge, undefined, 'native-switch-test', options)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const native = { harness: 'native', model: 'codex/example', permissionMode: 'supervised' } as const
+  try {
+    await act(async () => root.render(<Harness options={{ harness: 'pi' }} />))
+    await act(async () => root.render(<Harness options={native} />))
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(close).not.toHaveBeenCalled()
+    await act(async () => root.render(<Harness options={{ ...native, model: 'codex/other' }} />))
+    expect(open).toHaveBeenCalledTimes(2)
+    await act(async () => runtime.switchEngine('antigravity/example'))
+    expect(close).toHaveBeenCalledExactlyOnceWith('native-codex/example')
+    expect(open).toHaveBeenLastCalledWith('native-switch-test', expect.any(Function), expect.objectContaining({ ...native, model: 'antigravity/example' }))
+    await act(async () => runtime.clear())
+    expect(reset).toHaveBeenCalledExactlyOnceWith('native-switch-test', 'native')
+    expect(open).toHaveBeenLastCalledWith('native-switch-test', expect.any(Function), expect.objectContaining({ ...native, model: 'antigravity/example' }))
+    await act(async () => root.render(<Harness options={{ harness: 'pi' }} />))
+    expect(open).toHaveBeenCalledTimes(4)
+    expect(runtime.state).toMatchObject({ attachment: { attachmentId: 'pi-default' } })
+  } finally {
+    act(() => root.unmount())
+    vi.advanceTimersByTime(10 * 60_000)
     vi.useRealTimers()
   }
 })

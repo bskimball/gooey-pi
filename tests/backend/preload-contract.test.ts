@@ -211,7 +211,9 @@ describe('preload bridge contract', () => {
     const firstHistory = vi.fn()
     const secondHistory = vi.fn()
     const first = api.coordinator.open(undefined, firstHistory)
-    const second = api.coordinator.open('space-id', secondHistory)
+    const options = { harness: 'native', model: 'antigravity/gemini-4-neon', thinking: 'high', fast: false, permissionMode: 'supervised' }
+    const second = api.coordinator.open('space-id', secondHistory, options)
+    expect(electronMocks.ipcRenderer.invoke).toHaveBeenLastCalledWith('coordinator:open', 'space-id', expect.any(String), options)
     const requestId = electronMocks.ipcRenderer.invoke.mock.calls[1][2]
     const history = { session: { id: 'space-chief' }, messages: [] }
     const listeners = electronMocks.ipcRenderer.on.mock.calls.map(([, listener]) => listener)
@@ -222,6 +224,14 @@ describe('preload bridge contract', () => {
     for (const listener of listeners) {
       expect(electronMocks.ipcRenderer.removeListener).toHaveBeenCalledWith('coordinator:history', listener)
     }
+  })
+
+  it('passes Native coordinator options without a history listener and resets only the selected harness', async () => {
+    const api = electronMocks.api as BridgeApi
+    await api.coordinator.open(undefined, undefined, { harness: 'native' })
+    expect(electronMocks.ipcRenderer.invoke).toHaveBeenLastCalledWith('coordinator:open', undefined, undefined, { harness: 'native' })
+    await api.coordinator.reset('space-id', 'native')
+    expect(electronMocks.ipcRenderer.invoke).toHaveBeenLastCalledWith('coordinator:reset', 'space-id', 'native')
   })
 
   it('freezes the exposed API and every domain', () => {
