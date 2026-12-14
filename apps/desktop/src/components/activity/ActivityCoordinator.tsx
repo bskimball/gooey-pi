@@ -18,9 +18,10 @@ import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import { questionFromPendingExtensionUi, type SessionLiveMap } from '@/app/session-live'
 import { useCoordinatorRuntime } from '@/hooks/useCoordinatorRuntime'
 import { useProviderCatalog } from '@/hooks/useProviderCatalog'
+import type { ResolvedEngineId } from '@/lib/native-engine'
 import { EMPTY_GIT_STATUS } from '@/lib/workspace'
 import type { ActivityControls } from '@/hooks/useActivityControls'
-import type { ApexApi, HarnessId, MessageEnterAction, SessionRecord } from '@/types/api'
+import type { ApexApi, HarnessId, MessageEnterAction, NativePermissionMode, SessionRecord } from '@/types/api'
 import { ArrowCounterClockwise, ArrowsClockwise, ChatCircleDots, WarningCircle } from '@/components/icons'
 import { ActivityQuestionCard } from './ActivityQuestionCard'
 import { ChiefOfStaffOpening } from './ChiefOfStaffOpening'
@@ -28,6 +29,11 @@ import { styles as chiefStyles } from './chief-of-staff.stylex'
 
 interface ActivityCoordinatorProps {
   bridge: ApexApi | null
+  harness?: HarnessId
+  lastSelectedModel?: string
+  rememberModel?(modelKey: string): void
+  permissionMode?: NativePermissionMode
+  onChangePermissionMode?(mode: NativePermissionMode): Promise<void> | void
   controls?: ActivityControls
   sessions?: readonly SessionRecord[]
   liveBySession?: SessionLiveMap
@@ -66,6 +72,11 @@ const unreachableTranscriptAction = () => undefined
 
 export function ActivityCoordinator({
   bridge,
+  harness = 'pi',
+  lastSelectedModel,
+  rememberModel,
+  permissionMode,
+  onChangePermissionMode,
   controls,
   sessions,
   liveBySession,
@@ -79,13 +90,31 @@ export function ActivityCoordinator({
   onOpenSessionReference,
 }: ActivityCoordinatorProps) {
   const instant = useInstantMotion()
-  const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId)
-  const { state } = coordinator
+  const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId, { harness, model: lastSelectedModel, permissionMode })
+  const { state, switchEngine } = coordinator
   const ready = state.phase === 'ready'
   const runtime = ready ? state.attachment.runtime : null
   const history = ready ? { session: state.attachment.session, messages: state.messages } : state.phase === 'opening' ? state.history : undefined
   const reportError = useCallback((error: unknown) => controls?.reportError?.(error), [controls])
-  const provider = useProviderCatalog({ bridge, harness: 'pi', runtime, activeSession: ready ? state.attachment.session : undefined, syncRuntime: coordinator.syncRuntime, reportError })
+  const onCrossEngineModelSwitch = useCallback((_engine: ResolvedEngineId, modelKey: string) => switchEngine(modelKey), [switchEngine])
+  const provider = useProviderCatalog({
+    bridge,
+    harness,
+    runtime,
+    activeSession: ready ? state.attachment.session : undefined,
+    lastSelectedModel,
+    rememberModel,
+    onCrossEngineModelSwitch,
+    syncRuntime: coordinator.syncRuntime,
+    reportError,
+  })
+  const changePermissionMode = async (mode: NativePermissionMode) => {
+    await onChangePermissionMode?.(mode)
+    if (harness !== 'native' || !bridge || !runtime || !ready || state.disconnected) return
+    const response = await bridge.agent.command(runtime.runtimeId, { type: 'set_permission_mode', mode })
+    if (response.success === false) throw new Error(typeof response.error === 'string' ? response.error : 'Could not update permission mode.')
+    await coordinator.syncRuntime(runtime.runtimeId)
+  }
   const [showQuestionModal, setShowQuestionModal] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const livePending = runtime ? controls?.pendingByRuntime?.get(runtime.runtimeId) : undefined
@@ -251,7 +280,7 @@ export function ActivityCoordinator({
                   messages={history.messages}
                   git={EMPTY_GIT_STATUS}
                   cwd={runtime?.cwd ?? history.session.projectPath}
-                  harness="pi"
+                  harness={harness}
                   active={busy}
                   showReasoning={showReasoning}
                   showTools={showTools}
@@ -320,11 +349,15 @@ export function ActivityCoordinator({
             providers={provider.catalog?.providers ?? []}
             reasoningLevels={provider.reasoningLevels}
             fast={provider.fast}
-            fastSupported={false}
+            fastSupported={provider.selectedModel?.fastModeSupported ?? false}
             fastAvailable={runtime?.fastModeAvailable !== false}
             agentName="Chief of Staff"
             shortName="Chief of Staff"
-            harness="pi"
+            harness={harness}
+            runtimeId={runtime?.runtimeId}
+            permissionMode={runtime?.permissionMode ?? permissionMode}
+            onChangePermissionMode={changePermissionMode}
+            sessions={sessions}
             imageInputSupported={runtime?.imageInputSupported ?? Boolean(provider.selectedModel?.input.includes('image'))}
             skills={[]}
             taskExcerpts={[]}

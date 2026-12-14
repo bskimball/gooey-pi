@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActiveConfigOverview } from '../../apps/desktop/src/components/ActiveConfigOverview'
 import { Composer } from '../../apps/desktop/src/components/Composer'
+import { ActivityPage } from '../../apps/desktop/src/pages/ActivityPage'
 import { NativeEngineDockChip, NativePermissionToggle } from '../../apps/desktop/src/components/NativeEngineControl'
 import { createAgentTurnHandle } from '../../apps/desktop/src/app/agentTurnMachine'
 import { useProviderCatalog } from '../../apps/desktop/src/hooks/useProviderCatalog'
@@ -20,6 +21,7 @@ import type {
   ApexModelCatalog,
   ApexModelDescriptor,
   ApexProviderDescriptor,
+  CoordinatorOpenOptions,
   RuntimeInfo,
   SessionRecord,
 } from '../../apps/desktop/src/types/api'
@@ -574,6 +576,83 @@ describe('Option A unified model-to-harness routing & native UI', () => {
     expect(dialog?.textContent).not.toContain('Hydra')
     expect(dialog?.textContent).not.toContain('Execution engine')
     expect(dialog?.textContent).not.toContain('Engine')
+  })
+
+  it('uses the Native catalog, permissions and engine switch in the Chief of Staff composer', async () => {
+    const catalog = vi.fn(async () => ({ providers: PROVIDERS.slice(1), models: MODELS.slice(1) }))
+    const command = vi.fn().mockResolvedValue({ success: true })
+    // The Chief keeps the original thread URI when its live engine changes.
+    const id = 'native://codex/chief'
+    let attachments = 0
+    const open = vi.fn(async (_space: unknown, _history: unknown, options: CoordinatorOpenOptions) => {
+      if (++attachments > 3) throw new Error('Unexpected coordinator reopen')
+      const model = MODELS.find((candidate) => candidate.key === options.model)!
+      return {
+        attachmentId: `chief-${attachments}`, eventSequence: 0, messages: [], pendingDialogs: [],
+        session: { id, filePath: id, harness: 'native', provider: model.provider, projectPath: '/repo' },
+        runtime: {
+          runtimeId: `chief-${model.provider}`, cwd: '/repo', harness: 'native', engine: engineForModelKey(model.key),
+          model, thinkingLevel: 'medium', permissionMode: options.permissionMode, isStreaming: false, isCompacting: false,
+        },
+      }
+    })
+    const list = vi.fn(async () => [{
+      runtimeId: 'chief-codex', engine: 'codex-app-server', model: MODELS[1], permissionMode: 'full',
+    }])
+    const bridge = {
+      spaces: { list: async () => [] },
+      providers: { catalog },
+      agent: { onEvent: () => () => {}, command, list },
+      coordinator: { open, close: vi.fn().mockResolvedValue(true) },
+    } as unknown as ApexApi
+    const rememberModel = vi.fn()
+    const onChangePermissionMode = vi.fn()
+    function Chief() {
+      const [model, setModel] = useState(MODELS[1].key)
+      return (
+        <ActivityPage
+          bridge={bridge}
+          projects={[]}
+          sessions={[]}
+          harness="native"
+          lastSelectedModel={model}
+          rememberModel={(key) => { rememberModel(key); setModel(key) }}
+          permissionMode="supervised"
+          onChangePermissionMode={onChangePermissionMode}
+        />
+      )
+    }
+    await act(async () => root.render(<Chief />))
+    expect(catalog).toHaveBeenCalledWith(false, 'native')
+    expect(open).toHaveBeenCalledWith(undefined, expect.any(Function), expect.objectContaining({
+      harness: 'native', model: MODELS[1].key, permissionMode: 'supervised',
+    }))
+    const input = container.querySelector('textarea')!
+    expect(input.placeholder).toContain('@ files & models  / commands  $ skills')
+    expect(container.querySelector('[aria-label="Active native engine: Codex"]')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Permission mode: Supervised"]')?.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'A', ctrlKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(onChangePermissionMode).toHaveBeenCalledWith('full')
+    expect(command).toHaveBeenCalledWith('chief-codex', { type: 'set_permission_mode', mode: 'full' })
+    expect(list).toHaveBeenCalled()
+    expect(container.querySelector('[aria-label="Permission mode: Full access"]')).not.toBeNull()
+    expect(open).toHaveBeenCalledTimes(1)
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Choose model: GPT-6.3 Astra"]')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="option"][id$="antigravity/gemini-4-neon"]')!.click())
+    expect(rememberModel).toHaveBeenCalledWith(MODELS[2].key)
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenLastCalledWith(undefined, expect.any(Function), expect.objectContaining({ harness: 'native', model: MODELS[2].key }))
+    expect(command).not.toHaveBeenCalledWith('chief-codex', expect.objectContaining({ type: 'set_model' }))
+    expect(container.querySelector('[aria-label="Active native engine: Antigravity"]')).not.toBeNull()
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Choose model: Gemini 4 Neon"]')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="option"][id$="codex/gpt-6.3-astra"]')!.click())
+    expect(open).toHaveBeenCalledTimes(3)
+    expect(open).toHaveBeenLastCalledWith(undefined, expect.any(Function), expect.objectContaining({ harness: 'native', model: MODELS[1].key }))
+    expect(container.querySelector('[aria-label="Active native engine: Codex"]')).not.toBeNull()
   })
 
   it('auto-switches back to Pi mode when selecting a Pi session while in Native mode', async () => {

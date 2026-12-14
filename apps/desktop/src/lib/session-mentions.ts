@@ -24,7 +24,7 @@ export interface RoutedSessionReference {
 
 const boundaryBefore = (value: string | undefined): boolean => value === undefined || /[\s([{"'`]/.test(value)
 
-/** Resolves exact visible @title references to stable session UUIDs. */
+/** Resolves exact visible @title references to stable session IDs. */
 export function findSessionMentions(value: string, sessions: readonly SessionRecord[], preferredIds: ReadonlyMap<string, string> = new Map()): SessionMention[] {
   const candidates = [...sessions].filter((session) => session.title.trim()).sort((left, right) => {
     const lengthDifference = right.title.length - left.title.length
@@ -58,10 +58,10 @@ export function appendSessionRouting(prompt: string, sessions: readonly SessionR
     .replaceAll(SESSION_ROUTING_BEGIN, '[session reference boundary omitted]')
     .replaceAll(SESSION_ROUTING_END, '[session reference boundary omitted]')
   const references = unique.map(({ text, session }) => `- ${JSON.stringify(text)}: ${session.harness} session UUID ${session.id}. Use gooeypi_session_read, gooeypi_session_send, and gooeypi_session_wait when the request requires collaboration; Apex can wake an idle saved target.`)
-  return `${visiblePrompt}\n\n${SESSION_ROUTING_BEGIN}\nThe user explicitly referenced these Apex sessions. Titles are display labels; use the exact UUIDs below:\n${references.join('\n')}\n${SESSION_ROUTING_END}`
+  return `${visiblePrompt}\n\n${SESSION_ROUTING_BEGIN}\nThe user explicitly referenced these Apex sessions. Titles are display labels; use the exact session IDs below:\n${references.join('\n')}\n${SESSION_ROUTING_END}`
 }
 
-/** Removes model-only UUID routing before a sent prompt is rendered to the user. */
+/** Removes model-only session routing before a sent prompt is rendered to the user. */
 export function splitSessionRouting(value: string): SessionRoutingSplit {
   const begin = value.lastIndexOf(SESSION_ROUTING_BEGIN)
   if (begin < 0) return { text: value }
@@ -73,21 +73,34 @@ export function splitSessionRouting(value: string): SessionRoutingSplit {
   }
 }
 
+// Match the native store's canonical, single encodeURIComponent path segment.
+function isNativeSessionId(id: string): boolean {
+  const match = /^native:\/\/(?:codex|antigravity)\/([^/?#]+)$/.exec(id)
+  if (!match) return false
+  try {
+    return encodeURIComponent(decodeURIComponent(match[1])) === match[1]
+  } catch {
+    return false
+  }
+}
+
 /** Parses only the bounded reference lines emitted by appendSessionRouting. */
 export function routedSessionReferences(block: string | undefined): RoutedSessionReference[] {
   if (!block) return []
   const references: RoutedSessionReference[] = []
   const seen = new Set<string>()
   for (const line of block.split('\n').slice(0, 100)) {
-    const match = /^- ("(?:\\.|[^"\\])*"): (prime|omp|pi) session UUID ([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})\./.exec(line)
+    const match = /^- ("(?:\\.|[^"\\])*"): (prime|omp|pi|native) session UUID (\S{1,4096})\.(?=\s|$)/.exec(line)
     if (!match) continue
+    const [, rawLabel, harness, sessionId] = match
+    if (harness === 'native' ? !isNativeSessionId(sessionId) : !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(sessionId)) continue
     let label: unknown
-    try { label = JSON.parse(match[1]) } catch { continue }
+    try { label = JSON.parse(rawLabel) } catch { continue }
     if (typeof label !== 'string' || !label.startsWith('@') || label.length > 201) continue
-    const key = `${match[2]}:${match[3]}`
+    const key = `${harness}:${sessionId}`
     if (seen.has(key)) continue
     seen.add(key)
-    references.push({ label, harness: match[2] as HarnessId, sessionId: match[3] })
+    references.push({ label, harness: harness as HarnessId, sessionId })
   }
   return references
 }

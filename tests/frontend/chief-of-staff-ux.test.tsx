@@ -196,6 +196,10 @@ describe('ActivityCoordinator operational starter chips and session links', () =
         root.render(<ActivityCoordinator bridge={bridge} sessions={sessions} embedded />),
       )
 
+      expect(bridge.providers.catalog).toHaveBeenCalledWith(false, 'pi')
+      expect(bridge.coordinator.open).toHaveBeenCalledWith(undefined, expect.any(Function), expect.objectContaining({ harness: 'pi' }))
+      expect(container.querySelector('[aria-label="Native engine and permissions"]')).toBeNull()
+      expect(container.querySelector('textarea')?.placeholder).toContain('@ files  / commands  $ skills')
       const chips = [...container.querySelectorAll('[aria-label="Suggested actions"] button')].map((b) => b.textContent?.trim())
       expect(chips).toEqual([
         'Brief me on active threads (2)',
@@ -215,9 +219,10 @@ describe('ActivityCoordinator operational starter chips and session links', () =
     }
   })
 
-  it('wires onOpenSessionReference into Transcript so @session references open the target session', async () => {
+  it('opens Pi and Native transcript references with the target harness from SpacesPage', async () => {
     const onOpenSessionReference = vi.fn()
     const bridge = {
+      spaces: { list: vi.fn().mockResolvedValue([]) },
       agent: { onEvent: () => () => {}, command: vi.fn().mockResolvedValue({ success: true }) },
       providers: { catalog: vi.fn().mockResolvedValue({ providers: [], models: [] }) },
       coordinator: {
@@ -234,7 +239,10 @@ describe('ActivityCoordinator operational starter chips and session links', () =
               parts: [
                 {
                   type: 'text',
-                  text: appendSessionRouting('Check @Build API', [makeSession({ id: 's1', title: 'Build API' })]),
+                  text: appendSessionRouting('Check @Build API and @Review', [
+                    makeSession({ id: 's1', title: 'Build API' }),
+                    makeSession({ id: 'native://codex/reviewer', harness: 'native', title: 'Review' }),
+                  ]),
                 },
               ],
             },
@@ -251,9 +259,10 @@ describe('ActivityCoordinator operational starter chips and session links', () =
     try {
       await act(async () =>
         root.render(
-          <ActivityCoordinator
+          <SpacesPage
             bridge={bridge}
-            embedded
+            sessions={[]}
+            projects={[baseProject]}
             onOpenSessionReference={onOpenSessionReference}
           />,
         ),
@@ -263,6 +272,9 @@ describe('ActivityCoordinator operational starter chips and session links', () =
       expect(refButton).toBeDefined()
       await act(async () => refButton?.click())
       expect(onOpenSessionReference).toHaveBeenCalledWith('s1', 'pi')
+      const nativeButton = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('@Review'))
+      await act(async () => nativeButton?.click())
+      expect(onOpenSessionReference).toHaveBeenCalledWith('native://codex/reviewer', 'native')
     } finally {
       await act(async () => root.unmount())
       container.remove()
@@ -411,6 +423,7 @@ describe('ActivityCoordinator operational starter chips and session links', () =
 
 describe('SpacesPage watched threads inspector and unread scope badges', () => {
   it('renders Watched threads in inspector, watches/unwatches threads, and displays unread scope badges', async () => {
+    vi.useFakeTimers()
     const space: SpaceRecord = {
       id: 'space-1',
       name: 'Release',
@@ -427,6 +440,7 @@ describe('SpacesPage watched threads inspector and unread scope badges', () => {
     ]
     let watchesState: SessionWatchRecord[] = [
       makeWatch({ id: 'w1', scopeId: 'space-1', targetSessionId: 's1', targetTitle: 'Build API', lastStatus: 'running' }),
+      makeWatch({ id: 'w2', scopeId: 'space-1', targetSessionId: 'native://antigravity/remote', targetTitle: 'Remote thread' }),
     ]
     let watchListener: ((records: SessionWatchRecord[]) => void) | null = null
     const watchFn = vi.fn(async (input: { targetSessionIds: string[] }) => {
@@ -449,6 +463,7 @@ describe('SpacesPage watched threads inspector and unread scope badges', () => {
       return true
     })
     const onOpenSession = vi.fn()
+    const onOpenSessionReference = vi.fn()
     const bridge = {
       spaces: { list: vi.fn().mockResolvedValue([space]) },
       agent: { onEvent: () => () => {} },
@@ -488,12 +503,15 @@ describe('SpacesPage watched threads inspector and unread scope badges', () => {
             sessions={sessions}
             projects={[baseProject]}
             onOpenSession={onOpenSession}
+            onOpenSessionReference={onOpenSessionReference}
             unreadByScope={{ global: { count: 2, urgent: true } }}
             renderInspector={(content) => <aside aria-label="Space details">{content}</aside>}
           />,
         ),
       )
 
+      // TanStack Query batches watch notifications on the next timer tick.
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       const aside = container.querySelector('aside')!
       // Unselected Global Chief shows unread count badge in inspector.
       expect(aside.querySelector('[aria-label="2 unread alerts"]')?.textContent).toBe('2')
@@ -509,6 +527,7 @@ describe('SpacesPage watched threads inspector and unread scope badges', () => {
       expect(candidateButtons.map((b) => b.getAttribute('aria-label'))).toEqual(['Watch Wait for review', 'Watch Idle notes'])
 
       await act(async () => candidateButtons[0].click())
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       expect(watchFn).toHaveBeenCalledWith(expect.objectContaining({ spaceId: 'space-1', targetSessionIds: ['s2'] }))
       expect(watchedSection.textContent).toContain('Wait for review')
 
@@ -516,6 +535,9 @@ describe('SpacesPage watched threads inspector and unread scope badges', () => {
       const openBtn = [...watchedSection.querySelectorAll('button')].find((b) => b.textContent?.includes('Build API'))!
       await act(async () => openBtn.click())
       expect(onOpenSession).toHaveBeenCalledWith(sessions[0])
+      const remote = [...watchedSection.querySelectorAll('button')].find((b) => b.textContent?.includes('Remote thread'))!
+      await act(async () => remote.click())
+      expect(onOpenSessionReference).toHaveBeenCalledWith('native://antigravity/remote', 'native')
 
       // Unwatching removes it.
       const unwatchBtn = watchedSection.querySelector<HTMLButtonElement>('button[aria-label="Unwatch Build API"]')!

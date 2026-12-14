@@ -4,13 +4,18 @@ import type { SessionLiveMap } from '@/app/session-live'
 import { SpacesPage } from '@/components/activity/SpacesPage'
 import type { ScopeAlertUnread } from '@/hooks/coordinatorAlertsMachine'
 import type { ActivityControls } from '@/hooks/useActivityControls'
-import type { ApexApi, HarnessId, MessageEnterAction, ProjectRecord, SessionRecord } from '@/types/api'
+import type { ApexApi, HarnessId, MessageEnterAction, NativePermissionMode, ProjectRecord, SessionRecord } from '@/types/api'
 
 export interface ActivityPageProps {
   renderInspector?(content: ReactNode): ReactNode
   contentRef?: Ref<HTMLDivElement>
   contentInert?: boolean
   bridge?: ApexApi | null
+  harness?: HarnessId
+  lastSelectedModel?: string
+  rememberModel?(modelKey: string): void
+  permissionMode?: NativePermissionMode
+  onChangePermissionMode?(mode: NativePermissionMode): Promise<void> | void
   sessions: SessionRecord[]
   projects: ProjectRecord[]
   controls?: ActivityControls

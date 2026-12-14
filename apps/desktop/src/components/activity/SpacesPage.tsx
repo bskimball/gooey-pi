@@ -30,6 +30,11 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 export function SpacesPage({
   bridge,
+  harness = 'pi',
+  lastSelectedModel,
+  rememberModel,
+  permissionMode,
+  onChangePermissionMode,
   sessions,
   projects,
   controls,
@@ -181,7 +186,7 @@ export function SpacesPage({
       onOpenSession(target)
       return
     }
-    onOpenSessionReference?.(sessionId, target?.harness ?? 'pi')
+    onOpenSessionReference?.(sessionId, target?.harness ?? (sessionId.startsWith('native://') ? 'native' : harness))
   }
   const linked = scoped.filter((session) => space?.sessionIds.includes(session.id))
   const candidates = scoped.filter((session) => !session.archived && !space?.sessionIds.includes(session.id) && session.title.toLowerCase().includes(threadQuery.trim().toLowerCase()))
@@ -615,7 +620,12 @@ export function SpacesPage({
                 {...stylex.props(styles.content)}
               >
                 <ActivityCoordinator
-                  key={selectedId}
+                  key={`${selectedId}:${harness}`}
+                  harness={harness}
+                  lastSelectedModel={lastSelectedModel}
+                  rememberModel={rememberModel}
+                  permissionMode={permissionMode}
+                  onChangePermissionMode={onChangePermissionMode}
                   embedded
                   actionsTarget={chatActions}
                   bridge={bridge ?? null}

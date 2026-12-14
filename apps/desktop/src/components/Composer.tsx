@@ -149,7 +149,7 @@ interface ComposerProps {
 	transcriptionProvider?: VoiceTranscriptionProvider;
 	skills: SkillRecord[];
 	/** Other sidebar sessions in the active project, available as @title references. */
-	sessions?: SessionRecord[];
+	sessions?: readonly SessionRecord[];
 	/** Sessions `/resume` offers when they differ from the @-referenceable ones; defaults to `sessions`. */
 	resumeSessions?: readonly SessionRecord[];
 	/** Browser annotations auto-attach as a composer attachment while any exist. */
@@ -313,7 +313,7 @@ export const Composer = memo(function Composer({
 	const settingsTriggerRef = useRef<HTMLButtonElement>(null);
 	const dockRef = useRef<HTMLDivElement>(null);
 	const isNative = harness === "native" || isNativeModelKey(model);
-	const showNativeControls = isNative && !conversationOnly;
+	const showNativeControls = isNative;
 	const showUtilities = showNativeControls || executingModel?.isFallback;
 	const [localPermissionMode, setLocalPermissionMode] =
 		useState<NativePermissionMode>(() => permissionMode ?? "full");
@@ -1256,7 +1256,6 @@ export const Composer = memo(function Composer({
 						onKeyDown={(event) => {
 							if (
 								isNative &&
-								!conversationOnly &&
 								(event.metaKey || event.ctrlKey) &&
 								event.shiftKey &&
 								!event.altKey &&
