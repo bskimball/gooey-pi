@@ -31,10 +31,6 @@ import type { BrowserReference } from '@/lib/browser-annotations'
 
 const styles = stylex.create({
   hidden: { display: 'none' },
-  settledRow: {
-    contentVisibility: 'auto',
-    containIntrinsicSize: 'auto 120px',
-  },
   threadUserTurn: {
     marginTop: 28,
     paddingTop: 18,
@@ -169,9 +165,8 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
               if (startedAt !== undefined && completedAt !== undefined && completedAt >= startedAt) turnLabel = formatWorkedDuration(completedAt - startedAt)
             }
           }
-          const isSettled = !message.streaming && message.id !== activeAssistantId && !turnRunning
           const isSubsequentUserTurn = messageIndex > 0 && message.role === 'user' && message.kind !== 'steer-read-marker'
-          return <div key={message.id} {...stylex.props(isSettled && styles.settledRow, isSubsequentUserTurn && (variant === 'chat' ? styles.chatUserTurn : styles.threadUserTurn))}>
+          return <div key={message.id} {...stylex.props(isSubsequentUserTurn && (variant === 'chat' ? styles.chatUserTurn : styles.threadUserTurn))}>
             <ErrorBoundary fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
           {message.kind === 'steer-read-marker' ? <SteerReadMarker message={message} />
             : message.role === 'user' ? <UserMessage message={message} turnLabel={turnLabel} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />

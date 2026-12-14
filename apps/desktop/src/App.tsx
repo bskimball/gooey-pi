@@ -473,7 +473,9 @@ export default function App() {
   const [agentSlotRect, setAgentSlotRect] = useState<AgentSlotRect | null>(null)
   const activeRuntimeSessionFile = workspace.runtime?.sessionFile
   const activeSessionFilePath = activeSession?.filePath
-  const historyKey = activeSessionFilePath ?? activeProject?.id ?? 'no-session'
+  // Key by workspaceGeneration rather than activeSessionFilePath so promoting a newly started
+  // session to its persisted file never remounts the live transcript or resets its scroll.
+  const historyKey = `${workspace.workspaceGeneration}:${activeProject?.id ?? 'no-session'}`
   const sendSessionFeedback = useCallback(async (text: string) => {
     if (!bridge || !activeSessionFilePath) throw new Error('Open a session to send feedback.')
     if (!await bridge.sessions.followUp(activeSessionFilePath, text, 'queue')) throw new Error('The session did not accept feedback.')

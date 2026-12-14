@@ -295,6 +295,82 @@ describe('timeline part identity', () => {
     }
   })
 
+  it('stays pinned through post-turn reconciliation and delayed receipt growth after streaming ends', () => {
+    let innerResizeCallback: ResizeObserverCallback | undefined
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    class MockResizeObserver {
+      private readonly cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe(target: Element) {
+        if (target.classList.contains('transcript__inner')) innerResizeCallback = this.cb
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const git = { isRepo: false, files: [] }
+      const noop = () => undefined
+      act(() => {
+        root.render(createElement(Transcript, {
+          messages: [
+            { id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'Analyze this' }] },
+            { id: 'stream-1', role: 'assistant', streaming: true, parts: [{ type: 'text', text: 'Working...' }] },
+          ],
+          git,
+          active: true,
+          onOpenChanges: noop,
+          onSuggestion: noop,
+        }))
+      })
+
+      const scroller = container.querySelector<HTMLDivElement>('.transcript')!
+      let scrollHeight = 1200
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 400 })
+      Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+      act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
+      expect(scroller.scrollTop).toBe(800)
+
+      // agent_end settles streaming and active -> false
+      act(() => {
+        root.render(createElement(Transcript, {
+          messages: [
+            { id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'Analyze this' }] },
+            { id: 'stream-1', role: 'assistant', streaming: false, completedAt: 2_000, parts: [{ type: 'text', text: 'Done.' }] },
+          ],
+          git,
+          active: false,
+          onOpenChanges: noop,
+          onSuggestion: noop,
+        }))
+      })
+      expect(scroller.scrollTop).toBe(800)
+
+      // Post-turn disk reconciliation replaces streamed IDs with persisted IDs (same length) and adds height.
+      scrollHeight = 1320
+      act(() => {
+        root.render(createElement(Transcript, {
+          messages: [
+            { id: 'disk-u-1', role: 'user', parts: [{ type: 'text', text: 'Analyze this' }] },
+            { id: 'disk-a-1', role: 'assistant', streaming: false, completedAt: 2_000, parts: [{ type: 'text', text: 'Done.\nFinal line.' }] },
+          ],
+          git,
+          active: false,
+          onOpenChanges: noop,
+          onSuggestion: noop,
+        }))
+      })
+      expect(scroller.scrollTop).toBe(920)
+
+      // Delayed receipt / changes-card growth after live=false stays pinned while at bottom.
+      scrollHeight = 1380
+      act(() => { innerResizeCallback?.([], {} as ResizeObserver) })
+      expect(scroller.scrollTop).toBe(980)
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver
+    }
+  })
+
   it('shows edit diffs inline by default and labels ranged reads', () => {
     renderTimeline({
       id: 'edits', role: 'assistant', parts: [

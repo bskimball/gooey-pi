@@ -541,10 +541,10 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
         awaitingReportRef.current = Boolean(candidateSessionPath && (!matchedDiskTranscript || diskTranscript?.status !== active.status))
         pinnedToBottomRef.current = false
         setFollowing(false)
-      } else if (isLiveSpecialist(active.status)) {
+      } else if (isLiveSpecialist(active.status) || (finished && pinnedToBottomRef.current)) {
         if (!pinnedToBottomRef.current) return
         scroller.scrollTop = scroller.scrollHeight
-      } else scroller.scrollTop = 0
+      } else if (switched) scroller.scrollTop = 0
       positionedScrollTopRef.current = scroller.scrollTop
     }
     position()

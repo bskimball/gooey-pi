@@ -32,6 +32,9 @@ export function useTranscriptScroll(
     if (!scroller || !pinnedToBottomRef.current) return
     const bottom = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
     const top = scroller.scrollTop
+    if (lastBottomRef.current >= 0 && bottom < lastBottomRef.current) {
+      lastScrollTopRef.current = Math.min(lastScrollTopRef.current, bottom)
+    }
     // A streamed render may land between the browser moving the viewport and its scroll event.
     if (top < lastScrollTopRef.current && bottom - top > BOTTOM_SLOP) return
     if (bottom === lastBottomRef.current && Math.abs(top - bottom) <= 1) return
@@ -45,9 +48,12 @@ export function useTranscriptScroll(
     if (firstLoad) {
       pinnedToBottomRef.current = true
       lastScrollTopRef.current = 0
+      lastBottomRef.current = -1
       setPausedAt(null)
     }
-    if (live || previousStreamingRef.current || messages.length > previousCountRef.current) pinToBottom()
+    // Re-pin on any message update while pinned, including post-turn disk reconciliation
+    // after streaming has already settled and message count is unchanged.
+    if (firstLoad || live || previousStreamingRef.current || messages.length > previousCountRef.current || pinnedToBottomRef.current) pinToBottom()
     if (previousStreamingRef.current && !streaming) setAnnouncement(`${workingName} response complete.`)
     else if (!previousStreamingRef.current && streaming) setAnnouncement(`${workingName} is working.`)
     previousStreamingRef.current = streaming
@@ -63,15 +69,16 @@ export function useTranscriptScroll(
   useEffect(() => {
     const scroller = scrollRef.current
     if (!scroller || typeof ResizeObserver === 'undefined') return
-    // Typing, the queue and the terminal change the viewport without changing the reply.
+    // Typing, the queue, the terminal, and post-turn settlement (receipts, changes cards,
+    // reconciled rows) can resize the viewport or content after live flips false.
     const observer = new ResizeObserver(pinToBottom)
     observer.observe(scroller)
     const inner = scroller.querySelector('.transcript__inner')
-    if (live && inner) observer.observe(inner)
+    if (inner) observer.observe(inner)
     return () => {
       observer.disconnect()
     }
-  }, [live, pinToBottom, scrollRef])
+  }, [pinToBottom, scrollRef])
 
   const updatePinnedState = () => {
     const scroller = scrollRef.current
