@@ -49,23 +49,14 @@ export async function createPiSessionFile(sessionRoot: string, cwd: string, befo
 const MAX_IMPORT_MESSAGES = 200
 const MAX_IMPORT_MESSAGE_CHARS = 32_000
 
-function summarizeImportedParts(parts: readonly MessagePart[], role: 'user' | 'assistant'): string {
+function summarizeImportedParts(parts: readonly MessagePart[]): string {
   const chunks: string[] = []
-  const toolNames: string[] = []
   for (const part of parts) {
     if (part.type === 'text' && part.text.trim()) {
       chunks.push(part.text.trim())
     } else if (part.type === 'agentMessage' && part.text.trim()) {
       chunks.push(part.agentName ? `[${part.agentName}] ${part.text.trim()}` : part.text.trim())
-    } else if (role === 'assistant' && part.type === 'toolCall' && part.name) {
-      toolNames.push(part.name)
     }
-  }
-  if (role === 'assistant' && toolNames.length > 0) {
-    const counts = new Map<string, number>()
-    for (const name of toolNames) counts.set(name, (counts.get(name) ?? 0) + 1)
-    const summary = [...counts.entries()].slice(0, 8).map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)).join(', ')
-    chunks.push(`[Tools used: ${summary}]`)
   }
   const combined = stripNativeRouting(chunks.join('\n\n'))
   if (!combined) return ''
@@ -126,7 +117,7 @@ export async function createPiSessionFileFromTranscript(
   for (const msg of retained) {
     if (msg.role !== 'user' && msg.role !== 'assistant' && msg.role !== 'agent') continue
     const role: 'user' | 'assistant' = msg.role === 'user' ? 'user' : 'assistant'
-    const text = summarizeImportedParts(msg.parts, role)
+    const text = summarizeImportedParts(msg.parts)
     if (!text) continue
     const tsIso = isoTimestamp(msg.timestamp ?? msg.completedAt ?? msg.startedAt, nowIso)
     const tsMs = Date.parse(tsIso) || Date.now()

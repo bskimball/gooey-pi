@@ -38,6 +38,7 @@ export interface TaskWorkflowContextValue {
   edit(userEntryId: string): void
   review(receipt: RunReceipt): void
   createSide(excerpt?: string): void
+  startNewSession?(excerpt: Omit<TaskExcerpt, 'id'>): void
   bringBack(text: string): void
   isSide: boolean
   finished: ReadonlySet<string>

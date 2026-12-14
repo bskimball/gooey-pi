@@ -2,30 +2,92 @@ import * as stylex from '@stylexjs/stylex'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
-import { useRef, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { EXCERPT_LIMIT, useTaskWorkflowContext } from '@/lib/task-context'
+import { useInstantMotion } from './ContentMotion'
+import { ChatCircleDots, NotePencil } from './icons'
 import { ApexButton } from './ui'
+
+interface FloatingCoords {
+  top: number
+  left: number
+}
 
 /** Only the marked evidence region participates, never adjacent tool/thought UI. */
 export function ContextExcerpt({ children, source, path, range, text, plainText = false }: { children: ReactNode; source: string; path?: string; range?: string; text: string; plainText?: boolean }) {
   const workflow = useTaskWorkflowContext()
+  const instant = useInstantMotion()
+  const container = useRef<HTMLDivElement>(null)
   const region = useRef<HTMLDivElement>(null)
   const [selected, setSelected] = useState('')
   const [selectedRange, setSelectedRange] = useState<string>()
+  const [coords, setCoords] = useState<FloatingCoords | null>(null)
   const [manual, setManual] = useState(false)
   const [error, setError] = useState('')
   const [attached, setAttached] = useState(false)
+
+  useEffect(() => {
+    if (!selected || manual) return
+    const onSelectionChange = () => {
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed || !region.current?.contains(selection.anchorNode) || !region.current.contains(selection.focusNode)) {
+        setSelected('')
+        setCoords(null)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelected('')
+        setCoords(null)
+      }
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (container.current?.contains(event.target as Node)) return
+      setSelected('')
+      setCoords(null)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    window.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [selected, manual])
+
+  const clearSelection = () => {
+    window.getSelection()?.removeAllRanges()
+    setSelected('')
+    setCoords(null)
+    setManual(false)
+    setError('')
+  }
+
   const capture = () => {
     const selection = window.getSelection()
-    if (!selection || selection.isCollapsed || !region.current?.contains(selection.anchorNode) || !region.current.contains(selection.focusNode)) return
+    if (!selection || selection.isCollapsed || !region.current?.contains(selection.anchorNode) || !region.current.contains(selection.focusNode)) {
+      if (!manual && selected) {
+        setSelected('')
+        setCoords(null)
+      }
+      return
+    }
     const selectedSpan = selection.getRangeAt(0)
     // Range text preserves the raw file's BOM and CRLF, unlike rendered selection text.
     const value = plainText ? selectedSpan.toString() : selection.toString()
+    if (!value.trim()) return
     setAttached(false)
-    if (value.length > EXCERPT_LIMIT) { setError('Select a shorter excerpt. The limit is 32,768 characters.'); setSelected(''); return }
+    if (value.length > EXCERPT_LIMIT) {
+      setError('Select a shorter excerpt. The limit is 32,768 characters.')
+      setSelected('')
+      setCoords(null)
+      return
+    }
     const lineFor = (node: Node | null) => (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>('[data-context-line]')
-    const startLine = lineFor(selection.getRangeAt(0).startContainer)
-    const endLine = lineFor(selection.getRangeAt(0).endContainer)
+    const startLine = lineFor(selectedSpan.startContainer)
+    const endLine = lineFor(selectedSpan.endContainer)
     const start = Number(startLine?.dataset.contextLine)
     const end = Number(endLine?.dataset.contextLine)
     const label = startLine?.dataset.contextLineKind ?? 'lines'
@@ -47,43 +109,130 @@ export function ContextExcerpt({ children, source, path, range, text, plainText 
         resolvedRange = `lines ${lineAt(offset)}–${lineAt(offset + Math.max(0, value.length - 1))}`
       }
     }
+    const hostRect = container.current?.getBoundingClientRect()
+    const rangeRect = typeof selectedSpan.getBoundingClientRect === 'function' ? selectedSpan.getBoundingClientRect() : null
+    if (hostRect && rangeRect && (rangeRect.width > 0 || rangeRect.height > 0)) {
+      const aboveTop = rangeRect.top - hostRect.top - 38
+      const top = aboveTop >= 0 ? aboveTop : rangeRect.bottom - hostRect.top + 6
+      const center = rangeRect.left - hostRect.left + rangeRect.width / 2
+      const left = Math.max(0, Math.min(Math.max(0, hostRect.width - 210), center - 95))
+      setCoords({ top, left })
+    } else {
+      setCoords(null)
+    }
     setSelectedRange(resolvedRange)
-    setSelected(value); setError('')
+    setSelected(value)
+    setError('')
   }
-  const attach = (intent: string) => {
+
+  const quote = () => {
     if (!selected.trim()) return
-    workflow?.attach({ source: `${source} · ${intent}`, path, range: selectedRange ?? range, text: selected, sessionFile: workflow.sessionFile })
-    setSelected(''); setManual(false); setAttached(true)
+    workflow?.attach({ source, path, range: selectedRange ?? range, text: selected, sessionFile: workflow.sessionFile })
+    clearSelection()
+    setAttached(true)
   }
+
+  const startNewSession = () => {
+    if (!selected.trim()) return
+    workflow?.startNewSession?.({ source, path, range: selectedRange ?? range, text: selected, sessionFile: workflow.sessionFile })
+    clearSelection()
+  }
+
   if (!workflow) return children
-  const active = Boolean(manual || selected || attached || error)
-  return <div className={`context-excerpt ${stylex.props(taskWorkflowsStyles.contextExcerpt).className ?? ""}`}>
-    <div ref={region} onMouseUp={capture} onKeyUp={capture}>{children}</div>
-    {!selected && !manual ? <span className={`context-excerpt__reveal ${stylex.props(taskWorkflowsStyles.contextExcerptReveal).className ?? ""}`}><ApexButton compact variant="quiet" onClick={() => { setAttached(false); setManual(true) }}>Select excerpt…</ApexButton></span> : null}
-    {active ? <div className={`context-excerpt__actions ${stylex.props(taskWorkflowsStyles.contextExcerptActions).className ?? ""}`}>
-      {manual ? (
-        <TextArea
-          label="Select text with the keyboard, or enter an exact excerpt"
-          aria-label="Exact excerpt"
-          hasAutoFocus
-          maxLength={EXCERPT_LIMIT}
-          value={selected}
-          containerClassName="field"
-          onChange={(value) => {
-            if (!value || text.includes(value)) {
-              setSelected(value)
-              setSelectedRange(undefined)
-              setError('')
-            } else {
-              setError('Use an exact excerpt from this content.')
-            }
-          }}
-        />
+  const showFloating = Boolean(selected && !manual && coords)
+  const showInline = Boolean(manual || (selected && !coords) || attached || error)
+
+  const actionButtons = selected ? (
+    <>
+      {workflow.startNewSession ? (
+        <ApexButton
+          compact
+          variant="quiet"
+          icon={<NotePencil size={13} aria-hidden="true" />}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={startNewSession}
+        >
+          New session
+        </ApexButton>
       ) : null}
-      {selected ? <><ApexButton compact onMouseDown={(event) => event.preventDefault()} onClick={() => attach('Ask about this')}>Ask about this</ApexButton><ApexButton compact onClick={() => attach('Request a change')}>Request a change</ApexButton>{source.startsWith('Assistant') ? <><ApexButton compact disabled={workflow.pending} onClick={() => workflow.createSide(selected)}>Side conversation</ApexButton>{workflow.isSide ? <ApexButton compact disabled={workflow.pending} onClick={() => workflow.bringBack(selected)}>Bring back</ApexButton> : null}</> : null}</> : null}
-      {manual || selected ? <ApexButton compact variant="quiet" onClick={() => { setManual(false); setSelected(''); setError('') }}>Cancel selection</ApexButton> : null}
-      {attached ? <span role="status">Added to composer</span> : null}
-      {error ? <Banner status="error" role="alert" title={error} /> : null}
-    </div> : null}
-  </div>
+      {workflow.startNewSession ? <span aria-hidden="true" {...stylex.props(taskWorkflowsStyles.contextExcerptDivider)} /> : null}
+      <ApexButton
+        compact
+        variant="quiet"
+        icon={<ChatCircleDots size={13} aria-hidden="true" />}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={quote}
+      >
+        Quote
+      </ApexButton>
+      {source.startsWith('Assistant') && workflow.isSide ? (
+        <>
+          <span aria-hidden="true" {...stylex.props(taskWorkflowsStyles.contextExcerptDivider)} />
+          <ApexButton
+            compact
+            variant="quiet"
+            disabled={workflow.pending}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => workflow.bringBack(selected)}
+          >
+            Bring back
+          </ApexButton>
+        </>
+      ) : null}
+    </>
+  ) : null
+
+  return (
+    <div ref={container} className={`context-excerpt ${stylex.props(taskWorkflowsStyles.contextExcerpt).className ?? ''}`}>
+      <div ref={region} onMouseUp={capture} onKeyUp={capture}>{children}</div>
+      {!selected && !manual ? (
+        <span className={`context-excerpt__reveal ${stylex.props(taskWorkflowsStyles.contextExcerptReveal).className ?? ''}`}>
+          <ApexButton compact variant="quiet" onClick={() => { setAttached(false); setManual(true) }}>Select excerpt…</ApexButton>
+        </span>
+      ) : null}
+      <AnimatePresence initial={false}>
+        {showFloating && coords ? (
+          <motion.div
+            key="floating-selection"
+            role="toolbar"
+            aria-label="Selection actions"
+            className={`context-excerpt__floating ${stylex.props(taskWorkflowsStyles.contextExcerptFloating).className ?? ''}`}
+            style={{ top: coords.top, left: coords.left }}
+            initial={instant ? false : { opacity: 0, y: 4, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: instant ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }}
+            exit={instant ? undefined : { opacity: 0, y: 2, scale: 0.97, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
+          >
+            {actionButtons}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+      {showInline ? (
+        <div className={`context-excerpt__actions ${stylex.props(taskWorkflowsStyles.contextExcerptActions).className ?? ''}`}>
+          {manual ? (
+            <TextArea
+              label="Select text with the keyboard, or enter an exact excerpt"
+              aria-label="Exact excerpt"
+              hasAutoFocus
+              maxLength={EXCERPT_LIMIT}
+              value={selected}
+              containerClassName="field"
+              onChange={(value) => {
+                if (!value || text.includes(value)) {
+                  setSelected(value)
+                  setSelectedRange(undefined)
+                  setError('')
+                } else {
+                  setError('Use an exact excerpt from this content.')
+                }
+              }}
+            />
+          ) : null}
+          {actionButtons}
+          {manual ? <ApexButton compact variant="quiet" onClick={clearSelection}>Cancel</ApexButton> : null}
+          {attached ? <span role="status">Added to composer</span> : null}
+          {error ? <Banner status="error" role="alert" title={error} /> : null}
+        </div>
+      ) : null}
+    </div>
+  )
 }

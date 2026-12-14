@@ -546,7 +546,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       expect(roundtripped[1]?.parts[0]).toMatchObject({ type: 'text' })
       const assistantText = (roundtripped[1]?.parts[0] as { text?: string } | undefined)?.text
       expect(assistantText).toContain('Exa MCP responded in 120ms.')
-      expect(assistantText).toContain('[Tools used: apex_mcp_search]')
+      expect(assistantText).not.toContain('[Tools used:')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

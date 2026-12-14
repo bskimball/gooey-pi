@@ -7,7 +7,6 @@
 .context-excerpt__actions .field { width: 100%; }
 .context-excerpt__actions textarea { width: 100%; min-height: 64px; color: inherit; background: transparent; border: 1px solid var(--border); border-radius: 4px; }
 /* Manual-excerpt fallback: invisible until the region is hovered or keyboard focus enters it. */
-.context-excerpt:hover > .context-excerpt__reveal { opacity: 1; pointer-events: auto; transition-delay: 350ms; }
 .context-excerpt:focus-within > .context-excerpt__reveal { opacity: 1; pointer-events: auto; transition-delay: 0ms; }
 @media (prefers-reduced-motion: reduce) { }
 .task-context-tray details { flex: 1; min-width: 0; }

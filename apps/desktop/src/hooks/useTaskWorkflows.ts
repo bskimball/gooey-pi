@@ -11,10 +11,11 @@ const EMPTY_EXCERPTS: TaskExcerpt[] = []
 
 export type { TaskDialog } from './taskWorkflowsMachine'
 
-export function useTaskWorkflows({ bridge, session, runtime, busy, loading = false, setSessions, selectSession, reportError }: {
+export function useTaskWorkflows({ bridge, session, runtime, busy, loading = false, setSessions, selectSession, onStartSessionFromExcerpt, reportError }: {
   bridge: ApexApi | null; session?: SessionRecord; runtime: RuntimeInfo | null; busy: boolean; loading?: boolean
   setSessions: Dispatch<SetStateAction<SessionRecord[]>>
   selectSession(session: SessionRecord): Promise<void>
+  onStartSessionFromExcerpt?(excerpt: Omit<TaskExcerpt, 'id'>): void
   reportError(error: unknown): void
 }) {
   const sessionFile = session?.filePath
@@ -150,12 +151,16 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
   })
   const excerpts = (sessionFile && contexts[sessionFile]) || EMPTY_EXCERPTS
   const finished = useMemo(() => new Set(finishedTasks.map((task) => task.sessionFile)), [finishedTasks])
+  const startNewSession = useStableCallback((excerpt: Omit<TaskExcerpt, 'id'>) => {
+    if (!excerpt.text.trim()) return
+    onStartSessionFromExcerpt?.(excerpt)
+  })
   const context = useMemo<TaskWorkflowContextValue>(() => ({
-    sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, bringBack, edit, isSide: Boolean(side),
+    sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, startNewSession: onStartSessionFromExcerpt ? startNewSession : undefined, bringBack, edit, isSide: Boolean(side),
     attach: (excerpt) => { if (sessionFile) { try { attachTo(sessionFile, excerpt) } catch (reason) { setError(errorMessage(reason)) } } },
     remove: (ids) => { if (sessionFile) send({ type: 'REMOVE', target: sessionFile, ids }) },
     review: (receipt) => { if (sessionFile) send({ type: 'DIALOG', dialog: { kind: 'history', receipt, sessionFile } }) },
-  }), [sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, bringBack, edit, side, attachTo, setError, send])
+  }), [sessionFile, excerpts, receipts, persistedUserIds, idle, pending, finished, createSide, onStartSessionFromExcerpt, startNewSession, bringBack, edit, side, attachTo, setError, send])
   const reviewFinish = () => { void run(async () => {
     if (!idle || !bridge || !sessionFile) return
     const guard = guardSelection(true)

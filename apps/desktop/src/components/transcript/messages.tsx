@@ -30,6 +30,28 @@ import { WorkGroup } from './work-group'
 import { ContextExcerpt } from '../ContextExcerpt'
 import { splitTaskContext, useTaskWorkflowContext } from '@/lib/task-context'
 
+const LEGACY_IMPORTED_TOOLS_SUMMARY_RE = /(?:^|\n{1,2})\[Tools used:[^\]\r\n]+\](?=\n{1,2}|$)/g
+
+function stripLegacyImportedToolSummary(text: string): string {
+  if (!text.includes('[Tools used:')) return text
+  return text.replace(LEGACY_IMPORTED_TOOLS_SUMMARY_RE, '').trim()
+}
+
+function sanitizeAssistantParts(parts: MessagePart[]): MessagePart[] {
+  let changed = false
+  const next: MessagePart[] = []
+  for (const part of parts) {
+    if (part.type === 'text' && part.text.includes('[Tools used:')) {
+      changed = true
+      const cleaned = stripLegacyImportedToolSummary(part.text)
+      if (cleaned) next.push({ ...part, text: cleaned })
+    } else {
+      next.push(part)
+    }
+  }
+  return changed ? next : parts
+}
+
 export function renderNarrative(parts: MessagePart[], keyPrefix: string, streaming = false, source = 'Assistant narrative') {
   return parts.map((part, index) => {
     if (part.type === 'text') {
@@ -208,14 +230,18 @@ function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePa
 
 export const AssistantMessage = memo(
   function AssistantMessage({ message, live = Boolean(message.streaming), harness = 'pi', shortName = HARNESS_SHORT_NAMES[harness], showReasoning, showTools, git, onOpenChanges, variant = 'thread' }: { message: TranscriptMessage; /** The session's running turn, even before `streaming` is set; the same article settles in place. */ live?: boolean; harness?: HarnessId; shortName?: string; showReasoning: boolean; showTools: boolean; git?: GitStatus; onOpenChanges?(): void; variant?: 'thread' | 'chat' }) {
-    const counts = workCounts(message.parts)
-    const hasVisibleActivity = message.parts.some(
+    const cleanParts = sanitizeAssistantParts(message.parts)
+    const counts = workCounts(cleanParts)
+    const hasVisibleActivity = cleanParts.some(
       (part) => part.type === 'agentMessage' || part.type === 'compaction' || (part.type === 'thinking' && showReasoning) || ((part.type === 'toolCall' || part.type === 'toolResult') && showTools),
     )
     const showReceipt = !live && (counts.agents + counts.tools > 0 || hasVisibleActivity || Boolean(git?.files.length))
-    const copyableText = messageText(message)
+    const copyableText = stripLegacyImportedToolSummary(messageText(message))
     const running = live && hasVisibleActivity
-    const { parts: displayParts, footer: deliveryFooter } = live ? { parts: message.parts, footer: null } : extractTrailingDeliveryFooter(message.parts)
+    const { parts: displayParts, footer: deliveryFooter } = live ? { parts: cleanParts, footer: null } : extractTrailingDeliveryFooter(cleanParts)
+    if (!live && !message.errorMessage && !deliveryFooter && !showReceipt && displayParts.length === 0) {
+      return null
+    }
     const chatBubbles = variant === 'chat' ? { message, showActions: !showReceipt } : undefined
     return (
       <article className={`message message--assistant${live ? ' message--streaming' : ''} ${stylex.props(transcriptStyles.message, transcriptStyles.messageAssistant).className ?? ""}`}>

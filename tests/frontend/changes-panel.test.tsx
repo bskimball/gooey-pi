@@ -302,7 +302,7 @@ describe('Task review workflows', () => {
     const range = document.createRange(); range.setStart(line.firstChild!, 6); range.setEnd(line.firstChild!, 12)
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range)
     await act(async () => line.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })))
-    await clickWorkflow('Request a change')
+    await clickWorkflow('Quote')
     expect(container.querySelector('[aria-label="Attached excerpts"]')?.textContent).toContain('answer')
     expect(container.querySelector('[aria-label="Attached excerpts"]')?.textContent).toContain('lines 1–1')
     expect(container.querySelector('[aria-label="Attached excerpts"]')?.textContent).not.toContain('second line')
@@ -347,7 +347,7 @@ describe('Task review workflows', () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'selected answer')
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await clickWorkflow('Ask about this')
+    await clickWorkflow('Quote')
     const attached = container.querySelector('[aria-label="Attached excerpts"]')!.textContent!
     expect(JSON.parse(attached)[0].text).toBe('selected answer')
     expect(attached).not.toContain('Private thought')

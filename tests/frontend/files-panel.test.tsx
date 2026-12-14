@@ -370,7 +370,8 @@ describe('FilesPanel component', () => {
       listFiles: vi.fn(async () => ({ entries: [{ path: 'readme.txt', type: 'file' }], skipped: 0 })), readTextFile,
     } } })
     const attach = vi.fn()
-    const workflow: TaskWorkflowContextValue = { sessionFile: '/sessions/current.jsonl', excerpts: [], attach, remove: vi.fn(), receipts: [], persistedUserIds: new Set(), idle: true, pending: false, edit: vi.fn(), review: vi.fn(), createSide: vi.fn(), bringBack: vi.fn(), isSide: false, finished: new Set() }
+    const startNewSession = vi.fn()
+    const workflow: TaskWorkflowContextValue = { sessionFile: '/sessions/current.jsonl', excerpts: [], attach, startNewSession, remove: vi.fn(), receipts: [], persistedUserIds: new Set(), idle: true, pending: false, edit: vi.fn(), review: vi.fn(), createSide: vi.fn(), bringBack: vi.fn(), isSide: false, finished: new Set() }
     await act(async () => root.render(<TaskWorkflowContext.Provider value={workflow}><FilesPanel project={sampleProject} git={emptyGit} onReveal={vi.fn()} /></TaskWorkflowContext.Provider>))
     await act(async () => container.querySelector<HTMLButtonElement>('.file-tree__item.is-file')!.click())
     const pre = document.querySelector('dialog pre')!
@@ -380,9 +381,13 @@ describe('FilesPanel component', () => {
     selected.setEnd(pre.firstChild!, text.indexOf('last'))
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(selected)
     await act(async () => pre.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })))
-    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find((button) => button.textContent === 'Ask about this')!.click())
-    expect(attach).toHaveBeenCalledWith({ source: 'Current file in /workspace/test-project · Ask about this', path: 'readme.txt', text: '\uFEFFfirst\r\nselected β\r\n', range: 'lines 1–2', sessionFile: '/sessions/current.jsonl' })
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find((button) => button.textContent?.includes('Quote'))!.click())
+    expect(attach).toHaveBeenCalledWith({ source: 'Current file in /workspace/test-project', path: 'readme.txt', text: '\uFEFFfirst\r\nselected β\r\n', range: 'lines 1–2', sessionFile: '/sessions/current.jsonl' })
     expect(document.querySelector('dialog')?.textContent).toContain('Added to composer')
+    window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(selected)
+    await act(async () => pre.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })))
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find((button) => button.textContent?.includes('New session'))!.click())
+    expect(startNewSession).toHaveBeenCalledWith({ source: 'Current file in /workspace/test-project', path: 'readme.txt', text: '\uFEFFfirst\r\nselected β\r\n', range: 'lines 1–2', sessionFile: '/sessions/current.jsonl' })
   })
 
   it('uses the selected root, reports read failures, and retries with a truncated preview', async () => {
