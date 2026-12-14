@@ -26,6 +26,9 @@ export interface NativeMcpServices {
 
 export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
 type TenantScope = NativeMcpTenant
+const DEFAULT_WAIT_SEC = 300
+// Antigravity's MCP client aborts tool calls after 3 minutes; Codex is configured below with tool_timeout_sec: 900.
+const MAX_BLOCKING_WAIT_SEC: Record<NativeMcpTenant['engine'], number> = { 'antigravity-acp': 150, 'codex-app-server': 840 }
 const MAX_BODY = 4 * 1024 * 1024
 const MAX_TEXT = 64 * 1024
 const object = Schema.Record(Schema.String, Schema.Unknown)
@@ -94,13 +97,17 @@ function desktopTools({ git, browser, design, orchestrator, threadHistory, mcpHu
   const child = scope.isChild || scope.isSubagent
   const tools = []
   if (orchestrator && !child) {
+    // A blocking wait must return before the engine's MCP client abandons the call,
+    // or the parent loses the taskId while the child keeps running.
+    const maxWaitSec = MAX_BLOCKING_WAIT_SEC[scope.engine]
+    const boundedWait = (seconds?: number) => Math.min(seconds ?? DEFAULT_WAIT_SEC, maxWaitSec)
     tools.push(tool('apex_orchestrator_capabilities', 'List live providers and models for delegation.', noArgs, () => orchestrator.capabilities(), READ_ONLY))
-    tools.push(tool('apex_delegate_task', 'Delegate a task. Use wait: false for parallel work. Omit role or use a concise task role like Reviewer, Scout, Oracle, or Builder (never "Sub-Agent").', delegationArgs, (input) => {
+    tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise task role like Reviewer, Scout, Oracle, or Builder (never "Sub-Agent").`, delegationArgs, (input) => {
       if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Parent thread is not bound yet.')
-      return orchestrator.delegate(scope, input)
+      return orchestrator.delegate(scope, input.wait === false ? input : { ...input, timeoutSec: boundedWait(input.timeoutSec) })
     }, SAFE_ACTION))
-    tools.push(tool('apex_task_wait', 'Wait for any task. Supply taskId or taskIds.', waitArgs, (args) =>
-      orchestrator.wait(args.taskId ? [args.taskId] : [...(args.taskIds ?? [])], args.timeoutSec, scope), READ_ONLY))
+    tools.push(tool('apex_task_wait', `Wait for any task. Supply taskId or taskIds. Returns after at most ${maxWaitSec}s; call again for tasks in stillRunning.`, waitArgs, (args) =>
+      orchestrator.wait(args.taskId ? [args.taskId] : [...(args.taskIds ?? [])], boundedWait(args.timeoutSec), scope), READ_ONLY))
     tools.push(tool('apex_task_status', 'Read a delegated task status.', taskArgs, ({ taskId }) => orchestrator.status(taskId, scope), READ_ONLY))
     tools.push(tool('apex_task_cancel', 'Stop a delegated task.', taskArgs, ({ taskId }) => orchestrator.cancel(taskId, scope), SAFE_ACTION))
   }

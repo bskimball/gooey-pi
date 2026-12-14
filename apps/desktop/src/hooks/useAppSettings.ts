@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { initialInspectorTabs, reduceInspectorTabs } from './inspectorTabsMachine'
 import { DEFAULT_SETTINGS } from '@/lib/data'
 import { PANEL_SETTING_KEYS, type PanelSettingKey } from '@/lib/settings-state'
 import type { AppSettings, InspectorTab, ApexApi } from '@/types/api'
@@ -14,13 +15,12 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
   // A panel is either showing its persisted setting or a local-only value (e.g. a compact-layout close)
   // that no save overwrites until that panel itself is persisted or settings are reconciled externally.
   const [panelOverrides, setPanelOverrides] = useState<Partial<Record<PanelSettingKey, boolean>>>({})
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('summary')
+  const [tabs, sendTab] = useReducer(reduceInspectorTabs, initialInspectorTabs)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const confirmedSettingsRef = useRef(settings)
   const settingsMutationRef = useRef(0)
   const settingsQueueRef = useRef<Promise<void>>(Promise.resolve())
-  const inspectorTabTouchedRef = useRef(false)
 
   const overridePanel = useCallback((key: PanelSettingKey, value: boolean) => {
     setPanelOverrides((current) => current[key] === value ? current : { ...current, [key]: value })
@@ -99,7 +99,7 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
       confirmedSettingsRef.current = value
       dropOverrides(PANEL_SETTING_KEYS)
       applySettings(value)
-      if (!inspectorTabTouchedRef.current) setInspectorTab(value.defaultInspectorTab)
+      sendTab({ type: 'default', tab: value.defaultInspectorTab })
     }).catch((error) => { if (!cancelled) reportError(error) }).finally(() => {
       if (!cancelled) setInitialized(true)
     })
@@ -122,8 +122,10 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
   }, [bridge, settings.reduceMotion, settings.theme])
 
   const selectInspectorTab = useCallback((tab: InspectorTab) => {
-    inspectorTabTouchedRef.current = true
-    setInspectorTab(tab)
+    sendTab({ type: 'select', tab })
+  }, [])
+  const closeInspectorTab = useCallback((tab: InspectorTab) => {
+    sendTab({ type: 'close', tab })
   }, [])
 
   const sidebarOpen = panelOverrides.sidebarOpen ?? settings.sidebarOpen
@@ -139,8 +141,10 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
     setInspectorOpen,
     terminalOpen,
     setTerminalOpen,
-    inspectorTab,
+    inspectorTab: tabs.context.activeTab,
+    openInspectorTabs: tabs.context.openTabs,
     selectInspectorTab,
+    closeInspectorTab,
     updateSettings,
     reconcileExternalSettings,
   }

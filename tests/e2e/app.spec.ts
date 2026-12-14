@@ -71,6 +71,12 @@ function closePrompts(target: ElectronApplication): Promise<CapturedClosePrompt[
   return target.evaluate(() => (globalThis as { __closePrompts?: unknown[] }).__closePrompts ?? []) as Promise<CapturedClosePrompt[]>
 }
 
+async function addInspectorTab(host: Page, name: string) {
+  await host.getByRole('button', { name: 'Add inspector tab' }).click()
+  await host.getByRole('menuitem', { name, exact: true }).click()
+  await expect(host.locator('.inspector__tabs').getByRole('tab', { name, exact: true, selected: true })).toBeVisible()
+}
+
 async function detachInspector() {
   const [child] = await Promise.all([
     app!.waitForEvent('window', (candidate) => candidate.evaluate(() => window.name.startsWith('apex-inspector-')).catch(() => false)),
@@ -1799,7 +1805,7 @@ test.describe('Prime Work desktop smoke', () => {
     const sessionRow = page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' })
     await sessionRow.locator('.session-row').click()
     if (!(await page.locator('.inspector').isVisible())) await page.getByRole('button', { name: 'Toggle inspector' }).click()
-    await page.getByRole('tab', { name: 'Browser' }).click()
+    await addInspectorTab(page, 'Browser')
     const preview = page.locator('.browser-preview webview[partition="persist:apex-browser"]')
     await expect(preview).toHaveCount(1)
     await expect.poll(() => preview.evaluate(async (node) => {
@@ -1867,7 +1873,7 @@ test.describe('Prime Work desktop smoke', () => {
     await page.getByRole('button', { name: 'Restore inspector width', exact: true }).click()
     await expect.poll(async () => Math.abs(await page.locator('.inspector').evaluate((node) => node.getBoundingClientRect().width) - browserWidth)).toBeLessThanOrEqual(1)
 
-    await page.getByRole('tab', { name: 'Files', exact: true }).click()
+    await addInspectorTab(page, 'Files')
     await expect(preview).toHaveCount(1)
     await page.getByRole('tab', { name: 'Browser', exact: true }).click()
     expect(await preview.evaluate((node) => (node as HTMLElement & { getWebContentsId(): number }).getWebContentsId())).toBe(guestId)
@@ -2648,7 +2654,8 @@ test.describe('Prime Work desktop smoke', () => {
 
   test('attaches an isolated browser guest without navigation errors', async () => {
     await page.getByRole('button', { name: /^New session/ }).first().click()
-    await page.getByRole('tab', { name: 'Browser' }).click()
+    await addInspectorTab(page, 'Files')
+    await addInspectorTab(page, 'Browser')
     const guest = page.locator('webview[partition="persist:apex-browser"]')
     await expect(guest).toHaveCount(1)
     await expect.poll(() => guest.evaluate(async (node) => {
@@ -2657,7 +2664,9 @@ test.describe('Prime Work desktop smoke', () => {
     })).toBe('undefined')
     await page.waitForTimeout(2_500)
     expect(actionableErrors.filter((error) => /ERR_ABORTED|GUEST_VIEW_MANAGER_CALL/i.test(error))).toEqual([])
+    await addInspectorTab(page, 'Changes')
     const browserTab = page.getByRole('tab', { name: 'Browser' })
+    await browserTab.click()
     await browserTab.press('ArrowRight')
     const changesTab = page.getByRole('tab', { name: 'Changes' })
     await expect(changesTab).toHaveAttribute('aria-selected', 'true')
@@ -2668,7 +2677,7 @@ test.describe('Prime Work desktop smoke', () => {
   })
 
   test('binds Git to a secondary workspace and clears stale paths during a folder switch', async () => {
-    await page.getByRole('tab', { name: 'Changes' }).click()
+    await addInspectorTab(page, 'Changes')
     await expect(page.locator('.file-changes')).toContainText('secondary-change.txt')
     await expect(page.getByRole('button', { name: /Stage$/ }).last()).toBeVisible()
 
@@ -2685,7 +2694,7 @@ test.describe('Prime Work desktop smoke', () => {
   })
   test('undoes a file from the Changes tab', async () => {
     await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
-    await page.getByRole('tab', { name: 'Changes' }).click()
+    await addInspectorTab(page, 'Changes')
     await page.locator('.file-changes > button').first().click()
     await page.getByRole('button', { name: 'Undo changes', exact: true }).click()
     const undoDialog = page.getByRole('dialog', { name: 'Undo file changes?' })
@@ -2700,7 +2709,8 @@ test.describe('Prime Work desktop smoke', () => {
     const detach = page.getByRole('button', { name: 'Detach inspector', exact: true })
     const chat = page.locator('.conversation-column')
     const dockedWidth = (await chat.boundingBox())!.width
-    await page.getByRole('tab', { name: 'Browser' }).click()
+    await addInspectorTab(page, 'Files')
+    await addInspectorTab(page, 'Browser')
     const popup = await detachInspector()
     await expect(popup.getByRole('tab', { name: 'Browser' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.locator('.inspector')).toHaveCount(0)
@@ -2713,7 +2723,7 @@ test.describe('Prime Work desktop smoke', () => {
     await expect.poll(() => guest.evaluate((node) => {
       try { return (node as Electron.WebviewTag).getWebContentsId() > 0 } catch { return false }
     })).toBe(true)
-    await popup.getByRole('tab', { name: 'Changes' }).click()
+    await addInspectorTab(popup, 'Changes')
     await popup.locator('.file-changes > button').first().click()
     await popup.getByRole('button', { name: 'Undo changes', exact: true }).click()
     const dialog = popup.getByRole('dialog', { name: 'Undo file changes?' })
@@ -2757,7 +2767,7 @@ test.describe('Prime Work desktop smoke', () => {
         try { return (node as Electron.WebviewTag).getURL() } catch { return '' }
       })
       const child = await detachInspector()
-      await child.getByRole('tab', { name: 'Browser' }).click()
+      await addInspectorTab(child, 'Browser')
       await expect.poll(() => guestUrl(child)).toBe('about:blank')
       const addressField = child.getByRole('textbox', { name: 'Browser address' })
       await addressField.fill(url)
@@ -2794,8 +2804,19 @@ test.describe('Prime Work desktop smoke', () => {
     const strip = page.locator('.inspector__tabs')
     const tabs = strip.getByRole('tablist', { name: 'Inspector views' })
     const handle = page.getByRole('separator', { name: 'Resize inspector' })
-    const assertFits = async () => {
-      await expect(tabs.getByRole('tab')).toHaveCount(6)
+    const add = strip.getByRole('button', { name: 'Add inspector tab' })
+    await expect(tabs.getByRole('tab')).toHaveCount(1)
+    await expect(tabs.locator('.inspector__tab-label')).toBeVisible()
+    await expect.poll(() => add.evaluate((button) => {
+      const { width, height, left } = button.getBoundingClientRect()
+      const overview = button.closest('.inspector__tabs')!.querySelector('[role="tab"]')!.getBoundingClientRect()
+      const style = getComputedStyle(button)
+      const radii = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius]
+      const icon = button.querySelector('svg')?.getBoundingClientRect()
+      return width === 20 && height === 20 && radii.every((radius) => parseFloat(radius) >= 10) && icon?.width === 12 && icon.height === 12 && left >= overview.right && left - overview.right <= 10
+    })).toBe(true)
+    const assertFits = async (count: number) => {
+      await expect(tabs.getByRole('tab')).toHaveCount(count)
       await expect(strip.getByRole('button', { name: 'Detach inspector' })).toBeVisible()
       await expect(strip.getByRole('button', { name: /Expand inspector|Restore inspector width/ })).toBeVisible()
       await expect.poll(() => strip.evaluate((element) => {
@@ -2806,13 +2827,20 @@ test.describe('Prime Work desktop smoke', () => {
         })
       })).toBe(true)
     }
-    await assertFits()
+    for (const name of ['Changes', 'Agents', 'Files', 'Browser', 'Design']) await addInspectorTab(page, name)
+    await expect(add).toHaveCount(0)
+    await tabs.getByRole('tab', { name: 'Overview' }).click()
+    await assertFits(6)
     await handle.press('Home')
-    await assertFits()
+    await assertFits(6)
     await tabs.getByRole('tab', { selected: true }).press('End')
     await expect(tabs.getByRole('tab', { name: 'Design' })).toBeFocused()
+    await strip.getByRole('button', { name: 'Close Design tab' }).click()
+    await expect(add).toBeVisible()
+    await assertFits(5)
+    await addInspectorTab(page, 'Design')
     await strip.getByRole('button', { name: 'Expand inspector' }).click()
-    await assertFits()
+    await assertFits(6)
   })
 
   test('resizes the inspector horizontally and terminal vertically', async () => {

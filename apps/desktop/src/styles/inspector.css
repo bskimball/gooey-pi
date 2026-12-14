@@ -1,23 +1,5 @@
 /* Inspector */
 .inspector[hidden], .inspector__browser-panel[hidden] { display: none; }
-/* Icons, labels, then both as the strip grows. Keep the controls outside the tablist. */
-.inspector__tabs [role='tab'] > svg { flex: none; }
-@container inspector-tabs (width < 26em) {
-	.inspector__tab-count, .inspector__browser-activity {
-		position: absolute;
-		top: 2px;
-		right: 0;
-	}
-	.inspector__tab-count {
-		height: 14px;
-		min-width: 14px;
-		padding-inline: 3px;
-		background: var(--surface-selected);
-	}
-}
-@container inspector-tabs (26em <= width < 42em) {
-	.inspector__tabs [role='tab'] > svg { display: none; }
-}
 @media (hover: hover) and (pointer: fine) {
 	.inspector__tabs [role='tab']:hover {
 		color: var(--text);

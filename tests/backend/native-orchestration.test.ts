@@ -51,8 +51,8 @@ async function setup() {
   await bridge.start()
   cleanup.push(() => registry.dispose(), () => bridge.close())
   let tenantId = 0
-  const tenant = () => {
-    const { url, token } = bridge.registerTenant({ cwd, engine: 'codex-app-server', runtimeId: 'codex:one', threadFile: `native://codex/${++tenantId}` })
+  const tenant = (engine: 'codex-app-server' | 'antigravity-acp' = 'codex-app-server') => {
+    const { url, token } = bridge.registerTenant({ cwd, engine, runtimeId: 'codex:one', threadFile: `native://codex/${++tenantId}` })
     return rpc(url, `Bearer ${token}`)
   }
   function emit(event: ApexEventEnvelope['event'], runtimeId = 'antigravity:1') {
@@ -98,6 +98,25 @@ it.each([true, false])('collects Gemini reports for Codex with wait=%s without a
   const reply = (await result).result
   expect(reply.content[0].text).toContain('"report":"No issues"')
   expect(reply.content[0].text).toContain('"status":"completed"')
+})
+
+it('bounds blocking waits below each engine’s MCP tool timeout so the parent keeps the taskId', async () => {
+  const { registry, tenant } = await setup()
+  const delegate = vi.spyOn(registry, 'delegate').mockResolvedValue({ taskId: 'ntask_x', status: 'running', timedOut: true } as never)
+  const wait = vi.spyOn(registry, 'wait').mockResolvedValue({ settled: [], stillRunning: ['ntask_x'] })
+  const antigravity = tenant('antigravity-acp')
+  const codex = tenant('codex-app-server')
+
+  await antigravity.call('apex_delegate_task', { model: gemini, task: 'advise' })
+  await antigravity.call('apex_delegate_task', { model: gemini, task: 'advise', timeoutSec: 900 })
+  await antigravity.call('apex_delegate_task', { model: gemini, task: 'advise', wait: false })
+  await codex.call('apex_delegate_task', { model: gemini, task: 'advise', timeoutSec: 900 })
+  expect(delegate.mock.calls.map(([, input]) => input.timeoutSec)).toEqual([150, 150, undefined, 840])
+
+  await antigravity.call('apex_task_wait', { taskId: 'ntask_x' })
+  await antigravity.call('apex_task_wait', { taskId: 'ntask_x', timeoutSec: 60 })
+  await codex.call('apex_task_wait', { taskId: 'ntask_x' })
+  expect(wait.mock.calls.map(([, seconds]) => seconds)).toEqual([150, 60, 300])
 })
 
 it('times out without killing a child and returns the first finished parallel report', async () => {

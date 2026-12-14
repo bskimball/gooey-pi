@@ -610,6 +610,10 @@ export function useWorkspaceRuntime({
   useEffect(() => {
     if (!bridge || !activeSession?.filePath) {
       if (bridge && !activeSession) {
+        // A selected session missing from this catalog render (harness switch,
+        // catalog refresh) is not a deselection. Clearing here would wipe a
+        // streaming transcript just before activateWorkspace parks it.
+        if (activeSessionId) return
         loadActor.send({ type: 'LOAD_CANCELLED' })
         lastTranscriptReadWorkspaceRef.current = null
         setMessages([])
@@ -656,7 +660,7 @@ export function useWorkspaceRuntime({
     } else {
       startTranscriptRead(selected, false)
     }
-  }, [activeSession?.filePath, bridge, externalSessionSyncRevision, externalSessionUpdatedAt, locallyOwnedActiveSession, startTranscriptRead, workspaceGeneration])
+  }, [activeSession?.filePath, activeSessionId, bridge, externalSessionSyncRevision, externalSessionUpdatedAt, locallyOwnedActiveSession, startTranscriptRead, workspaceGeneration])
 
   useEffect(() => {
     const onVisibilityChange = () => {

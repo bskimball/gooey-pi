@@ -1,5 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 
+export const inspectorTabMarker = stylex.defineMarker()
+
 const badgeInAnimation = stylex.keyframes({ "from": { "opacity": 0, "transform": "scale(0.92)" } })
 
 const extensionTabPulseAnimation = stylex.keyframes({ "0%": { "opacity": 0.7, "transform": "scale(0.6)" }, "100%": { "opacity": 0, "transform": "scale(1.5)" } })
@@ -78,24 +80,84 @@ export const styles = stylex.create({
     "backgroundClip": "border-box",
   },
   // Measure only the space left after the window controls, including in a detached inspector.
-  "inspectorTabList": {
+  inspectorTabGroup: {
     container: 'inspector-tabs / inline-size',
     display: 'flex',
     flexGrow: 1,
     flexBasis: 0,
     minWidth: 0,
+    columnGap: 4,
     fontSize: 'var(--fs-meta)',
   },
-  "inspectorTabLabel": {
-    "position": { "default": "absolute", "@container inspector-tabs (min-width: 26em)": "static" },
-    "width": { "default": "1px", "@container inspector-tabs (min-width: 26em)": "auto" },
-    "height": { "default": "1px", "@container inspector-tabs (min-width: 26em)": "auto" },
-    "overflowX": "hidden",
-    "overflowY": "hidden",
-    "textOverflow": "ellipsis",
-    "clipPath": { "default": "inset(50%)", "@container inspector-tabs (min-width: 26em)": "none" },
-    "whiteSpace": "nowrap",
+  inspectorTabList: {
+    display: 'flex',
+    position: 'relative',
+    minWidth: 0,
+    '--inspector-badge': { default: 'grid', '@container inspector-tabs (width < 21em)': 'none' },
   },
+  // Keep labels before icons in a short strip. With more tabs, switch to
+  // icons when there isn't room for both the labels and their close targets.
+  inspectorThreeTabs: {
+    '--inspector-icon': { default: 'block', '@container inspector-tabs (width < 27em)': 'none' },
+    '--inspector-badge': { default: 'grid', '@container inspector-tabs (width < 32em)': 'none' },
+  },
+  inspectorFourTabs: {
+    '--inspector-label': { default: 'block', '@container inspector-tabs (width < 28em)': 'none' },
+    '--inspector-icon': { default: 'block', '@container inspector-tabs (28em <= width < 36em)': 'none' },
+    '--inspector-badge': { default: 'grid', '@container inspector-tabs (width < 42em)': 'none' },
+  },
+  inspectorManyTabs: {
+    '--inspector-label': { default: 'block', '@container inspector-tabs (width < 40em)': 'none' },
+    '--inspector-icon': { default: 'block', '@container inspector-tabs (40em <= width < 50em)': 'none' },
+    '--inspector-badge': { default: 'grid', '@container inspector-tabs (width < 56em)': 'none' },
+  },
+  inspectorTabSlot: { position: 'relative', display: 'flex', minWidth: 0 },
+  inspectorTabIcon: { display: 'var(--inspector-icon, block)', flexShrink: 0 },
+  inspectorTabLabel: {
+    display: 'var(--inspector-label, block)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  inspectorTabBadge: { display: 'var(--inspector-badge, grid)' },
+  inspectorTabActivity: { position: 'absolute', top: 7, right: 1 },
+  inspectorTabClose: {
+    alignSelf: 'center',
+    width: 18,
+    height: 20,
+    opacity: {
+      default: 0,
+      [stylex.when.ancestor(':hover', inspectorTabMarker)]: 0.75,
+      [stylex.when.ancestor(':focus-within', inspectorTabMarker)]: 0.75,
+      ':focus-visible': 1,
+      '@media (hover: none)': 0.75,
+    },
+    transition: 'opacity 100ms ease, background-color var(--fast), color var(--fast)',
+    '::after': { position: 'absolute', inset: '-5px 0', content: '""' },
+  },
+  inspectorTabCloseActive: { opacity: 0.8 },
+  inspectorTabAdd: {
+    alignSelf: 'center',
+    width: 20,
+    height: 20,
+    maxWidth: 20,
+    maxHeight: 20,
+    '--_button-radius': '999px',
+    borderTopLeftRadius: '999px',
+    borderTopRightRadius: '999px',
+    borderBottomRightRadius: '999px',
+    borderBottomLeftRadius: '999px',
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: 'var(--edge)',
+    backgroundColor: {
+      default: 'var(--surface-subtle)',
+      '@media (hover: hover) and (pointer: fine)': { default: null, ':hover': 'var(--surface-hover)' },
+    },
+    // Astryx paints its press layer on ::before. Extend only the hit target.
+    '::after': { position: 'absolute', inset: '-7px -4px', content: '""' },
+  },
+  inspectorTabAddOpen: { backgroundColor: 'var(--surface-selected)', color: 'var(--text)' },
   "inspectorTabCount": {
     "minWidth": "16px",
     "height": "16px",
@@ -132,14 +194,11 @@ export const styles = stylex.create({
   "inspectorTabButton": {
     position: 'relative',
     minWidth: 0,
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: { default: 0, '@container inspector-tabs (min-width: 26em)': 'auto' },
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
     columnGap: 4,
-    paddingInline: 2,
+    paddingInline: { default: 6, '@container inspector-tabs (width < 28em)': 4 },
     fontSize: { default: 'var(--fs-meta)', '@container inspector-tabs (min-width: 32em)': 'var(--fs-ui)' },
     fontWeight: 550,
     color: 'var(--text-tertiary)',
@@ -150,8 +209,8 @@ export const styles = stylex.create({
   },
   "inspectorTabIndicator": {
     "position": "absolute",
-    "left": "8px",
-    "right": "8px",
+    "left": "4px",
+    "right": "4px",
     "bottom": "-1px",
     "height": "2px",
     "borderRadius": "2px",

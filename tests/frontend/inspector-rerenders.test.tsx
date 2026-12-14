@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../apps/desktop/src/App'
 import { useBrowserAnnotations, type BrowserAnnotationsApi } from '../../apps/desktop/src/hooks/useBrowserAnnotations'
 import type { InspectorProps } from '../../apps/desktop/src/components/Inspector'
+import { initialInspectorTabs, reduceInspectorTabs } from '../../apps/desktop/src/hooks/inspectorTabsMachine'
 import { RunConfigSection } from '../../apps/desktop/src/components/inspector/RunConfigSection'
 import { SpecialistsPanel } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
 import type { Readiness } from '../../apps/desktop/src/components/inspector/readiness'
@@ -14,7 +15,7 @@ import type { EffectiveRunConfig, RuntimeInfo, TranscriptMessage } from '../../a
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const observed = vi.hoisted(() => ({ inspectorProps: [] as unknown[], changesPanelRenders: 0 }))
+const observed = vi.hoisted(() => ({ inspectorProps: [] as InspectorProps[], changesPanelRenders: 0 }))
 
 // Wraps the memoized Inspector, so every App render is observed even when the
 // memo (correctly) skips the inspector subtree.
@@ -79,10 +80,29 @@ const renderApp = async () => {
   await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Toggle inspector"]')?.click() })
 }
 
+const addButton = () => container.querySelector<HTMLButtonElement>('.inspector__tabs button[aria-label="Add inspector tab"]')
+const tabLabels = () => [...container.querySelectorAll('.inspector__tabs [role="tab"]')].map((tab) => tab.getAttribute('aria-label'))
+const activeTab = () => container.querySelector<HTMLButtonElement>('.inspector__tabs [role="tab"][aria-selected="true"]')
+const closeButton = (label: string) => container.querySelector<HTMLButtonElement>(`.inspector__tabs button[aria-label="Close ${label} tab"]`)
+
+async function openPicker() {
+  const button = addButton()
+  expect(button).not.toBeNull()
+  await act(async () => button?.click())
+  expect(button?.getAttribute('aria-expanded')).toBe('true')
+  const menu = document.getElementById(button?.getAttribute('aria-controls') ?? '')
+  return [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+}
+
+async function addTab(label: string) {
+  const item = (await openPicker()).find((entry) => entry.textContent?.startsWith(label))
+  expect(item).toBeDefined()
+  await act(async () => item?.click())
+  expect(activeTab()?.getAttribute('aria-label')).toBe(label)
+}
+
 const openChangesTab = async () => {
-  const changesTab = [...container.querySelectorAll<HTMLButtonElement>('.inspector__tabs button')].find((button) => button.textContent?.startsWith('Changes'))
-  expect(changesTab).toBeDefined()
-  await act(async () => { changesTab?.click() })
+  await addTab('Changes')
   expect(container.querySelector('#inspector-panel-changes')).not.toBeNull()
 }
 
@@ -121,6 +141,104 @@ describe('Phase 2 coordination', () => {
   })
 })
 
+describe('dynamic inspector tabs', () => {
+  it('pins Overview, lists only unopened views, and activates the selected view', async () => {
+    await renderApp()
+    expect(tabLabels()).toEqual(['Overview'])
+    expect(closeButton('Overview')).toBeNull()
+    expect(addButton()?.querySelector('svg')).not.toBeNull()
+    const items = await openPicker()
+    expect(items.map((item) => item.textContent?.replace(/\d+$/, ''))).toEqual(['Changes', 'Agents', 'Files', 'Browser', 'Design'])
+    await act(async () => items[0].click())
+    expect(tabLabels()).toEqual(['Overview', 'Changes'])
+    expect(activeTab()?.id).toBe('inspector-tab-changes')
+    expect(closeButton('Changes')?.closest('[role="tab"]')).toBeNull()
+    expect(await openPicker()).toHaveLength(4)
+  })
+
+  it('preserves the selection on inactive close and selects the previous tab on active or middle close', async () => {
+    await renderApp()
+    await addTab('Files')
+    await addTab('Changes')
+    await addTab('Agents')
+    await act(async () => closeButton('Changes')?.click())
+    expect(tabLabels()).toEqual(['Overview', 'Files', 'Agents'])
+    expect(activeTab()?.id).toBe('inspector-tab-specialists')
+    await act(async () => closeButton('Agents')?.click())
+    expect(tabLabels()).toEqual(['Overview', 'Files'])
+    expect(activeTab()?.id).toBe('inspector-tab-files')
+    expect(document.activeElement).toBe(activeTab())
+    await act(async () => { activeTab()?.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true })) })
+    expect(tabLabels()).toEqual(['Overview'])
+    expect(activeTab()?.id).toBe('inspector-tab-summary')
+  })
+
+  it('moves focus and selection through open tabs in insertion order, including wrapping', async () => {
+    await renderApp()
+    await addTab('Files')
+    await openChangesTab()
+    for (const [key, label] of [['ArrowRight', 'Overview'], ['ArrowLeft', 'Changes'], ['Home', 'Overview'], ['ArrowRight', 'Files'], ['End', 'Changes']]) {
+      await act(async () => { activeTab()?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+      expect(activeTab()?.getAttribute('aria-label')).toBe(label)
+      expect(document.activeElement).toBe(activeTab())
+    }
+    expect(tabLabels()).toEqual(['Overview', 'Files', 'Changes'])
+  })
+
+  it('removes the picker when full, then offers only the closed tab', async () => {
+    await renderApp()
+    for (const label of ['Changes', 'Agents', 'Files', 'Browser', 'Design']) await addTab(label)
+    expect(tabLabels()).toHaveLength(6)
+    expect(addButton()).toBeNull()
+    expect(document.activeElement).toBe(activeTab())
+    await act(async () => closeButton('Changes')?.click())
+    expect(tabLabels()).toHaveLength(5)
+    const items = await openPicker()
+    expect(items).toHaveLength(1)
+    expect(items[0].textContent).toMatch(/^Changes/)
+  })
+
+  it('auto-opens a shortcut selection once and restores open tabs after leaving the session', async () => {
+    await renderApp()
+    await openChangesTab()
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '4', metaKey: true })) })
+    expect(activeTab()?.id).toBe('inspector-tab-files')
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true })) })
+    expect(tabLabels()).toEqual([])
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(tabLabels()).toEqual(['Overview', 'Changes', 'Files'])
+    expect(activeTab()?.id).toBe('inspector-tab-files')
+  })
+
+  it('supports standalone Inspector selection changes and closes without controlled open tabs', async () => {
+    await renderApp()
+    const props = observed.inspectorProps[observed.inspectorProps.length - 1]
+    const { Inspector } = await import('../../apps/desktop/src/components/Inspector')
+    const onTabChange = vi.fn()
+    const renderStandalone = (activeTab: InspectorProps['activeTab']) => act(async () => {
+      root.render(<Inspector {...props} activeTab={activeTab} openTabs={undefined} onCloseTab={undefined} onTabChange={onTabChange} />)
+    })
+    await renderStandalone('files')
+    expect(tabLabels()).toEqual(['Overview', 'Files'])
+    await renderStandalone('changes')
+    await renderStandalone('files')
+    expect(tabLabels()).toEqual(['Overview', 'Files', 'Changes'])
+    await act(async () => closeButton('Changes')?.click())
+    expect(tabLabels()).toEqual(['Overview', 'Files'])
+    expect(onTabChange).not.toHaveBeenCalled()
+    await act(async () => closeButton('Files')?.click())
+    expect(onTabChange).toHaveBeenCalledWith('summary')
+  })
+
+  it('applies the configured default unless a selection beat the settings load', () => {
+    const configured = reduceInspectorTabs(initialInspectorTabs, { type: 'default', tab: 'changes' })
+    expect(configured.context).toEqual({ activeTab: 'changes', openTabs: ['summary', 'changes'] })
+    const selected = reduceInspectorTabs(initialInspectorTabs, { type: 'select', tab: 'files' })
+    const lateDefault = reduceInspectorTabs(selected, { type: 'default', tab: 'changes' })
+    expect(lateDefault.context).toEqual({ activeTab: 'files', openTabs: ['summary', 'files'] })
+  })
+})
+
 describe('inspector re-render containment', () => {
   it('keeps the memoized inspector subtree mounted across App re-renders on the changes tab', async () => {
     await renderApp()
@@ -140,7 +258,7 @@ describe('inspector re-render containment', () => {
 
   it('hands the inspector stable messages, git and annotation identities while the changes tab is active', async () => {
     await renderApp()
-    const props = observed.inspectorProps as InspectorProps[]
+    const props = observed.inspectorProps
     // The summary tab is the default and does consume the transcript.
     expect(props[props.length - 1].messages.length).toBeGreaterThan(0)
 
@@ -150,6 +268,9 @@ describe('inspector re-render containment', () => {
     const last = props[props.length - 1]
     expect(last).not.toBe(first)
     // Off the summary tab nothing reads the transcript, so it never reaches the memo boundary.
+    expect(last.openTabs).toBe(first.openTabs)
+    expect(last.onCloseTab).toBe(first.onCloseTab)
+    expect(last.onTabChange).toBe(first.onTabChange)
     expect(last.messages).toHaveLength(0)
     expect(last.messages).toBe(first.messages)
     expect(last.git).toBe(first.git)

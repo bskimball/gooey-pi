@@ -1,10 +1,11 @@
 import { isContextOverflowError } from './continuity'
 import { workspaceKey } from './session-store'
 import { spawn } from 'node:child_process'
-import { accessSync, constants, realpathSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import {
   APEX_THINKING_LEVELS, type ApexContextUsage, type ApexEventEnvelope, type ApexModelCatalog,
   type ApexModelDescriptor, type ApexThinkingLevel, type PromptImage, type RuntimeInfo,
@@ -69,6 +70,66 @@ export interface TrackedAcpTool { output?: string; details?: unknown; toolCallId
 export interface AcpTranslationState {
   tools: Map<string, TrackedAcpTool>; modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
   currentModelId?: string; currentThinkingLevel?: string; contextWindow?: number; contextUsage?: ApexContextUsage
+  /** Replaces an Antigravity spill-file reference with the tool output it points to. */
+  resolveSpilledOutput?(text: string): string | undefined
+}
+
+const SPILL_REFERENCE = /^file:\/\/\S+[\\/]\.system_generated[\\/]steps[\\/]\d+[\\/]output\.txt$/
+const MAX_SPILL_BYTES = 256 * 1024
+
+/**
+ * Antigravity writes large tool results to its brain directory and reports only a
+ * `file://` reference. Read it back so transcripts and delegated-task status see
+ * the real output. Only files inside the Antigravity brain directory are read.
+ */
+export function resolveAntigravitySpilledOutput(
+  text: string,
+  brainRoot = join(homedir(), '.gemini', 'antigravity-cli', 'brain'),
+): string | undefined {
+  const reference = text.trim()
+  if (!SPILL_REFERENCE.test(reference)) return undefined
+  try {
+    const root = realpathSync(brainRoot)
+    const target = realpathSync(fileURLToPath(reference))
+    const inside = relative(root, target)
+    if (!inside || inside.startsWith('..') || isAbsolute(inside)) return undefined
+    const size = statSync(target).size
+    const fd = openSync(target, 'r')
+    try {
+      const buffer = Buffer.alloc(Math.min(size, MAX_SPILL_BYTES))
+      const read = readSync(fd, buffer, 0, buffer.length, 0)
+      const content = buffer.subarray(0, read).toString('utf8')
+      return size > MAX_SPILL_BYTES ? `${content}\n[truncated]` : content
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Restores spilled tool results in a stored transcript. Unchanged messages keep their identity. */
+export function hydrateAntigravitySpilledOutputs<T extends { parts: ReadonlyArray<{ type: string }> }>(
+  messages: T[],
+  resolve: (text: string) => string | undefined = resolveAntigravitySpilledOutput,
+): T[] {
+  let changed = false
+  const next = messages.map((message) => {
+    let partsChanged = false
+    const parts = message.parts.map((part) => {
+      if (part.type !== 'toolResult') return part
+      const result = part as { type: string; text?: unknown }
+      if (typeof result.text !== 'string' || !result.text.startsWith('file://')) return part
+      const content = resolve(result.text)
+      if (content === undefined) return part
+      partsChanged = true
+      return { ...result, text: content }
+    })
+    if (!partsChanged) return message
+    changed = true
+    return { ...message, parts }
+  })
+  return changed ? next : messages
 }
 type PermissionOutcome = { outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' } }
 interface PendingPermission {
@@ -265,16 +326,18 @@ export function translateAcpSessionUpdate(
       const isSubagent = !mcp && (existing?.toolName === ANTIGRAVITY_SUBAGENT_TOOL_NAME || classifyAntigravitySubagentTool(update))
       const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : existing?.toolName || update.kind || update.title || 'tool'
       const args = buildAcpToolArgs(update, existing?.args, isSubagent)
-      const outputText =
+      const reportedText =
         extractAcpOutputText(update.rawOutput) ||
         extractAcpOutputText(update.content) ||
         update.error || existing?.output || ''
+      const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled'
+      const outputText = (terminal && reportedText && state.resolveSpilledOutput?.(reportedText)) || reportedText
       const details = update.rawOutput ?? update.content ?? existing?.details
       const payload = {
         content: outputText ? [{ type: 'text', text: outputText }] : [],
         ...(details !== undefined ? { details } : {}),
       }
-      if (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled') {
+      if (terminal) {
         state.tools.delete(toolCallId)
         return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status !== 'completed' }]
       }
@@ -694,6 +757,7 @@ export class AntigravityAcpClient {
 
     const capabilities = this.daemon.getSnapshot().context.capabilities
     const translation = createAcpTranslationState()
+    translation.resolveSpilledOutput = (text) => resolveAntigravitySpilledOutput(text)
     if (result.configOptions) {
       translateAcpSessionUpdate({ sessionUpdate: 'config_option_update', configOptions: result.configOptions }, translation)
     }

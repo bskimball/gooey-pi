@@ -1,6 +1,7 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import type { ApexEventEnvelope } from 'apex-core/types/api'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -17,10 +18,12 @@ import {
   AntigravityAcpClient,
   classifyAntigravitySubagentTool,
   createAcpTranslationState,
+  hydrateAntigravitySpilledOutputs,
   isAllowedAntigravityTier,
   isAntigravityAuthError,
   mapAcpModelsToCatalog,
   resolveAgyExecutable,
+  resolveAntigravitySpilledOutput,
   sanitizeAgyEnv,
   translateAcpSessionUpdate,
   type AcpProcessSpawner,
@@ -981,5 +984,41 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     expect(newSessionCall?.params?._meta).toBeUndefined()
 
     await client.dispose()
+  })
+})
+
+describe('Antigravity spilled tool output', () => {
+  it('reads spill files inside the brain directory and restores them in live and stored transcripts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-spill-'))
+    try {
+      const brain = join(dir, 'brain')
+      const steps = join(brain, 'session-1', '.system_generated', 'steps', '57')
+      mkdirSync(steps, { recursive: true })
+      const snapshot = JSON.stringify({ taskId: 'ntask_2', status: 'completed', report: 'Ship it' })
+      writeFileSync(join(steps, 'output.txt'), snapshot)
+      const reference = pathToFileURL(join(steps, 'output.txt')).href
+      const outside = join(dir, 'elsewhere', '.system_generated', 'steps', '1')
+      mkdirSync(outside, { recursive: true })
+      writeFileSync(join(outside, 'output.txt'), 'secret')
+
+      expect(resolveAntigravitySpilledOutput(reference, brain)).toBe(snapshot)
+      expect(resolveAntigravitySpilledOutput(pathToFileURL(join(outside, 'output.txt')).href, brain)).toBeUndefined()
+      expect(resolveAntigravitySpilledOutput('Exa responded in 120ms', brain)).toBeUndefined()
+
+      const state = createAcpTranslationState()
+      state.resolveSpilledOutput = (text) => resolveAntigravitySpilledOutput(text, brain)
+      translateAcpSessionUpdate({ sessionUpdate: 'tool_call', toolCallId: 't1', status: 'in_progress', rawInput: { ServerName: 'apex', ToolName: 'apex_task_status', Arguments: { taskId: 'ntask_2' } } }, state)
+      const [end] = translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', rawOutput: reference }, state)
+      expect(end).toMatchObject({ type: 'tool_execution_end', toolName: 'mcp__apex__apex_task_status', result: { content: [{ type: 'text', text: snapshot }] } })
+
+      const untouched = { id: 'a', parts: [{ type: 'text', text: reference }] }
+      const stored = [untouched, { id: 'b', parts: [{ type: 'toolResult', toolCallId: 't1', name: 'mcp__apex__apex_task_status', text: reference, isError: false }] }]
+      const hydrated = hydrateAntigravitySpilledOutputs(stored, (text) => resolveAntigravitySpilledOutput(text, brain))
+      expect(hydrated[0]).toBe(untouched)
+      expect(hydrated[1].parts[0]).toMatchObject({ type: 'toolResult', text: snapshot })
+      expect(hydrateAntigravitySpilledOutputs([untouched], (text) => resolveAntigravitySpilledOutput(text, brain))).toEqual([untouched])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

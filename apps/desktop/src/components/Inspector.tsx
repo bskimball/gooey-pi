@@ -35,7 +35,8 @@ import { SummaryPanel } from "./inspector/SummaryPanel";
 import { createReadinessSelector } from "./inspector/readiness";
 import { createSessionSummarySelector } from "./inspector/session-summary";
 import { IconButton } from "./ui";
-import { inspectorTabs as tabs } from "./inspector/tabs";
+import { InspectorTabStrip } from "./inspector/InspectorTabStrip";
+import { initialInspectorTabs, reduceInspectorTabs } from "@/hooks/inspectorTabsMachine";
 import { InspectorWindowButton } from "./InspectorWindow";
 import { InspectorShell } from "./InspectorShell";
 import { useInstantMotion } from "./ContentMotion";
@@ -44,7 +45,9 @@ export interface InspectorProps {
 	platform?: NodeJS.Platform;
 	homeDir?: string;
 	activeTab: InspectorTab;
+	openTabs?: readonly InspectorTab[];
 	onTabChange(tab: InspectorTab): void;
+	onCloseTab?(tab: InspectorTab): void;
 	onClose(): void;
 	selectedSpecialistId: string | null;
 	onSelectSpecialist(id: string): void;
@@ -100,7 +103,6 @@ export interface InspectorProps {
 }
 
 
-const tabIndex = (id: InspectorTab) => tabs.findIndex((tab) => tab.id === id);
 const SLIDE_TRANSITION = { duration: 0.15, ease: [0.23, 1, 0.32, 1] as const };
 const slideOffset = (dir: number) => `${dir * 100}%`;
 
@@ -109,7 +111,7 @@ const slideStyles = stylex.create({
 	browserLeaving: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
 });
 
-/** Direction of the latest tab change in `tabs` order (+1 = toward the right). */
+/** Direction of the latest tab change in visible order (+1 = toward the right). */
 interface SlideNav { tab: InspectorTab; dir: -1 | 0 | 1; instant: boolean }
 const SlideContext = createContext<SlideNav>({ tab: "summary", dir: 0, instant: true });
 
@@ -140,7 +142,9 @@ function SlidePane({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivEl
 /** Memoized so streaming transcript updates (which this component no longer consumes outside the Summary tab) do not re-render the inspector shell. */
 export const Inspector = memo(function Inspector({
 	activeTab,
+	openTabs: controlledTabs,
 	onTabChange,
+	onCloseTab,
 	onClose,
 	selectedSpecialistId,
 	onSelectSpecialist,
@@ -185,6 +189,22 @@ export const Inspector = memo(function Inspector({
 	homeDir,
 	trackedSpecialists,
 }: InspectorProps) {
+	// Standalone inspectors control only the selection. Keep their strip in sync
+	// on the same render, including when a story changes activeTab externally.
+	const [localTabs, setLocalTabs] = useState(initialInspectorTabs);
+	const controlled = controlledTabs && onCloseTab;
+	let local = localTabs;
+	if (!controlled && local.context.activeTab !== activeTab) {
+		local = reduceInspectorTabs(local, { type: "select", tab: activeTab });
+		setLocalTabs(local);
+	}
+	const openTabs = controlled ? controlledTabs : local.context.openTabs;
+	const closeTab = (tab: InspectorTab) => {
+		if (controlled) return onCloseTab(tab);
+		const next = reduceInspectorTabs(local, { type: "close", tab });
+		setLocalTabs(next);
+		if (next.context.activeTab !== activeTab) onTabChange(next.context.activeTab);
+	};
 	const [browserVisited, setBrowserVisited] = useState(activeTab === "browser");
 	useEffect(() => { if (activeTab === "browser") setBrowserVisited(true); }, [activeTab]);
 	const reducedMotion = useInstantMotion();
@@ -205,7 +225,10 @@ export const Inspector = memo(function Inspector({
 	const [nav, setNav] = useState<SlideNav>({ tab: activeTab, dir: 0, instant: true });
 	let slideNav = nav;
 	if (nav.tab !== activeTab) {
-		slideNav = { tab: activeTab, dir: Math.sign(tabIndex(activeTab) - tabIndex(nav.tab)) as SlideNav["dir"], instant: instantShell || keyboardNavRef.current };
+		// A closed selection always falls back to its left neighbor.
+		const previous = openTabs.indexOf(nav.tab);
+		const dir = previous >= 0 && openTabs.indexOf(activeTab) > previous ? 1 : -1;
+		slideNav = { tab: activeTab, dir, instant: instantShell || keyboardNavRef.current };
 		setNav(slideNav);
 	}
 	if (reducedMotion && !slideNav.instant) slideNav = { ...slideNav, instant: true };
@@ -257,68 +280,24 @@ export const Inspector = memo(function Inspector({
 		(path: string) => onOpenExternal(pathToFileUrl(path)),
 		[onOpenExternal],
 	);
-	const moveTab = (current: number, key: string, ownerDocument: Document) => {
-		let next = current;
-		if (key === "ArrowRight") next = (current + 1) % tabs.length;
-		else if (key === "ArrowLeft")
-			next = (current - 1 + tabs.length) % tabs.length;
-		else if (key === "Home") next = 0;
-		else if (key === "End") next = tabs.length - 1;
-		else return;
-		const tab = tabs[next];
-		if (tab.id !== activeTab) keyboardNavRef.current = true;
-		onTabChange(tab.id);
-		requestAnimationFrame(() =>
-			ownerDocument.getElementById(`inspector-tab-${tab.id}`)?.focus(),
-		);
-	};
 	return (
 		<InspectorShell visible={visible} overlay={overlay} onClose={onClose} label="Session inspector" instant={instantShell} onMotionStart={startShellMotion} onMotionComplete={completeShellMotion} viewportRef={setShellViewport}>
 			<div
 				className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs]).className ?? ""}`}
 			>
-				<div role="tablist" aria-label="Inspector views" {...stylex.props(inspectorStyles.inspectorTabList)}>
-					{tabs.map((tab, index) => (
-						<button
-							id={`inspector-tab-${tab.id}`}
-							type="button"
-							role="tab"
-							aria-selected={activeTab === tab.id}
-							aria-controls={`inspector-panel-${tab.id}`}
-							tabIndex={activeTab === tab.id ? 0 : -1}
-							className={[activeTab === tab.id ? "is-active" : "", stylex.props(inspectorStyles.inspectorTabButton).className].filter(Boolean).join(" ")}
-							key={tab.id}
-							onKeyDown={(event) => {
-								if (
-									["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)
-								) {
-									event.preventDefault();
-									moveTab(index, event.key, event.currentTarget.ownerDocument);
-								}
-							}}
-							title={tab.label}
-							onClick={(event) => {
-								// detail 0 = Enter/Space/assistive activation: switch instantly; pointer clicks slide.
-								keyboardNavRef.current = event.detail === 0 && tab.id !== activeTab;
-								onTabChange(tab.id);
-							}}
-						>
-							<tab.Icon size={16} aria-hidden="true" />
-							<span className={`inspector__tab-label ${stylex.props(inspectorStyles.inspectorTabLabel).className ?? ""}`}>{tab.label}</span>
-							{tab.id === "browser" && browserActive && activeTab !== "browser" ? <span className={`inspector__browser-activity ${stylex.props(inspectorStyles.inspectorBrowserActivity).className ?? ""}`} aria-label="Browser activity" /> : null}
-							{counts[tab.id] ? (
-								<span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ""}`}>{counts[tab.id]}</span>
-							) : null}
-							{activeTab === tab.id ? (
-								<motion.span
-									layoutId="inspector-active-tab"
-									{...stylex.props(inspectorStyles.inspectorTabIndicator)}
-									transition={slideNav.instant ? { duration: 0 } : SLIDE_TRANSITION}
-								/>
-							) : null}
-						</button>
-					))}
-				</div>
+				<InspectorTabStrip
+					openTabs={openTabs}
+					activeTab={activeTab}
+					counts={counts}
+					browserActive={browserActive}
+					instant={reducedMotion || instantShell}
+					instantIndicator={slideNav.instant}
+					onSelect={(tab, keyboard) => {
+						keyboardNavRef.current = keyboard && tab !== activeTab;
+						onTabChange(tab);
+					}}
+					onClose={closeTab}
+				/>
 				<InspectorWindowButton />
 				{onToggleExpanded && !overlay ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label={expanded ? "Restore inspector width" : "Expand inspector"} onClick={onToggleExpanded}>{expanded ? <ArrowsInSimple size={16} /> : <ArrowsOutSimple size={16} />}</IconButton> : null}
 				{overlay ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label="Close inspector" onClick={onClose}>

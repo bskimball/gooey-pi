@@ -19,6 +19,7 @@ import type {
 import {
   ANTIGRAVITY_RUNTIME_PREFIX,
   AntigravityAcpClient,
+  hydrateAntigravitySpilledOutputs,
   resolveAgyExecutable,
   type AntigravityCommand,
 } from './antigravity-acp'
@@ -433,7 +434,7 @@ export class NativeHarnessManager {
       verified = await this.authorizeCwd(reported)
       if (workspaceKey(verified) !== workspaceKey(reported) || (requestedCwd && workspaceKey(verified) !== workspaceKey(requestedCwd))) throw new Error('Native session belongs to another workspace')
     }
-    const local = this.sessionStore.readTranscript(engine, nativeSessionId)
+    const local = hydrateAntigravitySpilledOutputs(this.sessionStore.readTranscript(engine, nativeSessionId))
     if (local.length || engine !== 'codex-app-server') return local
     return this.ensureCodex().readThread(nativeSessionId, verified)
   }

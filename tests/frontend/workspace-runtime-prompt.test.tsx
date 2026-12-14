@@ -245,6 +245,27 @@ describe('prompt admission versus background transcript reads', () => {
     expect(latest.messages).toMatchObject([...disk, { role: 'assistant', parts: [{ text: 'before away back' }] }])
   })
 
+  it('parks the full streaming transcript when a harness switch renders a catalog without the session', async () => {
+    const disk: TranscriptMessage[] = [
+      { id: 'prompt', role: 'user', timestamp: 1, parts: [{ type: 'text', text: 'Ask a sub-agent' }] },
+      { id: 'work', role: 'assistant', timestamp: 2, streaming: true, parts: [{ type: 'text', text: 'earlier work' }] },
+    ]
+    const read = vi.fn(async () => disk)
+    const bridge = { sessions: { read } } as unknown as ApexApi
+    await act(async () => { root.render(createElement(Probe, { bridge })) })
+    act(() => { latest.attachRuntime({ runtimeId: 'live', harness: 'pi', cwd: project.path, sessionFile: session.filePath, isStreaming: true }, 0) })
+    expect(latest.messages).toMatchObject(disk)
+
+    // The other harness's catalog renders before bootstrap blanks the workspace and parks the run.
+    act(() => { root.render(createElement(Probe, { bridge, sessions: [] })) })
+    act(() => { latest.activateWorkspace(project) })
+    act(() => { root.render(createElement(Probe, { bridge })) })
+    act(() => { latest.activateWorkspace(project, session) })
+
+    expect(latest.messages).toMatchObject(disk)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
   it('reads a selected session during activation and ignores the previous session’s late reply', async () => {
     const other = { ...session, id: 'other', filePath: '/sessions/other.jsonl' }
     let resolveRead!: (value: TranscriptMessage[]) => void
