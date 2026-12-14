@@ -2813,7 +2813,7 @@ test.describe('Prime Work desktop smoke', () => {
       const style = getComputedStyle(button)
       const radii = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius]
       const icon = button.querySelector('svg')?.getBoundingClientRect()
-      return width === 20 && height === 20 && radii.every((radius) => parseFloat(radius) >= 10) && icon?.width === 12 && icon.height === 12 && left >= overview.right && left - overview.right <= 10
+      return width === 20 && height === 20 && radii.every((radius) => parseFloat(radius) >= 10) && icon?.width === 20 && icon.height === 20 && Math.abs(icon.left - left) < 0.01 && left >= overview.right && left - overview.right <= 10
     })).toBe(true)
     const assertFits = async (count: number) => {
       await expect(tabs.getByRole('tab')).toHaveCount(count)

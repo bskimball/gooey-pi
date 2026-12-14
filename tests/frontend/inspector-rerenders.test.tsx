@@ -237,6 +237,41 @@ describe('dynamic inspector tabs', () => {
     const lateDefault = reduceInspectorTabs(selected, { type: 'default', tab: 'changes' })
     expect(lateDefault.context).toEqual({ activeTab: 'files', openTabs: ['summary', 'files'] })
   })
+
+  it('suppresses focus-visible on pointer tab add/close while keeping it on keyboard navigation', async () => {
+    await renderApp()
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus')
+    const lastFocusArg = (target: HTMLElement | null) =>
+      focusSpy.mock.calls.filter((_, idx) => focusSpy.mock.instances[idx] === target).at(-1)?.[0]
+    try {
+      const items = await openPicker()
+      await act(async () => {
+        document.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        items[0].click()
+      })
+      const changesTab = activeTab()
+      expect(changesTab?.id).toBe('inspector-tab-changes')
+      expect(lastFocusArg(changesTab)).toEqual({ preventScroll: true, focusVisible: false })
+
+      focusSpy.mockClear()
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+        changesTab?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+      })
+      const overviewTab = activeTab()
+      expect(overviewTab?.id).toBe('inspector-tab-summary')
+      expect(lastFocusArg(overviewTab)).toBeUndefined()
+
+      focusSpy.mockClear()
+      await act(async () => {
+        document.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        closeButton('Changes')?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      })
+      expect(lastFocusArg(overviewTab)).toEqual({ preventScroll: true, focusVisible: false })
+    } finally {
+      focusSpy.mockRestore()
+    }
+  })
 })
 
 describe('inspector re-render containment', () => {

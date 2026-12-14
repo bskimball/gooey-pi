@@ -2,13 +2,89 @@ import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { inspectorTabMarker, styles } from 'apex-ui/styles/inspector.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
 import type { InspectorTab } from '@/types/api'
-import { Plus, X } from '../icons'
+import { X } from '../icons'
 import { IconButton } from '../ui'
 import { inspectorTabs } from './tabs'
 
 const tabTransition = { duration: 0.15, ease: [0.23, 1, 0.32, 1] as const }
+
+type FocusMode = 'keyboard' | 'pointer'
+type FocusOptionsWithVisible = FocusOptions & { focusVisible?: boolean }
+
+function focusTab(tab: HTMLButtonElement | null, mode: FocusMode) {
+  if (!tab) return
+  if (mode === 'keyboard') {
+    tab.focus()
+    return
+  }
+  if (tab.matches(':focus-visible')) tab.blur()
+  tab.focus({ preventScroll: true, focusVisible: false } as FocusOptionsWithVisible)
+}
+
+const tabStripStyles = stylex.create({
+  tabButton: {
+    paddingInline: 10,
+  },
+  tabButtonClosable: {
+    paddingInlineStart: 10,
+    paddingInlineEnd: 4,
+  },
+  tabButtonCompact: {
+    paddingInline: { default: 10, '@container inspector-tabs (width < 28em)': 4 },
+  },
+  tabButtonClosableCompact: {
+    paddingInlineStart: { default: 10, '@container inspector-tabs (width < 28em)': 4 },
+    paddingInlineEnd: { default: 4, '@container inspector-tabs (width < 28em)': 2 },
+  },
+  tabClose: {
+    marginInlineEnd: 4,
+  },
+  tabCloseCompact: {
+    marginInlineEnd: { default: 4, '@container inspector-tabs (width < 28em)': 2 },
+  },
+})
+
+const addButtonStyles = stylex.create({
+  button: {
+    alignSelf: 'center',
+    position: 'relative',
+    width: 20,
+    height: 20,
+    maxWidth: 20,
+    maxHeight: 20,
+    '--_button-radius': '999px',
+    borderTopLeftRadius: '999px',
+    borderTopRightRadius: '999px',
+    borderBottomRightRadius: '999px',
+    borderBottomLeftRadius: '999px',
+    borderWidth: 0,
+    backgroundColor: {
+      default: 'transparent',
+      '@media (hover: hover) and (pointer: fine)': { default: null, ':hover': 'transparent' },
+    },
+    '--inspector-add-bg': {
+      default: 'var(--surface-subtle)',
+      '@media (hover: hover) and (pointer: fine)': { default: null, ':hover': 'var(--surface-hover)' },
+    },
+    // Astryx paints its press layer on ::before. Extend only the hit target.
+    '::after': { position: 'absolute', inset: '-7px -4px', content: '""' },
+  },
+  buttonOpen: {
+    '--inspector-add-bg': 'var(--surface-selected)',
+    backgroundColor: 'transparent',
+    color: 'var(--text)',
+  },
+  glyph: {
+    position: 'absolute',
+    inset: 0,
+    width: 20,
+    height: 20,
+    display: 'block',
+    pointerEvents: 'none',
+  },
+})
 
 interface TabStripProps {
   openTabs: readonly InspectorTab[]
@@ -49,25 +125,46 @@ function TabSlot({ children, instant, ref, onClose }: { children: ReactNode; ins
 export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, instant, instantIndicator, onSelect, onClose }: TabStripProps) {
   const indicatorId = useId()
   const list = useRef<HTMLDivElement>(null)
-  const focusAfterChange = useRef(false)
-  // Focus the replacement even when the last menu selection removes its own trigger.
+  const lastInput = useRef<FocusMode>('keyboard')
+  const focusAfterChange = useRef<FocusMode | null>(null)
+  // Track the active input modality so DropdownMenu's synthetic pointer clicks
+  // (which dispatch `click` with `detail: 0`) do not paint a keyboard focus ring.
+  useEffect(() => {
+    const doc = list.current?.ownerDocument
+    if (!doc) return
+    const onPointerDown = () => { lastInput.current = 'pointer' }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.altKey || event.ctrlKey || event.key === 'Shift') return
+      lastInput.current = 'keyboard'
+    }
+    doc.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true })
+    doc.addEventListener('keydown', onKeyDown, { capture: true, passive: true })
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [])
+  // Focus the replacement even when the last menu selection removes its own trigger,
+  // while keeping pointer selections free of a keyboard focus ring.
   useLayoutEffect(() => {
-    if (!focusAfterChange.current) return
-    focusAfterChange.current = false
-    list.current?.querySelector<HTMLButtonElement>(`#inspector-tab-${activeTab}`)?.focus()
+    const mode = focusAfterChange.current
+    if (!mode) return
+    focusAfterChange.current = null
+    focusTab(list.current?.querySelector<HTMLButtonElement>(`#inspector-tab-${activeTab}`) ?? null, mode)
   }, [activeTab, openTabs])
 
   const unopened = inspectorTabs.filter(({ id }) => !openTabs.includes(id))
+  const compact = openTabs.length >= 5
   const tabs = openTabs.map((id, index) => {
     const tab = inspectorTabs.find((entry) => entry.id === id)
     if (!tab) return null
     const selected = id === activeTab
-    const close = id === 'summary' ? undefined : () => {
-      focusAfterChange.current = true
+    const close = id === 'summary' ? undefined : (keyboard: boolean) => {
+      focusAfterChange.current = keyboard ? 'keyboard' : 'pointer'
       onClose(id)
     }
     return (
-      <TabSlot key={id} instant={instant} onClose={close}>
+      <TabSlot key={id} instant={instant} onClose={close ? () => close(false) : undefined}>
         <button
           id={`inspector-tab-${id}`}
           type="button"
@@ -76,7 +173,12 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
           aria-selected={selected}
           aria-controls={`inspector-panel-${id}`}
           tabIndex={selected ? 0 : -1}
-          className={`${selected ? 'is-active ' : ''}${stylex.props(styles.inspectorTabButton).className ?? ''}`}
+          className={`${selected ? 'is-active ' : ''}${stylex.props(
+            styles.inspectorTabButton,
+            close
+              ? (compact ? tabStripStyles.tabButtonClosableCompact : tabStripStyles.tabButtonClosable)
+              : (compact ? tabStripStyles.tabButtonCompact : tabStripStyles.tabButton),
+          ).className ?? ''}`}
           title={counts[id] ? `${tab.label} (${counts[id]})` : tab.label}
           onClick={(event) => onSelect(id, event.detail === 0)}
           onKeyDown={(event) => {
@@ -88,7 +190,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
             else return
             event.preventDefault()
             if (openTabs[next] === activeTab) return
-            focusAfterChange.current = true
+            focusAfterChange.current = 'keyboard'
             onSelect(openTabs[next], true)
           }}
         >
@@ -97,7 +199,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
           {id === 'browser' && browserActive && !selected ? <span className={`inspector__browser-activity ${stylex.props(styles.inspectorBrowserActivity, styles.inspectorTabActivity).className ?? ''}`} aria-label="Browser activity" /> : null}
           {counts[id] ? <span className={`inspector__tab-count ${stylex.props(styles.inspectorTabCount, styles.inspectorTabBadge).className ?? ''}`}>{counts[id]}</span> : null}
         </button>
-        {close ? <IconButton label={`Close ${tab.label} tab`} size="small" xstyle={[styles.inspectorTabClose, selected && styles.inspectorTabCloseActive]} onClick={close}><X size={12} /></IconButton> : null}
+        {close ? <IconButton label={`Close ${tab.label} tab`} size="small" xstyle={[styles.inspectorTabClose, compact ? tabStripStyles.tabCloseCompact : tabStripStyles.tabClose, selected && styles.inspectorTabCloseActive]} onClick={(event) => close(event.detail === 0 && lastInput.current === 'keyboard')}><X size={12} /></IconButton> : null}
         {selected ? <motion.span layoutId={indicatorId} {...stylex.props(styles.inspectorTabIndicator)} transition={instantIndicator ? { duration: 0 } : tabTransition} /> : null}
       </TabSlot>
     )
@@ -120,8 +222,11 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
           alignment="start"
           menuWidth={160}
           renderTrigger={(props) => (
-            <IconButton {...props} label="Add inspector tab" size="small" xstyle={[styles.inspectorTabAdd, props['aria-expanded'] && styles.inspectorTabAddOpen]}>
-              <Plus size={12} />
+            <IconButton {...props} label="Add inspector tab" size="small" xstyle={[addButtonStyles.button, props['aria-expanded'] && addButtonStyles.buttonOpen]}>
+              <svg {...stylex.props(addButtonStyles.glyph)} width={20} height={20} viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="9.25" fill="var(--inspector-add-bg, var(--surface-subtle))" stroke="var(--edge)" strokeWidth="1" />
+                <path d="M10 6.25V13.75M6.25 10H13.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+              </svg>
             </IconButton>
           )}
           items={unopened.map(({ id, label, Icon }) => ({
@@ -131,8 +236,9 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
             endContent: counts[id] ? <span {...stylex.props(styles.inspectorTabCount)} aria-hidden="true">{counts[id]}</span>
               : id === 'browser' && browserActive ? <span {...stylex.props(styles.inspectorBrowserActivity)} aria-label="Browser activity" /> : undefined,
             onClick: (event) => {
-              focusAfterChange.current = true
-              onSelect(id, event.detail === 0)
+              const keyboard = event.detail === 0 && lastInput.current === 'keyboard'
+              focusAfterChange.current = keyboard ? 'keyboard' : 'pointer'
+              onSelect(id, keyboard)
             },
           }))}
         />
