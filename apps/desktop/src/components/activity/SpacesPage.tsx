@@ -142,7 +142,7 @@ export function SpacesPage({
     [sessions, project],
   )
   const scopeSessions = useMemo(
-    () => (space ? scoped : sessions.filter((session) => session.role !== 'coordinator' && session.depth === 0)),
+    () => (space ? scoped : sessions).filter((session) => !session.archived && session.role !== 'coordinator' && session.depth === 0),
     [space, scoped, sessions],
   )
   const activeSpaceId = space?.id
@@ -173,7 +173,7 @@ export function SpacesPage({
       return 2
     }
     return scopeSessions
-      .filter((session) => !session.archived && !watchedSessionIds.has(session.id))
+      .filter((session) => !watchedSessionIds.has(session.id))
       .sort((a, b) => {
         const diff = rank(a) - rank(b)
         if (diff !== 0) return diff

@@ -578,6 +578,33 @@ describe('Option A unified model-to-harness routing & native UI', () => {
     expect(dialog?.textContent).not.toContain('Engine')
   })
 
+  it('keeps the Pi Chief independent of the chat model preference and service tier', async () => {
+    const model = { ...MODELS[0], fastModeSupported: true }
+    const rememberModel = vi.fn()
+    const bridge = {
+      spaces: { list: async () => [] },
+      providers: { catalog: async () => ({ providers: [PROVIDERS[0]], models: [model] }) },
+      agent: { onEvent: () => () => {} },
+      coordinator: {
+        open: vi.fn(async () => ({
+          attachmentId: 'pi', eventSequence: 0, messages: [], pendingDialogs: [],
+          session: { id: 'pi-chief', harness: 'pi', projectPath: '/repo' },
+          runtime: { runtimeId: 'pi-chief', cwd: '/repo', harness: 'pi', model },
+        })),
+        close: vi.fn().mockResolvedValue(true),
+      },
+    } as unknown as ApexApi
+    await act(async () => root.render(
+      <ActivityPage bridge={bridge} projects={[]} sessions={[]} lastSelectedModel="other/chat" rememberModel={rememberModel} />,
+    ))
+    expect(bridge.coordinator.open).toHaveBeenCalledWith(undefined, expect.any(Function), expect.objectContaining({ harness: 'pi', model: undefined }))
+    expect(rememberModel).not.toHaveBeenCalled()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Model')
+    expect(dialog.textContent).not.toContain('Service tier')
+  })
+
   it('uses the Native catalog, permissions and engine switch in the Chief of Staff composer', async () => {
     const catalog = vi.fn(async () => ({ providers: PROVIDERS.slice(1), models: MODELS.slice(1) }))
     const command = vi.fn().mockResolvedValue({ success: true })

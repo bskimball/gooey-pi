@@ -26,6 +26,10 @@ const recordSchema = Schema.Struct({
   firstPrompt: Schema.optional(Schema.String),
   archived: Schema.optional(Schema.Boolean),
   isSubagent: Schema.optional(Schema.Boolean),
+  coordinator: Schema.optional(Schema.Struct({
+    permissionMode: Schema.Literals(['supervised', 'full']),
+    retiredBackends: Schema.optional(Schema.Array(Schema.String.check(Schema.makeFilter(isNativeSessionFile)))),
+  })),
   importedFrom: Schema.optional(Schema.String),
   createdAt: Schema.optional(dateMillis),
   messageCount: Schema.optional(Schema.Finite),

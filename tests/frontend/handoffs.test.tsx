@@ -353,6 +353,32 @@ describe('HandoffDialog', () => {
     expect(onSent).not.toHaveBeenCalled()
   })
 
+  it('shows a changed Chief rejection and reopens the brief for fresh destination review before resending', async () => {
+    const error = 'The active Chief of Staff changed. Reopen the handoff to review its destination.'
+    const api = createApiMock({
+      destinations: vi.fn()
+        .mockResolvedValueOnce([{ ...chiefEndpoint, status: 'saved', reviewToken: 'old' }])
+        .mockResolvedValueOnce([{ ...chiefEndpoint, sessionId: 'native://codex/new', status: 'saved', reviewToken: 'fresh' }]),
+    })
+    vi.mocked(api.send).mockRejectedValueOnce(new Error(error))
+    const onSent = vi.fn()
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Confirm scope" initialTargetSessionId="chief" onClose={vi.fn()} onSent={onSent} />))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    await click(findButtonByText(dialog, 'Review handoff'))
+    await click(findButtonByText(dialog, 'Send to Chief of Staff'))
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(error)
+    expect(onSent).not.toHaveBeenCalled()
+    expect(findButtonByText(dialog, 'Send to Chief of Staff').disabled).toBe(true)
+    await click(findButtonByText(dialog, 'Reopen handoff'))
+    expect(api.destinations).toHaveBeenCalledTimes(2)
+    expect(dialog.querySelector('textarea')?.value).toBe('Confirm scope')
+    await click(findButtonByText(dialog, 'Review handoff'))
+    expect(api.send).toHaveBeenCalledTimes(1)
+    await click(findButtonByText(dialog, 'Send to Chief of Staff'))
+    expect(api.send).toHaveBeenLastCalledWith('sess-work', expect.objectContaining({ reviewToken: 'fresh', targetSessionId: 'native://codex/new' }), undefined)
+    expect(onSent).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses handoffs to destinations waiting for a human decision with an honest notice and no wake/steer', async () => {
     const waitingDest: HandoffDestination = {
       sessionId: 'sess-waiting',

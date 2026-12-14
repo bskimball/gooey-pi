@@ -184,7 +184,11 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
             throw new Error('The Space changed before the message could be sent.')
           const space = spaces.find((item) => item.id === spaceId)
           if (!space) throw new Error('This Space is no longer available. Refresh and try again.')
-          scopedMessage = '[Current Space context]\n' + JSON.stringify({ name: space.name, objective: space.objective }) + '\n[End Space context]\n\n' + message
+          const context = '[Current Space context]\n' + JSON.stringify({ name: space.name, objective: space.objective }) + '\n[End Space context]'
+          // Native dispatch reads the leading command. Context belongs only in model-bound requests.
+          const command = harness === 'native' ? /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/.exec(message) : null
+          if (!command) scopedMessage = `${context}\n\n${message}`
+          else if (command[1] === 'plan' || command[1] === 'goal') scopedMessage = `/${command[1]} ${context}\n\n${message.slice(command[0].length)}`
         }
         const response = await bridge.agent.command(current.attachment.runtime.runtimeId, {
           type: 'attached_prompt',
@@ -200,7 +204,7 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
         if (generationRef.current === generation) setSending(false)
       }
     },
-    [bridge, projectId, sending, spaceId],
+    [bridge, harness, projectId, sending, spaceId],
   )
 
   const syncRuntime = useCallback(

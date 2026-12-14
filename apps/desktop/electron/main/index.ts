@@ -1348,11 +1348,7 @@ async function bootstrap(): Promise<void> {
 	const coordinator = new ActivityCoordinatorService(stateStore, piProjects, piSessions, piManager,
 		async (spaceId) => sessionWatches?.unwatch({ spaceId, all: true }), sessions, nativeHarnessesInstance);
 	const nativeGlobalPath = () => stateStore.snapshot().nativeGlobalCoordinatorSession;
-	nativeHarnessesInstance.setCoordinatorContextProvider((path) => {
-		const state = stateStore.snapshot();
-		const space = state.spaces?.find((item) => item.nativeCoordinatorSession === path);
-		return space ? { space } : state.nativeGlobalCoordinatorSession === path ? {} : undefined;
-	});
+	nativeHarnessesInstance.setCoordinatorContextProvider(() => stateStore.getNativeCoordinatorContexts());
 	const watches = new SessionWatchService({ store: stateStore, projects: piProjects, sessions, agents, coordinator });
 	sessionWatches = watches;
 	activityCoordinator = coordinator;

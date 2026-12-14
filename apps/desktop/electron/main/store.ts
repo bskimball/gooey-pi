@@ -503,10 +503,17 @@ function parseStateVersion(value: Record<string, unknown>, statePath: string): S
   return version
 }
 
+const decodeNativeCoordinatorPath = Schema.decodeUnknownOption(watchText(4096).check(Schema.makeFilter(isNativeSessionFile)))
+
+function nativeCoordinatorPath(value: unknown): string | undefined {
+  const path = decodeNativeCoordinatorPath(value)
+  return path._tag === 'Some' ? path.value : undefined
+}
+
 function parseSpace(value: unknown): SpaceRecord | null {
   if (!isRecord(value) || !boundedString(value.id, 200) || !boundedString(value.name, 200) || !boundedString(value.objective, 10_000, true) || !boundedString(value.projectId, 256) || !boundedString(value.createdAt, 100) || !boundedString(value.updatedAt, 100) || !Array.isArray(value.sessionIds) || value.sessionIds.length > 500 || !value.sessionIds.every((id) => boundedString(id, 256))) return null
   if (value.coordinatorSession !== undefined && !boundedString(value.coordinatorSession, 4096)) return null
-  const nativeCoordinatorSession = boundedString(value.nativeCoordinatorSession, 4096) ? value.nativeCoordinatorSession : undefined
+  const nativeCoordinatorSession = nativeCoordinatorPath(value.nativeCoordinatorSession)
   return { id: value.id, name: value.name, objective: value.objective, projectId: value.projectId, sessionIds: value.sessionIds, coordinatorSession: value.coordinatorSession, nativeCoordinatorSession, createdAt: value.createdAt, updatedAt: value.updatedAt }
 }
 
@@ -526,7 +533,7 @@ function parseState(value: unknown, statePath: string): { sourceVersion: Support
     coordinatorSessions: isRecord(value.coordinatorSessions) ? Object.fromEntries(Object.entries(value.coordinatorSessions)
       .filter((entry): entry is [string, string] => entry[0].length > 0 && entry[0].length <= 200 && typeof entry[1] === 'string' && entry[1].length > 0 && entry[1].length <= 4096).slice(0, 500)) : {},
     globalCoordinatorSession: typeof value.globalCoordinatorSession === 'string' && value.globalCoordinatorSession.length > 0 && value.globalCoordinatorSession.length <= 4096 ? value.globalCoordinatorSession : undefined,
-    nativeGlobalCoordinatorSession: boundedString(value.nativeGlobalCoordinatorSession, 4096) ? value.nativeGlobalCoordinatorSession : undefined,
+    nativeGlobalCoordinatorSession: nativeCoordinatorPath(value.nativeGlobalCoordinatorSession),
     spaces: Array.isArray(value.spaces) ? value.spaces.map(parseSpace).filter((space): space is SpaceRecord => space !== null).slice(0, 500) : [],
     archivedSessions: Array.isArray(value.archivedSessions) ? value.archivedSessions.filter((item): item is string => typeof item === 'string') : [],
     dismissedProjectPaths: Array.isArray(value.dismissedProjectPaths) ? value.dismissedProjectPaths.filter((item): item is string => typeof item === 'string') : [],
@@ -664,6 +671,16 @@ export class JsonStateStore {
     return paths
   }
 
+  getNativeCoordinatorContexts(): ReadonlyMap<string, { space?: Pick<SpaceRecord, 'name' | 'objective'> }> {
+    this.assertCompatible()
+    const contexts = new Map<string, { space?: Pick<SpaceRecord, 'name' | 'objective'> }>()
+    if (this.state.nativeGlobalCoordinatorSession) contexts.set(this.state.nativeGlobalCoordinatorSession, {})
+    for (const { nativeCoordinatorSession, name, objective } of this.state.spaces ?? []) {
+      if (nativeCoordinatorSession) contexts.set(nativeCoordinatorSession, { space: { name, objective } })
+    }
+    return contexts
+  }
+
   getProjects(): PersistedProject[] {
     this.assertCompatible()
     return structuredClone(this.state.projects.filter(isPiProject))
@@ -683,6 +700,10 @@ export class JsonStateStore {
       const draft = structuredClone(this.state)
       const result = mutator(draft)
       if (draft.sessionWatches) draft.sessionWatches = normalizeWatches(draft.sessionWatches)
+      if (draft.nativeGlobalCoordinatorSession !== undefined) draft.nativeGlobalCoordinatorSession = nativeCoordinatorPath(draft.nativeGlobalCoordinatorSession)
+      for (const space of draft.spaces ?? []) {
+        if (space.nativeCoordinatorSession !== undefined) space.nativeCoordinatorSession = nativeCoordinatorPath(space.nativeCoordinatorSession)
+      }
       capUnboundedCollections(draft)
       await this.persist(draft)
       this.state = draft

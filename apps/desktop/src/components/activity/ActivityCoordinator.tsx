@@ -90,7 +90,10 @@ export function ActivityCoordinator({
   onOpenSessionReference,
 }: ActivityCoordinatorProps) {
   const instant = useInstantMotion()
-  const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId, { harness, model: lastSelectedModel, permissionMode })
+  const native = harness === 'native'
+  const model = native ? lastSelectedModel : undefined
+  // Leave the mode unset in App: the host restores each Chief's own policy, not the open worker's.
+  const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId, native ? { harness, model, permissionMode } : { harness })
   const { state, switchEngine } = coordinator
   const ready = state.phase === 'ready'
   const runtime = ready ? state.attachment.runtime : null
@@ -102,18 +105,18 @@ export function ActivityCoordinator({
     harness,
     runtime,
     activeSession: ready ? state.attachment.session : undefined,
-    lastSelectedModel,
-    rememberModel,
-    onCrossEngineModelSwitch,
+    lastSelectedModel: model,
+    rememberModel: native ? rememberModel : undefined,
+    onCrossEngineModelSwitch: native ? onCrossEngineModelSwitch : undefined,
     syncRuntime: coordinator.syncRuntime,
     reportError,
   })
   const changePermissionMode = async (mode: NativePermissionMode) => {
-    await onChangePermissionMode?.(mode)
-    if (harness !== 'native' || !bridge || !runtime || !ready || state.disconnected) return
+    if (!native || !bridge || !runtime || !ready || state.disconnected) return
     const response = await bridge.agent.command(runtime.runtimeId, { type: 'set_permission_mode', mode })
     if (response.success === false) throw new Error(typeof response.error === 'string' ? response.error : 'Could not update permission mode.')
     await coordinator.syncRuntime(runtime.runtimeId)
+    await onChangePermissionMode?.(mode)
   }
   const [showQuestionModal, setShowQuestionModal] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -130,8 +133,8 @@ export function ActivityCoordinator({
       </IconButton>
     ) : null
 
+  const eligible = useMemo(() => (sessions ?? []).filter((session) => session.role !== 'coordinator' && !session.archived && session.depth === 0), [sessions])
   const starterChips = useMemo(() => {
-    const eligible = (sessions ?? []).filter((session) => session.role !== 'coordinator' && !session.archived && session.depth === 0)
     let runningCount = 0
     let waitingCount = 0
     for (const session of eligible) {
@@ -145,7 +148,7 @@ export function ActivityCoordinator({
     if (runningCount >= 1) chips.push('Watch running sessions and alert me')
     chips.push('Check recent threads for loose ends')
     return chips.slice(0, 3)
-  }, [sessions, liveBySession])
+  }, [eligible, liveBySession])
 
   useEffect(() => {
     if (!pending?.deadline) return
@@ -349,15 +352,15 @@ export function ActivityCoordinator({
             providers={provider.catalog?.providers ?? []}
             reasoningLevels={provider.reasoningLevels}
             fast={provider.fast}
-            fastSupported={provider.selectedModel?.fastModeSupported ?? false}
+            fastSupported={native && Boolean(provider.selectedModel?.fastModeSupported)}
             fastAvailable={runtime?.fastModeAvailable !== false}
             agentName="Chief of Staff"
             shortName="Chief of Staff"
             harness={harness}
             runtimeId={runtime?.runtimeId}
-            permissionMode={runtime?.permissionMode ?? permissionMode}
+            permissionMode={runtime?.permissionMode ?? permissionMode ?? 'supervised'}
             onChangePermissionMode={changePermissionMode}
-            sessions={sessions}
+            sessions={eligible}
             imageInputSupported={runtime?.imageInputSupported ?? Boolean(provider.selectedModel?.input.includes('image'))}
             skills={[]}
             taskExcerpts={[]}

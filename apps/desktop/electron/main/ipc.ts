@@ -638,8 +638,9 @@ export function registerIpc(
 		return services.agents.runReceipts().file(validated, requireString(userEntryId, "user entry id"), requireString(path, "path", { min: 1, max: 4096 }));
 	});
 	handle("sessions:follow-up", async (_event, filePath, message, intent) => {
-		await sessionsForPath(filePath);
-		return services.coordinator.followUp(filePath, message, intent);
+		const path = requireString(filePath, "filePath", { min: 1, max: 4096 });
+		if (!isNativeSessionFile(path)) await sessionsForPath(path);
+		return services.coordinator.followUp(path, message, intent);
 	});
 	handle("handoffs:list", () => services.handoffs.list());
 	handle("handoffs:destinations", (_event, source) => services.handoffs.destinations(source));

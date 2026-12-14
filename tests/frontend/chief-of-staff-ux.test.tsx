@@ -186,6 +186,7 @@ describe('ActivityCoordinator operational starter chips and session links', () =
     const sessions = [
       makeSession({ id: 's1', title: 'Worker 1', status: 'running' }),
       makeSession({ id: 's2', title: 'Worker 2', status: 'waiting' }),
+      makeSession({ id: 'archived', title: 'Worker archived', archived: true, status: 'running' }),
     ]
 
     const container = document.createElement('div')
@@ -213,6 +214,21 @@ describe('ActivityCoordinator operational starter chips and session links', () =
         'chief-r',
         expect.objectContaining({ message: 'Watch running sessions and alert me' }),
       )
+
+      const input = container.querySelector('textarea')!
+      const draft = async (text: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await draft('@Worker')
+      const options = [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent).join(' ')
+      expect(options).toContain('Worker 1')
+      expect(options).not.toContain('Worker archived')
+      await draft('Compare @Worker archived with @Worker 1.')
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
+      const message = command.mock.calls.at(-1)?.[1].message
+      expect(message).toContain('pi session UUID s1.')
+      expect(message).not.toContain('pi session UUID archived.')
     } finally {
       await act(async () => root.unmount())
       container.remove()

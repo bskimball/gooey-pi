@@ -113,7 +113,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
   }
 
   const handleConfirmSend = async () => {
-    if (!selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors || !actor.getSnapshot().matches({ flow: 'review' })) return
+    if (sendError || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors || !actor.getSnapshot().matches({ flow: 'review' })) return
     send({ type: 'SEND' })
     try {
       // A returned record with status 'failed' is already persisted by the host;
@@ -154,13 +154,13 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
             send({ type: 'EDIT' })
           }}
         >
-          Edit brief
+          {sendError ? 'Reopen handoff' : 'Edit brief'}
         </ApexButton>
         <div {...stylex.props(styles.footerActions)}>
           <ApexButton variant="quiet" disabled={sending} onClick={onClose}>
             Cancel
           </ApexButton>
-          <ApexButton variant="primary" disabled={sending || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors} onClick={() => void handleConfirmSend()}>
+          <ApexButton variant="primary" disabled={sending || Boolean(sendError) || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors} onClick={() => void handleConfirmSend()}>
             {sending ? 'Sending…' : `Send to ${destinationName}`}
           </ApexButton>
         </div>

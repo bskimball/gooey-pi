@@ -442,9 +442,11 @@ export class ActivityCoordinatorService {
       await this.authorizeSpaceProject(space.projectId)
     }
     if (session.role === 'coordinator' && !space && !global) throw new Error('The coordinator project grant is no longer valid')
-    const runtime = native.getForSession(filePath) ?? (space || global
-      ? await native.startCoordinator({ cwd, threadFile: filePath, engine: session.provider === 'antigravity' ? 'antigravity-acp' : 'codex-app-server' }, space)
-      : await native.resumeSession(cwd, filePath))
+    const live = native.getForSession(filePath)
+    // A delivery retry has no worker permission policy. Do not turn a failed
+    // explicit start into an unattended launch with the engine's default policy.
+    if (!live && !space && !global) throw new Error('Start the Native session with its intended permissions before sending a follow-up')
+    const runtime = live ?? await native.startCoordinator({ cwd, threadFile: filePath, engine: session.provider === 'antigravity' ? 'antigravity-acp' : 'codex-app-server' }, space)
     if (runtime.sessionFile !== filePath) throw new Error('The runtime did not attach to the target session')
     const release = native.pinAttachment(runtime.runtimeId)
     try {

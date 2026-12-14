@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ApexModelCatalog, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
+import type { ApexModelCatalog, HarnessId, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
 import { configureGooeyPiAgentMessageSigning } from 'apex-core/collaboration/message-envelope'
 import type { AgentRpcManager } from '../../apps/desktop/electron/main/agent-rpc'
 import { AgentCollaborationBridge } from '../../apps/desktop/electron/main/collaboration/agent-bridge'
@@ -14,7 +14,8 @@ import type { AntigravityAcpClient } from '../../apps/desktop/electron/main/nati
 import type { CodexAppServerClient } from '../../apps/desktop/electron/main/native-harnesses/codex-app-server'
 import { NativeHarnessManager } from '../../apps/desktop/electron/main/native-harnesses/manager'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
-import type { ProjectService } from '../../apps/desktop/electron/main/projects'
+import { NativeSessionStore, toNativeSessionFile } from '../../apps/desktop/electron/main/native-harnesses/session-store'
+import { ProjectService } from '../../apps/desktop/electron/main/projects'
 import type { SessionService } from '../../apps/desktop/electron/main/sessions'
 import { GLOBAL_COORDINATOR_KEY, JsonStateStore, NATIVE_GLOBAL_COORDINATOR_KEY } from '../../apps/desktop/electron/main/store'
 
@@ -42,13 +43,13 @@ async function fixture() {
   const piPeer = piRecord('peer', cwd)
   const otherPeer = piRecord('other-peer', other)
   const records = [piGlobal, piSpace, piPeer, otherPeer]
-  const scope = vi.fn(async (path: string) => {
+  const projects = new ProjectService(store, () => null)
+  vi.spyOn(projects, 'collaborationScope').mockImplementation(async (path) => {
     const projectId = path === cwd ? 'project' : path === other ? 'other' : undefined
     if (!projectId || !store.getProjects().some((project) => project.id === projectId)) throw new Error('Project grant unavailable')
     return { projectId, folders: [path] }
   })
-  const authorizeCwd = vi.fn(async (path: string) => { await scope(path); return path })
-  const projects = { authorizeCwd, collaborationScope: scope } as ProjectService
+  vi.spyOn(projects, 'authorizeCwd').mockImplementation(async (path) => { await projects.collaborationScope(path); return path })
   await store.update((draft) => {
     for (const [id, folder] of [['project', cwd], ['other', other]]) draft.projects.push({
       id, harness: 'pi', name: id, path: folder, folders: [folder], primaryFolder: folder, pinned: false, createdAt: now, lastOpenedAt: now,
@@ -82,23 +83,26 @@ async function fixture() {
     return runtime
   })
   const send = vi.fn(async (_id: string, _command: unknown) => ({ success: true }))
-  const native = new NativeHarnessManager({
-    authorizeCwd, sessionStorePath: join(dir, 'native.json'),
-    codexClient: {
-      startThread: openCodex, listThreads: async () => [], listRuntimes: () => [...codexRuntimes.values()], sendCommand: send,
-      readThread: async () => [], stopThread: async (id: string) => codexRuntimes.delete(id), dispose: vi.fn(),
-    } as unknown as CodexAppServerClient,
-    antigravityClient: {
-      startSession: openAgy, getDaemonSnapshot: () => undefined, listRuntimes: () => [...agyRuntimes.values()], sendCommand: send,
-      stopSession: async (id: string) => { agyRuntimes.delete(id) }, dispose: async () => {},
-    } as unknown as AntigravityAcpClient,
-  })
-  cleanup.push(() => native.dispose())
-  native.setCoordinatorContextProvider((path) => {
-    const state = store.snapshot()
-    const space = state.spaces?.find((item) => item.nativeCoordinatorSession === path)
-    return space ? { space } : state.nativeGlobalCoordinatorSession === path ? {} : undefined
-  })
+  const readCodex = vi.fn(async () => [])
+  const nativePath = join(dir, 'native.json')
+  const discovered: Array<{ id: string; cwd: string; title: string }> = []
+  const makeNative = () => {
+    const manager = new NativeHarnessManager({
+      authorizeCwd: (path) => projects.authorizeCwd(path), sessionStorePath: nativePath,
+      codexClient: {
+        startThread: openCodex, listThreads: async () => discovered, listRuntimes: () => [...codexRuntimes.values()], sendCommand: send,
+        readThread: readCodex, stopThread: async (id: string) => codexRuntimes.delete(id), dispose: vi.fn(),
+      } as unknown as CodexAppServerClient,
+      antigravityClient: {
+        startSession: openAgy, getDaemonSnapshot: () => undefined, listRuntimes: () => [...agyRuntimes.values()], sendCommand: send,
+        stopSession: async (id: string) => { agyRuntimes.delete(id) }, dispose: async () => {},
+      } as unknown as AntigravityAcpClient,
+    })
+    cleanup.push(() => manager.dispose())
+    manager.setCoordinatorContextProvider(() => store.getNativeCoordinatorContexts())
+    return manager
+  }
+  const native = makeNative()
   const idle = new Map<string, () => Promise<boolean>>()
   native.setWorkspaceUseProvider(async (_cwd, owner, retireIfIdle) => {
     if (retireIfIdle) idle.set(owner.runtimeId, retireIfIdle)
@@ -108,7 +112,7 @@ async function fixture() {
   const clearWatches = vi.fn(async () => true)
   const coordinator = new ActivityCoordinatorService(store, projects, piSessions as unknown as SessionService, piAgents as unknown as AgentRpcManager, clearWatches, sessions, native)
   cleanup.push(() => coordinator.dispose())
-  return { dir, cwd, other, store, statePath, native, coordinator, idle, openCodex, openAgy, codexRuntimes, agyRuntimes, send, piSessions, piAgents, piGlobal, piSpace, piPeer, otherPeer, projects, sessions, clearWatches }
+  return { dir, cwd, other, store, statePath, native, nativePath, makeNative, discovered, readCodex, coordinator, idle, openCodex, openAgy, codexRuntimes, agyRuntimes, send, piSessions, piAgents, piGlobal, piSpace, piPeer, otherPeer, projects, sessions, clearWatches }
 }
 
 it('opens, resumes and swaps Native engines on one thread without changing Pi; persists and resets global and Space Chiefs', async () => {
@@ -188,6 +192,160 @@ it('opens, resumes and swaps Native engines on one thread without changing Pi; p
   expect(fresh.session.filePath).not.toBe(file)
 })
 
+it('preserves a live permission downgrade across retirement and defaults a legacy Chief to supervision', async () => {
+  const { coordinator, native, nativePath, store, cwd, makeNative, openCodex, idle, send } = await fixture()
+  const chief = await coordinator.open(1, 'space', undefined, { harness: 'native', permissionMode: 'full' })
+  expect(chief.runtime.permissionMode).toBe('full')
+  await native.command(chief.runtime.runtimeId, { type: 'set_permission_mode', mode: 'supervised' })
+  expect(new NativeSessionStore(nativePath).getByFilePath(chief.session.filePath)?.coordinator?.permissionMode).toBe('supervised')
+  coordinator.close(1, chief.attachmentId)
+  await expect(idle.get(chief.runtime.runtimeId)?.()).resolves.toBe(true)
+  await expect(coordinator.followUp(chief.session.filePath, 'A watch notification')).resolves.toBe(true)
+  expect(openCodex).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: chief.runtime.sessionId, permissionMode: 'supervised' }))
+  expect(send).toHaveBeenLastCalledWith(chief.runtime.runtimeId, { type: 'prompt', message: 'A watch notification' })
+  await native.stop(chief.runtime.runtimeId)
+  const fromDisk = new NativeSessionStore(nativePath)
+  const legacyFile = toNativeSessionFile('codex-app-server', 'legacy-chief')
+  fromDisk.upsert({ engine: 'codex-app-server', cwd, nativeSessionId: 'legacy-chief', updatedAt: Date.now() })
+  await fromDisk.flush()
+  await store.update((draft) => { draft.nativeGlobalCoordinatorSession = legacyFile })
+  await expect(makeNative().resumeSession(cwd, legacyFile)).resolves.toMatchObject({ sessionFile: legacyFile, permissionMode: 'supervised' })
+})
+
+it('applies a downgrade requested during /clear to the replacement before another turn can start', async () => {
+  const { coordinator, native, nativePath, openCodex, codexRuntimes, send } = await fixture()
+  const chief = await coordinator.open(1, 'space', undefined, { harness: 'native', permissionMode: 'full' })
+  const publicId = chief.runtime.runtimeId
+  const startThread = openCodex.getMockImplementation()
+  if (!startThread) throw new Error('Missing test backend')
+  let announceReplacement = (_id: string) => {}
+  const starting = new Promise<string>((resolve) => { announceReplacement = resolve })
+  let finishLaunch = () => {}
+  const launching = new Promise<void>((resolve) => { finishLaunch = resolve })
+  openCodex.mockImplementationOnce(async (options) => {
+    const replacement = await startThread(options)
+    announceReplacement(replacement.runtimeId)
+    await launching
+    return replacement
+  })
+  send.mockImplementationOnce(async (id, command) => {
+    const backend = codexRuntimes.get(id)
+    if (backend && command && typeof command === 'object' && 'type' in command && command.type === 'set_permission_mode') backend.permissionMode = 'supervised'
+    return { success: true }
+  })
+  const clearing = native.command(publicId, { type: 'attached_prompt', message: '/clear' })
+  const backendId = await starting
+  const downgrade = native.command(publicId, { type: 'set_permission_mode', mode: 'supervised' })
+  try {
+    await expect(native.command(publicId, { type: 'attached_prompt', message: 'Wait for supervision' })).rejects.toThrow(/permissions to finish changing/)
+    await expect(native.command(backendId, { type: 'prompt', message: 'Unpublished replacement' })).rejects.toThrow('Native runtime is not available')
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    finishLaunch()
+    await Promise.all([clearing, downgrade])
+  }
+  await expect(clearing).resolves.toMatchObject({ cleared: true })
+  await expect(downgrade).resolves.toMatchObject({ success: true })
+  expect(backendId).not.toBe(publicId)
+  expect(send).toHaveBeenCalledExactlyOnceWith(backendId, { type: 'set_permission_mode', mode: 'supervised' })
+  expect(native.getForSession(chief.session.filePath)).toMatchObject({ runtimeId: publicId, permissionMode: 'supervised' })
+  expect(new NativeSessionStore(nativePath).getByFilePath(chief.session.filePath)?.coordinator?.permissionMode).toBe('supervised')
+  await expect(native.command(publicId, { type: 'attached_prompt', message: 'Proceed under supervision' })).resolves.toMatchObject({ success: true })
+  expect(send).toHaveBeenLastCalledWith(backendId, { type: 'prompt', message: 'Proceed under supervision' })
+})
+
+it('rejects an idle worker fallback after a supervised start fails but still delivers to a live supervised worker', async () => {
+  const { cwd, coordinator, native, openCodex, openAgy, send } = await fixture()
+  const worker = await native.start({ cwd, engine: 'codex-app-server', permissionMode: 'supervised' })
+  const file = worker.sessionFile
+  if (!file) throw new Error('Missing worker session file')
+  await native.command(worker.runtimeId, { type: 'prompt', message: 'Record initial work' })
+  await native.stop(worker.runtimeId)
+  send.mockClear()
+  openAgy.mockRejectedValueOnce(new Error('Requested model unavailable'))
+  await expect(native.start({ cwd, engine: 'antigravity-acp', threadFile: file, permissionMode: 'supervised' })).rejects.toThrow('Requested model unavailable')
+  expect(openAgy).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'supervised' }))
+  await expect(coordinator.followUp(file, 'Retry the prompt')).rejects.toThrow('with its intended permissions')
+  expect(openCodex).toHaveBeenCalledTimes(1)
+  expect(send).not.toHaveBeenCalled()
+  const live = await native.start({ cwd, engine: 'codex-app-server', threadFile: file, permissionMode: 'supervised' })
+  await expect(coordinator.followUp(file, 'Deliver to the attached worker')).resolves.toBe(true)
+  expect(native.getForSession(file)?.permissionMode).toBe('supervised')
+  expect(openCodex).toHaveBeenCalledTimes(2)
+  expect(send).toHaveBeenCalledExactlyOnceWith(live.runtimeId, { type: 'prompt', message: expect.stringContaining('Deliver to the attached worker') })
+})
+
+it('does not convert busy attached slash commands into model input for either delivery intent', async () => {
+  const { coordinator, native, codexRuntimes, send, openCodex } = await fixture()
+  const chief = await coordinator.open(1, 'space', undefined, { harness: 'native' })
+  const runtime = codexRuntimes.get(chief.runtime.runtimeId)
+  if (!runtime) throw new Error('Missing Chief runtime')
+  runtime.isStreaming = true
+  for (const intent of ['queue', 'steer']) {
+    for (const message of ['/clear', '/compact', '/plan\nSpace context and request', '/goal Plan release']) {
+      await expect(native.command(runtime.runtimeId, { type: 'attached_prompt', intent, message })).rejects.toThrow('Stop the current turn before running a Native slash command')
+    }
+  }
+  expect(send).not.toHaveBeenCalled()
+  expect(native.sessionSnapshot(runtime.runtimeId).messages).toEqual([])
+  expect(openCodex).toHaveBeenCalledTimes(1)
+  await native.command(runtime.runtimeId, { type: 'attached_prompt', intent: 'steer', message: 'Prioritize the release' })
+  expect(send).toHaveBeenLastCalledWith(runtime.runtimeId, { type: 'steer', message: 'Prioritize the release' })
+  runtime.isStreaming = false
+  await native.command(runtime.runtimeId, { type: 'attached_prompt', message: '/plan Save a release plan' })
+  expect(send).toHaveBeenLastCalledWith(runtime.runtimeId, expect.objectContaining({ type: 'prompt', message: expect.stringContaining('Do not modify files.') }))
+})
+
+it('hides active and retired coordinator bindings across a Native manager restart and resolves roles once per scan', async () => {
+  const { store, cwd, native, coordinator, makeNative, discovered, readCodex } = await fixture()
+  const agy = await coordinator.open(1, undefined, undefined, { harness: 'native', model: 'antigravity/gemini-4-neon' })
+  const codex = await coordinator.open(1, undefined, undefined, { harness: 'native', model: 'codex/gpt-6.3-astra' })
+  const oldId = codex.runtime.sessionId
+  if (!oldId) throw new Error('Expected a Codex backing ID')
+  await native.command(codex.runtime.runtimeId, { type: 'attached_prompt', message: 'Private Chief turn' })
+  await expect(native.command(codex.runtime.runtimeId, { type: 'attached_prompt', message: '/clear' })).resolves.toMatchObject({ cleared: true })
+  const newId = native.getForSession(agy.session.filePath)?.sessionId
+  if (!newId) throw new Error('Expected a replacement Codex backing ID')
+  expect(newId).not.toBe(oldId)
+  await native.stop(codex.runtime.runtimeId)
+  // Codex still discovers its unsubscribed threads, including ones with real history.
+  discovered.push(...[oldId, newId, ...Array.from({ length: 40 }, (_, i) => `peer-${i}`)].map((id) => ({ id, cwd, title: id })))
+  const restarted = makeNative()
+  const contexts = vi.spyOn(store, 'getNativeCoordinatorContexts')
+  const snapshot = vi.spyOn(store, 'snapshot')
+  const rows = await restarted.listSessions(undefined, true)
+  expect(contexts).toHaveBeenCalledTimes(1)
+  expect(snapshot).not.toHaveBeenCalled()
+  expect(rows).toHaveLength(41)
+  expect(rows.find((row) => row.filePath === agy.session.filePath)).toMatchObject({ role: 'coordinator', provider: 'codex' })
+  readCodex.mockClear()
+  for (const id of [oldId, newId]) {
+    const file = toNativeSessionFile('codex-app-server', id)
+    expect(rows.some((row) => row.filePath === file)).toBe(false)
+    await expect(restarted.getSessionRecord(file)).resolves.toBeUndefined()
+    await expect(restarted.readSession(file)).resolves.toEqual([])
+    await expect(restarted.start({ cwd, engine: 'codex-app-server', threadFile: file })).rejects.toThrow('through Activity')
+  }
+  expect(readCodex).not.toHaveBeenCalled()
+})
+
+it('discards malformed persisted Native Chief paths without granting Pi paths watch scope or losing the Space', async () => {
+  const { statePath, store, coordinator, projects, sessions, piAgents, native, piPeer, piGlobal, piSpace } = await fixture()
+  const malformed = store.snapshot()
+  malformed.nativeGlobalCoordinatorSession = piPeer.filePath
+  malformed.spaces![0].nativeCoordinatorSession = 'native://codex/%63'
+  writeFileSync(statePath, JSON.stringify(malformed))
+  const reloaded = new JsonStateStore(statePath)
+  await reloaded.ready()
+  expect(reloaded.getNativeCoordinatorSessions()).toEqual({})
+  expect(reloaded.getCoordinatorSessions()).toEqual({ [GLOBAL_COORDINATOR_KEY]: piGlobal.filePath, 'space:space': piSpace.filePath })
+  const watches = new SessionWatchService({ store: reloaded, projects, sessions, agents: createCompositeAgentManager(piAgents, native), coordinator })
+  cleanup.push(() => watches.dispose())
+  expect(watches.scopeFor(piPeer.filePath, 'project')).toBeUndefined()
+  expect(watches.scopeFor('native://codex/%63', 'project')).toBeUndefined()
+  expect(watches.scopeFor(piSpace.filePath, 'project')).toBe('space')
+})
+
 type McpAuth = { url: string; authorization: string }
 async function rpc(auth: McpAuth, method: string, params = {}) {
   return fetch(auth.url, {
@@ -223,12 +381,14 @@ it('binds Native Chief collaboration tools to the real thread and rejects child,
   const claim = registered.mock.results[0]?.value
   if (!claim) throw new Error('Missing collaboration claim')
   const global = openCodex.mock.lastCall?.[0].mcpServers?.apex
-  if (!global) throw new Error('Missing Chief MCP connection')
-  const auth = { url: global.url, authorization: global.http_headers.Authorization }
+  const authorization = global?.http_headers?.Authorization
+  if (!global || !authorization) throw new Error('Missing authenticated Chief MCP connection')
+  const auth = { url: global.url, authorization }
   const space = await open('space')
   const scoped = openCodex.mock.lastCall?.[0].mcpServers?.apex
-  if (!scoped) throw new Error('Missing Space MCP connection')
-  const scopedAuth = { url: scoped.url, authorization: scoped.http_headers.Authorization }
+  const scopedAuthorization = scoped?.http_headers?.Authorization
+  if (!scoped || !scopedAuthorization) throw new Error('Missing authenticated Space MCP connection')
+  const scopedAuth = { url: scoped.url, authorization: scopedAuthorization }
   const unwrap = async (auth: McpAuth, name: string, args?: Record<string, unknown>) => {
     const response = await call(auth, name, args)
     expect(response).toMatchObject({ result: { isError: false } })
@@ -263,18 +423,35 @@ it('binds Native Chief collaboration tools to the real thread and rejects child,
   await expect(bridge.invokeDirect(claim, 'list', {})).rejects.toThrow('Capability expired')
 })
 
-it('uses the active Native Chief when a reviewed handoff has no saved Chief in that harness', async () => {
-  const { dir, store, native, coordinator, piAgents, piPeer, piGlobal, projects, sessions, send } = await fixture()
+it('binds a missing Chief review to its harness and preserves supervision when a saved Chief wakes for a handoff', async () => {
+  const { dir, store, native, coordinator, piAgents, piPeer, piGlobal, projects, sessions, send, openCodex, idle } = await fixture()
+  let harness: HarnessId = 'native'
   const agents = createCompositeAgentManager(piAgents, native)
   const handoffs = new HandoffService({
     filePath: join(dir, 'handoffs.json'), projects, sessions, agents: { ...agents, start: piAgents.start, pinAttachment: piAgents.pinAttachment, command: piAgents.command },
     native: createNativeCollaborationAdapter(native), coordinator, globalPath: () => piGlobal.filePath,
-    nativeGlobalPath: () => store.snapshot().nativeGlobalCoordinatorSession, activeHarness: () => 'native', grants: () => store.getProjects(),
+    nativeGlobalPath: () => store.snapshot().nativeGlobalCoordinatorSession, activeHarness: () => harness, grants: () => store.getProjects(),
   })
   const destination = (await handoffs.destinations(piPeer.id)).find((row) => row.kind === 'chief')
   expect(destination?.sessionId).toBe('chief')
-  const record = await handoffs.send(piPeer.id, { assignment: 'Route the reviewed work', targetSessionId: 'chief', intent: 'queue', reviewToken: destination?.reviewToken }, undefined, vi.fn())
+  const draft = { assignment: 'Route the reviewed work', targetSessionId: 'chief', intent: 'queue', reviewToken: destination?.reviewToken }
+  harness = 'pi'
+  await expect(handoffs.send(piPeer.id, draft, undefined, vi.fn())).rejects.toThrow('active Chief of Staff changed')
+  expect(send).not.toHaveBeenCalled()
+  expect(piAgents.command).not.toHaveBeenCalled()
+  expect(openCodex).not.toHaveBeenCalled()
+  harness = 'native'
+  const reviewed = (await handoffs.destinations(piPeer.id)).find((row) => row.kind === 'chief')
+  const record = await handoffs.send(piPeer.id, { ...draft, reviewToken: reviewed?.reviewToken }, undefined, vi.fn())
   expect(record.target).toMatchObject({ kind: 'chief', sessionId: store.snapshot().nativeGlobalCoordinatorSession })
   expect(record.target.sessionId).toMatch(/^native:\/\/codex\//)
+  expect(openCodex).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'supervised' }))
   expect(send).toHaveBeenLastCalledWith(expect.stringMatching(/^codex:/), expect.objectContaining({ type: 'prompt', message: expect.stringContaining('Route the reviewed work') }))
+
+  const runtime = native.getForSession(record.target.sessionId)!
+  await expect(idle.get(runtime.runtimeId)?.()).resolves.toBe(true)
+  const saved = (await handoffs.destinations(piPeer.id)).find((row) => row.kind === 'chief')
+  await expect(handoffs.send(piPeer.id, { ...draft, targetSessionId: saved?.sessionId, reviewToken: saved?.reviewToken }, undefined, vi.fn())).resolves.toMatchObject({ target: record.target })
+  expect(openCodex).toHaveBeenCalledTimes(2)
+  expect(openCodex).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: runtime.sessionId, permissionMode: 'supervised' }))
 })

@@ -54,6 +54,37 @@ it('sends current Space context and refuses a send after switching scope', async
   }
 })
 
+it('keeps Native commands at the start of Space prompts without changing command-only payloads', async () => {
+  const command = vi.fn().mockResolvedValue({ success: true })
+  const bridge = {
+    spaces: { list: vi.fn().mockResolvedValue([{ id: 'space', name: 'Launch', objective: 'Verify the release' }]) },
+    agent: { onEvent: () => () => {}, command },
+    coordinator: {
+      open: vi.fn(async () => ({ attachmentId: 'a', eventSequence: 0, session: { id: 's' }, runtime: { runtimeId: 'native-chief' }, messages: [], pendingDialogs: [] })),
+      close: vi.fn().mockResolvedValue(true),
+    },
+  } as unknown as ApexApi
+  let runtime: ReturnType<typeof useCoordinatorRuntime>
+  function Harness() {
+    runtime = useCoordinatorRuntime(bridge, undefined, 'space', { harness: 'native' })
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(<Harness />))
+    for (const message of ['/clear', '/compact', '/plan Check CI', '/goal Check CI', '/planner Check CI']) {
+      await act(async () => runtime.send(message, []))
+    }
+    const context = '[Current Space context]\n{"name":"Launch","objective":"Verify the release"}\n[End Space context]\n\n'
+    expect(command.mock.calls.map(([, payload]) => payload.message)).toEqual([
+      '/clear', '/compact', `/plan ${context}Check CI`, `/goal ${context}Check CI`, `${context}/planner Check CI`,
+    ])
+    expect(bridge.spaces.list).toHaveBeenCalledTimes(5)
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
 it('reuses the open coordinator when Activity remounts and closes it after the warm window', async () => {
   vi.useFakeTimers()
   const open = vi.fn(async () => ({ attachmentId: 'warm', eventSequence: 0, session: { id: 'warm' }, runtime: { runtimeId: 'warm' }, messages: [], pendingDialogs: [] }))

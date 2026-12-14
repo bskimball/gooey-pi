@@ -34,6 +34,7 @@ import { DesktopSessionProjection } from '../desktop-link-projection'
 import { NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
 
 const CODEX_RUNTIME_PREFIX = 'codex:'
+const nativeSlashCommand = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/
 
 const promptSchema = S.Struct({
   message: S.String,
@@ -167,6 +168,7 @@ export class NativeHarnessManager {
   private readonly childFiles = new Set<string>()
   private readonly sessionStore: NativeSessionStore
   private readonly aliases = new Map<string, string>()
+  private readonly threadMutations = new Map<string, Promise<unknown>>()
   private readonly projections = new Map<string, {
     engine: NativeExternalEngineId
     backendSessionId: string
@@ -185,7 +187,7 @@ export class NativeHarnessManager {
   private readonly sessionListeners = new Set<(event: SessionChangeEvent) => void>()
   private readonly tenantReleases = new Map<string, () => void>()
   private readonly attachmentPins = new Map<string, { count: number }>()
-  private coordinatorContext?: (filePath: string) => CoordinatorContext | undefined
+  private coordinatorContexts?: () => ReadonlyMap<string, CoordinatorContext>
   private eventSequence = 0
   private readonly workspaceLeases = new Map<string, { release(): void }>()
   private workspaceUseProvider?: (
@@ -240,16 +242,33 @@ export class NativeHarnessManager {
     return this.delegation.sendMessage(taskId, message, scope)
   }
 
-  setCoordinatorContextProvider(provider: (filePath: string) => CoordinatorContext | undefined): void {
-    this.coordinatorContext = provider
+  setCoordinatorContextProvider(provider: () => ReadonlyMap<string, CoordinatorContext>): void {
+    this.coordinatorContexts = provider
   }
 
   setCollaborationBridge(bridge: NativeMcpServices['collaboration']): void {
     this.mcpBridge.setCollaborationBridge(bridge)
   }
 
-  private isCoordinator(filePath: string): boolean {
-    return Boolean(this.coordinatorContext?.(filePath) || [...this.projections.values()].some((live) => live.threadFile === filePath && live.coordinator))
+  private *coordinatorBackends(records: Iterable<NativeSessionRecord>, contexts?: ReadonlyMap<string, CoordinatorContext>): Iterable<string> {
+    for (const record of records) {
+      const anchor = toNativeSessionFile(record.engine, record.nativeSessionId)
+      if (!record.coordinator && !contexts?.has(anchor)) continue
+      // Only the anchor is a public identity. Neither the current binding nor an exhausted
+      // backend may be opened or discovered as a separate thread.
+      yield* record.coordinator?.retiredBackends ?? []
+      for (const engine of ['codex-app-server', 'antigravity-acp'] as const) {
+        const id = record.bindings?.[engine]?.sessionId
+        if (!id) continue
+        const file = toNativeSessionFile(engine, id)
+        if (file !== anchor) yield file
+      }
+    }
+  }
+
+  private isCoordinatorBackend(filePath: string, contexts = this.coordinatorContexts?.()): boolean {
+    for (const file of this.coordinatorBackends(this.sessionStore.list(), contexts)) if (file === filePath) return true
+    return false
   }
 
   setWorkspaceUseProvider(
@@ -348,6 +367,9 @@ export class NativeHarnessManager {
     const threads = await this.threads.result
     const project = projectPath && workspaceKey(projectPath)
     const records = new Map(this.sessionStore.list().map((record) => [toNativeSessionFile(record.engine, record.nativeSessionId), record]))
+    const contexts = this.coordinatorContexts?.()
+    const isolated = new Set(this.coordinatorBackends(records.values(), contexts))
+    const liveCoordinators = new Set([...this.projections.values()].filter((live) => live.coordinator).map((live) => live.threadFile))
     const live = new Map(this.list().map((runtime) => [runtime.sessionFile, runtime]))
     for (const [file, runtime] of live) {
       if (!file || records.has(file)) continue
@@ -365,9 +387,9 @@ export class NativeHarnessManager {
     }
     const rows: SessionRecord[] = []
     for (const [filePath, record] of records) {
-      if (this.childFiles.has(filePath) || record.isSubagent || (record.archived && !includeArchived) || (project && workspaceKey(record.cwd) !== project)) continue
+      if (isolated.has(filePath) || this.childFiles.has(filePath) || record.isSubagent || (record.archived && !includeArchived) || (project && workspaceKey(record.cwd) !== project)) continue
       const runtime = live.get(filePath)
-      const coordinator = this.isCoordinator(filePath)
+      const coordinator = record.coordinator || contexts?.has(filePath) || liveCoordinators.has(filePath)
       if (!runtime && !coordinator && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()) continue
       const effectiveEngine = record.activeEngine ?? record.engine
       const outcome = runtime && this.projections.get(runtime.runtimeId)?.turn.value
@@ -390,6 +412,8 @@ export class NativeHarnessManager {
   async getSessionRecord(filePath: string): Promise<SessionRecord | undefined> {
     const parsed = parseNativeSessionFile(filePath)
     if (!parsed) return undefined
+    const contexts = this.coordinatorContexts?.()
+    if (this.isCoordinatorBackend(filePath, contexts)) return undefined
     const existing = this.sessionStore.getByFilePath(filePath) ?? this.discovered.get(filePath)
     if (!existing) {
       const all = await this.listSessions(undefined, true)
@@ -398,7 +422,7 @@ export class NativeHarnessManager {
     if (existing.isSubagent || this.childFiles.has(filePath)) return undefined
     const effectiveEngine = existing.activeEngine ?? existing.engine
     return {
-      ...(this.isCoordinator(filePath) ? { role: 'coordinator' } : {}),
+      ...(existing.coordinator || contexts?.has(filePath) ? { role: 'coordinator' } : {}),
       id: filePath,
       filePath,
       harness: 'native',
@@ -466,7 +490,7 @@ export class NativeHarnessManager {
 
   async readSession(filePath: string, requestedCwd?: string): Promise<TranscriptMessage[]> {
     const session = parseNativeSessionFile(filePath)
-    if (!session) return []
+    if (!session || this.isCoordinatorBackend(filePath)) return []
     const { engine, nativeSessionId } = session
     for (const live of this.projections.values()) {
       if (live.threadFile === filePath) {
@@ -486,6 +510,7 @@ export class NativeHarnessManager {
   }
 
   private editableSession(filePath: string) {
+    if (this.isCoordinatorBackend(filePath)) return undefined
     const session = parseNativeSessionFile(filePath)
     const discovered = this.discovered.get(filePath)
     if (discovered && !this.sessionStore.get(discovered.engine, discovered.nativeSessionId)) this.sessionStore.upsert(discovered)
@@ -661,34 +686,54 @@ export class NativeHarnessManager {
 
   async startCoordinator(options: Omit<NativeStartOptions, 'isSubagent' | 'parentRuntimeId' | 'parentTurnId' | 'sessionId' | 'resume'>, space?: CoordinatorContext['space']): Promise<RuntimeInfo> {
     const cwd = await this.authorizeCwd(options.cwd)
-    const context = options.threadFile ? this.coordinatorContext?.(options.threadFile) : undefined
-    return this.startAuthorized({ ...options, cwd }, undefined, false, context ?? { space })
+    const context = options.threadFile ? this.coordinatorContexts?.().get(options.threadFile) : undefined
+    return this.startAuthorized({ ...options, cwd }, context ?? { space })
   }
 
   resumeSession(cwd: string, threadFile: string): Promise<RuntimeInfo> {
     const engine = this.sessionStore.getByFilePath(threadFile)?.activeEngine ?? parseNativeSessionFile(threadFile)?.engine
     if (!engine) throw new Error('Invalid Native session path')
-    if (this.coordinatorContext?.(threadFile)) return this.startCoordinator({ cwd, engine, threadFile })
+    if (this.coordinatorContexts?.().has(threadFile)) return this.startCoordinator({ cwd, engine, threadFile })
     return this.start({ cwd, engine, threadFile })
   }
 
-  private async startAuthorized(options: NativeStartOptions, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
+  // The public thread owns policy across daemon replacements. Take the queue before
+  // reading effective permissions and keep it until the new binding is published.
+  private async withThreadMutation<T>(file: string, mutate: () => Promise<T>): Promise<T> {
+    const previous = this.threadMutations.get(file) ?? Promise.resolve()
+    const current = previous.catch(() => undefined).then(mutate)
+    this.threadMutations.set(file, current)
+    try { return await current }
+    finally { if (this.threadMutations.get(file) === current) this.threadMutations.delete(file) }
+  }
+
+  private startAuthorized(options: NativeStartOptions, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
+    const { cwd, engine } = options
+    const sessionId = options.sessionId ?? (!options.threadFile && options.resume ? this.sessionStore.getLatest(engine, cwd)?.nativeSessionId : undefined)
+    const file = options.threadFile ?? (sessionId && toNativeSessionFile(engine, sessionId))
+    const start = () => this.launchAuthorized(options, file, undefined, false, coordinator)
+    return file ? this.withThreadMutation(file, start) : start()
+  }
+
+  private async launchAuthorized(options: NativeStartOptions, requestedFile?: string, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
     const { cwd, engine, parentRuntimeId } = options
     const configuredSupervision = engine === 'codex-app-server' ? this.codexApprovalPolicy === 'on-request' : !this.antigravityAutoApprove
-    const permissionMode: NativePermissionMode = replacing?.permissionMode ?? options.permissionMode ?? (configuredSupervision ? 'supervised' : 'full')
     const previous = replacing && this.projections.get(replacing.runtimeId)
-    const sessionId = options.sessionId ?? (!options.threadFile && options.resume ? this.sessionStore.getLatest(engine, cwd)?.nativeSessionId : undefined)
-    const requestedFile = options.threadFile ?? (sessionId && toNativeSessionFile(engine, sessionId))
     const anchor = parseNativeSessionFile(requestedFile)
     const threadFile = anchor ? requestedFile : undefined
     const persisted = threadFile ? this.sessionStore.getByFilePath(threadFile) ?? this.discovered.get(threadFile) : undefined
     if (persisted && workspaceKey(persisted.cwd) !== workspaceKey(cwd)) throw new Error('Native session belongs to another workspace')
     const isSubagent = persisted?.isSubagent ?? options.isSubagent
     if (coordinator && isSubagent) throw new Error('A delegated session cannot be a coordinator')
-    if (!coordinator && anchor && threadFile && (this.isCoordinator(threadFile) || this.sessionStore.list().some((record) =>
-      record.bindings?.[anchor.engine]?.sessionId === anchor.nativeSessionId && this.isCoordinator(toNativeSessionFile(record.engine, record.nativeSessionId))))) {
-      throw new Error('Open a coordinator session through Activity')
+    if (threadFile) {
+      const contexts = this.coordinatorContexts?.()
+      if (this.isCoordinatorBackend(threadFile, contexts) || (!coordinator && (persisted?.coordinator || contexts?.has(threadFile)))) {
+        throw new Error('Open a coordinator session through Activity')
+      }
     }
+    const liveMode = coordinator && threadFile ? this.getForSession(threadFile)?.permissionMode : undefined
+    const permissionMode: NativePermissionMode = replacing?.permissionMode ?? options.permissionMode ?? liveMode
+      ?? (coordinator ? persisted?.coordinator?.permissionMode ?? 'supervised' : configuredSupervision ? 'supervised' : 'full')
     const binding = persisted?.bindings?.[engine]
     const isImportedUnbound = Boolean(persisted?.importedFrom && !binding)
     const targetSessionId = replacing || isImportedUnbound
@@ -699,7 +744,7 @@ export class NativeHarnessManager {
       for (const old of this.list()) {
         if (old.sessionFile !== threadFile || old.engine === engine) continue
         if (old.isStreaming) throw new Error('Cannot switch engines while the thread is streaming')
-        if (!(await this.stop(old.runtimeId))) throw new Error('Could not detach the previous native engine')
+        if (!(await this.stopRuntime(old.runtimeId))) throw new Error('Could not detach the previous native engine')
       }
     }
     const model = resolveEngineModel(engine, options.model ?? persisted?.model)
@@ -741,6 +786,7 @@ export class NativeHarnessManager {
         try {
           if (!previous || !started.sessionId || previous !== this.projections.get(replacing.runtimeId)) throw new Error('Native thread changed during reset')
           if (await detach(previous.backendId) === false) throw new Error('Could not detach native thread')
+          if (this.disposed || previous !== this.projections.get(replacing.runtimeId)) throw new Error('Native thread changed during reset')
         } catch (error) {
           await detach(backendId).catch(() => undefined)
           throw error
@@ -786,16 +832,25 @@ export class NativeHarnessManager {
             messageCount: messages.length, bindings: { ...bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: syncedCount } },
             createdAt: existing?.createdAt ?? existing?.updatedAt ?? now, updatedAt: now,
           })
-        } else this.sessionStore.upsert({
-          ...existing, engine: anchorEngine, cwd, nativeSessionId: anchorId, model, thinking, activeEngine: engine,
-          messageCount: messages.length, bindings: { ...bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: syncedCount } },
-          createdAt: existing?.createdAt ?? existing?.updatedAt ?? now, updatedAt: now,
-        })
+        } else {
+          const retiredFile = previous && toNativeSessionFile(previous.engine, previous.backendSessionId)
+          const retiredBackends = existing?.coordinator?.retiredBackends ?? []
+          this.sessionStore.upsert({
+            ...existing, engine: anchorEngine, cwd, nativeSessionId: anchorId, model, thinking, activeEngine: engine,
+            ...(coordinator ? { coordinator: {
+              permissionMode,
+              retiredBackends: retiredFile && retiredFile !== runtime.sessionFile && !retiredBackends.includes(retiredFile) ? [...retiredBackends, retiredFile] : retiredBackends,
+            } } : {}),
+            messageCount: messages.length, bindings: { ...bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: syncedCount } },
+            createdAt: existing?.createdAt ?? existing?.updatedAt ?? now, updatedAt: now,
+          })
+        }
         this.projections.set(runtime.runtimeId, {
           engine, backendSessionId, backendId, options, coordinator, anchorEngine, anchorId, threadFile: runtime.sessionFile,
           projection: new DesktopSessionProjection(messages), turn: initialTurn,
           pendingContinuityFrom: messages.length > syncedCount ? syncedCount : undefined,
         })
+        if (coordinator) await this.sessionStore.flush()
         if (threadFile && existing?.activeEngine !== engine) this.sessionsChanged(runtime.sessionFile)
       }
       return runtime
@@ -807,11 +862,14 @@ export class NativeHarnessManager {
 
   private async resetContext(runtimeId: string, overflow = false) {
     const live = this.projections.get(runtimeId)
-    const runtime = this.list().find(row => row.runtimeId === runtimeId)
-    if (!live || !runtime || runtime.isStreaming) throw new Error('Cannot reset an unavailable or streaming thread')
-    await this.startAuthorized({ ...live.options, threadFile: live.threadFile, sessionId: undefined, model: runtime.model?.id ?? live.options.model,
-      thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, runtime, overflow,
-      live.coordinator && (this.coordinatorContext?.(live.threadFile) ?? live.coordinator))
+    if (!live) throw new Error('Cannot reset an unavailable or streaming thread')
+    await this.withThreadMutation(live.threadFile, async () => {
+      const runtime = this.list().find(row => row.runtimeId === runtimeId)
+      if (!runtime || runtime.isStreaming || live !== this.projections.get(runtimeId)) throw new Error('Cannot reset an unavailable or streaming thread')
+      await this.launchAuthorized({ ...live.options, threadFile: live.threadFile, sessionId: undefined, model: runtime.model?.id ?? live.options.model,
+        thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, live.threadFile, runtime, overflow,
+        live.coordinator && (this.coordinatorContexts?.().get(live.threadFile) ?? live.coordinator))
+    })
   }
 
   async command(runtimeId: string, rawCommand: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -820,6 +878,7 @@ export class NativeHarnessManager {
       const { message, images, intent = 'queue' } = decodeAttachedPrompt(rawCommand)
       const runtime = this.list().find((item) => item.runtimeId === runtimeId)
       if (!runtime) throw new Error('Native runtime is not available')
+      if (runtime.isStreaming && nativeSlashCommand.test(message)) throw new Error('Stop the current turn before running a Native slash command')
       const type = runtime.isStreaming ? (intent === 'steer' ? 'steer' : 'follow_up') : 'prompt'
       const command = { type, message, ...(images ? { images } : {}) }
       if (type !== 'prompt' || runtime.engine !== 'antigravity-acp') return this.command(runtimeId, command)
@@ -836,13 +895,33 @@ export class NativeHarnessManager {
     if (commandType === 'abort') await this.delegation.cancelChildrenOf(runtimeId)
     if (commandType === 'set_permission_mode') {
       const mode = S.decodeUnknownSync(S.Literals(['full', 'supervised']))(rawCommand.mode)
-      const result = await this.dispatch(runtimeId, commandType, { type: commandType, mode })
-      if (result.success !== false) this.mcpBridge.setPermissionMode(runtimeId, mode)
-      return result
+      const threadFile = this.projections.get(runtimeId)?.threadFile
+      if (!threadFile) throw new Error('Native runtime is not available')
+      return this.withThreadMutation(threadFile, async () => {
+        // Context reset keeps the public runtime ID; an engine switch does not.
+        const live = this.projections.get(runtimeId)
+        if (live?.threadFile !== threadFile) throw new Error('Native runtime changed before updating permissions')
+        const result = await this.dispatch(runtimeId, commandType, { type: commandType, mode })
+        if (result.success !== false) {
+          if (live !== this.projections.get(runtimeId)) throw new Error('Native runtime changed while updating permissions')
+          this.mcpBridge.setPermissionMode(runtimeId, mode)
+          if (live.coordinator) {
+            const record = this.sessionStore.get(live.anchorEngine, live.anchorId)
+            if (record?.coordinator) {
+              this.sessionStore.upsert({ ...record, coordinator: { ...record.coordinator, permissionMode: mode } })
+              await this.sessionStore.flush()
+            }
+          }
+        }
+        return result
+      })
     }
-    if (commandType === 'prompt' || commandType === 'steer' || commandType === 'follow_up') {
-      const live = this.projections.get(runtimeId)
-      if (live) {
+    const live = this.projections.get(runtimeId)
+    if (commandType === 'prompt' || commandType === 'steer' || commandType === 'follow_up' || commandType === 'compact') {
+      // Daemons can list their new backend before the manager has published it.
+      if (!live) throw new Error('Native runtime is not available')
+      if (this.threadMutations.has(live.threadFile)) throw new Error('Wait for the Native thread or permissions to finish changing')
+      if (commandType !== 'compact') {
         const { message, images } = S.decodeUnknownSync(promptSchema)(rawCommand)
         const content = [{ type: 'text', text: message }, ...(images ?? [])]
         const admit = () => {
@@ -866,7 +945,7 @@ export class NativeHarnessManager {
             if (live.admit === admitFollowUp) live.admit = undefined
           }
         }
-        const slash = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/.exec(message)
+        const slash = nativeSlashCommand.exec(message)
         const action = slash?.[1]
         if (action === 'compact') return this.dispatch(runtimeId, 'compact', { type: 'compact' })
         if (action === 'clear') {
@@ -896,6 +975,7 @@ export class NativeHarnessManager {
         live.retryOverflow = prior.length ? async () => {
           live.retryOverflow = undefined
           await this.resetContext(runtimeId, true)
+          if (this.threadMutations.has(live.threadFile)) throw new Error('Retry the prompt after the Native thread or permissions finish changing')
           const replacement = this.projections.get(runtimeId)
           if (replacement && live.admit) replacement.admit = () => {
             replacement.admit = undefined
@@ -998,6 +1078,13 @@ export class NativeHarnessManager {
   }
 
   async stop(runtimeId: string): Promise<boolean> {
+    const threadFile = this.projections.get(runtimeId)?.threadFile
+    if (!threadFile) return false
+    return this.withThreadMutation(threadFile, () => this.projections.get(runtimeId)?.threadFile === threadFile
+      ? this.stopRuntime(runtimeId) : Promise.resolve(false))
+  }
+
+  private async stopRuntime(runtimeId: string): Promise<boolean> {
     const backendId = this.projections.get(runtimeId)?.backendId ?? runtimeId
     this.tenantReleases.get(runtimeId)?.()
     this.tenantReleases.delete(runtimeId)

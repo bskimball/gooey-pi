@@ -185,6 +185,57 @@ async function press(element: Element): Promise<void> {
   })
 }
 
+describe('Chief of Staff handoffs in App', () => {
+  it.each([
+    { harness: 'pi', chief: 'native' },
+    { harness: 'native', chief: 'native' },
+    { harness: 'native', chief: 'pi' },
+  ] as const)('opens the $chief Chief from a $harness worker without changing worker permissions', async ({ harness, chief }) => {
+    vi.mocked(bridge.settings.get).mockResolvedValue({ ...settings, activeHarness: harness })
+    const filePath = harness === 'native' ? 'native://codex/worker' : '/sessions/worker.jsonl'
+    const worker: SessionRecord = {
+      id: harness === 'native' ? filePath : 'worker', harness, filePath, projectPath: projects[0].path,
+      title: 'Worker', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', status: 'idle', depth: 0,
+    }
+    const id = chief === 'native' ? 'native://codex/chief' : 'pi-chief'
+    const workerRuntime = { runtimeId: 'worker-runtime', sessionFile: filePath, harness, cwd: worker.projectPath, permissionMode: 'supervised' as const, isStreaming: false }
+    vi.mocked(bridge.agent.list).mockResolvedValue([workerRuntime])
+    vi.mocked(bridge.sessions.list).mockResolvedValue([worker])
+    const open = vi.fn(async () => ({
+      attachmentId: 'attachment', eventSequence: 0, messages: [], pendingDialogs: [],
+      session: { ...worker, id, harness: chief, filePath: id, role: 'coordinator' },
+      runtime: { ...workerRuntime, runtimeId: 'chief-runtime', sessionFile: id, harness: chief },
+    }))
+    Object.assign(bridge, {
+      spaces: { list: async () => [] },
+      coordinator: { open, close: vi.fn().mockResolvedValue(true) },
+      handoffs: {
+        onChanged: () => () => {},
+        list: async () => [{
+          id: 'brief', status: 'delivered', assignment: 'Check release', intent: 'queue', createdAt: worker.createdAt, updatedAt: worker.updatedAt,
+          source: { kind: 'chief', sessionId: id, title: 'Chief of Staff', projectName: 'Activity', projectId: 'global' },
+          target: { kind: 'session', sessionId: worker.id, title: worker.title, projectName: projects[0].name, projectId: projects[0].id },
+        }],
+      },
+    })
+    await act(async () => root.render(<App />))
+    const search = await waitFor(() => container.querySelector<HTMLInputElement>('#session-search'))
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, worker.title)
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await press(await waitFor(() => container.querySelector('.session-row')))
+    if (harness === 'native') await waitFor(() => container.querySelector('[aria-label="Permission mode: Supervised"]'))
+    await press(await waitFor(() => container.querySelector('[title="Chief of Staff (Global Chief of Staff)"]')))
+    await waitFor(() => open.mock.calls.length)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(undefined, expect.any(Function), expect.objectContaining({ harness: chief, permissionMode: undefined }))
+    if (chief === 'native') await press(await waitFor(() => container.querySelector('.activity-coordinator [aria-label="Permission mode: Supervised"]')))
+    const changes = vi.mocked(bridge.agent.command).mock.calls.filter(([, command]) => command.type === 'set_permission_mode')
+    expect(changes).toEqual(chief === 'native' ? [['chief-runtime', { type: 'set_permission_mode', mode: 'full' }]] : [])
+  })
+})
+
 describe('session creation in App', () => {
   it.each([false, true])('preserves an attachment and restores a failed first prompt across adoption (submit while creating: %s)', async (submitWhileCreating) => {
     vi.mocked(bridge.providers.catalog).mockResolvedValue({

@@ -316,7 +316,7 @@ export default function App() {
     setSessions,
     lastSelectedModel: settingsState.settings.lastSelectedModels[activeHarness],
     // The hidden chat runtime must not write its model back over the Chief's selection.
-    rememberModel: view === 'activity' ? undefined : rememberSelectedModel,
+    rememberModel: view === 'activity' && activeHarness === 'native' ? undefined : rememberSelectedModel,
     onCrossEngineModelSwitch: handleCrossEngineModelSwitch,
     syncRuntime: syncProviderRuntime,
     reportError,
@@ -818,8 +818,15 @@ export default function App() {
     setActivityScopeRequest((previous) => ({ scopeId: resolved, token: (previous?.token ?? 0) + 1 }))
     navigate('activity')
   })
+  const switchHarness = useStableCallback((nextHarness: HarnessId) => {
+    if (nextHarness === activeHarness) return
+    pendingHarnessSessionRef.current = null
+    if (nextHarness === 'native' && view === 'scheduled') navigate('session')
+    void settingsState.updateSettings({ activeHarness: nextHarness })
+  })
   const openHandoff = useStableCallback((endpoint: HandoffEndpoint) => {
     if (endpoint.kind === 'chief') {
+      if (endpoint.sessionId !== 'chief') switchHarness(endpoint.sessionId.startsWith('native://') ? 'native' : 'pi')
       navigateActivityScope('global')
     } else handleOpenSessionReference(endpoint.sessionId)
   })
@@ -955,12 +962,6 @@ export default function App() {
     if (sessionVisible && terminalOpen) browserAnnotations.focusComposer?.()
     if (sessionVisible || !terminalOpen) void toggleTerminal()
   }
-  const switchHarness = useStableCallback((nextHarness: HarnessId) => {
-    if (nextHarness === activeHarness) return
-    pendingHarnessSessionRef.current = null
-    if (nextHarness === 'native' && view === 'scheduled') navigate('session')
-    void settingsState.updateSettings({ activeHarness: nextHarness })
-  })
   const setSkillEnabled = useStableCallback(async (input: SkillStateInput) => {
     if (!bridge?.plugins.setSkillEnabled) {
       return { ok: false, output: 'Skill toggles are only available in the desktop app.' }
@@ -1149,7 +1150,7 @@ export default function App() {
       </div> : null}
       {/* Keep the boundary stable so a pointer transition captures the loaded page, not its fallback. */}
       <Suspense fallback={<LoadingPanel label={view} />}>
-      {view === 'activity' ? <ActivityWorkspace rowRef={layout.workspaceRowRef} inspectorVisible={inspectorVisible} instant={panelInstant} compact={layout.compactLayout} width={layout.inspectorWidth} maxWidth={layout.inspectorMax} defaultWidth={layout.inspectorDefaultWidth} expanded={layout.inspectorExpanded} onWidthChange={layout.setInspectorWidth} onToggleExpanded={layout.toggleInspectorExpanded} onClose={toggleInspector}>{(renderInspector) => <Suspense fallback={<ChiefOfStaffOpening />}><ActivityPage harness={activeHarness} lastSelectedModel={settingsState.settings.lastSelectedModels[activeHarness]} rememberModel={rememberSelectedModel} permissionMode={effectivePermissionMode} onChangePermissionMode={handleChangePermissionMode} messageEnterAction={settingsState.settings.messageEnterAction} contentInert={layout.compactLayout && inspectorDocked} contentRef={layout.sessionWorkspaceRef} renderInspector={renderInspector} showReasoning={settingsState.settings.showReasoningSummaries} showTools={settingsState.settings.showToolCalls} bridge={bridge} sessions={activitySessions} projects={projects} controls={activityControls} liveBySession={liveBySession} onOpenSession={selectSession} onOpenSessionReference={handleOpenSessionReference} selectedScopeId={activityScopeRequest?.scopeId} scopeRequestToken={activityScopeRequest?.token} onSelectedScopeChange={setActiveActivityScope} unreadByScope={coordinatorAlerts.unreadByScope} /></Suspense>}</ActivityWorkspace> : page ? <div key={view} {...stylex.props(workbenchStyles.workspacePage)}><MotionConfig reducedMotion={panelInstant ? 'always' : 'user'}>{page}</MotionConfig></div> : null}
+      {view === 'activity' ? <ActivityWorkspace rowRef={layout.workspaceRowRef} inspectorVisible={inspectorVisible} instant={panelInstant} compact={layout.compactLayout} width={layout.inspectorWidth} maxWidth={layout.inspectorMax} defaultWidth={layout.inspectorDefaultWidth} expanded={layout.inspectorExpanded} onWidthChange={layout.setInspectorWidth} onToggleExpanded={layout.toggleInspectorExpanded} onClose={toggleInspector}>{(renderInspector) => <Suspense fallback={<ChiefOfStaffOpening />}><ActivityPage harness={activeHarness} lastSelectedModel={settingsState.settings.lastSelectedModels[activeHarness]} rememberModel={rememberSelectedModel} messageEnterAction={settingsState.settings.messageEnterAction} contentInert={layout.compactLayout && inspectorDocked} contentRef={layout.sessionWorkspaceRef} renderInspector={renderInspector} showReasoning={settingsState.settings.showReasoningSummaries} showTools={settingsState.settings.showToolCalls} bridge={bridge} sessions={activitySessions} projects={projects} controls={activityControls} liveBySession={liveBySession} onOpenSession={selectSession} onOpenSessionReference={handleOpenSessionReference} selectedScopeId={activityScopeRequest?.scopeId} scopeRequestToken={activityScopeRequest?.token} onSelectedScopeChange={setActiveActivityScope} unreadByScope={coordinatorAlerts.unreadByScope} /></Suspense>}</ActivityWorkspace> : page ? <div key={view} {...stylex.props(workbenchStyles.workspacePage)}><MotionConfig reducedMotion={panelInstant ? 'always' : 'user'}>{page}</MotionConfig></div> : null}
       </Suspense>
       </div></WorkspaceTransition>
     </div>

@@ -74,11 +74,13 @@ function envelope(record: HandoffRecord, returning: boolean) {
   return encodeGooeyPiAgentMessage({ fromSessionId: (returning ? record.target : record.source).sessionId, text: message }, { id, returning })
 }
 
+type ReviewedTarget = { kind: 'session'; identity: string } | { kind: 'new-chief'; harness: HarnessId }
+
 export class HandoffService {
   private readonly ledger: HandoffLedger
   private readonly listeners = new Set<() => void>()
   private readonly approving = new Set<string>()
-  private readonly reviews = new Map<string, { expires: number; source: string; targets: Map<string, string> }>()
+  private readonly reviews = new Map<string, { expires: number; source: string; targets: Map<string, ReviewedTarget> }>()
 
   constructor(private readonly deps: Services) {
     this.ledger = new HandoffLedger(deps.filePath, () => {
@@ -145,7 +147,7 @@ export class HandoffService {
     if (!source) throw new Error(unavailable)
     const result: HandoffDestination[] = []
     const reviewToken = randomUUID()
-    const targets = new Map<string, string>()
+    const targets = new Map<string, ReviewedTarget>()
     const harness = this.deps.activeHarness?.() ?? 'pi'
     for (const { endpoint, session } of directory.values()) {
       if (endpoint.sessionId === id || (endpoint.kind === 'chief' && session.harness !== harness)) continue
@@ -157,14 +159,14 @@ export class HandoffService {
       } catch {
         continue
       }
-      targets.set(endpoint.sessionId, identity({ endpoint, session }))
+      targets.set(endpoint.sessionId, { kind: 'session', identity: identity({ endpoint, session }) })
       const target = { ...endpoint, reviewToken, status }
       if (endpoint.kind === 'chief') result.unshift(target)
       else result.push(target)
     }
     if (source.endpoint.kind !== 'chief' && !(harness === 'native' ? this.deps.nativeGlobalPath?.() : this.deps.globalPath())) {
       result.unshift({ ...chief, reviewToken, status: 'saved' })
-      targets.set('chief', 'chief')
+      targets.set('chief', { kind: 'new-chief', harness })
     }
     for (const [token, review] of this.reviews) {
       if (this.reviews.size >= 12 || review.expires <= Date.now()) this.reviews.delete(token)
@@ -198,7 +200,8 @@ export class HandoffService {
     const { targetSessionId, intent, ...brief } = parseHandoffDraft(value)
     const token = requireId(isRecord(value) ? value.reviewToken : undefined, 'review token')
     const review = this.reviews.get(token)
-    if (!review || review.expires <= Date.now() || !review.targets.has(targetSessionId)) throw new Error('This review expired. Reopen the handoff to check its destination.')
+    const reviewedTarget = review?.targets.get(targetSessionId)
+    if (!review || !reviewedTarget || review.expires <= Date.now()) throw new Error('This review expired. Reopen the handoff to check its destination.')
     this.reviews.delete(token)
     const proposalId = proposalValue === undefined ? undefined : requireId(proposalValue)
     if (proposalId && this.approving.has(proposalId)) throw new Error('This handoff is already being sent.')
@@ -207,16 +210,26 @@ export class HandoffService {
       const proposal = proposalId ? await this.ledger.get(proposalId) : undefined
       if (proposal && (proposal.status !== 'proposed' || proposal.source.sessionId !== sourceId)) throw new Error('This proposal is no longer pending.')
       let targetId = targetSessionId
-      if (targetId === 'chief') {
+      const verifyChiefHarness = () => {
+        if (reviewedTarget.kind === 'new-chief' && (this.deps.activeHarness?.() ?? 'pi') !== reviewedTarget.harness) {
+          throw new Error('The active Chief of Staff changed. Reopen the handoff to review its destination.')
+        }
+      }
+      if (reviewedTarget.kind === 'new-chief') {
+        verifyChiefHarness()
         const source = (await this.directory(new Set([sourceId]))).get(sourceId)
         if (source?.endpoint.kind !== 'session' || identity(source) !== review.source || (proposal && !same(source.endpoint, proposal.source))) throw new Error(unavailable)
         verify()
-        const attachment = await this.deps.coordinator.open(-1, undefined, undefined, { harness: this.deps.activeHarness?.() ?? 'pi' })
+        verifyChiefHarness()
+        const attachment = await this.deps.coordinator.open(-1, undefined, undefined, { harness: reviewedTarget.harness })
         this.deps.coordinator.close(-1, attachment.attachmentId)
         targetId = attachment.session.id
       }
       const { source, target } = await this.pair(sourceId, targetId)
-      const matchingTarget = targetSessionId === 'chief' ? target.endpoint.kind === 'chief' : identity(target) === review.targets.get(targetId)
+      verifyChiefHarness()
+      const matchingTarget = reviewedTarget.kind === 'new-chief'
+        ? target.endpoint.kind === 'chief' && target.session.harness === reviewedTarget.harness
+        : identity(target) === reviewedTarget.identity
       if (!matchingTarget || identity(source) !== review.source || (proposal && !same(source.endpoint, proposal.source))) throw new Error(unavailable)
       if (this.status(this.deps.agents.getForSession(target.session.filePath)) === 'waiting') throw new Error('Resolve the pending decision before sending.')
       verify()
