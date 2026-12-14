@@ -213,6 +213,7 @@ export function defaultSettings(): AppSettings {
     askUserEnabled: true,
     browserEnabled: true,
     computerUseEnabled: false,
+    codexBackgroundCompaction: true,
     piDisabledProviders: [],
     piDisabledModels: [],
     lastSelectedModels: { pi: '', native: '' },
@@ -362,6 +363,7 @@ function parseSettings(value: unknown): AppSettings {
     askUserEnabled: typeof value.askUserEnabled === 'boolean' ? value.askUserEnabled : defaults.askUserEnabled,
     browserEnabled: typeof value.browserEnabled === 'boolean' ? value.browserEnabled : defaults.browserEnabled,
     computerUseEnabled: typeof value.computerUseEnabled === 'boolean' ? value.computerUseEnabled : defaults.computerUseEnabled,
+    codexBackgroundCompaction: value.codexBackgroundCompaction !== false,
     piDisabledProviders: Array.isArray(value.piDisabledProviders)
       ? [...new Set(value.piDisabledProviders.filter((item): item is string => typeof item === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(item)))].slice(0, 256)
       : defaults.piDisabledProviders,

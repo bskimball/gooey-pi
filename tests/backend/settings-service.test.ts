@@ -43,6 +43,7 @@ describe('SettingsService.update', () => {
       enabledHarnesses: ['pi'],
       telemetry: false,
       askUserEnabled: false,
+      codexBackgroundCompaction: false,
       piDisabledProviders: ['openai', 'openai', 'google'],
       piDisabledModels: ['openai/gpt-5.6-codex'],
       lastSelectedModels: { pi: '' },
@@ -68,7 +69,7 @@ describe('SettingsService.update', () => {
       browserAskForDownloads: false, terminalShell: '/bin/zsh', reduceMotion: true,
       showReasoningSummaries: false, showToolCalls: false, messageEnterAction: 'steer',
       runtimePaths: { pi: '/opt/pi' }, enabledHarnesses: ['pi'],
-      telemetry: false, askUserEnabled: false, piDisabledProviders: ['openai', 'google'],
+      telemetry: false, askUserEnabled: false, codexBackgroundCompaction: false, piDisabledProviders: ['openai', 'google'],
       piDisabledModels: ['openai/gpt-5.6-codex'],
       lastSelectedModels: { pi: '' },
       activeHarness: 'pi', petEnabled: true, petId: 'codex/rocky', petSize: 65,
@@ -129,6 +130,7 @@ describe('SettingsService.update', () => {
     await expect(service.update({ keepRunningInBackground: 'yes' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ launchAtLogin: 1 })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ askUserEnabled: 'yes' })).rejects.toThrow(/must be a boolean/)
+    await expect(service.update({ codexBackgroundCompaction: 'false' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ browserHome: 'javascript:alert(1)' })).rejects.toThrow(/scheme/)
     await expect(service.update({ piDisabledModels: ['../evil'] })).rejects.toThrow(/model key/)
     await expect(service.update({ piDisabledModels: Array.from({ length: 5_001 }, () => 'openai/gpt') })).rejects.toThrow(/bounded/)

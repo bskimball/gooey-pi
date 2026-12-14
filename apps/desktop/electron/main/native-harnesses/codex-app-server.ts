@@ -60,6 +60,7 @@ interface ClientOptions {
   onEvent: (event: ApexEventEnvelope) => void
   approvalPolicy?: 'never' | 'on-request'
   sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
+  backgroundCompaction?: () => boolean
   backoffMs?: number
   timeoutMs?: number
 }
@@ -262,8 +263,9 @@ export class CodexAppServerClient {
                 threadId,
                 cwd: thread.runtime.cwd,
                 approvalPolicy: this.threadApprovalPolicy(hasMcpServers, thread.approvalPolicyOverride),
+                sandbox: this.sandbox(thread.approvalPolicyOverride),
                 excludeTurns: true,
-                ...(hasMcpServers ? { config: { mcp_servers: thread.mcpServers } } : {}),
+                config: this.threadConfig(thread.mcpServers),
               }),
             )
             if (normalizeCodexRuntimeCwd(thread.runtime.cwd, result.thread.cwd) !== thread.runtime.cwd) throw new Error('Codex workspace changed')
@@ -393,6 +395,28 @@ export class CodexAppServerClient {
     return this.options.approvalPolicy ?? 'on-request'
   }
 
+  private sandbox(policy = this.approvalPolicy) {
+    if (this.options.sandbox === 'read-only') return 'read-only'
+    return policy === 'never' ? this.options.sandbox ?? 'danger-full-access' : 'workspace-write'
+  }
+
+  private turnSandbox(policy = this.approvalPolicy) {
+    switch (this.sandbox(policy)) {
+      case 'danger-full-access': return { type: 'dangerFullAccess' }
+      case 'read-only': return { type: 'readOnly', networkAccess: false }
+      case 'workspace-write': return {
+        type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false,
+      }
+    }
+  }
+
+  private threadConfig(mcpServers: ThreadOptions['mcpServers']) {
+    return {
+      'features.async_compaction': this.options.backgroundCompaction?.() ?? true,
+      ...(mcpServers && Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : {}),
+    }
+  }
+
   private threadApprovalPolicy(hasMcpServers: boolean, policy = this.approvalPolicy) {
     // Under bare 'never', Codex auto-declines non-readonly MCP tool calls before sending elicitation.
     // Granular mode with mcp_elicitations: true lets our handler auto-approve Apex's own loopback MCP tools
@@ -519,19 +543,23 @@ export class CodexAppServerClient {
     const { cwd, threadId, model, thinking, fast, mcpServers } = options
     const hasMcpServers = mcpServers !== undefined && Object.keys(mcpServers).length > 0
     const policy = options.permissionMode === undefined ? this.approvalPolicy : options.permissionMode === 'full' ? 'never' : 'on-request'
+    const resumed = method === 'thread/resume' && threadId ? this.threads.get(threadId) : undefined
+    if (resumed?.runtime.isStreaming && policy !== (resumed.approvalPolicyOverride ?? this.approvalPolicy)) {
+      throw new Error('Wait for the Codex turn to finish before changing permissions')
+    }
     const response = decodeThread(
       await this.request(method, {
         cwd,
         threadId,
         model: model && modelInfo(model).id,
         approvalPolicy: this.threadApprovalPolicy(hasMcpServers, policy),
+        sandbox: this.sandbox(policy),
         ...(method === 'thread/start' ? {
           threadSource: options.threadSource ?? 'user',
           ...(options.developerInstructions ? { developerInstructions: options.developerInstructions } : {}),
-          ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
         } : {}),
         serviceTier: fast === undefined ? undefined : fast ? 'priority' : null,
-        ...(hasMcpServers ? { config: { mcp_servers: mcpServers } } : {} ),
+        config: this.threadConfig(mcpServers),
       }),
     )
     const { thread } = response
@@ -666,6 +694,7 @@ export class CodexAppServerClient {
         }
         break
       case 'set_permission_mode':
+        if (runtime.isStreaming && command.mode !== runtime.permissionMode) throw new Error('Wait for the Codex turn to finish before changing permissions')
         thread.approvalPolicyOverride = command.mode === 'full' ? 'never' : 'on-request'
         runtime.permissionMode = command.mode
         break
@@ -694,19 +723,24 @@ export class CodexAppServerClient {
           decodeSteer(await this.request('turn/steer', { threadId, expectedTurnId: turnId, input }))
         } else {
           if (command.type === 'steer') throw new Error('No active Codex turn')
+          // The sandbox is fixed as soon as we send turn/start, before Codex returns a turn ID.
+          if (runtime.isStreaming) throw new Error('Codex turn is starting')
           const { parentTurnId } = thread
           thread.parentTurnId = undefined
-          const { turn } = decodeTurn(
-            await this.request('turn/start', {
-              threadId,
-              ...(parentTurnId ? { parentTurnId } : {}),
-              ...(thread.approvalPolicyOverride ? { approvalPolicy: this.threadApprovalPolicy(!!thread.mcpServers, thread.approvalPolicyOverride) } : {}),
-              input,
-              model: runtime.model?.id,
-              effort: runtime.thinkingLevel === 'off' ? 'none' : runtime.thinkingLevel,
-              serviceTier: wireTier(runtime.serviceTier),
-            }),
-          )
+          runtime.isStreaming = true
+          const { turn } = await this.request('turn/start', {
+            threadId,
+            ...(parentTurnId ? { parentTurnId } : {}),
+            approvalPolicy: this.threadApprovalPolicy(!!thread.mcpServers, thread.approvalPolicyOverride),
+            sandboxPolicy: this.turnSandbox(thread.approvalPolicyOverride),
+            input,
+            model: runtime.model?.id,
+            effort: runtime.thinkingLevel === 'off' ? 'none' : runtime.thinkingLevel,
+            serviceTier: wireTier(runtime.serviceTier),
+          }).then(decodeTurn).catch(error => {
+            runtime.isStreaming = !!thread.turnId
+            throw error
+          })
           // A short turn can complete in the same stdout chunk as its response.
           if (turn.status !== 'inProgress' && thread.lastCompleted !== turn.id) {
             this.notify('turn/completed', { threadId, turn })

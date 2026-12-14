@@ -109,7 +109,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.dispose()
   vi.unstubAllEnvs()
 })
-function fixture(approvalPolicy: 'never' | 'on-request' = 'on-request') {
+function fixture(approvalPolicy: 'never' | 'on-request' = 'on-request', backgroundCompaction?: () => boolean) {
   const events: ApexEventEnvelope[] = []
   const servers: Server[] = []
   const spawn = vi.fn(() => {
@@ -117,7 +117,7 @@ function fixture(approvalPolicy: 'never' | 'on-request' = 'on-request') {
     servers.push(server)
     return server
   })
-  const client = new CodexAppServerClient({ spawn, approvalPolicy, version: '1.2.3', backoffMs: 1, onEvent: (envelope) => events.push(envelope) })
+  const client = new CodexAppServerClient({ spawn, approvalPolicy, backgroundCompaction, version: '1.2.3', backoffMs: 1, onEvent: (envelope) => events.push(envelope) })
   clients.push(client)
   return { client, events, spawn, servers }
 }
@@ -294,7 +294,13 @@ describe('Codex app-server', () => {
     const { client, servers } = fixture('never')
     const { runtimeId } = await client.startThread({ cwd })
     expect(servers[0].last()?.params?.approvalPolicy).toBe('never')
-    await client.sendCommand(runtimeId, prompt)
+    servers[0].hold.add('turn/start')
+    const starting = client.sendCommand(runtimeId, prompt)
+    await vi.waitFor(() => expect(servers[0].last()?.method).toBe('turn/start'))
+    await expect(client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'supervised' })).rejects.toThrow('finish')
+    await expect(client.resumeThread('t1', { cwd, permissionMode: 'supervised' })).rejects.toThrow('finish')
+    servers[0].send({ id: servers[0].last()?.id, result: { turn } })
+    await starting
     servers[0].send({ id: 0, method: 'item/fileChange/requestApproval', params: ref })
     expect(servers[0].last()).toEqual({ id: 0, result: { decision: 'decline' } })
   })
@@ -317,8 +323,11 @@ describe('Codex app-server', () => {
   })
 
   it('rejects outstanding calls, restarts once, resumes without replay and ignores stale child frames', async () => {
-    const { client, servers, events } = fixture()
+    let enabled = true
+    const { client, servers, events } = fixture('on-request', () => enabled)
     const { runtimeId } = await client.startThread({ cwd })
+    expect(servers[0].last()?.params?.config).toEqual({ 'features.async_compaction': true })
+    enabled = false
     await client.sendCommand(runtimeId, prompt)
     const old = servers[0]
     old.hold.add('model/list')
@@ -330,6 +339,8 @@ describe('Codex app-server', () => {
     await client.listThreads()
     expect(servers).toHaveLength(2)
     expect(servers[1].frames.map((f) => f.method)).toEqual(['initialize', 'initialized', 'thread/resume', 'thread/list', 'thread/list'])
+    expect(servers[1].frames[2].params?.sandbox).toBe('workspace-write')
+    expect(servers[1].frames[2].params?.config).toEqual({ 'features.async_compaction': false })
     old.notify('turn/started', { threadId: 't1', turn })
     expect(client.listRuntimes()[0].isStreaming).toBe(false)
     client.dispose()
@@ -410,21 +421,22 @@ describe('Codex app-server', () => {
       method: 'thread/start',
       params: {
         cwd: requestedCwd,
-        config: { mcp_servers: mcpServers },
+        sandbox: 'workspace-write',
+        config: { mcp_servers: mcpServers, 'features.async_compaction': true },
       },
     })
     expect(started.cwd).toBe(requestedCwd)
 
-    await client.resumeThread('saved-mcp', { cwd, mcpServers })
+    await client.resumeThread('saved-mcp', { cwd, mcpServers, permissionMode: 'full' })
     expect(servers[0].last()).toMatchObject({
       method: 'thread/resume',
-      params: { threadId: 'saved-mcp', config: { mcp_servers: mcpServers } },
+      params: { threadId: 'saved-mcp', sandbox: 'danger-full-access', config: { mcp_servers: mcpServers, 'features.async_compaction': true } },
     })
 
     await client.forkThread('saved-mcp', { cwd, mcpServers })
     expect(servers[0].last()).toMatchObject({
       method: 'thread/fork',
-      params: { threadId: 'saved-mcp', config: { mcp_servers: mcpServers } },
+      params: { threadId: 'saved-mcp', sandbox: 'workspace-write', config: { mcp_servers: mcpServers, 'features.async_compaction': true } },
     })
 
     expect(normalizeCodexRuntimeCwd('C:\\Users\\Dev\\Repo', 'c:\\users\\dev\\repo', 'win32')).toBe('C:\\Users\\Dev\\Repo')
@@ -439,6 +451,7 @@ describe('Codex app-server', () => {
     expect(servers[0].last()).toMatchObject({
       method: 'thread/start',
       params: {
+        sandbox: 'danger-full-access',
         approvalPolicy: {
           granular: {
             sandbox_approval: false,

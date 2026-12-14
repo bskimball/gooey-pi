@@ -235,7 +235,7 @@ it('uses Codex compact RPC, scoped approval overrides, Apex auto-approval and in
   await client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'supervised' })
   expect(client.listRuntimes().map(row => row.permissionMode)).toEqual(['supervised', 'full'])
   await client.sendCommand(runtimeId, { type: 'prompt', message: 'go' })
-  expect(frames.at(-1)?.params?.approvalPolicy).toBe('on-request')
+  expect(frames.at(-1)?.params).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', networkAccess: false, writableRoots: [] } })
   const ref = { threadId: 't1', turnId: 'turn' }
   for (const toolName of ['apex_mcp_manage', 'apex_mcp_call', 'apex_delegate_task']) {
     send({ id: toolName, method: 'mcpServer/elicitation/request', params: { ...ref, serverName: 'apex', mode: 'form', toolName } })
@@ -249,30 +249,55 @@ it('uses Codex compact RPC, scoped approval overrides, Apex auto-approval and in
   expect(events.at(-1)?.event).toMatchObject({ type: 'extension_ui_request', method: 'select', options: ['A', 'B'] })
   await client.sendCommand(runtimeId, { type: 'extension_ui_response', id: events.at(-1)?.event.id, value: 'B' })
   expect(frames.at(-1)?.result).toEqual({ answers: { pick: { answers: ['B'] } } })
+  await expect(client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'full' })).rejects.toThrow('finish')
+  send({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'turn', status: 'completed' } } })
   await client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'full' })
   expect(client.listRuntimes()[0].permissionMode).toBe('full')
+  await client.sendCommand(runtimeId, { type: 'prompt', message: 'next' })
+  expect(frames.at(-1)?.params).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } })
 })
 
-it('forwards ACP compact and changes permission handling without a daemon-wide bypass', async () => {
-  const { child, send, frames } = transport(method => {
-    if (method === 'initialize') return { protocolVersion: 1, agentCapabilities: {} }
-    if (method === 'session/new') return { sessionId: 'a' }
+it('isolates ACP sandboxes and resumes the same session when switching permissions', async () => {
+  let count = 0
+  const respond = (method: string) => {
+    if (method === 'initialize') return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } }
+    if (method === 'session/new') return { sessionId: `s${++count}` }
+    if (method === 'session/resume') return { sessionId: 's1' }
     if (method === 'session/prompt') return { stopReason: 'end_turn' }
     return {}
-  })
+  }
+  let rejectResume = false
+  const full = transport(respond), supervised = transport(method =>
+    rejectResume && method === 'session/resume' ? { sessionId: 'wrong-session' } : respond(method),
+  )
+  const { frames } = full
   const events: ApexEventEnvelope[] = []
-  const client = new AntigravityAcpClient({ autoApprove: true, spawner: (_, argv) => { expect(argv).not.toContain('--dangerously-skip-permissions'); return child }, onEvent: event => events.push(event) })
+  const client = new AntigravityAcpClient({ autoApprove: true, spawner: (_, argv) => {
+    expect(argv).not.toContain('--dangerously-skip-permissions')
+    return argv.includes('--sandbox') ? supervised.child : full.child
+  }, onEvent: event => events.push(event) })
   cleanup.push(() => client.dispose())
   const { runtimeId } = await client.startSession({ cwd })
   await client.sendCommand(runtimeId, { type: 'compact' })
   expect(frames.at(-1)).toMatchObject({ method: 'session/prompt', params: { prompt: [{ type: 'text', text: '/compact' }] } })
-  const permission = (id: string) => send({ id, method: 'session/request_permission', params: { sessionId: 'a', toolCall: { toolCallId: 'tool', title: 'Run' }, options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }] } })
+  await client.startSession({ cwd, permissionMode: 'supervised' })
+  expect(supervised.frames.at(-1)?.method).toBe('session/new')
+  const permission = (id: string) => ({ id, method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'tool', title: 'Run' }, options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }] } })
   await client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'supervised' })
-  permission('one')
+  expect(full.frames.at(-1)?.method).toBe('session/close')
+  expect(supervised.frames.at(-1)).toMatchObject({ method: 'session/resume', params: { sessionId: 's1' } })
+  supervised.send(permission('one'))
   await vi.waitFor(() => expect(events.at(-1)?.event).toMatchObject({ type: 'extension_ui_request' }))
   expect(client.respondToPermission(String(events.at(-1)?.event.id), { cancelled: true })).toBe(true)
-  await vi.waitFor(() => expect(frames.at(-1)?.result).toEqual({ outcome: { outcome: 'cancelled' } }))
+  await vi.waitFor(() => expect(supervised.frames.at(-1)?.result).toEqual({ outcome: { outcome: 'cancelled' } }))
   await client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'full' })
-  permission('two')
+  expect(full.frames.at(-1)).toMatchObject({ method: 'session/resume', params: { sessionId: 's1' } })
+  expect(client.listRuntimes().map(row => row.permissionMode)).toEqual(['full', 'supervised'])
+  full.send(permission('two'))
   await vi.waitFor(() => expect(frames.at(-1)?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } }))
+  rejectResume = true
+  await expect(client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'supervised' })).rejects.toThrow('different session')
+  expect(client.listRuntimes().find(row => row.runtimeId === runtimeId)?.permissionMode).toBe('full')
+  await client.sendCommand(runtimeId, { type: 'prompt', message: 'after rollback' })
+  expect(full.frames.at(-1)).toMatchObject({ method: 'session/prompt', params: { sessionId: 's1' } })
 })

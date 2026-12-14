@@ -117,6 +117,7 @@ export class SettingsService {
       voiceLocalWhisperModel: (value) => requireString(value, 'voiceLocalWhisperModel', { max: 4_096, trim: true }),
       voiceRealtimeModel: (value) => this.voiceModel(value, 'voiceRealtimeModel'),
       voiceRealtimeVoice: (value) => this.voiceModel(value, 'voiceRealtimeVoice'),
+      codexBackgroundCompaction: (value) => requireBoolean(value, 'codexBackgroundCompaction'),
       piDisabledProviders: (value) => {
         if (!Array.isArray(value) || value.length > 256) throw new TypeError('piDisabledProviders must be a bounded array')
         return [...new Set(value.map((entry, index) => {

@@ -1352,6 +1352,7 @@ async function bootstrap(): Promise<void> {
 	});
 	designBridge = localDesignBridge;
 	const nativeHarnessesInstance = new NativeHarnessManager({
+		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
 		authorizeCwd,
 		git,
 		mcpServices: {

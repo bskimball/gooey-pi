@@ -71,9 +71,10 @@ export interface NativeHarnessManagerOptions {
   mcpServices?: NativeMcpServices
   sessionStorePath?: string
   appVersion?: string
-  /** Defaults to autonomous workspace mode ('never') matching Pi / antigravity-native UX. */
+  codexBackgroundCompaction?: () => boolean
+  /** Defaults to Full access, matching the native composer. */
   codexApprovalPolicy?: 'never' | 'on-request'
-  /** Defaults to 'workspace-write' so Codex executes inside the workspace without confirm spam. */
+  /** Optional ceiling on the sandbox selected by the session permission mode. */
   codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   /** Defaults to approving ACP permission requests per session. */
   antigravityAutoApprove?: boolean
@@ -196,8 +197,9 @@ export class NativeHarnessManager {
     retireIfIdle?: () => Promise<boolean>,
   ) => Promise<{ release(): void }>
   private readonly appVersion: string
+  private readonly codexBackgroundCompaction?: () => boolean
   private readonly codexApprovalPolicy: 'never' | 'on-request'
-  private readonly codexSandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
+  private readonly codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   private readonly antigravityAutoApprove: boolean
   private readonly resolveCodex: () => string
   private readonly resolveAntigravity: () => string
@@ -230,8 +232,9 @@ export class NativeHarnessManager {
     })
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)
     this.appVersion = options.appVersion ?? '0.0.0'
+    this.codexBackgroundCompaction = options.codexBackgroundCompaction
     this.codexApprovalPolicy = options.codexApprovalPolicy ?? 'never'
-    this.codexSandbox = options.codexSandbox ?? 'workspace-write'
+    this.codexSandbox = options.codexSandbox
     this.antigravityAutoApprove = options.antigravityAutoApprove ?? true
     this.resolveCodex = options.resolveCodex ?? (() => resolveCodexExecutable())
     this.resolveAntigravity = options.resolveAntigravity ?? (() => resolveAgyExecutable())
@@ -614,6 +617,7 @@ export class NativeHarnessManager {
     if (!this.codex) {
       this.codex = new CodexAppServerClient({
         version: this.appVersion,
+        backgroundCompaction: this.codexBackgroundCompaction,
         approvalPolicy: this.codexApprovalPolicy,
         sandbox: this.codexSandbox,
         onEvent: this.forwardEvent,

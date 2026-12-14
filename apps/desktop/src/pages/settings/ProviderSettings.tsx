@@ -12,6 +12,8 @@ import { useMemo, useState } from 'react'
 import { errorMessage } from '@/lib/errors'
 import type { HarnessId, ApexModelCatalog, ApexModelDescriptor, } from '@/types/api'
 import { HARNESS_AGENT_NAMES } from '@/lib/harness'
+import type { SettingsSectionProps } from './contracts'
+import { SettingsToggle } from './SettingsToggle'
 
 interface ProviderSettingsProps {
   /** Pi credentials stay CLI-owned; visibility toggles only affect Apex. */
@@ -221,10 +223,21 @@ const PROVIDERS_PAGE_INTROS: Record<HarnessId, string> = {
 }
 
 /** The Providers settings page: heading plus the provider/model catalog section. */
-export function ProvidersSettings(props: ProviderSettingsProps) {
+export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSettingsProps & SettingsSectionProps) {
   return (
     <>
       <header><h1>Providers</h1><p>{PROVIDERS_PAGE_INTROS[props.harness ?? 'pi']}</p></header>
+      {props.harness === 'native' ? (
+        <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ''}`}>
+          <h2>Codex</h2>
+          <SettingsToggle
+            label="Background compaction"
+            description="Let Codex summarize earlier messages in the background to reduce pauses in long conversations. Applies to new and resumed threads."
+            checked={settings.codexBackgroundCompaction}
+            onChange={(codexBackgroundCompaction) => { void onUpdate({ codexBackgroundCompaction }) }}
+          />
+        </section>
+      ) : null}
       <ProviderSettings {...props} />
     </>
   )

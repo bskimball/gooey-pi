@@ -707,6 +707,33 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     await client.dispose()
   })
 
+  it('keeps the original runtime on a failed sandbox switch and never relaunches after disposal', async () => {
+    const source = new FakeAgyServer(), target = new FakeAgyServer()
+    for (const server of [source, target]) {
+      server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))
+      server.onRequest('session/resume', (_, id) => server.respond(id, defaultSessionResult()))
+    }
+    source.onRequest('session/new', (_, id) => source.respond(id, defaultSessionResult()))
+    target.onRequest('session/set_config_option', () => target.serverToClient.end())
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({
+      spawner: (exe, argv, options) => (argv.includes('--sandbox') ? source : target).spawner(exe, argv, options),
+      onEvent: event => events.push(event),
+    })
+    const { runtimeId } = await client.startSession({ cwd: '/repo', permissionMode: 'supervised', model: 'gemini-3-pro' })
+    const switchMode = () => client.sendCommand(runtimeId, { type: 'set_permission_mode', mode: 'full' })
+    await expect(switchMode()).rejects.toThrow()
+    expect(events.some(({ event }) => event.type === 'runtime_exit')).toBe(false)
+    expect(client.listRuntimes()).toMatchObject([{ runtimeId, permissionMode: 'supervised', model: { id: 'gemini-3-pro' } }])
+    const switching = switchMode()
+    const disposed = client.dispose()
+    await expect(switching).rejects.toThrow('disposed')
+    await disposed
+    expect(source.spawnCalls).toHaveLength(1)
+    expect(target.spawnCalls).toHaveLength(1)
+    expect(client.listRuntimes()).toEqual([])
+  })
+
   it('rolls back a session whose initial model configuration fails', async () => {
     const server = new FakeAgyServer()
     server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))

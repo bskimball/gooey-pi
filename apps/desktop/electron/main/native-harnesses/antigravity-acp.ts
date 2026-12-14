@@ -139,7 +139,7 @@ interface PendingPermission {
 interface ActiveTurn { controller: AbortController; activeRequest: Promise<AcpPromptResult>; steers: number }
 interface ManagedSession {
   daemonGeneration: number
-  autoApproveOverride?: boolean
+  options: AntigravityStartSessionOptions
   sessionId: string; runtimeId: string; cwd: string; translation: AcpTranslationState
   availableThinkingLevels: ApexThinkingLevel[]; activeTurn?: ActiveTurn
 }
@@ -454,13 +454,90 @@ function buildPromptBlocks(message: string, images?: PromptImage[]): Array<Recor
   return blocks
 }
 
+// ACP's terminal sandbox is a process flag, not a session config option. Never
+// share an unsandboxed daemon with Supervised sessions.
 export class AntigravityAcpClient {
-  private readonly daemon: AntigravityDaemonActor = createAntigravityDaemonActor()
-  private readonly sessions = new Map<string, ManagedSession>()
-  private readonly pendingPermissions = new Map<string, PendingPermission>()
+  private readonly full: AcpDaemon
+  private readonly supervised: AcpDaemon
+  private readonly primary: AcpDaemon
   private readonly subscribers = new Set<(envelope: ApexEventEnvelope) => void>()
   private eventSink: (envelope: ApexEventEnvelope) => void
   private eventSequence = 0
+
+  constructor(options: AntigravityClientOptions = {}) {
+    this.eventSink = options.onEvent ?? (() => undefined)
+    const onEvent = ({ runtimeId, event }: ApexEventEnvelope) => this.emit(runtimeId, event)
+    this.full = new AcpDaemon({ ...options, autoApprove: true, onEvent })
+    this.supervised = new AcpDaemon({ ...options, autoApprove: false, onEvent })
+    this.primary = options.autoApprove ? this.full : this.supervised
+  }
+
+  private owner(runtimeId: string) {
+    return this.full.has(runtimeId) ? this.full : this.supervised
+  }
+
+  getDaemonSnapshot() {
+    const other = this.primary === this.full ? this.supervised : this.full
+    return other.getDaemonSnapshot().value === 'ready' ? other.getDaemonSnapshot() : this.primary.getDaemonSnapshot()
+  }
+  sessionCwd(sessionId: string) { return this.primary.sessionCwd(sessionId) }
+  discoverModels(cwd?: string) { return this.primary.discoverModels(cwd) }
+  listRuntimes() { return [...this.full.listRuntimes(), ...this.supervised.listRuntimes()] }
+  ownsPermission(runtimeId: string, dialogId: string) { return this.supervised.ownsPermission(runtimeId, dialogId) }
+  respondToPermission(dialogId: string, response: PermissionDialogResponse) { return this.supervised.respondToPermission(dialogId, response) }
+  stopSession(runtimeId: string, replacing = false) { return this.owner(runtimeId).stopSession(runtimeId, replacing) }
+  async dispose() { await Promise.all([this.full.dispose(), this.supervised.dispose()]) }
+
+  async startSession(options: AntigravityStartSessionOptions) {
+    const target = options.permissionMode === undefined ? this.primary : options.permissionMode === 'full' ? this.full : this.supervised
+    if (options.sessionId) {
+      const id = toAntigravityRuntimeId(options.sessionId)
+      const other = target === this.full ? this.supervised : this.full
+      if (other.has(id)) throw new Error('Antigravity session is already open in another permission mode')
+    }
+    return target.startSession(options)
+  }
+
+  async sendCommand(runtimeId: string, command: AntigravityCommand): Promise<unknown> {
+    const source = this.owner(runtimeId)
+    if (command.type !== 'set_permission_mode') return source.sendCommand(runtimeId, command)
+    const target = command.mode === 'full' ? this.full : this.supervised
+    const options = source.resumeOptions(runtimeId)
+    if (source !== target) {
+      await source.stopSession(runtimeId, true)
+      try {
+        await target.startSession({ ...options, permissionMode: command.mode })
+      } catch (error) {
+        try {
+          await source.startSession(options)
+        } catch (restoreError) {
+          this.emit(runtimeId, { type: 'runtime_exit', expected: false, code: null, signal: null, error: String(restoreError) })
+        }
+        throw error
+      }
+    }
+    return { permissionMode: command.mode }
+  }
+
+  setEventSink(sink: (envelope: ApexEventEnvelope) => void): void { this.eventSink = sink }
+  subscribe(sink: (envelope: ApexEventEnvelope) => void): () => void {
+    this.subscribers.add(sink)
+    return () => { this.subscribers.delete(sink) }
+  }
+  private emit(runtimeId: string, event: Record<string, unknown>): void {
+    const envelope: ApexEventEnvelope = { runtimeId, event, sequence: ++this.eventSequence }
+    this.eventSink(envelope)
+    for (const subscriber of this.subscribers) {
+      try { subscriber(envelope) } catch { /* Subscriber errors must not disrupt the daemon. */ }
+    }
+  }
+}
+
+class AcpDaemon {
+  private readonly daemon: AntigravityDaemonActor = createAntigravityDaemonActor()
+  private readonly sessions = new Map<string, ManagedSession>()
+  private readonly pendingPermissions = new Map<string, PendingPermission>()
+  private readonly eventSink: (envelope: ApexEventEnvelope) => void
   private permissionSeq = 0
   private peer: AcpJsonRpcPeer | undefined
   private child: AcpSpawnedProcess | undefined
@@ -486,22 +563,27 @@ export class AntigravityAcpClient {
     this.promptTimeoutMs = options.requestTimeoutMs || 30 * 60_000
   }
 
-  setEventSink(sink: (envelope: ApexEventEnvelope) => void): void { this.eventSink = sink }
-  subscribe(sink: (envelope: ApexEventEnvelope) => void): () => void {
-    this.subscribers.add(sink)
-    return () => { this.subscribers.delete(sink) }
-  }
   getDaemonSnapshot() { return this.daemon.getSnapshot() }
   private emit(runtimeId: string, event: Record<string, unknown>): void {
-    const envelope: ApexEventEnvelope = { runtimeId, event, sequence: ++this.eventSequence }
-    this.eventSink(envelope)
-    for (const subscriber of this.subscribers) {
-      try { subscriber(envelope) } catch { /* Subscriber errors must not disrupt the daemon. */ }
+    this.eventSink({ runtimeId, event })
+  }
+
+  has(runtimeId: string) { return this.sessions.has(fromAntigravityRuntimeId(runtimeId) ?? '') }
+
+  resumeOptions(runtimeId: string): AntigravityStartSessionOptions {
+    const session = this.requireSession(runtimeId)
+    if (session.activeTurn) throw new Error('Wait for the Antigravity turn to finish before changing permissions')
+    return {
+      ...session.options, sessionId: session.sessionId,
+      model: session.translation.currentModelId ?? session.options.model,
+      thinkingLevel: session.translation.currentThinkingLevel ?? session.options.thinkingLevel,
     }
   }
 
   private async ensureDaemonReady(cwd: string): Promise<AcpJsonRpcPeer> {
-    if (this.peer && !this.peer.isClosed && this.daemon.getSnapshot().value === 'ready') return this.peer
+    const state = this.daemon.getSnapshot().value
+    if (state === 'stopping' || state === 'stopped') throw new JsonRpcClosedError('Antigravity ACP client disposed')
+    if (this.peer && !this.peer.isClosed && state === 'ready') return this.peer
     if (!this.initPromise) {
       this.initPromise = this.startDaemon(cwd).finally(() => {
         this.initPromise = undefined
@@ -517,8 +599,8 @@ export class AntigravityAcpClient {
     const generation = this.daemon.getSnapshot().context.daemonGeneration
     try {
       const executable = this.spawner === defaultSpawnAcp ? resolveAgyExecutable(this.executablePath, { cwd }) : this.executablePath ?? 'agy'
-      // A daemon-wide permission bypass would also bypass supervised sessions.
-      const argv = ['acp', '--stdio', '--process-per-session', '--sandbox']
+      const argv = ['acp', '--stdio', '--process-per-session']
+      if (!this.autoApprove) argv.push('--sandbox')
       const child = this.spawner(executable, argv, { cwd, env: sanitizeAgyEnv(process.env) })
       this.child = child
 
@@ -595,7 +677,7 @@ export class AntigravityAcpClient {
     const request = decodeAcpPermissionRequest(params)
     const session = request ? this.sessions.get(request.sessionId) : undefined
     if (!request || !session) return { outcome: { outcome: 'cancelled' } }
-    if (session.autoApproveOverride ?? this.autoApprove) {
+    if (this.autoApprove) {
       const options = request.options ?? []
       const preferred =
         options.find((opt) => opt.kind === 'allow_once') ??
@@ -769,12 +851,11 @@ export class AntigravityAcpClient {
     const session: ManagedSession = {
       sessionId, runtimeId: toAntigravityRuntimeId(sessionId), cwd: options.cwd, translation,
       daemonGeneration: this.daemon.getSnapshot().context.daemonGeneration,
-      autoApproveOverride: options.permissionMode === undefined ? undefined : options.permissionMode === 'full',
+      options,
       availableThinkingLevels: activeModel?.availableThinkingLevels ?? [],
     }
-    this.sessions.set(sessionId, session)
-    this.daemon.send({ type: 'SESSION_OPENED', sessionId })
-
+    // A provisional session must not emit runtime_exit if configuration fails:
+    // the manager still owns the original runtime during a permission switch.
     try {
       if (options.model) {
         const targetModel = normalizeModelId(options.model)
@@ -787,10 +868,14 @@ export class AntigravityAcpClient {
       ) {
         await this.applyConfigOption(peer, session, 'thought_level', options.thinkingLevel)
       }
-      if (this.sessions.get(sessionId) !== session) throw new JsonRpcClosedError('Antigravity session closed during configuration')
+      if (peer !== this.peer || peer.isClosed || this.daemon.getSnapshot().value !== 'ready') {
+        throw new JsonRpcClosedError('Antigravity session closed during configuration')
+      }
+      this.sessions.set(sessionId, session)
+      this.daemon.send({ type: 'SESSION_OPENED', sessionId })
       return this.buildRuntimeInfo(session)
     } catch (error) {
-      if (this.sessions.get(sessionId) === session) await this.stopSession(session.runtimeId, true)
+      if (!peer.isClosed) await peer.request('session/close', { sessionId }, { timeoutMs: 5_000 }).catch(() => undefined)
       throw error
     }
   }
@@ -818,7 +903,7 @@ export class AntigravityAcpClient {
     }
   }
 
-  async sendCommand(runtimeId: string, command: AntigravityCommand): Promise<unknown> {
+  async sendCommand(runtimeId: string, command: Exclude<AntigravityCommand, { type: 'set_permission_mode' }>): Promise<unknown> {
     const session = this.requireSession(runtimeId)
     const peer = this.peer
     if (!peer || peer.isClosed || session.daemonGeneration !== this.daemon.getSnapshot().context.daemonGeneration) throw new JsonRpcClosedError('Antigravity session disconnected')
@@ -826,9 +911,6 @@ export class AntigravityAcpClient {
     switch (command.type) {
       case 'compact':
         return this.sendCommand(runtimeId, { type: 'prompt', message: '/compact' })
-      case 'set_permission_mode':
-        session.autoApproveOverride = command.mode === 'full'
-        return { permissionMode: command.mode }
       case 'set_model':
         await this.applyConfigOption(peer, session, 'model', normalizeModelId(command.modelId))
         return this.buildRuntimeInfo(session)
@@ -980,7 +1062,7 @@ export class AntigravityAcpClient {
     const modelId = session.translation.currentModelId
     return {
       runtimeId: session.runtimeId, harness: 'native', sessionId: session.sessionId, cwd: session.cwd,
-      permissionMode: (session.autoApproveOverride ?? this.autoApprove) ? 'full' : 'supervised',
+      permissionMode: this.autoApprove ? 'full' : 'supervised',
       isStreaming: session.activeTurn !== undefined,
       model: modelId ? { provider: ANTIGRAVITY_PROVIDER_ID, id: modelId, name: modelId } : null,
       thinkingLevel: session.translation.currentThinkingLevel,

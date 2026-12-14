@@ -27,6 +27,7 @@ export function createStorySettings(): AppSettings {
     askUserEnabled: true,
     browserEnabled: true,
     computerUseEnabled: false,
+    codexBackgroundCompaction: true,
     piDisabledProviders: [],
     piDisabledModels: [],
     lastSelectedModels: { pi: 'fixture/story-model', native: '' },

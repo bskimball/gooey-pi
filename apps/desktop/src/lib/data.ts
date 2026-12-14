@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   askUserEnabled: false,
   browserEnabled: true,
   computerUseEnabled: false,
+  codexBackgroundCompaction: true,
   piDisabledProviders: [],
   piDisabledModels: [],
   lastSelectedModels: { pi: '', native: '' },
