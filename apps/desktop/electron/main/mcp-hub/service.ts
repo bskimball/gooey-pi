@@ -1,7 +1,8 @@
 import type { McpHubServerSummary, McpHubServerTarget, McpHubTestResult, McpHubToolMatch } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
+import { integrationInput } from './integrations'
 import { McpHubClientPool, type McpCallResult, type McpHubTool } from './client-pool'
-import { McpHubStore, mcpHubRecordKey, mcpProjectPathKey, normalizeMcpProjectPath, redactError, serverFields, serverId, summarizeMcpHubServer, type McpHubServerRecord } from './store'
+import { McpHubStore, isManagedComputerUse, mcpHubRecordKey, mcpProjectPathKey, normalizeMcpProjectPath, redactError, serverFields, serverId, summarizeMcpHubServer, type McpHubServerRecord } from './store'
 
 export interface McpHubImageBlock {
   data: string
@@ -17,7 +18,11 @@ export interface McpHubToolCallOutput {
   images?: McpHubImageBlock[]
 }
 
+export type NativeComputerUse = 'available' | 'unavailable' | 'denied' | 'unknown'
+
 export interface McpHubContext {
+  // Set by the host only. Omitted for harnesses without a native route.
+  nativeComputerUse?: () => NativeComputerUse | Promise<NativeComputerUse>
   callerCwd?: string
   allowManage?: boolean
   confirmManage?: (summary: string, input: unknown) => Promise<boolean>
@@ -95,31 +100,48 @@ export class McpHubService {
   constructor(
     private readonly store: McpHubStore,
     private readonly pool = new McpHubClientPool(),
-    private readonly hooks: Pick<McpHubContext, 'authorizeProjectPath' | 'confirmManage'> = {},
+    private readonly hooks: Pick<McpHubContext, 'authorizeProjectPath' | 'confirmManage'> & { computerUseEnabled?: () => boolean } = {},
   ) {}
 
-  private effectiveSummaries(cwd?: string) {
-    return this.store.effectiveForProject(cwd).map((record) => this.summary(record))
+  private async computerUseRoute(context: McpHubContext, cwd?: string) {
+    if (!context.nativeComputerUse) return undefined
+    if (!this.store.get('computer-use', { projectPath: cwd })?.enabled) return 'unknown'
+    return context.nativeComputerUse()
   }
 
+  private effectiveServers(cwd?: string, native?: NativeComputerUse) {
+    // Apply routing after project shadowing, before any connection or discovery.
+    return this.store.effectiveForProject(cwd).filter((record) => {
+      if (record.id !== 'computer-use') return true
+      return isManagedComputerUse(record) && record.enabled && (native === undefined || native === 'unavailable') && (this.hooks.computerUseEnabled?.() ?? true)
+    })
+  }
+
+  private effectiveSummaries(cwd?: string, native?: NativeComputerUse) {
+    return this.effectiveServers(cwd, native).map((record) => this.summary(record))
+  }
+
+  async executeHubTool(name: 'apex_mcp_call', params: unknown, context?: McpHubContext): Promise<McpHubToolCallOutput[]>
+  async executeHubTool(name: string, params: unknown, context?: McpHubContext): Promise<unknown>
   async executeHubTool(name: string, params: unknown, context: McpHubContext = {}) {
     const { callerCwd, signal } = context
     signal?.throwIfAborted()
     if (name === 'apex_mcp_manage') return this.manage(params, callerCwd, context)
     const authorize = context.authorizeProjectPath ?? this.hooks.authorizeProjectPath
     const cwd = callerCwd === undefined ? undefined : normalizeMcpProjectPath(authorize ? await authorize(callerCwd) : callerCwd)
+    const nativeComputerUse = await this.computerUseRoute(context, cwd)
     signal?.throwIfAborted()
     switch (name) {
       case 'apex_mcp_search':
-        return this.searchTools({ ...decode(searchArgs, params), projectPath: cwd }, signal)
+        return this.searchTools({ ...decode(searchArgs, params), projectPath: cwd }, signal, nativeComputerUse)
       case 'apex_mcp_describe':
-        return this.describeTools(decode(describeArgs, params).items, cwd, signal)
+        return this.describeTools(decode(describeArgs, params).items, cwd, signal, nativeComputerUse)
       case 'apex_mcp_call':
-        return this.callTools(decode(callArgs, params).calls, cwd, signal)
+        return this.callTools(decode(callArgs, params).calls, cwd, signal, nativeComputerUse)
       case 'apex_mcp_list':
       case 'apex_mcp_list_servers':
         decode(S.Struct({}), params)
-        return this.effectiveSummaries(cwd)
+        return this.effectiveSummaries(cwd, nativeComputerUse)
       default:
         throw new TypeError('Unsupported MCP Hub method')
     }
@@ -148,6 +170,15 @@ export class McpHubService {
     return this.store.list(projectPath).map((record) => this.summary(record))
   }
 
+  async connectIntegration(raw: unknown): Promise<McpHubTestResult> {
+    const input = integrationInput(raw)
+    const previous = this.store.get(input.id)
+    if (previous && (previous.transport !== 'http' || !previous.integration)) throw new Error(`A custom server already uses ${input.id}. Rename or remove it first.`)
+    const { record, tools } = await this.pool.activate(input, (candidate) => this.store.saveIntegration(candidate, previous))
+    this.changed()
+    return { ok: true, server: this.summary(record), tools: tools.map((tool) => match(record.id, tool)) }
+  }
+
   async upsertServer(input: unknown, signal?: AbortSignal): Promise<McpHubTestResult> {
     signal?.throwIfAborted()
     const record = this.store.upsert(input)
@@ -164,17 +195,11 @@ export class McpHubService {
     const enabled = typeof first === 'boolean' ? first : second
     const executable = typeof first === 'boolean' ? second : first
     const existing = this.store.get('computer-use', { scope: 'global' })
+    if (existing && !isManagedComputerUse(existing)) return null
     let result: McpHubTestResult
     if (enabled && typeof executable === 'string' && executable) {
-      result = await this.upsertServer({
-        id: 'computer-use',
-        scope: 'global',
-        transport: 'stdio',
-        command: executable,
-        args: ['mcp'],
-        enabled: true,
-        description: existing?.description || 'Cua Driver desktop computer-use automation',
-      })
+      this.store.registerComputerUse(executable)
+      result = await this.testServer('computer-use', { scope: 'global' })
     } else {
       if (!existing || enabled) return null
       const server = existing.enabled ? await this.setEnabled('computer-use', false, { scope: 'global' }) : this.summary(existing)
@@ -211,9 +236,9 @@ export class McpHubService {
     }
   }
 
-  async searchTools(options: { query?: string; server?: string; limit?: number; projectPath?: string } = {}, signal?: AbortSignal): Promise<McpHubToolMatch[]> {
+  async searchTools(options: { query?: string; server?: string; limit?: number; projectPath?: string } = {}, signal?: AbortSignal, native?: NativeComputerUse): Promise<McpHubToolMatch[]> {
     const terms = options.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? []
-    const servers = this.store.effectiveForProject(options.projectPath).filter((record) => record.enabled && (!options.server || record.id === options.server))
+    const servers = this.effectiveServers(options.projectPath, native).filter((record) => record.enabled && (!options.server || record.id === options.server))
     const groups = await Promise.all(
       servers.map(async (record) => {
         const status = this.pool.getState(record).status
@@ -242,9 +267,9 @@ export class McpHubService {
       .map(({ record, tool }) => match(record.id, tool))
   }
 
-  async describeTools(items: readonly { server: string; tool: string }[], projectPath?: string, signal?: AbortSignal) {
+  async describeTools(items: readonly { server: string; tool: string }[], projectPath?: string, signal?: AbortSignal, native?: NativeComputerUse) {
     if (items.length > 20) throw new RangeError('Describe at most 20 tools')
-    const effective = new Map(this.store.effectiveForProject(projectPath).map((record) => [record.id, record]))
+    const effective = new Map(this.effectiveServers(projectPath, native).map((record) => [record.id, record]))
     const results = await Promise.all(
       items.map(async ({ server, tool }) => {
         const record = effective.get(server)
@@ -261,9 +286,14 @@ export class McpHubService {
     return { tools: results.filter((item) => 'inputSchema' in item), missing: results.filter((item) => !('inputSchema' in item)) }
   }
 
-  async callTools(calls: readonly { server: string; tool: string; arguments?: Record<string, unknown> }[], projectPath?: string, signal?: AbortSignal): Promise<McpHubToolCallOutput[]> {
+  async callTools(
+    calls: readonly { server: string; tool: string; arguments?: Record<string, unknown> }[],
+    projectPath?: string,
+    signal?: AbortSignal,
+    native?: NativeComputerUse,
+  ): Promise<McpHubToolCallOutput[]> {
     if (calls.length > 16) throw new RangeError('Call at most 16 tools')
-    const effective = new Map(this.store.effectiveForProject(projectPath).map((record) => [record.id, record]))
+    const effective = new Map(this.effectiveServers(projectPath, native).map((record) => [record.id, record]))
     return Promise.all(
       calls.map(async ({ server, tool, arguments: args }) => {
         const record = effective.get(server)
@@ -295,13 +325,16 @@ export class McpHubService {
     const resolvedProjectPath = upsertScope === 'project' ? (root ?? (projectPath && authorize ? await authorize(projectPath) : projectPath)) : undefined
     if (upsertScope === 'project' && !resolvedProjectPath?.trim()) throw new TypeError('Project-scoped MCP server requires an active project path')
     signal?.throwIfAborted()
-    if (action === 'list') return { ok: true, action, servers: this.effectiveSummaries(root) }
+    if (action === 'list') return { ok: true, action, servers: this.effectiveSummaries(root, await this.computerUseRoute(context, root)) }
     if (!id) throw new TypeError('Missing MCP server id')
+    // Management can connect even disabled servers. Only Settings may opt into Computer Use.
+    if (id === 'computer-use') throw new Error('Manage Computer Use in Settings')
     const target: McpHubServerTarget = resolvedProjectPath ? { scope: 'project', projectPath: resolvedProjectPath } : scope === 'global' ? { scope } : { projectPath: root }
     const upsert = action === 'add' || action === 'update'
     const mutationTarget = upsert ? { scope: upsertScope, projectPath: resolvedProjectPath } : target
     const existing = this.store.get(id, mutationTarget)
     if (root && existing?.projectPath && mcpProjectPathKey(root) !== mcpProjectPathKey(existing.projectPath)) throw new Error(scopeError)
+    if (existing?.transport === 'http' && existing.integration && action !== 'test') throw new Error('Manage this integration in MCP Hub settings.')
     if (confirm && (upsert || action === 'enable')) {
       const input = upsert ? { ...parsed.value, scope: upsertScope, projectPath: resolvedProjectPath } : this.summary(this.requireServer(id, target))
       const approved = await confirm(`${action} MCP server ${id}`, input)

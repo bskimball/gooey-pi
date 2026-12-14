@@ -769,6 +769,10 @@ export function registerIpc(
 		const authorized = await services.projects.authorizePath(requested);
 		return services.mcpHub.listServers(authorized);
 	});
+	handle("mcp-hub:connect-integration", async (_event, input) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		return services.mcpHub.connectIntegration(input);
+	});
 	handle("mcp-hub:upsert", async (_event, rawInput) => {
 		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
 		const rec = requireRecord(rawInput, "mcp server input");

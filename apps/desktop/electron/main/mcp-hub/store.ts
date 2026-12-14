@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, resolve, sep } from 'node:path'
 import type { McpHubScope, McpHubServerSummary, McpHubServerTarget } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
+import { integrationConfig } from './integrations'
 
 export const serverId = S.String.check(
   S.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
@@ -53,7 +54,7 @@ const common = {
 const stdio = { ...common, transport: S.Literal('stdio'), command, args: serverFields.args, env: serverFields.env, cwd: serverFields.cwd }
 const http = { ...common, transport: S.Literal('http'), url, headers: serverFields.headers }
 const stored = { enabled: S.Boolean, updatedAt: S.NonEmptyString }
-const persistedRecordSchema = S.Union([S.Struct({ ...stdio, ...stored }), S.Struct({ ...http, ...stored })])
+const persistedRecordSchema = S.Union([S.Struct({ ...stdio, ...stored, managedComputerUse: S.optional(S.Literal(true)) }), S.Struct({ ...http, ...stored, integration: S.optional(integrationConfig) })])
 type PersistedMcpHubServerRecord = typeof persistedRecordSchema.Type
 export type McpHubServerRecord =
   | (Omit<Extract<PersistedMcpHubServerRecord, { transport: 'stdio' }>, 'scope' | 'projectPath'> & { scope: McpHubScope; projectPath?: string })
@@ -144,6 +145,13 @@ export function redactError(record: McpHubServerRecord, error: unknown) {
   return message.slice(0, 2048)
 }
 
+const computerUseDescription = 'Cua Driver desktop computer-use automation'
+export function isManagedComputerUse(record: McpHubServerRecord) {
+  if (record.id !== 'computer-use' || record.scope !== 'global' || record.transport !== 'stdio') return false
+  // Older Hub registrations predate the explicit ownership marker.
+  return record.managedComputerUse || (record.description === computerUseDescription && record.args?.length === 1 && record.args[0] === 'mcp' && !record.cwd && !record.env)
+}
+
 export function summarizeMcpHubServer(record: McpHubServerRecord, runtime?: Pick<McpHubServerSummary, 'status' | 'toolCount' | 'lastError'>): McpHubServerSummary {
   const { id, scope, projectPath, transport, enabled, description, updatedAt } = record
   return {
@@ -155,6 +163,8 @@ export function summarizeMcpHubServer(record: McpHubServerRecord, runtime?: Pick
     description,
     updatedAt,
     ...maskedDestination(record),
+    ...(isManagedComputerUse(record) ? { managedComputerUse: true } : {}),
+    ...(record.transport === 'http' && record.integration ? { integration: record.integration.id, readOnly: record.integration.readOnly } : {}),
     status: enabled ? (runtime?.status ?? 'idle') : 'disabled',
     toolCount: enabled ? (runtime?.toolCount ?? 0) : 0,
     ...(enabled && runtime?.lastError ? { lastError: redactError(record, runtime.lastError) } : {}),
@@ -272,9 +282,11 @@ export class McpHubStore {
     const parsed = input(raw)
     if (parsed._tag === 'None') throw new TypeError('Invalid MCP server: check id, transport, command or HTTP(S) URL and options')
     const value = parsed.value
+    if (value.id === 'computer-use') throw new Error('Manage Computer Use in Settings or choose another server ID.')
     const scoped = normalizeScope(value.scope, value.projectPath)
     const key = mcpHubRecordKey(value.id, scoped.scope, scoped.projectPath)
     const previous = this.records.get(key)
+    if (previous?.transport === 'http' && previous.integration) throw new Error('Manage this integration in MCP Hub settings.')
     const metadata = { enabled: value.enabled ?? previous?.enabled ?? true, updatedAt: new Date().toISOString() }
     const record: McpHubServerRecord =
       value.transport === 'stdio'
@@ -284,11 +296,30 @@ export class McpHubStore {
     return record
   }
 
+  registerComputerUse(executable: string) {
+    const existing = this.get('computer-use')
+    if (existing && !isManagedComputerUse(existing)) throw new Error('A custom server already uses computer-use. Rename or remove it first.')
+    if (!S.is(command)(executable)) throw new Error('Invalid Computer Use executable')
+    const record: McpHubServerRecord = {
+      id: 'computer-use', scope: 'global', transport: 'stdio', command: executable, args: ['mcp'],
+      managedComputerUse: true, description: computerUseDescription, enabled: true, updatedAt: new Date().toISOString(),
+    }
+    this.persist(new Map(this.records).set(mcpHubRecordKey(record.id), record))
+    return record
+  }
+
   setEnabled(id: string, enabled: boolean, target?: McpHubServerTarget) {
     const previous = this.get(id, target)
     if (!previous) throw new Error('Unknown MCP server')
-    const { updatedAt: _, ...config } = previous
-    return this.upsert({ ...config, enabled })
+    const record = { ...previous, enabled, updatedAt: new Date().toISOString() }
+    this.persist(new Map(this.records).set(mcpHubRecordKey(record.id, record.scope, record.projectPath), record))
+    return record
+  }
+
+  saveIntegration(record: Extract<McpHubServerRecord, { transport: 'http' }>, previous: McpHubServerRecord | undefined) {
+    if (!record.integration || this.get(record.id) !== previous) throw new Error('MCP server changed during connection. Try again.')
+    if (previous && (previous.transport !== 'http' || !previous.integration)) throw new Error(`A custom server already uses ${record.id}. Rename or remove it first.`)
+    this.persist(new Map(this.records).set(mcpHubRecordKey(record.id, 'global'), record))
   }
 
   remove(id: string, target?: McpHubServerTarget) {

@@ -7,19 +7,24 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { useMachine } from '@xstate/react'
+import { mcpIntegrations, type McpIntegrationId } from 'apex-core/mcp-integrations'
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import { collapseMotionProps, useInstantMotion } from '@/components/ContentMotion'
-import { ArrowsClockwise, Globe, HardDrives, Laptop, Lightning, Plus, Trash } from '@/components/icons'
-import { ApexButton, EmptyState, Segmented } from '@/components/ui'
+import { ArrowsClockwise, Laptop, Lightning, Plus, Trash } from '@/components/icons'
+import { ApexButton, Segmented } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
-import type { McpHubScope, McpHubServerSummary, McpHubTestResult, McpHubTransport, ProjectRecord } from '@/types/api'
+import type { McpHubScope, McpHubServerSummary, McpHubTransport, McpIntegrationInput, ProjectRecord } from '@/types/api'
+import { McpIntegrationForm } from './McpIntegrationForm'
 import { buildMcpHubServerInput, mcpHubMachine, mcpServerKey } from './mcpHubMachine'
 
 const styles = stylex.create({
   headerActions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   scopeBar: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBlockEnd: 10 },
-  tip: { marginBlock: '0 10px', color: 'var(--text-tertiary)', fontSize: 'var(--fs-meta)', lineHeight: 1.45 },
+  catalog: { marginBlockEnd: 18 },
+  catalogRow: { paddingBlock: 12, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--border)' },
+  identity: { display: 'grid', gap: 4, flex: '1 1 230px', minWidth: 0 },
+  empty: { margin: 0, fontSize: 'var(--fs-meta)', color: 'var(--text-secondary)' },
   feedbackWrap: { marginBlockEnd: 12 },
   formCard: {
     display: 'grid',
@@ -108,6 +113,22 @@ const folderLabel = (projectPath?: string): string => {
   return parts[parts.length - 1] ?? projectPath
 }
 
+const integrationIds: McpIntegrationId[] = ['exa', 'context7', 'github']
+
+// Provider errors can include request credentials. Only show known recovery steps.
+function connectionFailure(id: McpIntegrationId, deviceFlow: boolean, message: string): string {
+  if (/custom server already uses/i.test(message)) {
+    return `A custom global server uses “${id}”. Rename or remove it before connecting.`
+  }
+  if (/secure OS credential store|secure integration storage/i.test(message)) return 'Unlock your OS credential store, then try again.'
+  if (deviceFlow) {
+    return /personal access token|\bPAT\b|client[_ -]?id/i.test(message)
+      ? 'GitHub sign-in is not configured. Use a personal access token instead.'
+      : 'GitHub sign-in failed. Try again or use a personal access token.'
+  }
+  return 'Could not connect. Check your credentials and try again.'
+}
+
 type ScopeFilter = 'all' | 'global' | 'project'
 
 export interface McpHubSectionProps {
@@ -115,6 +136,7 @@ export interface McpHubSectionProps {
   activeProjectPath?: string
   computerUseEnabled?: boolean
   onEnableComputerUse?: () => Promise<void>
+  onDisableComputerUse?: () => Promise<void>
 }
 
 export function McpHubSection({
@@ -122,10 +144,12 @@ export function McpHubSection({
   activeProjectPath,
   computerUseEnabled = false,
   onEnableComputerUse,
+  onDisableComputerUse,
 }: McpHubSectionProps = {}) {
   const mcpHub = typeof window !== 'undefined' ? window.apex?.mcpHub : undefined
   const instant = useInstantMotion()
   const formId = useId()
+  const [editingIntegration, setEditingIntegration] = useState<McpIntegrationId | null>(null)
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all')
   const [snapshot, send, actor] = useMachine(mcpHubMachine)
   const { servers, listError, draft, validationError, activeServerKey, feedback } = snapshot.context
@@ -136,8 +160,9 @@ export function McpHubSection({
   const testing = snapshot.matches({ operation: 'testing' })
   const toggling = snapshot.matches({ operation: 'toggling' })
   const removing = snapshot.matches({ operation: 'removing' })
-  const enablingCua = snapshot.matches({ operation: 'enablingCua' })
-  const busy = saving || testing || toggling || removing || enablingCua
+  const updatingCua = snapshot.matches({ operation: 'updatingCua' })
+  const connecting = snapshot.matches({ operation: 'connecting' })
+  const busy = !snapshot.matches({ operation: 'idle' })
 
   const projectOptions = useMemo(() => {
     const seen = new Set<string>()
@@ -158,14 +183,13 @@ export function McpHubSection({
   const defaultProjectPath = activeProjectPath?.trim() || projectOptions[0]?.value || ''
   const preferredNewScope: McpHubScope = scopeFilter === 'project' && defaultProjectPath ? 'project' : 'global'
 
-  const visibleServers = useMemo(() => {
-    if (scopeFilter === 'global') return servers.filter((server) => (server.scope ?? 'global') === 'global')
-    if (scopeFilter === 'project') return servers.filter((server) => server.scope === 'project')
-    return servers
-  }, [scopeFilter, servers])
-
-  const hasComputerUseServer = servers.some((server) => server.id === 'computer-use' && server.enabled)
-  const showScopeBar = Boolean(defaultProjectPath || servers.some((server) => server.scope === 'project'))
+  const computerUse = servers.find((server) => server.managedComputerUse)
+  const computerUseConflict = servers.some((server) => server.scope === 'global' && server.id === 'computer-use' && !server.managedComputerUse)
+  const showComputerUse = Boolean(onEnableComputerUse || computerUse)
+  const customServers = servers.filter((server) => server.scope === 'project' || (!server.integration && server !== computerUse))
+  const projectCount = customServers.filter((server) => server.scope === 'project').length
+  const visibleServers = customServers.filter((server) => scopeFilter === 'all' || (server.scope ?? 'global') === scopeFilter)
+  const showScopeBar = Boolean(defaultProjectPath || projectCount)
 
   useEffect(() => {
     if (!showScopeBar && scopeFilter !== 'all') setScopeFilter('all')
@@ -183,8 +207,8 @@ export function McpHubSection({
       if (!silent) send({ type: 'LOAD' })
       try {
         send({ type: 'LOAD_SUCCEEDED', servers: await mcpHub.list() })
-      } catch (error) {
-        if (!silent) send({ type: 'LOAD_FAILED', error: errorMessage(error) })
+      } catch {
+        if (!silent) send({ type: 'LOAD_FAILED', error: 'Please retry.' })
       }
     },
     [mcpHub, send],
@@ -197,7 +221,7 @@ export function McpHubSection({
     void mcpHub
       .list()
       .then((list) => { if (active) send({ type: 'LOAD_SUCCEEDED', servers: list }) })
-      .catch((error: unknown) => { if (active) send({ type: 'LOAD_FAILED', error: errorMessage(error) }) })
+      .catch(() => { if (active) send({ type: 'LOAD_FAILED', error: 'Please retry.' }) })
 
     const unsubscribe = mcpHub.onChanged(() => {
       if (!active) return
@@ -214,6 +238,20 @@ export function McpHubSection({
 
   if (!mcpHub) return null
 
+  const handleConnect = async (input: McpIntegrationInput) => {
+    if (!mcpHub.connectIntegration || !actor.getSnapshot().matches({ operation: 'idle' })) return
+    setEditingIntegration(null)
+    send({ type: 'CONNECT_START', key: mcpServerKey(input) })
+    const deviceFlow = input.id === 'github' && !input.token
+    try {
+      const result = await mcpHub.connectIntegration(input)
+      if (result.ok) send({ type: 'CONNECT_DONE', result })
+      else send({ type: 'CONNECT_FAILED', error: connectionFailure(input.id, deviceFlow, result.error ?? result.server.lastError ?? '') })
+    } catch (error) {
+      send({ type: 'CONNECT_FAILED', error: connectionFailure(input.id, deviceFlow, errorMessage(error)) })
+    }
+  }
+
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!actor.getSnapshot().matches({ operation: 'idle' })) return
@@ -222,11 +260,20 @@ export function McpHubSection({
       send({ type: 'SET_VALIDATION_ERROR', error: built.error ?? 'Invalid server configuration.' })
       return
     }
+    const key = mcpServerKey(built.input)
+    if (built.input.id === 'computer-use') {
+      send({ type: 'SET_VALIDATION_ERROR', error: 'Computer Use has a dedicated toggle. Choose a different custom server ID.' })
+      return
+    }
+    if (servers.some((server) => server.integration && mcpServerKey(server) === key)) {
+      send({ type: 'SET_VALIDATION_ERROR', error: 'This ID belongs to a global integration. Choose a different server ID.' })
+      return
+    }
     send({ type: 'SAVE_START' })
     try {
       send({ type: 'SAVE_DONE', result: await mcpHub.upsert(built.input) })
-    } catch (error) {
-      send({ type: 'SAVE_FAILED', error: errorMessage(error) })
+    } catch {
+      send({ type: 'SAVE_FAILED', error: 'Could not save the server. Check the configuration and try again.' })
     }
   }
 
@@ -239,8 +286,8 @@ export function McpHubSection({
         type: 'TEST_DONE',
         result: await mcpHub.test(server.id, { scope: server.scope, projectPath: server.projectPath }),
       })
-    } catch (error) {
-      send({ type: 'TEST_FAILED', error: errorMessage(error) })
+    } catch {
+      send({ type: 'TEST_FAILED', error: 'Connection test failed. Check the configuration and credentials, then try again.' })
     }
   }
 
@@ -253,8 +300,8 @@ export function McpHubSection({
         type: 'TOGGLE_DONE',
         server: await mcpHub.setEnabled(server.id, !server.enabled, { scope: server.scope, projectPath: server.projectPath }),
       })
-    } catch (error) {
-      send({ type: 'TOGGLE_FAILED', error: errorMessage(error) })
+    } catch {
+      send({ type: 'TOGGLE_FAILED', error: 'Could not update the server. Try again.' })
     }
   }
 
@@ -265,60 +312,75 @@ export function McpHubSection({
     try {
       await mcpHub.remove(server.id, { scope: server.scope, projectPath: server.projectPath })
       send({ type: 'REMOVE_DONE', key })
-    } catch (error) {
-      send({ type: 'REMOVE_FAILED', error: errorMessage(error) })
+    } catch {
+      send({ type: 'REMOVE_FAILED', error: 'Could not remove the server. Try again.' })
     }
   }
 
-  const handleEnableComputerUse = async () => {
-    if (!onEnableComputerUse || !actor.getSnapshot().matches({ operation: 'idle' })) return
-    send({ type: 'ENABLE_CUA_START' })
+  const handleComputerUse = async (enable: boolean) => {
+    const update = enable ? onEnableComputerUse : onDisableComputerUse
+    if (!update || !actor.getSnapshot().matches({ operation: 'idle' })) return
+    send({ type: 'UPDATE_CUA_START' })
     try {
-      const syncComputerUse = (
-        mcpHub as typeof mcpHub & { syncComputerUse?: () => Promise<McpHubTestResult | null> }
-      ).syncComputerUse
-      if (typeof syncComputerUse === 'function') {
-        const result = await syncComputerUse()
-        if (result?.ok && result.server.enabled) {
+      // Changing the setting also syncs the server. Only repair it directly if already enabled.
+      if (enable && computerUseEnabled && mcpHub.syncComputerUse) {
+        const result = await mcpHub.syncComputerUse()
+        if (result) {
           send({
-            type: 'ENABLE_CUA_DONE',
+            type: 'UPDATE_CUA_DONE',
             server: result.server,
-            feedback: { kind: 'success', message: 'Computer Use enabled and registered in Global MCP Hub.' },
+            feedback: result.ok && result.server.enabled
+              ? { kind: 'success', message: 'Computer Use enabled.' }
+              : { kind: 'error', message: 'Could not enable Computer Use in MCP Hub.' },
           })
           return
         }
-        if (result && !result.ok) {
-          send({
-            type: 'ENABLE_CUA_DONE',
-            server: result.server,
-            feedback: {
-              kind: 'error',
-              message: result.error || result.server.lastError || 'Could not enable Computer Use in MCP Hub.',
-            },
-          })
-          return
-        }
-        const refreshed = await mcpHub.list()
-        send({ type: 'LOAD_SUCCEEDED', servers: refreshed })
-        const enabledServer = refreshed.find((server) => server.id === 'computer-use' && server.enabled)
-        send({
-          type: 'ENABLE_CUA_DONE',
-          feedback: enabledServer
-            ? { kind: 'success', message: 'Computer Use enabled and registered in Global MCP Hub.' }
-            : { kind: 'error', message: 'Computer Use could not be registered in MCP Hub.' },
-        })
-        return
+      } else {
+        await update()
       }
-      await onEnableComputerUse()
       const refreshed = await mcpHub.list()
       send({ type: 'LOAD_SUCCEEDED', servers: refreshed })
+      const registered = refreshed.find((server) => server.managedComputerUse)
+      const failed = enable ? !registered?.enabled || registered.status === 'error' : registered?.enabled
       send({
-        type: 'ENABLE_CUA_DONE',
-        feedback: { kind: 'success', message: 'Computer Use enabled and registered in Global MCP Hub.' },
+        type: 'UPDATE_CUA_DONE',
+        feedback: failed
+          ? { kind: 'error', message: enable ? 'Could not connect to Computer Use. Check that Cua Driver is installed and try again.' : 'Could not disable Computer Use.' }
+          : { kind: 'success', message: enable ? 'Computer Use enabled.' : 'Computer Use disabled.' },
       })
-    } catch (error) {
-      send({ type: 'ENABLE_CUA_FAILED', error: errorMessage(error) })
+    } catch {
+      send({ type: 'UPDATE_CUA_FAILED', error: 'Could not update Computer Use in MCP Hub.' })
     }
+  }
+
+  const testAction = (server: McpHubServerSummary) => {
+    const isTesting = testing && activeServerKey === mcpServerKey(server)
+    return (
+      <ApexButton
+        compact
+        variant="quiet"
+        icon={<ArrowsClockwise size={13} className={isTesting ? stylex.props(activityStyles.spin).className : undefined} />}
+        disabled={busy || !server.enabled}
+        onClick={() => void handleTest(server)}
+      >
+        {isTesting ? 'Testing…' : 'Test'}
+      </ApexButton>
+    )
+  }
+
+  const serverActions = (server: McpHubServerSummary) => {
+    const active = activeServerKey === mcpServerKey(server)
+    return (
+      <>
+        {testAction(server)}
+        <ApexButton compact variant="quiet" disabled={busy} onClick={() => void handleToggle(server)}>
+          {toggling && active ? 'Updating…' : server.enabled ? 'Disable' : 'Enable'}
+        </ApexButton>
+        <ApexButton compact variant="quiet" icon={<Trash size={13} />} disabled={busy} onClick={() => void handleRemove(server)}>
+          {removing && active ? 'Removing…' : server.integration ? 'Disconnect' : 'Remove'}
+        </ApexButton>
+      </>
+    )
   }
 
   return (
@@ -326,26 +388,6 @@ export function McpHubSection({
       <div className={`settings-group__heading ${stylex.props(settingsStyles.settingsGroupHeading).className ?? ''}`}>
         <h2>MCP Hub</h2>
         <div {...stylex.props(styles.headerActions)}>
-          <ApexButton
-            compact
-            variant="quiet"
-            icon={<Globe size={13} />}
-            disabled={busy}
-            onClick={() => send({ type: 'OPEN_EXA_PRESET', scope: preferredNewScope, projectPath: defaultProjectPath })}
-          >
-            Add Exa Search
-          </ApexButton>
-          {onEnableComputerUse && !(computerUseEnabled && hasComputerUseServer) ? (
-            <ApexButton
-              compact
-              variant="quiet"
-              icon={<Laptop size={13} />}
-              disabled={busy}
-              onClick={() => void handleEnableComputerUse()}
-            >
-              {enablingCua ? 'Enabling…' : 'Enable Computer Use'}
-            </ApexButton>
-          ) : null}
           <ApexButton
             compact
             variant="quiet"
@@ -369,26 +411,8 @@ export function McpHubSection({
       </div>
 
       <p className={`settings-group__description ${stylex.props(settingsStyles.settingsGroupDescription).className ?? ''}`}>
-        Shared across Pi, Codex, and Antigravity with progressive tool discovery (keeps Antigravity under its 50-tool cap). Configure Global servers for all workspaces or Project-only servers for a specific repository.
+        Global integrations work across all workspaces. Custom servers can also be limited to one project.
       </p>
-      <p {...stylex.props(styles.tip)}>
-        You can also manage servers from any chat — e.g. &quot;add mcp server exa at https://mcp.exa.ai/mcp&quot; or &quot;add project-only mcp server ...&quot;.
-      </p>
-
-      {showScopeBar ? (
-        <div {...stylex.props(styles.scopeBar)}>
-          <Segmented<ScopeFilter>
-            label="Filter MCP servers by scope"
-            value={scopeFilter}
-            options={[
-              { value: 'all', label: `All (${servers.length})` },
-              { value: 'global', label: `Global (${servers.filter((s) => (s.scope ?? 'global') === 'global').length})` },
-              { value: 'project', label: `Project (${servers.filter((s) => s.scope === 'project').length})` },
-            ]}
-            onChange={setScopeFilter}
-          />
-        </div>
-      ) : null}
 
       {listError ? (
         <div {...stylex.props(styles.feedbackWrap)}>
@@ -462,7 +486,7 @@ export function McpHubSection({
               ) : null}
 
               <div {...stylex.props(styles.formRow)}>
-                <TextInput label="Server ID" value={draft.id} onChange={(id) => send({ type: 'UPDATE_DRAFT', fields: { id } })} placeholder="e.g. github, linear, executor" isRequired isDisabled={saving} />
+                <TextInput label="Server ID" value={draft.id} onChange={(id) => send({ type: 'UPDATE_DRAFT', fields: { id } })} placeholder="e.g. linear, filesystem, executor" isRequired isDisabled={saving} />
                 <TextInput label="Description" value={draft.description} onChange={(description) => send({ type: 'UPDATE_DRAFT', fields: { description } })} placeholder="Optional summary" isOptional isDisabled={saving} />
               </div>
 
@@ -485,7 +509,7 @@ export function McpHubSection({
               {validationError ? <Banner status="error" role="alert" title={validationError} /> : null}
 
               <div {...stylex.props(styles.formActions)}>
-                <ApexButton variant="primary" type="submit" disabled={saving}>
+                <ApexButton variant="primary" type="submit" disabled={busy}>
                   {saving ? 'Saving & testing…' : 'Save & test'}
                 </ApexButton>
                 <ApexButton variant="quiet" type="button" disabled={saving} onClick={() => send({ type: 'CLOSE_FORM' })}>
@@ -499,20 +523,115 @@ export function McpHubSection({
 
       {loading && servers.length === 0 ? (
         <div role="status" {...stylex.props(styles.loadingRow)}>Loading MCP servers…</div>
-      ) : visibleServers.length === 0 ? (
-        <EmptyState icon={<HardDrives size={18} />} title={scopeFilter === 'all' ? 'No MCP servers configured' : `No ${scopeFilter} MCP servers configured`}>
-          {scopeFilter === 'project'
-            ? 'Add a project-only MCP server above so its tools are only exposed inside that repository.'
-            : 'Add a Stdio or HTTP MCP server above, or try the Exa Search, Computer Use, or Executor presets.'}
-        </EmptyState>
+      ) : null}
+
+      {showComputerUse || mcpHub.connectIntegration || servers.some((server) => server.integration) ? (
+        <section aria-label="Global integrations" {...stylex.props(styles.catalog)}>
+          <h3 {...stylex.props(styles.formTitle)}>Global integrations</h3>
+          {integrationIds.map((id) => {
+            const { name, description } = mcpIntegrations[id]
+            const existing = servers.find((server) => server.scope !== 'project' && server.id === id)
+            const server = existing?.integration === id ? existing : undefined
+            if (!mcpHub.connectIntegration && !server) return null
+            const conflict = existing && !server
+            const editing = editingIntegration === id && !conflict
+            const pending = connecting && activeServerKey === mcpServerKey({ id })
+            const status = server && STATUS_META[server.status]
+            return (
+              <div key={id} role="group" aria-label={name} data-mcp-integration={id} {...stylex.props(styles.catalogRow)}>
+                <div {...stylex.props(styles.cardTop)}>
+                  <div {...stylex.props(styles.identity)}>
+                    <div {...stylex.props(styles.cardIdentity)}>
+                      <strong {...stylex.props(styles.serverId)}>{name}</strong>
+                      {status ? <Badge variant={status.variant} label={status.label} /> : null}
+                      {server && id === 'github' ? <Badge variant="neutral" label={server.readOnly === false ? 'Writes allowed' : 'Read-only'} /> : null}
+                      {server?.status === 'connected' ? <span {...stylex.props(styles.metaLine)}>{formatToolCount(server.toolCount)}</span> : null}
+                    </div>
+                    <p {...stylex.props(styles.description)}>
+                      {conflict ? `A custom global server uses “${id}”. Save it under a different ID and remove the original before connecting.` : description}
+                    </p>
+                  </div>
+                  <div {...stylex.props(styles.cardActions)}>
+                    {pending ? <span role="status" {...stylex.props(styles.description)}>Connecting…</span> : null}
+                    {!editing && !pending && !conflict && mcpHub.connectIntegration ? (
+                      <ApexButton
+                        compact
+                        variant={server ? 'quiet' : 'secondary'}
+                        aria-label={`${server ? 'Replace' : 'Connect'} ${name}`}
+                        disabled={busy || !snapshot.matches({ list: 'ready' })}
+                        onClick={() => {
+                          send({ type: 'DISMISS_FEEDBACK' })
+                          setEditingIntegration(id)
+                        }}
+                      >
+                        {server ? 'Replace' : 'Connect'}
+                      </ApexButton>
+                    ) : null}
+                    {server && !editing && !pending ? serverActions(server) : null}
+                  </div>
+                </div>
+                <AnimatePresence initial={false}>
+                  {editing ? (
+                    <motion.div {...collapseMotionProps(instant)}>
+                      <McpIntegrationForm id={id} replacing={Boolean(server)} busy={busy} onConnect={handleConnect} onCancel={() => setEditingIntegration(null)} />
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
+              </div>
+            )
+          })}
+          {showComputerUse ? (
+            <div data-mcp-server-id={computerUse?.id} data-mcp-scope="global" {...stylex.props(styles.catalogRow, styles.cardTop)}>
+              <div {...stylex.props(styles.identity)}>
+                <div {...stylex.props(styles.cardIdentity)}>
+                  <Laptop size={14} />
+                  <strong {...stylex.props(styles.serverId)}>Computer Use</strong>
+                  {computerUse ? <Badge variant={STATUS_META[computerUse.status].variant} label={STATUS_META[computerUse.status].label} /> : null}
+                </div>
+                <p {...stylex.props(styles.description)}>
+                  {computerUseConflict ? 'A custom server uses “computer-use”. Save it under a different ID and remove the original before connecting.' : 'Codex uses native tools first. Antigravity and Pi use MCP when enabled.'}
+                </p>
+              </div>
+              <div {...stylex.props(styles.cardActions)}>
+                {computerUse?.enabled ? testAction(computerUse) : null}
+                {!computerUseConflict && onEnableComputerUse && !(computerUseEnabled && computerUse?.enabled && computerUse.status !== 'error') ? (
+                  <ApexButton compact disabled={busy || loading} onClick={() => void handleComputerUse(true)}>
+                    {updatingCua ? 'Updating…' : computerUseEnabled ? 'Repair MCP' : 'Enable Computer Use'}
+                  </ApexButton>
+                ) : null}
+                {onDisableComputerUse && computerUseEnabled ? (
+                  <ApexButton compact variant="quiet" disabled={busy || loading} onClick={() => void handleComputerUse(false)}>
+                    {updatingCua ? 'Updating…' : 'Disable Computer Use'}
+                  </ApexButton>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      <div {...stylex.props(styles.scopeBar)}>
+        <h3 {...stylex.props(styles.formTitle)}>Custom servers</h3>
+        {showScopeBar ? (
+          <Segmented<ScopeFilter>
+            label="Filter custom MCP servers by scope"
+            value={scopeFilter}
+            options={[
+              { value: 'all', label: `All (${customServers.length})` },
+              { value: 'global', label: `Global (${customServers.length - projectCount})` },
+              { value: 'project', label: `Project (${projectCount})` },
+            ]}
+            onChange={setScopeFilter}
+          />
+        ) : null}
+      </div>
+      {visibleServers.length === 0 ? (
+        !loading && !listError ? <p {...stylex.props(styles.empty)}>{scopeFilter === 'all' ? 'No custom servers configured.' : `No ${scopeFilter} servers configured.`}</p> : null
       ) : (
         <div {...stylex.props(styles.list)}>
           {visibleServers.map((server) => {
             const key = mcpServerKey(server)
             const statusMeta = STATUS_META[server.status]
-            const isTestingThis = testing && activeServerKey === key
-            const isTogglingThis = toggling && activeServerKey === key
-            const isRemovingThis = removing && activeServerKey === key
             const redactedKeys = server.transport === 'stdio' ? server.envKeys : server.headerKeys
             const redactedLabel = server.transport === 'stdio' ? 'Env' : 'Headers'
             const isProject = server.scope === 'project'
@@ -542,21 +661,7 @@ export function McpHubSection({
                     <Badge variant="info" label={formatToolCount(server.toolCount)} />
                   </div>
                   <div {...stylex.props(styles.cardActions)}>
-                    <ApexButton
-                      compact
-                      variant="quiet"
-                      icon={<ArrowsClockwise size={13} className={isTestingThis ? stylex.props(activityStyles.spin).className : undefined} />}
-                      disabled={busy || !server.enabled}
-                      onClick={() => void handleTest(server)}
-                    >
-                      {isTestingThis ? 'Testing…' : 'Test'}
-                    </ApexButton>
-                    <ApexButton compact variant="quiet" disabled={busy} onClick={() => void handleToggle(server)}>
-                      {isTogglingThis ? 'Updating…' : server.enabled ? 'Disable' : 'Enable'}
-                    </ApexButton>
-                    <ApexButton compact variant="quiet" icon={<Trash size={13} />} disabled={busy} onClick={() => void handleRemove(server)}>
-                      {isRemovingThis ? 'Removing…' : 'Remove'}
-                    </ApexButton>
+                    {serverActions(server)}
                   </div>
                 </div>
 
@@ -572,7 +677,7 @@ export function McpHubSection({
                   </div>
                 ) : null}
 
-                {server.status === 'error' && server.lastError ? <Banner status="error" role="alert" title={server.lastError} /> : null}
+                {server.status === 'error' ? <Banner status="error" role="alert" title="Connection failed. Check the server configuration and test again." /> : null}
               </div>
             )
           })}

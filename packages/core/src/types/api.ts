@@ -1260,7 +1260,12 @@ export interface McpHubServerTarget {
   projectPath?: string
 }
 
+export type McpIntegrationInput = { id: 'exa'; apiKey: string } | { id: 'context7'; apiKey?: string } | { id: 'github'; token?: string; allowWrites?: boolean }
+
 export interface McpHubServerSummary {
+  integration?: import('../mcp-integrations').McpIntegrationId
+  managedComputerUse?: boolean
+  readOnly?: boolean
   id: string
   scope: McpHubScope
   projectPath?: string
@@ -1402,6 +1407,7 @@ export interface ApexApi {
   mcpHub?: {
     list(projectPath?: string): Promise<McpHubServerSummary[]>
     upsert(input: McpHubServerInput): Promise<McpHubTestResult>
+    connectIntegration?(input: McpIntegrationInput): Promise<McpHubTestResult>
     remove(id: string, target?: McpHubServerTarget): Promise<boolean>
     setEnabled(id: string, enabled: boolean, target?: McpHubServerTarget): Promise<McpHubServerSummary>
     test(id: string, target?: McpHubServerTarget): Promise<McpHubTestResult>

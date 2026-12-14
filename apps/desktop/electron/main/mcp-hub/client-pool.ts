@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process'
+import type { McpIntegrationInput } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
 import { assign, createActor, setup, waitFor, type ActorRefFrom } from 'xstate'
 import { safeChildEnvironment } from '../process-utils'
+import { integrationHeaders, prepareIntegration, validateIntegration, type IntegrationAuth } from './integrations'
 import { mcpHubRecordKey, redactError, type McpHubServerRecord } from './store'
 
 const MAX_BYTES = 8 * 1024 * 1024
@@ -22,7 +24,7 @@ const handshake = S.decodeUnknownOption(
     serverInfo: S.optional(S.Struct({ name: S.NonEmptyString, version: S.String })),
   }),
 )
-const tool = S.Struct({ name: S.NonEmptyString, description: S.optional(S.String), inputSchema: S.optional(object) })
+const tool = S.Struct({ name: S.NonEmptyString, description: S.optional(S.String), inputSchema: S.optional(object), annotations: S.optional(S.Struct({ readOnlyHint: S.optional(S.Boolean) })) })
 const block = S.Union([
   S.Struct({ type: S.optional(S.Literal('text')), text: S.String }),
   S.Struct({ type: S.Literal('image'), data: S.NonEmptyString, mimeType: S.NonEmptyString }),
@@ -168,12 +170,14 @@ async function readResponse(response: Response, id: number) {
   }
 }
 
-function httpClient(record: Extract<McpHubServerRecord, { transport: 'http' }>): McpHubClient {
+function httpClient(record: Extract<McpHubServerRecord, { transport: 'http' }>, auth?: IntegrationAuth): McpHubClient {
+  validateIntegration(record)
+  const credentials = record.integration ? integrationHeaders(record.integration, auth) : record.headers
   let session: string | null = null
   let sequence = 0
   const controller = new AbortController()
   function headers() {
-    const values = new Headers(record.headers)
+    const values = new Headers(credentials)
     values.set('content-type', 'application/json')
     values.set('accept', 'application/json, text/event-stream')
     values.set('mcp-protocol-version', version)
@@ -191,11 +195,19 @@ function httpClient(record: Extract<McpHubServerRecord, { transport: 'http' }>):
     })
     if (!response.ok) {
       await response.body?.cancel()
-      throw new Error(`MCP HTTP ${response.status} ${response.statusText}`)
+      throw new Error(record.integration ? `MCP HTTP ${response.status}` : `MCP HTTP ${response.status} ${response.statusText}`)
     }
     session = response.headers.get('mcp-session-id') ?? session
     if (id === undefined) return response.body?.cancel()
-    return readResponse(response, id)
+    if (!record.integration) return readResponse(response, id)
+    try {
+      const payload = await readResponse(response, id)
+      const serialized = JSON.stringify(payload)
+      if (Object.values(credentials ?? {}).some((value) => serialized.includes(value.replace(/^Bearer /, '')))) throw new Error('Credential in response')
+      return payload
+    } catch {
+      throw new RpcError('Integration returned an invalid or unsuccessful response.')
+    }
   }
   return {
     request: post,
@@ -258,7 +270,27 @@ interface Entry {
 
 export class McpHubClientPool {
   private readonly servers = new Map<string, Entry>()
-  constructor(private readonly options: { createClient?: (record: McpHubServerRecord) => McpHubClient } = {}) {}
+  constructor(private readonly options: { createClient?: (record: McpHubServerRecord) => McpHubClient; auth?: IntegrationAuth } = {}) {}
+
+  async activate(input: McpIntegrationInput, save: (record: Extract<McpHubServerRecord, { transport: 'http' }>) => void) {
+    if (!this.options.auth) throw new Error('Secure integration storage unavailable.')
+    const record = await prepareIntegration(input, this.options.auth)
+    // Keep the previous connection live until discovery and atomic persistence both succeed.
+    const candidate = new McpHubClientPool(this.options)
+    const key = mcpHubRecordKey(record.id, 'global')
+    try {
+      const tools = await candidate.connect(record)
+      const entry = candidate.servers.get(key)
+      if (!entry) throw new Error('MCP client disconnected')
+      save(record)
+      void this.disconnect(key).catch(() => {})
+      candidate.servers.delete(key)
+      this.servers.set(key, entry)
+      return { record, tools }
+    } finally {
+      await candidate.closeAll()
+    }
+  }
 
   getState(keyOrRecord: string | Pick<McpHubServerRecord, 'id' | 'scope' | 'projectPath'>) {
     const key = typeof keyOrRecord === 'string' ? keyOrRecord : mcpHubRecordKey(keyOrRecord.id, keyOrRecord.scope, keyOrRecord.projectPath)
@@ -283,9 +315,10 @@ export class McpHubClientPool {
     try {
       await closing
       if (!entry.actor.getSnapshot().matches('connecting')) return
-      const client = this.options.createClient?.(record) ?? (record.transport === 'stdio' ? stdioClient(record, fail) : httpClient(record))
+      const client = this.options.createClient?.(record) ?? (record.transport === 'stdio' ? stdioClient(record, fail) : httpClient(record, this.options.auth))
       entry.client = client
-      const tools = await initialize(client)
+      const discovered = await initialize(client)
+      const tools = record.transport === 'http' && record.integration?.readOnly ? discovered.filter((item) => item.annotations?.readOnlyHint !== false) : discovered
       entry.actor.send({ type: 'ready', tools })
     } catch (error) {
       fail(error)
@@ -335,7 +368,13 @@ export class McpHubClientPool {
     const tools = await ready
     signal?.throwIfAborted()
     if (!entry?.client || entry !== this.servers.get(key)) throw new Error('MCP client disconnected')
-    if (!tools.some((tool) => tool.name === toolName)) throw new Error('Unknown MCP tool')
+    const selected = tools.find((tool) => tool.name === toolName)
+    if (!selected) throw new Error('Unknown MCP tool')
+    if (record.transport === 'http' && record.integration?.id === 'github' && !record.integration.readOnly && !selected.annotations?.readOnlyHint) {
+      const approved = await this.options.auth?.confirmGithubWrite(toolName, args)
+      signal?.throwIfAborted()
+      if (!approved || entry !== this.servers.get(key)) throw new Error('GitHub action not approved or connection changed.')
+    }
     try {
       const response = callResponse(await entry.client.request('tools/call', { name: toolName, arguments: args }, timeoutMs, signal))
       if (response._tag === 'None') throw new Error('Invalid MCP tools/call response')

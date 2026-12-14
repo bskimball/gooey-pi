@@ -205,6 +205,7 @@ const api: ApexApi = {
 	mcpHub: {
 		list: (projectPath) => invoke("mcp-hub:list", projectPath),
 		upsert: (input) => invoke("mcp-hub:upsert", input),
+		connectIntegration: (input) => invoke("mcp-hub:connect-integration", input),
 		remove: (id, target) => invoke("mcp-hub:remove", id, target),
 		setEnabled: (id, enabled, target) => invoke("mcp-hub:set-enabled", id, enabled, target),
 		test: (id, target) => invoke("mcp-hub:test", id, target),

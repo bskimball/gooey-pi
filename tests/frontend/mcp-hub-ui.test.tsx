@@ -12,6 +12,7 @@ import type {
   McpHubServerInput,
   McpHubServerSummary,
   McpHubTestResult,
+  McpIntegrationInput,
 } from '../../apps/desktop/src/types/api'
 
 function setFieldValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -50,6 +51,12 @@ async function flush(): Promise<void> {
   })
 }
 
+function integrationRow(container: HTMLElement, id: McpIntegrationInput['id']): HTMLElement {
+  const row = container.querySelector<HTMLElement>(`[data-mcp-integration="${id}"]`)
+  if (!row) throw new Error(`Missing integration row for ${id}`)
+  return row
+}
+
 function createMockMcpHub(initialServers: McpHubServerSummary[] = []) {
   let servers = [...initialServers]
   const listeners = new Set<() => void>()
@@ -59,6 +66,21 @@ function createMockMcpHub(initialServers: McpHubServerSummary[] = []) {
 
   const api: NonNullable<ApexApi['mcpHub']> = {
     list: vi.fn(async () => [...servers]),
+    connectIntegration: vi.fn(async (input: McpIntegrationInput): Promise<McpHubTestResult> => {
+      const server: McpHubServerSummary = {
+        id: input.id,
+        integration: input.id,
+        scope: 'global',
+        transport: 'http',
+        enabled: true,
+        status: 'connected',
+        toolCount: 3,
+        updatedAt: '2026-04-20T00:00:00.000Z',
+        ...(input.id === 'github' ? { readOnly: !input.allowWrites } : {}),
+      }
+      servers = [...servers.filter((item) => item.scope === 'project' || item.id !== input.id), server]
+      return { ok: true, server, tools: [] }
+    }),
     upsert: vi.fn(async (input: McpHubServerInput): Promise<McpHubTestResult> => {
       const scope = input.scope ?? 'global'
       const summary: McpHubServerSummary = {
@@ -190,7 +212,10 @@ describe('McpHubSection', () => {
     await flush()
 
     expect(container.textContent).toContain('MCP Hub')
-    expect(container.textContent).toContain('add mcp server')
+    const conflict = integrationRow(container, 'github')
+    expect(conflict.textContent).toContain('A custom global server uses')
+    expect(conflict.textContent).toContain('different ID')
+    expect(conflict.querySelector('button')).toBeNull()
 
     const githubCard = container.querySelector<HTMLElement>('[data-mcp-server-id="github"]')!
     expect(githubCard).toBeTruthy()
@@ -207,7 +232,8 @@ describe('McpHubSection', () => {
     expect(linearCard.textContent).toContain('0 tools')
     expect(linearCard.textContent).toContain('https://mcp.linear.app/mcp')
     expect(linearCard.textContent).toContain('Authorization')
-    expect(linearCard.textContent).toContain('HTTP 401 Unauthorized')
+    expect(linearCard.textContent).toContain('Connection failed')
+    expect(linearCard.textContent).not.toContain('HTTP 401 Unauthorized')
   })
 
   it('adds a stdio server and an http server via the collapsible form', async () => {
@@ -217,7 +243,7 @@ describe('McpHubSection', () => {
     act(() => root.render(<McpHubSection />))
     await flush()
 
-    expect(container.textContent).toContain('No MCP servers configured')
+    expect(container.textContent).toContain('No custom servers configured')
 
     // Open form and add a stdio server
     act(() => findButton(container, 'Add server').click())
@@ -313,7 +339,7 @@ describe('McpHubSection', () => {
     expect(container.querySelector('[data-mcp-server-id="executor"]')).toBeTruthy()
   })
 
-  it('prefills Exa Search preset, supports project-only scope, and enables Computer Use', async () => {
+  it('keeps project servers separate from global integrations and enables Computer Use', async () => {
     const mock = createMockMcpHub([])
     const enableCua = vi.fn(async () => {})
     ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
@@ -333,9 +359,13 @@ describe('McpHubSection', () => {
     await flush()
     expect(enableCua).toHaveBeenCalledOnce()
 
-    act(() => findButton(container, 'Add Exa Search').click())
-    expect(findFieldByLabel<HTMLInputElement>(container, 'Server ID').value).toBe('exa')
-    expect(findFieldByLabel<HTMLInputElement>(container, 'Server URL').value).toBe('https://mcp.exa.ai/mcp')
+    expect(container.textContent).toContain('Codex uses native tools first')
+    expect(container.textContent).toContain('Antigravity and Pi use MCP when enabled')
+    act(() => findButton(container, 'Add server').click())
+    act(() => {
+      setFieldValue(findFieldByLabel<HTMLInputElement>(container, 'Server ID'), 'exa')
+      setFieldValue(findFieldByLabel<HTMLInputElement>(container, 'Command'), 'npx')
+    })
 
     const projectRadio = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"], button')).find(
       (el) => el.textContent?.trim() === 'Project only',
@@ -349,13 +379,140 @@ describe('McpHubSection', () => {
       id: 'exa',
       scope: 'project',
       projectPath: '/workspace/pi-desktop',
-      transport: 'http',
+      transport: 'stdio',
       enabled: true,
-      description: 'Exa AI web search & code context',
-      url: 'https://mcp.exa.ai/mcp',
+      command: 'npx',
     })
     const card = container.querySelector<HTMLElement>('[data-mcp-server-id="exa"]')!
     expect(card.textContent).toContain('Project · pi-desktop')
+    expect(findButton(integrationRow(container, 'exa'), 'Connect')).toBeTruthy()
+  })
+
+  it('keeps a legacy custom computer-use server removable and blocks accidental replacement', async () => {
+    const mock = createMockMcpHub([{ id: 'computer-use', scope: 'global', transport: 'stdio', command: 'custom', enabled: true, status: 'idle', toolCount: 0, updatedAt: '2026-04-20T00:00:00.000Z' }])
+    ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
+    act(() => root.render(<McpHubSection onEnableComputerUse={vi.fn()} />))
+    await flush()
+    expect(container.textContent).toContain('A custom server uses')
+    expect(container.textContent).not.toContain('Enable Computer Use')
+    const custom = container.querySelector<HTMLElement>('[data-mcp-server-id="computer-use"]')!
+    expect(findButton(custom, 'Disable')).toBeTruthy()
+    act(() => findButton(custom, 'Remove').click())
+    await flush()
+    expect(container.textContent).toContain('Enable Computer Use')
+  })
+
+  it('requires a masked Exa key, then manages the integration in one global row', async () => {
+    const mock = createMockMcpHub()
+    ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
+    act(() => root.render(<McpHubSection activeProjectPath="/workspace/repo" />))
+    await flush()
+
+    const row = integrationRow(container, 'exa')
+    act(() => findButton(row, 'Connect').click())
+    const key = findFieldByLabel<HTMLInputElement>(row, 'Exa API key')
+    expect(key.type).toBe('password')
+    expect(row.querySelectorAll('input, textarea')).toHaveLength(1)
+    act(() => setFieldValue(key, '   '))
+    act(() => findButton(row, 'Connect & test').click())
+    expect(mock.api.connectIntegration).not.toHaveBeenCalled()
+    act(() => setFieldValue(key, '  test-exa-secret  '))
+    act(() => findButton(row, 'Connect & test').click())
+    await flush()
+    expect(mock.api.connectIntegration).toHaveBeenCalledWith({ id: 'exa', apiKey: 'test-exa-secret' })
+    expect(mock.api.upsert).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain('test-exa-secret')
+    expect(container.querySelector('[data-mcp-server-id="exa"]')).toBeNull()
+    expect(row.textContent).toContain('3 tools')
+
+    act(() => findButton(row, 'Test').click())
+    await flush()
+    expect(mock.api.test).toHaveBeenCalledWith('exa', { scope: 'global', projectPath: undefined })
+    expect(row.textContent).toContain('14 tools')
+    act(() => findButton(row, 'Disable').click())
+    await flush()
+    expect(row.textContent).toContain('Disabled')
+    act(() => findButton(row, 'Enable').click())
+    await flush()
+    expect(mock.api.setEnabled).toHaveBeenLastCalledWith('exa', true, { scope: 'global', projectPath: undefined })
+    act(() => findButton(row, 'Replace').click())
+    const replacement = findFieldByLabel<HTMLInputElement>(row, 'Exa API key')
+    expect(replacement.value).toBe('')
+    act(() => setFieldValue(replacement, 'replacement-key'))
+    act(() => findButton(row, 'Replace & test').click())
+    await flush()
+    expect(mock.api.connectIntegration).toHaveBeenLastCalledWith({ id: 'exa', apiKey: 'replacement-key' })
+    act(() => findButton(row, 'Disconnect').click())
+    await flush()
+    expect(mock.api.remove).toHaveBeenCalledWith('exa', { scope: 'global', projectPath: undefined })
+    expect(findButton(row, 'Connect')).toBeTruthy()
+  })
+
+  it('allows keyless Context7 and keeps IPC failures and invalid headers out of feedback', async () => {
+    const mock = createMockMcpHub()
+    ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
+    act(() => root.render(<McpHubSection />))
+    await flush()
+    const row = integrationRow(container, 'context7')
+    act(() => findButton(row, 'Connect').click())
+    expect(findFieldByLabel<HTMLInputElement>(row, 'Context7 API key').type).toBe('password')
+    act(() => findButton(row, 'Connect & test').click())
+    await flush()
+    expect(mock.api.connectIntegration).toHaveBeenCalledWith({ id: 'context7' })
+    vi.mocked(mock.api.connectIntegration!).mockRejectedValueOnce(new Error('Forbidden: test-context7-secret'))
+    act(() => findButton(row, 'Replace').click())
+    act(() => setFieldValue(findFieldByLabel<HTMLInputElement>(row, 'Context7 API key'), 'test-context7-secret'))
+    act(() => findButton(row, 'Replace & test').click())
+    await flush()
+    expect(mock.api.connectIntegration).toHaveBeenLastCalledWith({ id: 'context7', apiKey: 'test-context7-secret' })
+    expect(container.textContent).toContain('Could not connect')
+    expect(container.textContent).not.toContain('test-context7-secret')
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: 'other', transport: 'http', url: 'https://example.com', headersText: 'private-header' }).error).not.toContain('private-header')
+  })
+
+  it('starts GitHub device sign-in without a token and requires explicit write access for a masked PAT', async () => {
+    const mock = createMockMcpHub()
+    ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
+    act(() => root.render(<McpHubSection />))
+    await flush()
+    const row = integrationRow(container, 'github')
+    act(() => findButton(row, 'Connect').click())
+    expect(row.querySelector('input[type="password"]')).toBeNull()
+    expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
+    act(() => findButton(row, 'Sign in with GitHub').click())
+    await flush()
+    expect(mock.api.connectIntegration).toHaveBeenCalledWith({ id: 'github', allowWrites: false })
+    expect(row.textContent).toContain('Read-only')
+    act(() => findButton(row, 'Replace').click())
+    act(() => findButton(row, 'Use a personal access token').click())
+    const token = findFieldByLabel<HTMLInputElement>(row, 'Personal access token')
+    expect(token.type).toBe('password')
+    act(() => findButton(row, 'Replace & test').click())
+    expect(mock.api.connectIntegration).toHaveBeenCalledTimes(1)
+    act(() => setFieldValue(token, 'github-test-pat'))
+    act(() => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    act(() => findButton(row, 'Replace & test').click())
+    await flush()
+    expect(mock.api.connectIntegration).toHaveBeenLastCalledWith({ id: 'github', token: 'github-test-pat', allowWrites: true })
+    expect(row.textContent).toContain('Writes allowed')
+    expect(container.textContent).not.toContain('github-test-pat')
+    act(() => findButton(row, 'Replace').click())
+    expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
+    expect(row.querySelector('input[type="password"]')).toBeNull()
+  })
+
+  it('offers the PAT fallback when device sign-in is unavailable without echoing IPC details', async () => {
+    const mock = createMockMcpHub()
+    vi.mocked(mock.api.connectIntegration!).mockRejectedValueOnce(new Error('No OAuth client ID. Use a personal access token. private-debug-data'))
+    ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
+    act(() => root.render(<McpHubSection />))
+    await flush()
+    const row = integrationRow(container, 'github')
+    act(() => findButton(row, 'Connect').click())
+    act(() => findButton(row, 'Sign in with GitHub').click())
+    await flush()
+    expect(container.textContent).toContain('Use a personal access token instead')
+    expect(container.textContent).not.toContain('private-debug-data')
   })
 
   it('supports Test, Enable/Disable, Remove, and live updates via onChanged', async () => {
@@ -446,16 +603,26 @@ describe('McpHubSection', () => {
     expect(container.textContent).toContain('Runtime')
     expect(container.querySelector('[aria-label="MCP Hub"]')).toBeNull()
 
-    // With window.apex.mcpHub: renders McpHubSection
-    const mock = createMockMcpHub([])
+    // A generic MCP toggle would leave the persisted setting enabled across restarts.
+    const mock = createMockMcpHub([{
+      id: 'computer-use', managedComputerUse: true, scope: 'global', enabled: true, transport: 'stdio', status: 'connected', toolCount: 5, updatedAt: '2026-04-20T00:00:00.000Z',
+    }])
+    const onUpdate = vi.fn(async () => { mock.setServers([]) })
     ;(window as unknown as { apex?: Partial<ApexApi> }).apex = { mcpHub: mock.api }
     act(() =>
       root.render(
-        <AgentSettings settings={settings} meta={meta} onUpdate={vi.fn()} onRefreshHarnesses={vi.fn(async () => {})} />,
+        <AgentSettings settings={{ ...settings, computerUseEnabled: true }} meta={meta} onUpdate={onUpdate} onRefreshHarnesses={vi.fn(async () => {})} />,
       ),
     )
     await flush()
     expect(container.querySelector('[aria-label="MCP Hub"]')).toBeTruthy()
+    expect(container.querySelectorAll('[data-mcp-server-id="computer-use"]')).toHaveLength(1)
+    expect(container.textContent).not.toContain('Enable Computer Use')
+    act(() => findButton(container, 'Disable Computer Use').click())
+    await flush()
+    expect(onUpdate).toHaveBeenCalledWith({ computerUseEnabled: false })
+    expect(mock.api.setEnabled).not.toHaveBeenCalled()
+    expect(mock.api.remove).not.toHaveBeenCalled()
   })
 
   it('rejects reserved and invalid server IDs in buildMcpHubServerInput', () => {
@@ -497,6 +664,7 @@ describe('McpHubSection', () => {
       ok: true,
       server: {
         id: 'computer-use',
+        managedComputerUse: true,
         scope: 'global',
         transport: 'stdio',
         enabled: true,
@@ -522,12 +690,13 @@ describe('McpHubSection', () => {
     )
     await flush()
 
-    expect(container.textContent).toContain('Temporary IPC failure')
+    expect(container.textContent).toContain('Could not load MCP Hub servers')
+    expect(container.textContent).not.toContain('Temporary IPC failure')
 
     // Background recovery via onChanged clears the error banner
     act(() => mock.emitChanged())
     await flush()
-    expect(container.textContent).not.toContain('Temporary IPC failure')
+    expect(container.textContent).not.toContain('Could not load MCP Hub servers')
 
     // Project scope badge has full projectPath tooltip
     const projCard = container.querySelector<HTMLElement>('[data-mcp-server-id="proj-one"]')!
@@ -544,8 +713,8 @@ describe('McpHubSection', () => {
     await flush()
     expect(container.querySelector('[data-mcp-server-id="global-one"]')).not.toBeNull()
 
-    // Enable Computer Use calls syncComputerUse even when computerUseEnabled was already true
-    act(() => findButton(container, 'Enable Computer Use').click())
+    // Repair the registration without toggling the persisted setting.
+    act(() => findButton(container, 'Repair MCP').click())
     await flush()
     expect(syncComputerUse).toHaveBeenCalledOnce()
     expect(container.querySelector('[data-mcp-server-id="computer-use"]')).not.toBeNull()

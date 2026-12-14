@@ -6,7 +6,7 @@ import { cleanDesignFile, cleanWorkspaceSlug, DESIGN_PRESETS } from 'apex-core/d
 import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
 import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
 import * as Schema from 'effect/Schema'
-import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService } from '../mcp-hub/service'
+import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService, type NativeComputerUse } from '../mcp-hub/service'
 import type { AgentCollaborationBridge } from '../collaboration/agent-bridge'
 import type { AcpMcpServerConfig } from './antigravity-acp'
 import { delegationArgs, NativeToolError, timeoutSec, type NativeMcpOrchestrator } from './orchestration'
@@ -17,7 +17,8 @@ type BrowserAction = (sessionKey: string, params: Record<string, unknown>) => un
 export interface NativeMcpServices {
   collaboration?: Pick<AgentCollaborationBridge, 'registerNativeClaim' | 'bindSession' | 'invokeDirect' | 'revokeToken'>
   orchestrator?: NativeMcpOrchestrator
-  mcpHub?: Pick<McpHubService, 'searchTools' | 'describeTools' | 'callTools' | 'listServers' | 'manage'>
+  mcpHub?: Pick<McpHubService, 'executeHubTool'>
+  codexComputerUse?: (tenant: Readonly<NativeMcpTenant>) => NativeComputerUse | Promise<NativeComputerUse>
   threadHistory?: { read(threadFile: string, options: { offset?: number; limit?: number; query?: string }): unknown }
   git?: {
     status(cwd: string): unknown
@@ -197,7 +198,7 @@ function collaborationTools(call: Collaborate) {
   ]
 }
 
-function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
+function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
   const { cwd } = scope
   const child = scope.isChild || scope.isSubagent
   const tools = []
@@ -225,10 +226,15 @@ function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator
     }))
   }
   if (mcpHub) {
-    tools.push(tool('apex_mcp_search', 'Find tools on enabled global and project MCP Hub servers. Filter by query or server.', searchArgs, args => mcpHub.searchTools({ ...args, projectPath: cwd }), READ_ONLY))
-    tools.push(tool('apex_mcp_describe', 'Read input schemas for up to 20 MCP Hub tools.', describeArgs, args => mcpHub.describeTools(args.items, cwd), READ_ONLY))
-    tools.push(tool('apex_mcp_call', 'Run up to 16 MCP Hub tools concurrently with their arguments.', callArgs, async args => {
-      const results = await mcpHub.callTools(args.calls, cwd)
+    const context = (signal: AbortSignal) => ({
+      callerCwd: cwd,
+      signal,
+      nativeComputerUse: scope.engine === 'codex-app-server' ? () => codexComputerUse?.(scope) ?? 'unknown' : undefined,
+    })
+    tools.push(tool('apex_mcp_search', 'Find tools on enabled global and project MCP Hub servers. Filter by query or server.', searchArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_search', args, context(signal)), READ_ONLY))
+    tools.push(tool('apex_mcp_describe', 'Read input schemas for up to 20 MCP Hub tools.', describeArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_describe', args, context(signal)), READ_ONLY))
+    tools.push(tool('apex_mcp_call', 'Run up to 16 MCP Hub tools concurrently with their arguments.', callArgs, async (args, signal) => {
+      const results = await mcpHub.executeHubTool('apex_mcp_call', args, context(signal))
       const images: Array<{ type: 'image'; data: string; mimeType: string }> = []
       const summary = results.map(({ images: itemImages, ...rest }) => {
         if (itemImages?.length) {
@@ -242,10 +248,10 @@ function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator
       if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}\n[truncated]`
       return { __mcpContent: [{ type: 'text' as const, text }, ...images], isError: results.every(item => !item.ok) }
     }, SAFE_ACTION))
-    tools.push(tool('apex_mcp_list_servers', 'List configured global and project MCP Hub servers and connection status without credentials.', noArgs, () => mcpHub.listServers(cwd), READ_ONLY))
-    if (!child) tools.push(tool('apex_mcp_manage', 'Manage global or project-only MCP servers at user request. Set scope to "project" for project-only servers or "global" for all projects.', manageArgs, args => {
+    tools.push(tool('apex_mcp_list_servers', 'List configured global and project MCP Hub servers and connection status without credentials.', noArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_list_servers', args, context(signal)), READ_ONLY))
+    if (!child) tools.push(tool('apex_mcp_manage', 'Manage global or project-only MCP servers at user request. Set scope to "project" for project-only servers or "global" for all projects.', manageArgs, (args, signal) => {
       if (scope.permissionMode === 'supervised') throw new NativeToolError('Manage MCP servers in Settings while supervised.')
-      return mcpHub.manage(args, cwd)
+      return mcpHub.executeHubTool('apex_mcp_manage', args, context(signal))
     }, SAFE_ACTION))
   }
   if (git) {

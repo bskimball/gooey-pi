@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -93,6 +94,87 @@ it('rejects invalid inputs without overwriting the saved configuration', () => {
   ])
     expect(() => store.upsert(bad)).toThrow()
   expect(new McpHubStore(path).list()).toMatchObject([remote])
+})
+
+it('connects curated servers with fixed destinations, protected credentials and explicit GitHub write approval', async () => {
+  const { store, path } = storeFixture()
+  const key = randomBytes(32)
+  const auth = {
+    encrypt(value: string) {
+      const iv = randomBytes(16)
+      const cipher = createCipheriv('aes-256-ctr', key, iv)
+      return Buffer.concat([iv, cipher.update(value), cipher.final()])
+    },
+    decrypt(value: Buffer) {
+      const decipher = createDecipheriv('aes-256-ctr', key, value.subarray(0, 16))
+      return Buffer.concat([decipher.update(value.subarray(16)), decipher.final()]).toString()
+    },
+    githubSignIn: vi.fn(async () => 'oauth-secret'),
+    confirmGithubWrite: vi.fn(async () => false),
+  }
+  const service = new McpHubService(store, new McpHubClientPool({ auth }))
+  const requests: Array<[string, string | null]> = []
+  const write = { ...echo, name: 'publish', annotations: { readOnlyHint: false } }
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    const headers = new Headers(options.headers)
+    const credential = headers.get('x-api-key') ?? headers.get('authorization')
+    requests.push([url, credential])
+    if (credential === 'bad-secret') return new Response(null, { status: 401, statusText: 'bad-secret' })
+    const { method, id } = JSON.parse(String(options.body))
+    if (!id) return new Response(null, { status: 202 })
+    const result = method === 'initialize' ? {} : method === 'tools/list' ? { tools: [echo, write] } : response
+    return Response.json({ jsonrpc: '2.0', id, result })
+  })
+  cleanup.push(() => {
+    vi.unstubAllGlobals()
+  })
+  cleanup.push(() => service.close())
+  await expect(service.connectIntegration({ id: 'exa', apiKey: 'secret', url: remote.url })).rejects.toThrow(/Invalid/)
+  await expect(service.connectIntegration({ id: 'exa', apiKey: '' })).rejects.toThrow(/Invalid/)
+  expect(requests).toHaveLength(0)
+  const connected = await service.connectIntegration({ id: 'exa', apiKey: 'exa-secret' })
+  expect(connected.server).toMatchObject({ integration: 'exa', status: 'connected' })
+  expect(requests.at(-1)).toEqual(['https://mcp.exa.ai/mcp', 'exa-secret'])
+  await expect(service.connectIntegration({ id: 'exa', apiKey: 'bad-secret' })).rejects.toThrow(/^MCP HTTP 401$/)
+  await expect(service.upsertServer({ ...remote, id: 'exa' })).rejects.toThrow(/settings/)
+  await expect(service.manage({ action: 'remove', id: 'exa' })).rejects.toThrow(/settings/)
+  await service.setEnabled('exa', false)
+  await service.setEnabled('exa', true)
+  const reopened = new McpHubService(new McpHubStore(path), new McpHubClientPool({ auth }))
+  cleanup.push(() => reopened.close())
+  expect((await reopened.testServer('exa')).ok).toBe(true)
+  expect(requests.at(-1)?.[1]).toBe('exa-secret')
+  const persisted = readFileSync(path, 'utf8')
+  writeFileSync(path, persisted.replace('https://mcp.exa.ai/mcp', remote.url))
+  const modified = new McpHubService(new McpHubStore(path), new McpHubClientPool({ auth }))
+  cleanup.push(() => modified.close())
+  const count = requests.length
+  expect((await modified.testServer('exa')).ok).toBe(false)
+  expect(requests).toHaveLength(count)
+  writeFileSync(path, persisted)
+  await service.connectIntegration({ id: 'context7' })
+  expect(requests.at(-1)).toEqual(['https://mcp.context7.com/mcp', null])
+  await service.connectIntegration({ id: 'context7', apiKey: 'ctx-secret' })
+  expect(requests.at(-1)?.[1]).toBe('Bearer ctx-secret')
+  const github = await service.connectIntegration({ id: 'github' })
+  expect(auth.githubSignIn).toHaveBeenCalledWith(false)
+  expect(requests.at(-1)).toEqual(['https://api.githubcopilot.com/mcp/readonly', 'Bearer oauth-secret'])
+  expect(github.tools.map(({ tool }) => tool)).toEqual(['echo'])
+  const calls = [{ server: 'github', tool: 'publish' }]
+  expect(await service.callTools(calls)).toMatchObject([{ ok: false }])
+  expect(auth.confirmGithubWrite).not.toHaveBeenCalled()
+  await service.connectIntegration({ id: 'github', token: 'pat-secret', allowWrites: true })
+  expect(requests.at(-1)).toEqual(['https://api.githubcopilot.com/mcp/', 'Bearer pat-secret'])
+  expect(await service.callTools(calls)).toMatchObject([{ ok: false }])
+  auth.confirmGithubWrite.mockResolvedValueOnce(true)
+  expect(await service.callTools(calls)).toMatchObject([{ ok: true }])
+  expect(auth.confirmGithubWrite).toHaveBeenCalledTimes(2)
+  expect(JSON.stringify([connected, service.listServers(), readFileSync(path, 'utf8')])).not.toContain('-secret')
+  await service.removeServer('github')
+  expect(new McpHubStore(path).get('github')).toBeUndefined()
+  store.upsert({ ...remote, id: 'github' })
+  await expect(service.connectIntegration({ id: 'github' })).rejects.toThrow(/custom server/)
+  expect(auth.githubSignIn).toHaveBeenCalledTimes(1)
 })
 
 it('negotiates HTTP sessions, reads JSON and finishes SSE before the stream closes', async () => {
@@ -431,6 +513,18 @@ it('isolates project-only MCP servers from other projects, lets project override
   expect(managed).toMatchObject({ ok: true, server: { id: 'linear', scope: 'project' } })
   expect(service.listServers(projectB).map((s) => s.id)).toContain('linear')
   expect(service.listServers(projectA).map((s) => s.id)).not.toContain('linear')
+})
+
+it('keeps legacy custom computer-use records manageable without exposing or overwriting them', async () => {
+  const { path } = storeFixture()
+  const custom = { ...remote, id: 'computer-use', scope: 'global', enabled: true, updatedAt: new Date().toISOString() }
+  writeFileSync(path, JSON.stringify([custom]))
+  const service = new McpHubService(new McpHubStore(path))
+  expect(await service.syncComputerUseServer(true, 'cua-driver')).toBeNull()
+  expect(await service.executeHubTool('apex_mcp_list', {})).toEqual([])
+  expect(service.listServers()[0]).toMatchObject({ url: remote.url, enabled: true })
+  expect(await service.setEnabled(custom.id, false)).toMatchObject({ enabled: false })
+  expect(await service.removeServer(custom.id)).toBe(true)
 })
 
 it('preserves image content blocks from MCP servers through Native loopback and Pi extension, and syncs computer-use', async () => {

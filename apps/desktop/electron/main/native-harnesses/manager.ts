@@ -225,6 +225,7 @@ export class NativeHarnessManager {
       subscribeEvents: (listener) => this.subscribe(listener),
     })
     this.mcpBridge = new ApexNativeMcpBridge({ ...(options.mcpServices ?? { git: options.git }), orchestrator: this.delegation,
+      codexComputerUse: ({ runtimeId }) => runtimeId && this.codex ? this.codex.computerUseCapability(this.projections.get(runtimeId)?.backendId ?? runtimeId) : 'unknown',
       threadHistory: { read: async (file, args) => threadHistoryPage(await this.readSession(file), args) },
     })
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)

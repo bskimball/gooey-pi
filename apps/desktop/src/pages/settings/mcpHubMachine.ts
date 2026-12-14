@@ -29,7 +29,7 @@ export interface McpHubMachineContext {
   feedback: McpHubFeedback | null
 }
 
-export function mcpServerKey(server: Pick<McpHubServerSummary, 'id' | 'scope' | 'projectPath'>): string {
+export function mcpServerKey(server: Pick<McpHubServerInput, 'id' | 'scope' | 'projectPath'>): string {
   return server.scope === 'project' ? `project:${server.projectPath ?? ''}:${server.id}` : `global:${server.id}`
 }
 
@@ -61,31 +61,19 @@ export const EXECUTOR_PRESET_DRAFT: McpHubFormDraft = {
   headersText: '',
 }
 
-export const EXA_PRESET_DRAFT: McpHubFormDraft = {
-  scope: 'global',
-  projectPath: '',
-  transport: 'http',
-  id: 'exa',
-  description: 'Exa AI web search & code context',
-  command: '',
-  argsText: '',
-  envText: '',
-  cwd: '',
-  url: 'https://mcp.exa.ai/mcp',
-  headersText: '',
-}
-
 export type McpHubMachineEvent =
   | { type: 'LOAD' }
   | { type: 'LOAD_SUCCEEDED'; servers: McpHubServerSummary[] }
   | { type: 'LOAD_FAILED'; error: string }
   | { type: 'OPEN_FORM'; scope?: McpHubScope; projectPath?: string }
   | { type: 'OPEN_EXECUTOR_PRESET'; scope?: McpHubScope; projectPath?: string }
-  | { type: 'OPEN_EXA_PRESET'; scope?: McpHubScope; projectPath?: string }
   | { type: 'CLOSE_FORM' }
   | { type: 'UPDATE_DRAFT'; fields: Partial<McpHubFormDraft> }
   | { type: 'SET_VALIDATION_ERROR'; error: string }
   | { type: 'SET_FEEDBACK'; feedback: McpHubFeedback }
+  | { type: 'CONNECT_START'; key: string }
+  | { type: 'CONNECT_DONE'; result: McpHubTestResult }
+  | { type: 'CONNECT_FAILED'; error: string }
   | { type: 'SAVE_START' }
   | { type: 'SAVE_DONE'; result: McpHubTestResult }
   | { type: 'SAVE_FAILED'; error: string }
@@ -98,9 +86,9 @@ export type McpHubMachineEvent =
   | { type: 'REMOVE_START'; key: string }
   | { type: 'REMOVE_DONE'; key: string }
   | { type: 'REMOVE_FAILED'; error: string }
-  | { type: 'ENABLE_CUA_START' }
-  | { type: 'ENABLE_CUA_DONE'; server?: McpHubServerSummary; feedback: McpHubFeedback }
-  | { type: 'ENABLE_CUA_FAILED'; error: string }
+  | { type: 'UPDATE_CUA_START' }
+  | { type: 'UPDATE_CUA_DONE'; server?: McpHubServerSummary; feedback: McpHubFeedback }
+  | { type: 'UPDATE_CUA_FAILED'; error: string }
   | { type: 'DISMISS_FEEDBACK' }
 
 export function formatTestFeedback(result: McpHubTestResult): McpHubFeedback {
@@ -114,7 +102,7 @@ export function formatTestFeedback(result: McpHubTestResult): McpHubFeedback {
   }
   return {
     kind: 'error',
-    message: result.error || result.server.lastError || `Could not connect to "${result.server.id}".`,
+    message: `Could not connect to "${result.server.id}". Check the configuration and credentials, then test again.`,
   }
 }
 
@@ -146,8 +134,8 @@ function parseKeyValueLines(
       return {
         error:
           delimiter === '='
-            ? `${label} must use KEY=value format (invalid line: "${line}").`
-            : `${label} must use Header: value format (invalid line: "${line}").`,
+            ? `${label} must use KEY=value format.`
+            : `${label} must use Header: value format.`,
       }
     }
     const key = line.slice(0, index).trim()
@@ -312,13 +300,6 @@ export const mcpHubMachine = setup({
                 validationError: '',
               }),
             },
-            OPEN_EXA_PRESET: {
-              target: 'open',
-              actions: assign({
-                draft: ({ event }) => scopedDraft(EXA_PRESET_DRAFT, event.scope, event.projectPath),
-                validationError: '',
-              }),
-            },
           },
         },
         open: {
@@ -333,12 +314,6 @@ export const mcpHubMachine = setup({
             OPEN_EXECUTOR_PRESET: {
               actions: assign({
                 draft: ({ event }) => scopedDraft(EXECUTOR_PRESET_DRAFT, event.scope, event.projectPath),
-                validationError: '',
-              }),
-            },
-            OPEN_EXA_PRESET: {
-              actions: assign({
-                draft: ({ event }) => scopedDraft(EXA_PRESET_DRAFT, event.scope, event.projectPath),
                 validationError: '',
               }),
             },
@@ -377,6 +352,10 @@ export const mcpHubMachine = setup({
       states: {
         idle: {
           on: {
+            CONNECT_START: {
+              target: 'connecting',
+              actions: assign({ activeServerKey: ({ event }) => event.key, feedback: null }),
+            },
             SAVE_START: {
               target: 'saving',
               actions: assign({ activeServerKey: null, feedback: null, validationError: '' }),
@@ -393,9 +372,28 @@ export const mcpHubMachine = setup({
               target: 'removing',
               actions: assign({ activeServerKey: ({ event }) => event.key, feedback: null }),
             },
-            ENABLE_CUA_START: {
-              target: 'enablingCua',
+            UPDATE_CUA_START: {
+              target: 'updatingCua',
               actions: assign({ activeServerKey: null, feedback: null }),
+            },
+          },
+        },
+        connecting: {
+          on: {
+            CONNECT_DONE: {
+              target: 'idle',
+              actions: assign({
+                servers: ({ context, event }) => upsertServer(context.servers, event.result.server),
+                activeServerKey: null,
+                feedback: ({ event }) => formatTestFeedback(event.result),
+              }),
+            },
+            CONNECT_FAILED: {
+              target: 'idle',
+              actions: assign({
+                activeServerKey: null,
+                feedback: ({ event }) => ({ kind: 'error', message: event.error }),
+              }),
             },
           },
         },
@@ -473,9 +471,9 @@ export const mcpHubMachine = setup({
             },
           },
         },
-        enablingCua: {
+        updatingCua: {
           on: {
-            ENABLE_CUA_DONE: {
+            UPDATE_CUA_DONE: {
               target: 'idle',
               actions: assign({
                 servers: ({ context, event }) => (event.server ? upsertServer(context.servers, event.server) : context.servers),
@@ -483,7 +481,7 @@ export const mcpHubMachine = setup({
                 feedback: ({ event }) => event.feedback,
               }),
             },
-            ENABLE_CUA_FAILED: {
+            UPDATE_CUA_FAILED: {
               target: 'idle',
               actions: assign({
                 activeServerKey: null,

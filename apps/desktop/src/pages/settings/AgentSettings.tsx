@@ -82,6 +82,7 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
           activeProjectPath={activeProjectPath}
           computerUseEnabled={settings.computerUseEnabled}
           onEnableComputerUse={async () => { await onUpdate({ computerUseEnabled: true }) }}
+          onDisableComputerUse={async () => { await onUpdate({ computerUseEnabled: false }) }}
         />
       ) : null}
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>

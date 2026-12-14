@@ -36,6 +36,7 @@ class Server extends EventEmitter {
   kill = vi.fn(() => true)
   frames: ReturnType<typeof read>[] = []
   hold = new Set<string>()
+  plugins: unknown = { marketplaces: [] }
   private count = 0
 
   constructor() {
@@ -49,6 +50,9 @@ class Server extends EventEmitter {
       switch (method) {
         case 'initialize':
           reply({ userAgent: 'codex/0.175.0' })
+          break
+        case 'plugin/installed':
+          reply(this.plugins)
           break
         case 'thread/start':
         case 'thread/fork':
@@ -120,6 +124,32 @@ function fixture(approvalPolicy: 'never' | 'on-request' = 'on-request') {
 const prompt = { type: 'prompt', message: 'Hello' }
 
 describe('Codex app-server', () => {
+  it('uses thread-scoped feature state and blocks Computer Use fallback on disabled, incomplete or malformed reports', async () => {
+    const { client, servers } = fixture()
+    const { runtimeId } = await client.startThread({ cwd })
+    const server = servers[0]
+    server.hold.add('experimentalFeature/list')
+    const feature = { name: 'computer_use', enabled: true, stage: 'stable' }
+    const other = { ...feature, name: 'other' }
+    const plugin = { id: 'computer-use@openai-bundled', installed: true, enabled: true }
+    for (const [result, expected, inventory] of [
+      [{ data: [feature] }, 'available', { marketplaces: [{ plugins: [plugin] }] }],
+      [{ data: [feature] }, 'denied', { marketplaces: [{ plugins: [{ ...plugin, enabled: false }] }] }],
+      [{ data: [feature] }, 'unknown', { marketplaces: [], marketplaceLoadErrors: [{}] }],
+      [{ data: [feature] }, 'unavailable', { marketplaces: [{ plugins: [] }] }],
+      [{ data: [{ ...feature, enabled: false }] }, 'denied'],
+      [{ data: [other], nextCursor: 'next' }, 'unknown'],
+      [{ data: [{}] }, 'unknown'],
+      [{ data: [other], nextCursor: null }, 'unknown'],
+    ] as const) {
+      server.plugins = inventory
+      const capability = client.computerUseCapability(runtimeId)
+      expect(server.last()).toMatchObject({ method: 'experimentalFeature/list', params: { threadId: 't1' } })
+      server.send({ id: server.last()?.id, result })
+      expect(await capability).toBe(expected)
+    }
+  })
+
   it('tags delegated threads and passes the parent turn only on their first turn', async () => {
     const { client, servers } = fixture()
     const child = await client.startThread({ cwd, threadSource: 'subagent', parentTurnId: 'parent', developerInstructions: 'Bounded task' })

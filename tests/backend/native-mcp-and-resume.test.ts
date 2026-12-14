@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { canonicalSessionPath } from '../../packages/core/src/session-paths'
+import { McpHubClientPool } from '../../apps/desktop/electron/main/mcp-hub/client-pool'
+import { McpHubService, type NativeComputerUse } from '../../apps/desktop/electron/main/mcp-hub/service'
+import { McpHubStore } from '../../apps/desktop/electron/main/mcp-hub/store'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
 import { isNativeSessionFile, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, type NativeSessionRecord } from '../../apps/desktop/electron/main/native-harnesses/session-store'
 
@@ -174,8 +177,8 @@ describe('ApexNativeMcpBridge', () => {
   })
 
   it('denies direct management calls from children and supervised tenants', async () => {
-    const manage = vi.fn()
-    bridge = new ApexNativeMcpBridge({ mcpHub: { manage, searchTools: vi.fn(), describeTools: vi.fn(), callTools: vi.fn(), listServers: vi.fn() } })
+    const executeHubTool = vi.fn()
+    bridge = new ApexNativeMcpBridge({ mcpHub: { executeHubTool } })
     await bridge.start()
     const base = { engine: 'codex-app-server' as const, cwd: '/repo' }
     const child = bridge.registerTenant({ ...base, isChild: true })
@@ -184,7 +187,59 @@ describe('ApexNativeMcpBridge', () => {
     expect(JSON.stringify(await rpc(child, 'tools/list'))).not.toContain(call.name)
     expect(await rpc(child, 'tools/call', call)).toMatchObject({ error: { code: -32602 } })
     expect(await rpc(supervised, 'tools/call', call)).toMatchObject({ result: { isError: true } })
-    expect(manage).not.toHaveBeenCalled()
+    expect(executeHubTool).not.toHaveBeenCalled()
+  })
+
+  it('routes Computer Use by trusted capability before discovery, management and mixed dispatch', async ({ onTestFinished }) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'native-hub-'))
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }))
+    const store = new McpHubStore(join(cwd, 'hub.json'))
+    store.registerComputerUse('demo')
+    store.upsert({ id: 'demo', transport: 'stdio', command: 'demo', enabled: true })
+    const pool = new McpHubClientPool()
+    const list = vi.spyOn(pool, 'listTools').mockResolvedValue([{ name: 'echo', inputSchema: { type: 'object' } }])
+    const run = vi.spyOn(pool, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'done' }] })
+    const connect = vi.spyOn(pool, 'connect').mockResolvedValue([])
+    let enabled = true
+    const mcpHub = new McpHubService(store, pool, { computerUseEnabled: () => enabled })
+    let capability: NativeComputerUse = 'unknown'
+    bridge = new ApexNativeMcpBridge({ mcpHub, codexComputerUse: () => capability })
+    await bridge.start()
+    const codex = bridge.registerTenant({ cwd, engine: 'codex-app-server' })
+    const acp = bridge.registerTenant({ cwd, engine: 'antigravity-acp' })
+    const call = (tenant: Tenant, method: string, args = {}) => rpc(tenant, 'tools/call', { name: `apex_mcp_${method}`, arguments: args })
+    const computer = { server: 'computer-use', tool: 'echo' }
+    const demo = { server: 'demo', tool: 'echo' }
+    for (const [method, args] of [['list_servers', {}], ['manage', { action: 'list' }], ['search', {}]] as const) {
+      const response = await call(codex, method, args)
+      expect(response.result.content[0].text).toContain('demo')
+      expect(response.result.content[0].text).not.toContain(computer.server)
+    }
+    const description = await call(codex, 'describe', { items: [computer, demo] })
+    expect(JSON.parse(description.result.content[0].text)).toMatchObject({ tools: [demo], missing: [computer] })
+    expect(list.mock.calls.map(([record]) => record.id)).toEqual(['demo', 'demo'])
+    for (const action of ['test', 'enable', 'remove']) expect((await call(codex, 'manage', { action, id: computer.server })).result.isError).toBe(true)
+    expect(connect).not.toHaveBeenCalled()
+    const args = { calls: [computer, demo] }
+    expect(await call(codex, 'call', { ...args, nativeComputerUse: 'unavailable' })).toMatchObject({ error: { code: -32602 } })
+    for (const status of ['unknown', 'available', 'denied'] as const) {
+      capability = status
+      const result = await call(codex, 'call', args)
+      expect(JSON.parse(result.result.content[0].text)).toMatchObject([{ ...computer, ok: false }, { ...demo, ok: true }])
+    }
+    expect(run.mock.calls.map(([record]) => record.id)).toEqual(['demo', 'demo', 'demo'])
+    const single = { calls: [computer] }
+    expect((await call(acp, 'call', single)).result.content[0].text).toContain('done')
+    expect(await mcpHub.executeHubTool('apex_mcp_call', single, { callerCwd: cwd })).toMatchObject([{ ok: true }])
+    capability = 'unavailable'
+    expect((await call(codex, 'call', single)).result.content[0].text).toContain('done')
+    enabled = false
+    expect((await call(acp, 'call', single)).result.content[0].text).toContain('disabled')
+    enabled = true
+    expect(() => store.upsert({ id: computer.server, scope: 'project', projectPath: cwd, transport: 'stdio', command: 'demo', enabled: true })).toThrow(/Settings/)
+    store.setEnabled(computer.server, false)
+    expect((await call(codex, 'call', single)).result.content[0].text).toContain('disabled')
+    expect(run).toHaveBeenCalledTimes(6)
   })
 
   it('rejects missing, wrong, swapped and revoked credentials without affecting other tenants', async () => {

@@ -129,6 +129,8 @@ import { DesignBridge } from "./design/agent-bridge";
 import { installDesignFrameProtocol } from "./design/frame-protocol";
 import { DesignStoreService } from "./design/store";
 import { McpHubAgentBridge } from "./mcp-hub/agent-bridge";
+import { McpHubClientPool } from "./mcp-hub/client-pool";
+import { githubSignIn } from "./mcp-hub/github-auth";
 import { McpHubService } from "./mcp-hub/service";
 import { McpHubStore } from "./mcp-hub/store";
 import { SkillPreferencesStore } from "./plugins/skill-preferences";
@@ -1266,7 +1268,38 @@ async function bootstrap(): Promise<void> {
 	});
 	const localDesignStore = new DesignStoreService();
 	designStore = localDesignStore;
-	const localMcpHub = new McpHubService(new McpHubStore(join(userDataPath, "mcp-hub.json")));
+	function requireSecureStorage() {
+		if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && ["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend()))) {
+			throw new Error("Unlock a secure OS credential store before connecting this integration.");
+		}
+	}
+	const hubPool = new McpHubClientPool({
+		auth: {
+			encrypt(value) {
+				requireSecureStorage();
+				return safeStorage.encryptString(value);
+			},
+			decrypt(value) {
+				requireSecureStorage();
+				return safeStorage.decryptString(value);
+			},
+			githubSignIn,
+			async confirmGithubWrite(tool, args) {
+				const { response } = await dialog.showMessageBox({
+					type: "warning",
+					message: `Allow GitHub action ${tool}?`,
+					detail: JSON.stringify(args, null, 2),
+					buttons: ["Cancel", "Allow once"],
+					defaultId: 0,
+					cancelId: 0,
+				});
+				return response === 1;
+			},
+		},
+	});
+	const localMcpHub = new McpHubService(new McpHubStore(join(userDataPath, "mcp-hub.json")), hubPool, {
+		computerUseEnabled: () => stateStore.getSettings().computerUseEnabled,
+	});
 	mcpHubService = localMcpHub;
 	if (stateStore.getSettings().computerUseEnabled && cuaDriver.executable()) {
 		await localMcpHub.syncComputerUseServer(cuaDriver.executable(), true);
