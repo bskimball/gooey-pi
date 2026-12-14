@@ -2,19 +2,28 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CommandPalette } from '../../apps/desktop/src/components/CommandPalette'
 import { Composer } from '../../apps/desktop/src/components/Composer'
+import { RunConfigSection } from '../../apps/desktop/src/components/inspector/RunConfigSection'
 import { NativePermissionToggle } from '../../apps/desktop/src/components/NativeEngineControl'
 import { SpecialistsPanel } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
+import { UserMessage } from '../../apps/desktop/src/components/transcript/messages'
+import { appendCapabilityRouting } from '../../apps/desktop/src/lib/capability-mentions'
+import { availableCommands } from '../../apps/desktop/src/lib/composer-commands'
 import {
   buildModelMentionCandidates,
   buildModelMentionNote,
   filterModelMentionCandidates,
   findModelMentions,
+  MODEL_ROUTING_BEGIN,
+  MODEL_ROUTING_END,
+  stripModelRoutingNote,
 } from '../../apps/desktop/src/lib/model-mentions'
 import type {
   ApexApi,
   ApexModelDescriptor,
   ApexProviderDescriptor,
+  SkillRecord,
   TranscriptMessage,
 } from '../../apps/desktop/src/types/api'
 
@@ -211,6 +220,7 @@ describe('Native frontend parity UI', () => {
 
     const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
     expect(textarea.placeholder).toContain('@ files & models')
+    expect(textarea.placeholder).toContain('$ skills')
 
     await act(async () => {
       setNativeValue(textarea, 'Review with @ter')
@@ -379,7 +389,12 @@ describe('Native frontend parity UI', () => {
       sendBtn.click()
     })
 
-    expect(messageNativeTask).toHaveBeenCalledWith('task-native-1', 'Focus on null bytes')
+    expect(messageNativeTask).toHaveBeenCalledWith(
+      'task-native-1',
+      'Focus on null bytes',
+      'native-parent-1',
+      'native://codex/subagent/task-native-1',
+    )
     expect(input!.value).toBe('')
     expect(readSession.mock.calls.length).toBeGreaterThan(initialReads)
 
@@ -425,5 +440,226 @@ describe('Native frontend parity UI', () => {
       )
     })
     expect(container.querySelector('form[aria-label^="Message "]')).toBeNull()
+  })
+
+  it('wraps @model delegation hints in sentinel markers and strips them from UserMessage', async () => {
+    const [terra] = findModelMentions('@terra check this', MODELS)
+    const note = buildModelMentionNote([terra])!
+    expect(note).toContain(MODEL_ROUTING_BEGIN)
+    expect(note).toContain(MODEL_ROUTING_END)
+
+    const sent = `Ask @terra to review\n\n${note}`
+    expect(stripModelRoutingNote(sent)).toBe('Ask @terra to review')
+
+    const msg: TranscriptMessage = {
+      id: 'u-model-hint',
+      role: 'user',
+      parts: [{ type: 'text', text: sent }],
+    }
+    await act(async () => {
+      root.render(<UserMessage message={msg} />)
+    })
+
+    expect(container.textContent).toContain('Ask @terra to review')
+    expect(container.textContent).not.toContain('Delegation hint')
+    expect(container.textContent).not.toContain(MODEL_ROUTING_BEGIN)
+  })
+
+  it('gives project skills precedence over global skills and filters Pi-only @ capabilities in Native mode', async () => {
+    const globalSkill: SkillRecord = {
+      id: 'user:deploy',
+      name: 'deploy',
+      description: 'Global deploy',
+      kind: 'skill',
+      location: 'user',
+      enabled: true,
+      path: '/home/.pi/skills/deploy/SKILL.md',
+    }
+    const projectSkill: SkillRecord = {
+      id: 'project:deploy',
+      name: 'deploy',
+      description: 'Project deploy',
+      kind: 'skill',
+      location: 'project',
+      enabled: true,
+      path: '/repo/.agents/skills/deploy/SKILL.md',
+    }
+    const piExtension: SkillRecord = {
+      id: 'ext:pi-only',
+      name: 'pi-ext',
+      description: 'Pi extension',
+      kind: 'extension',
+      location: 'user',
+      enabled: true,
+    }
+
+    const routed = appendCapabilityRouting('Run $deploy now', [globalSkill, projectSkill])
+    expect(routed).toContain('/repo/.agents/skills/deploy/SKILL.md')
+    expect(routed).not.toContain('/home/.pi/skills/deploy/SKILL.md')
+
+    await act(async () => {
+      root.render(
+        <Composer
+          busy={false}
+          harness="native"
+          shortName="Apex"
+          model="codex/gpt-6.3-astra"
+          effort="high"
+          modelsByProvider={MODELS_BY_PROVIDER}
+          providers={PROVIDERS}
+          reasoningLevels={['low', 'medium', 'high']}
+          fast={false}
+          fastSupported={true}
+          fastAvailable={true}
+          imageInputSupported={true}
+          skills={[globalSkill, projectSkill, piExtension]}
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          onFastChange={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+        />,
+      )
+    })
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
+    await act(async () => {
+      setNativeValue(textarea, '@pi-ext')
+      textarea.setSelectionRange(7, 7)
+      textarea.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+    expect(container.querySelector('[role="listbox"]')).toBeNull()
+
+    await act(async () => {
+      setNativeValue(textarea, '$dep')
+      textarea.setSelectionRange(4, 4)
+      textarea.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+    const listbox = container.querySelector('[role="listbox"]')
+    expect(listbox?.textContent).toContain('$deploy')
+    expect(listbox?.textContent).toContain('Project deploy')
+  })
+
+  it('returns Native fallback commands instead of Pi catalog commands, gates Scheduled in CommandPalette, and keeps RunConfigSection off Pi config', async () => {
+    const piPrompt: SkillRecord = {
+      id: 'p1',
+      name: 'pi-template',
+      description: 'Pi prompt',
+      kind: 'prompt',
+      location: 'user',
+      enabled: true,
+    }
+    const codexCmds = availableCommands('native', undefined, [piPrompt], 'codex-app-server').map((c) => c.name)
+    expect(codexCmds).toContain('compact')
+    expect(codexCmds).toContain('plan')
+    expect(codexCmds).toContain('clear')
+    expect(codexCmds).not.toContain('goal')
+    expect(codexCmds).not.toContain('pi-template')
+
+    const agyCmds = availableCommands('native', undefined, [piPrompt], 'antigravity-acp').map((c) => c.name)
+    expect(agyCmds).toContain('goal')
+
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open
+          harness="native"
+          projects={[]}
+          sessions={[]}
+          onClose={vi.fn()}
+          onNavigate={vi.fn()}
+          onNewSession={vi.fn()}
+          onPreviousSession={vi.fn()}
+          onToggleSidebar={vi.fn()}
+          onToggleTerminal={vi.fn()}
+          onOpenBrowser={vi.fn()}
+          onOpenInspectorTab={vi.fn()}
+          onSelectSession={vi.fn()}
+          onSelectProject={vi.fn()}
+        />,
+      )
+    })
+    expect(document.body.textContent).not.toContain('Open Scheduled')
+    expect(document.body.textContent).toContain('Open Capabilities')
+
+    const effectiveConfig = vi.fn(async () => ({ instructionSources: [], skillDirs: [], injectedCapabilities: [] }))
+    window.apex = { runtime: { effectiveConfig } } as unknown as ApexApi
+    await act(async () => {
+      root.render(<RunConfigSection harness="native" runtime={null} cwd="/repo" sessionKey="native://codex/thr-1" />)
+    })
+    expect(effectiveConfig).not.toHaveBeenCalled()
+  })
+
+  it('rolls back uncontrolled permissionMode toggle on command error and delegates cleanly when controlled', async () => {
+    const command = vi.fn(async () => { throw new Error('Permission change failed') })
+    window.apex = { agent: { command } } as unknown as ApexApi
+
+    await act(async () => {
+      root.render(
+        <Composer
+          busy={false}
+          harness="native"
+          runtimeId="rt-fail"
+          permissionMode="full"
+          model="codex/gpt-6.3-astra"
+          effort="high"
+          modelsByProvider={MODELS_BY_PROVIDER}
+          providers={PROVIDERS}
+          reasoningLevels={['low', 'medium', 'high']}
+          fast={false}
+          fastSupported={true}
+          fastAvailable={true}
+          imageInputSupported={true}
+          skills={[]}
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          onFastChange={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+        />,
+      )
+    })
+
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[aria-label^="Permission mode:"]')!
+    await act(async () => {
+      toggleBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(toggleBtn.textContent).toContain('Full access')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not update permission mode')
+
+    const onChangePermissionMode = vi.fn()
+    await act(async () => {
+      root.render(
+        <Composer
+          busy={false}
+          harness="native"
+          runtimeId="rt-ctrl"
+          permissionMode="full"
+          onChangePermissionMode={onChangePermissionMode}
+          model="codex/gpt-6.3-astra"
+          effort="high"
+          modelsByProvider={MODELS_BY_PROVIDER}
+          providers={PROVIDERS}
+          reasoningLevels={['low', 'medium', 'high']}
+          fast={false}
+          fastSupported={true}
+          fastAvailable={true}
+          imageInputSupported={true}
+          skills={[]}
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          onFastChange={vi.fn()}
+          onSend={vi.fn()}
+          onStop={vi.fn()}
+        />,
+      )
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label^="Permission mode:"]')!.click()
+    })
+    expect(onChangePermissionMode).toHaveBeenCalledWith('supervised')
+    expect(container.querySelector<HTMLButtonElement>('[aria-label^="Permission mode:"]')?.textContent).toContain('Full access')
   })
 })

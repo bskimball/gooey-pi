@@ -168,15 +168,33 @@ export function findModelMentions(
   return found
 }
 
-/** Formats a concise delegation routing hint appended to outgoing Native prompts. */
+export const MODEL_ROUTING_BEGIN = '===== BEGIN APEX MODEL ROUTING ====='
+export const MODEL_ROUTING_END = '===== END APEX MODEL ROUTING ====='
+
+/** Formats a concise delegation routing hint wrapped in hidden sentinel delimiters for outgoing Native prompts. */
 export function buildModelMentionNote(
   mentions: readonly ModelMentionCandidate[],
 ): string | undefined {
   if (!mentions.length) return undefined
-  if (mentions.length === 1) {
-    const [mention] = mentions
-    return `[Delegation hint: The user referenced @${mention.token} (${mention.key}). Delegate the relevant work to that exact model via apex_delegate_task without changing the active thread model.]`
+  const body =
+    mentions.length === 1
+      ? `[Delegation hint: The user referenced @${mentions[0].token} (${mentions[0].key}). Delegate the relevant work to that exact model via apex_delegate_task without changing the active thread model.]`
+      : `[Delegation hint: The user referenced ${mentions.map((mention) => `@${mention.token} (${mention.key})`).join(', ')}. Delegate the relevant work to those exact models via apex_delegate_task without changing the active thread model.]`
+  return `${MODEL_ROUTING_BEGIN}\n${body}\n${MODEL_ROUTING_END}`
+}
+
+export function splitModelRoutingNote(text: string): { text: string; block: string | null } {
+  const begin = text.indexOf(MODEL_ROUTING_BEGIN)
+  if (begin === -1) return { text, block: null }
+  const end = text.indexOf(MODEL_ROUTING_END, begin)
+  if (end === -1) return { text, block: null }
+  const block = text.slice(begin, end + MODEL_ROUTING_END.length)
+  return {
+    text: `${text.slice(0, begin)}${text.slice(end + MODEL_ROUTING_END.length)}`.trim(),
+    block,
   }
-  const refs = mentions.map((mention) => `@${mention.token} (${mention.key})`).join(', ')
-  return `[Delegation hint: The user referenced ${refs}. Delegate the relevant work to those exact models via apex_delegate_task without changing the active thread model.]`
+}
+
+export function stripModelRoutingNote(text: string): string {
+  return splitModelRoutingNote(text).text
 }

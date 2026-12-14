@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { createSessionSummarySelector, extractPiSessionWidgets } from '../../apps/desktop/src/components/inspector/session-summary'
 import { extractPiSpecialistSessions } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
 import { createReadinessSelector } from '../../apps/desktop/src/components/inspector/readiness'
+import { editDiffLines, isEditTool } from '../../apps/desktop/src/components/transcript/edit-diff'
 import { isSubagentTool, pairSubagentCalls } from '../../apps/desktop/src/components/transcript/subagent-lane'
+import { toolPreview } from '../../apps/desktop/src/components/transcript/timeline'
 import { normalizeNativeToolName } from '../../packages/core/src/specialists/records'
 import type { MessagePart, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -80,7 +82,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(widgets[0]).toMatchObject({
       id: 'call-sync-1',
       taskId: 'ntask-1',
-      agent: 'Antigravity',
+      agent: 'Agent · Neon',
       model: 'antigravity/gemini-4-neon',
       mission: 'Audit the IPC bridge for race conditions',
       status: 'done',
@@ -153,8 +155,8 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     const whileRunning = extractPiSpecialistSessions([message('m1', startParts)])
     expect(whileRunning).toHaveLength(2)
     expect(whileRunning.map((s) => ({ taskId: s.taskId, agent: s.agent, status: s.status }))).toEqual([
-      { taskId: 'ntask-a', agent: 'Antigravity', status: 'running' },
-      { taskId: 'ntask-b', agent: 'Codex', status: 'running' },
+      { taskId: 'ntask-a', agent: 'Agent · Neon', status: 'running' },
+      { taskId: 'ntask-b', agent: 'Agent · Astra', status: 'running' },
     ])
     expect(whileRunning[0]!.finalReport).toBeUndefined()
     expect(whileRunning[0]!.messages[1]?.streaming).toBe(true)
@@ -384,7 +386,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     const summary = selectSummary(messages)
     expect(summary.specialists).toHaveLength(1)
     expect(summary.specialists[0]).toMatchObject({
-      agent: 'Neon',
+      agent: 'Agent · Neon',
       model: 'antigravity/gemini-4-neon',
       status: 'running',
     })
@@ -475,5 +477,116 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
       ['lint', 'passed', 0],
       ['typecheck', 'passed', 0],
     ])
+  })
+
+  it('recognizes Codex commandExecution, fileChange, and prefixed native delegation tools in Readiness', () => {
+    const selectReadiness = createReadinessSelector()
+    const messages: TranscriptMessage[] = [
+      { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Run checks and review' }] },
+      message('a1', [
+        { type: 'toolCall', id: 'fc-1', name: 'fileChange', args: { changes: [{ path: 'src/a.ts', diff: '+1' }] } },
+        { type: 'toolResult', name: 'fileChange', text: 'ok' },
+        { type: 'toolCall', id: 'sh-1', name: 'commandExecution', args: { command: 'npm test' } },
+        { type: 'toolResult', name: 'commandExecution', text: 'ok' },
+        {
+          type: 'toolCall',
+          id: 'rev-1',
+          name: 'mcp__apex__apex_delegate_task',
+          args: { role: 'oracle', task: 'Review diff', wait: true },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({ taskId: 'ntask_1', status: 'done', report: 'Verdict: PASS' }),
+        },
+      ]),
+    ]
+    const readiness = selectReadiness(messages)
+    expect(readiness.lastEditIndex).toBe(0)
+    expect(readiness.checks).toEqual([{ kind: 'test', outcome: 'passed', changesSince: 0 }])
+    expect(readiness.reviews).toEqual([{ agent: 'oracle', verdict: 'PASS', changesSince: 0 }])
+  })
+
+  it('extracts inline edit diffs and readable previews for Codex fileChange and Antigravity file edits', () => {
+    expect(isEditTool('fileChange')).toBe(true)
+    expect(isEditTool('replace_file_content')).toBe(true)
+
+    const codexCall: Extract<MessagePart, { type: 'toolCall' }> = {
+      type: 'toolCall',
+      id: 'fc-diff',
+      name: 'fileChange',
+      args: {
+        changes: [
+          { path: 'src/foo.ts', kind: 'update', diff: '@@ -1,2 +1,2 @@\n-const a = 1\n+const a = 2\n' },
+          { path: 'src/bar.ts', kind: 'create', content: 'export const b = 3\n' },
+        ],
+      },
+    }
+    expect(toolPreview(codexCall)).toBe('src/foo.ts, src/bar.ts')
+    const codexDiff = editDiffLines(codexCall)
+    expect(codexDiff.some((l) => l.kind === 'remove' && l.text === 'const a = 1')).toBe(true)
+    expect(codexDiff.some((l) => l.kind === 'add' && l.text === 'const a = 2')).toBe(true)
+    expect(codexDiff.some((l) => l.kind === 'add' && l.text === 'export const b = 3')).toBe(true)
+
+    const agyCall: Extract<MessagePart, { type: 'toolCall' }> = {
+      type: 'toolCall',
+      id: 'agy-edit',
+      name: 'replace_file_content',
+      args: {
+        TargetFile: 'src/baz.ts',
+        TargetContent: 'oldLine()',
+        ReplacementContent: 'newLine()',
+      },
+    }
+    expect(toolPreview(agyCall)).toBe('src/baz.ts')
+    const agyDiff = editDiffLines(agyCall)
+    expect(agyDiff).toEqual([
+      { kind: 'remove', text: 'oldLine()' },
+      { kind: 'add', text: 'newLine()' },
+    ])
+  })
+
+  it('pairs parallel apex_task_wait({ taskIds }) with all matched start lanes and absorbs the wait call', () => {
+    const startA: MessagePart = {
+      type: 'toolCall',
+      id: 'c-a',
+      name: 'mcp__apex__apex_delegate_task',
+      args: { task: 'Task A', wait: false },
+    }
+    const resA: MessagePart = {
+      type: 'toolResult',
+      name: 'mcp__apex__apex_delegate_task',
+      text: JSON.stringify({ taskId: 'ntask_1', status: 'running' }),
+    }
+    const startB: MessagePart = {
+      type: 'toolCall',
+      id: 'c-b',
+      name: 'apex/apex_delegate_task',
+      args: { task: 'Task B', wait: false },
+    }
+    const resB: MessagePart = {
+      type: 'toolResult',
+      name: 'apex/apex_delegate_task',
+      text: JSON.stringify({ taskId: 'ntask_2', status: 'running' }),
+    }
+    const waitCall: MessagePart = {
+      type: 'toolCall',
+      id: 'c-wait-both',
+      name: 'mcp__apex__apex_task_wait',
+      args: { taskIds: ['ntask_1', 'ntask_2'] },
+    }
+    const waitRes: MessagePart = {
+      type: 'toolResult',
+      name: 'mcp__apex__apex_task_wait',
+      text: JSON.stringify({
+        settled: [{ taskId: 'ntask_1', status: 'done', report: 'Done A' }],
+        stillRunning: ['ntask_2'],
+      }),
+    }
+    const paired = pairSubagentCalls([startA, resA, startB, resB, waitCall, waitRes])
+    expect(paired.absorbed.has(waitCall)).toBe(true)
+    expect(paired.absorbed.has(waitRes)).toBe(true)
+    expect(paired.followUps.get(startA)).toHaveLength(1)
+    expect(paired.followUps.get(startB)).toHaveLength(1)
   })
 })

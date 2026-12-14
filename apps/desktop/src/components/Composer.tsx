@@ -3,7 +3,7 @@ import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { appendTaskContext, EXCERPT_LIMIT, useTaskWorkflowContext, type TaskExcerpt } from '@/lib/task-context';
 import { cleanRequestErrorDetail } from "@/app/workspace";
@@ -30,8 +30,8 @@ import {
 	selectableModels,
 } from "@/lib/composer-commands";
 import { parsePiModeCommand } from "@/lib/harness";
-import { buildModelMentionNote, findModelMentions } from "@/lib/model-mentions";
-import { isNativeModelKey } from "@/lib/native-engine";
+import { buildModelMentionNote, findModelMentions, MODEL_ROUTING_BEGIN, MODEL_ROUTING_END } from "@/lib/model-mentions";
+import { engineForModelKey, isNativeModelKey } from "@/lib/native-engine";
 import { formatFileMention, mentionPathForFile } from "@/lib/file-mentions";
 import {
 	clearComposerDraft,
@@ -77,6 +77,7 @@ import type {
 import { ActiveConfigOverview } from "./ActiveConfigOverview";
 import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPicker";
 import { ComposerQueue } from "./ComposerQueue";
+import { arrivalMotionProps, useInstantMotion } from "./ContentMotion";
 import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
@@ -299,14 +300,7 @@ export const Composer = memo(function Composer({
 	insertDraft,
 	onDraftInserted,
 }: ComposerProps) {
-	const instant =
-		Boolean(useReducedMotion()) ||
-		(typeof document !== "undefined" &&
-			document.documentElement.classList.contains("reduce-motion")) ||
-		Boolean(
-			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-				.IS_REACT_ACT_ENVIRONMENT,
-		);
+	const instant = useInstantMotion();
 	const actionClusterId = useId();
 	const slideTransition = instant
 		? { duration: 0 }
@@ -318,24 +312,49 @@ export const Composer = memo(function Composer({
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const settingsTriggerRef = useRef<HTMLButtonElement>(null);
 	const dockRef = useRef<HTMLDivElement>(null);
-	const isNativeHarness = harness === "native" || isNativeModelKey(model);
-	const [optimisticPermissionMode, setOptimisticPermissionMode] =
+	const isNative = harness === "native" || isNativeModelKey(model);
+	const showNativeControls = isNative && !conversationOnly;
+	const showUtilities = showNativeControls || executingModel?.isFallback;
+	const [localPermissionMode, setLocalPermissionMode] =
 		useState<NativePermissionMode>(() => permissionMode ?? "full");
 	useEffect(() => {
-		setOptimisticPermissionMode(permissionMode ?? "full");
+		setLocalPermissionMode(permissionMode ?? "full");
 	}, [permissionMode, draftKey]);
+	const effectivePermissionMode: NativePermissionMode = onChangePermissionMode
+		? (permissionMode ?? "full")
+		: localPermissionMode;
 	const handlePermissionModeChange = (nextMode: NativePermissionMode) => {
-		setOptimisticPermissionMode(nextMode);
 		if (onChangePermissionMode) {
-			void onChangePermissionMode(nextMode);
-		} else if (
+			void Promise.resolve(onChangePermissionMode(nextMode)).catch((error) => {
+				if (!mountedRef.current) return;
+				const detail = cleanRequestErrorDetail(error);
+				setAttachmentError(
+					detail
+						? `Could not update permission mode (${detail.replace(/[.]+$/, "")}).`
+						: "Could not update permission mode.",
+				);
+			});
+			return;
+		}
+		const previousMode = localPermissionMode;
+		setLocalPermissionMode(nextMode);
+		if (
 			runtimeId &&
 			typeof window !== "undefined" &&
 			window.apex?.agent?.command
 		) {
 			void window.apex.agent
 				.command(runtimeId, { type: "set_permission_mode", mode: nextMode })
-				.catch(() => undefined);
+				.catch((error) => {
+					if (!mountedRef.current) return;
+					setLocalPermissionMode(previousMode);
+					const detail = cleanRequestErrorDetail(error);
+					setAttachmentError(
+						detail
+							? `Could not update permission mode (${detail.replace(/[.]+$/, "")}).`
+							: "Could not update permission mode.",
+					);
+				});
 		}
 	};
 	const modeController = usePiModeController(
@@ -386,6 +405,9 @@ export const Composer = memo(function Composer({
 	);
 	const [caret, setCaret] = useState(() => value.length);
 	const [sessionReferenceIds, setSessionReferenceIds] = useState<
+		ReadonlyMap<string, string>
+	>(() => new Map());
+	const [selectedSkillIds, setSelectedSkillIds] = useState<
 		ReadonlyMap<string, string>
 	>(() => new Map());
 	const [terminalSelectionOpen, setTerminalSelectionOpen] = useState(false);
@@ -579,6 +601,7 @@ export const Composer = memo(function Composer({
 		value,
 		caret,
 		harness,
+		engine: isNative ? engineForModelKey(model) : undefined,
 		fileRoot,
 		sessions,
 		resumeSessions,
@@ -615,6 +638,13 @@ export const Composer = memo(function Composer({
 		rememberSession: (session) =>
 			setSessionReferenceIds((current) =>
 				new Map(current).set(session.title.trim().toLocaleLowerCase(), session.id),
+			),
+		rememberSkill: (skill) =>
+			setSelectedSkillIds((current) =>
+				new Map(current).set(
+					`${capabilityTrigger(skill)}${skill.name.trim().toLocaleLowerCase()}`,
+					skill.id,
+				),
 			),
 		onModelChange,
 		onEffortChange,
@@ -834,11 +864,12 @@ export const Composer = memo(function Composer({
 			enabledSkills.filter(
 				(skill) =>
 					capabilityTrigger(skill) === "$" ||
-					!sessionTitles.has(skill.name.trim().toLocaleLowerCase()),
+					(!isNative && !sessionTitles.has(skill.name.trim().toLocaleLowerCase())),
 			),
+			selectedSkillIds,
 		);
 		const modelMentionNote =
-			isNativeHarness && !commandDraft
+			isNative && !commandDraft
 				? buildModelMentionNote(
 						findModelMentions(
 							prompt,
@@ -847,7 +878,9 @@ export const Composer = memo(function Composer({
 					)
 				: undefined;
 		const promptWithModelMentions = modelMentionNote
-			? `${promptWithCapabilities}\n\n${modelMentionNote}`
+			? `${promptWithCapabilities
+					.replaceAll(MODEL_ROUTING_BEGIN, "[model routing boundary omitted]")
+					.replaceAll(MODEL_ROUTING_END, "[model routing boundary omitted]")}\n\n${modelMentionNote}`
 			: promptWithCapabilities;
 		const sentAnnotations = commandDraft ? [] : currentAnnotations;
 		const sentLocalAnnotationIds = commandDraft ? [] : visibleAnnotations.map((a) => a.id);
@@ -965,6 +998,13 @@ export const Composer = memo(function Composer({
 		}
 	};
 
+	const shortcutHint = (
+		<ComposerShortcutHint
+			visible={busy && dictation.state !== "recording"}
+			instant={instant}
+			enterAction={messageEnterAction}
+		/>
+	);
 	const submitDisabled =
 		(!value.trim() &&
 			images.length === 0 &&
@@ -997,7 +1037,7 @@ export const Composer = memo(function Composer({
 			</AnimatePresence>
 			<div
 				ref={dockRef}
-				className={`composer ${stylex.props(composerMarker, styles.composer, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
+				className={`composer ${stylex.props(composerMarker, styles.composer, showUtilities && styles.withUtilities, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
 				{...imageAttachments.dragHandlers}
 			>
 				{busy || admitting ? <ComposerBusyIndicator /> : null}
@@ -1177,8 +1217,8 @@ export const Composer = memo(function Composer({
 										? "Send a follow-up…"
 										: admitting
 											? `Starting ${shortName}…`
-											: isNativeHarness
-												? `Ask ${shortName} anything  ·  @ files & models  / commands`
+											: isNative
+												? `Ask ${shortName} anything  ·  @ files & models  / commands  $ skills`
 												: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
 						}
 						aria-label={`Message ${shortName}`}
@@ -1215,7 +1255,7 @@ export const Composer = memo(function Composer({
 						}}
 						onKeyDown={(event) => {
 							if (
-								isNativeHarness &&
+								isNative &&
 								!conversationOnly &&
 								(event.metaKey || event.ctrlKey) &&
 								event.shiftKey &&
@@ -1225,7 +1265,7 @@ export const Composer = memo(function Composer({
 							) {
 								event.preventDefault();
 								handlePermissionModeChange(
-									optimisticPermissionMode === "supervised"
+									effectivePermissionMode === "supervised"
 										? "full"
 										: "supervised",
 								);
@@ -1327,8 +1367,8 @@ export const Composer = memo(function Composer({
 											: menu === "mention"
 												? mentionsSkills
 													? "Skills"
-													: isNativeHarness
-														? "Models, files, sessions, and capabilities"
+													: isNative
+														? "Models, files, and sessions"
 														: "Files, sessions, and capabilities"
 												: "Add context"
 								}
@@ -1384,8 +1424,8 @@ export const Composer = memo(function Composer({
 								? `${images.length + unsupportedFiles.length} file${images.length + unsupportedFiles.length === 1 ? "" : "s"} attached.`
 								: ""}
 				</p>
-				<div className={`composer__footer ${stylex.props(styles.footer, [responsiveStyles.composerFooter, responsiveLayoutStyles.composerFooter]).className ?? ""}`}>
-					<div className={`composer__controls ${stylex.props(styles.controls, (settingsOpen || Boolean(menu)) && styles.controlsOpen, [responsiveStyles.composerControls, responsiveLayoutStyles.composerControls]).className ?? ""}`}>
+				<div className={`composer__footer ${stylex.props(styles.footer).className}`}>
+					<div className={`composer__controls ${stylex.props(styles.controls, (settingsOpen || Boolean(menu)) && styles.controlsOpen).className}`}>
 						<IconButton
 							label="Add context"
 							data-composer-menu-trigger
@@ -1436,30 +1476,12 @@ export const Composer = memo(function Composer({
 								setSettingsOpen(true);
 							}}
 						/>
-						<ExecutingModelChip executingModel={executingModel ?? undefined} />
-						{harness === "native" && !conversationOnly ? (
-							<>
-								<NativeEngineDockChip
-									model={model}
-									onClick={() => {
-										setMenu(null);
-										setSettingsOpen(true);
-									}}
-								/>
-								<NativePermissionToggle
-									mode={optimisticPermissionMode}
-									disabled={Boolean(disabled || loading)}
-									onToggle={handlePermissionModeChange}
-								/>
-							</>
-						) : null}
-						{!isNativeHarness && !conversationOnly ? <PiModeStatus controller={modeController} /> : null}
 					</div>
 					<AnimatePresence initial={false}>
 						{settingsOpen ? (
 							<Modal key="composer-chat-settings" anchor={dockRef} title="Chat settings" onClose={closeSettings}>
 								<ChatSettings>
-									{!isNativeHarness && !conversationOnly ? (
+									{!isNative && !conversationOnly ? (
 										<PiModeFields
 											controller={modeController}
 											modelsByProvider={modelsByProvider}
@@ -1516,18 +1538,14 @@ export const Composer = memo(function Composer({
 					</AnimatePresence>
 					<LayoutGroup id={actionClusterId}>
 					<div className={`composer__actions ${stylex.props(styles.actions).className}`}>
-						<ComposerShortcutHint
-							visible={busy && dictation.state !== "recording"}
-							instant={instant}
-							enterAction={messageEnterAction}
-						/>
+						{!showUtilities && shortcutHint}
 						{dictation.state === "connecting" ||
 						dictation.state === "recording" ? (
 							<motion.button
 								type="button"
 								layout={instant ? false : "position"}
 								transition={{ layout: slideTransition }}
-								{...stylex.props(styles.cancelDictation)}
+								{...stylex.props(styles.actionSize, styles.cancelDictation)}
 								aria-label="Cancel dictation"
 								title="Cancel dictation"
 								onClick={dictation.cancel}
@@ -1536,6 +1554,7 @@ export const Composer = memo(function Composer({
 							</motion.button>
 						) : (
 							<ContextUsageRing
+								xstyle={styles.actionSize}
 								contextUsage={contextUsage}
 								sessionUsage={sessionUsage}
 								layout={instant ? false : "position"}
@@ -1546,7 +1565,7 @@ export const Composer = memo(function Composer({
 							type="button"
 							layout={instant ? false : "position"}
 							transition={{ layout: slideTransition }}
-							{...stylex.props(styles.dictation, dictation.state === 'recording' && styles.recording)}
+							{...stylex.props(styles.actionSize, styles.dictation, dictation.state === 'recording' && styles.recording)}
 							aria-label={
 								dictation.state === "recording"
 									? "Stop and transcribe dictation"
@@ -1590,7 +1609,7 @@ export const Composer = memo(function Composer({
 													transition: { duration: 0.12, ease: [0.2, 0, 0, 1] },
 												}
 									}
-									style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+									{...stylex.props(styles.dictationIcon)}
 								>
 									{dictation.state === "recording" ? (
 										<Square size={10} fill="currentColor" />
@@ -1609,7 +1628,7 @@ export const Composer = memo(function Composer({
 								layout={instant ? false : "position"}
 								transition={{ layout: slideTransition, scale: { duration: 0.11, ease: "easeOut" } }}
 								whileTap={instant ? undefined : { scale: 0.96 }}
-								{...stylex.props(styles.send)}
+								{...stylex.props(styles.actionSize, styles.send)}
 								aria-label="Transcribe and send message"
 								onClick={() => void finishDictation(true)}
 							>
@@ -1629,7 +1648,37 @@ export const Composer = memo(function Composer({
 					</div>
 					</LayoutGroup>
 				</div>
+				{!isNative && !conversationOnly ? <PiModeStatus controller={modeController} /> : null}
 			</div>
+			<AnimatePresence initial={false}>
+				{showUtilities && (
+					<motion.div
+						key="composer-utilities"
+						className={`composer__utilities ${stylex.props(styles.utilities).className}`}
+						{...arrivalMotionProps(instant, true)}
+						exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
+					>
+						{showNativeControls && (
+							<div role="group" aria-label="Native engine and permissions" {...stylex.props(styles.nativeControls)}>
+								<NativeEngineDockChip
+									model={model}
+									onClick={() => {
+										setMenu(null);
+										setSettingsOpen(true);
+									}}
+								/>
+								<NativePermissionToggle
+									mode={effectivePermissionMode}
+									disabled={Boolean(disabled || loading)}
+									onToggle={handlePermissionModeChange}
+								/>
+							</div>
+						)}
+						<ExecutingModelChip executingModel={executingModel ?? undefined} />
+						{shortcutHint}
+					</motion.div>
+				)}
+			</AnimatePresence>
 		</div>
 	);
 });

@@ -272,11 +272,27 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       return { ...item, provider: nextProvider, model: nextModel, thinkingLevel: nextThinking }
     }))
   }, [setSessions])
+  // One automatic reconciliation per runtime/model/target, so a runtime that keeps reporting
+  // its old model cannot drive a set_model loop.
+  const reconcileAttemptRef = useRef<string | null>(null)
+  const crossEngineSwitchAttemptRef = useRef<string | null>(null)
   const applyPendingSelectionToRuntime = useCallback((targetRuntime: RuntimeInfo, foreground: boolean) => {
     const pending = slot.pending
     if (!pending || !bridge || !catalog) return
     const pendingModel = catalog.models.find((candidate) => candidate.key === pending.model && isUsable(candidate))
-    if (pendingModel && engineForModelKey(pendingModel.key) !== runtimeEngine(targetRuntime)) return
+    if (pendingModel) {
+      const pendingEngine = engineForModelKey(pendingModel.key)
+      if (pendingEngine !== runtimeEngine(targetRuntime)) {
+        if (foreground && !deferSelection) {
+          const switchAttempt = `${targetRuntime.runtimeId}->${pendingEngine}:${pendingModel.key}`
+          if (crossEngineSwitchAttemptRef.current !== switchAttempt) {
+            crossEngineSwitchAttemptRef.current = switchAttempt
+            onCrossEngineModelSwitch?.(pendingEngine, pendingModel.key)
+          }
+        }
+        return
+      }
+    }
     delete slot.pending
     if (sessionId && parked.current.get(sessionId) === slot) parked.current.delete(sessionId)
     if (!pendingModel) return
@@ -317,7 +333,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       () => { updateModel(previousModel); updateEffort(previousEffort); updateFast(previousFast) },
       { model: pendingModel.key, effort: nextEffort, fast: nextFast },
     )
-  }, [bridge, catalog, queueRuntimeMutation, sessionId, slot, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
+  }, [bridge, catalog, deferSelection, onCrossEngineModelSwitch, queueRuntimeMutation, sessionId, slot, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
   const flushPendingMutations = useCallback((targetRuntime?: RuntimeInfo, visible = true) => {
     if (targetRuntime) {
       const foreground = visible && activeSlot.current === slot
@@ -330,9 +346,6 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
   // Starts undefined so the first render with a catalog counts as a switch and
   // restores the initial session's effort as well as its model.
   const activeSessionIdRef = useRef<string | undefined>(undefined)
-  // One automatic reconciliation per runtime/model/target, so a runtime that keeps reporting
-  // its old model cannot drive a set_model loop.
-  const reconcileAttemptRef = useRef<string | null>(null)
   useEffect(() => {
     if (!catalog) return
     const sessionChanged = activeSessionIdRef.current !== sessionKey
@@ -352,7 +365,17 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
     if (deferSelection && slot.pending) return
     if (runtime && applyPendingSelectionToRuntime(runtime, true)) return
     // Do not let a detaching runtime from another native engine snap the user's cross-engine choice back.
-    if (runtime && slot.pending && engineForModelKey(slot.pending.model) !== runtimeEngine(runtime)) return
+    if (runtime && slot.pending) {
+      const pendingEngine = engineForModelKey(slot.pending.model)
+      if (pendingEngine !== runtimeEngine(runtime)) {
+        const switchAttempt = `${runtime.runtimeId}->${pendingEngine}:${slot.pending.model}`
+        if (crossEngineSwitchAttemptRef.current !== switchAttempt) {
+          crossEngineSwitchAttemptRef.current = switchAttempt
+          onCrossEngineModelSwitch?.(pendingEngine, slot.pending.model)
+        }
+        return
+      }
+    }
     const runtimeModel = runtime?.model?.provider && runtime.model.id
       ? catalog.models.find((candidate) => candidate.provider === runtime.model?.provider && candidate.id === runtime.model?.id && isUsable(candidate))
       : undefined
@@ -416,7 +439,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
         )
       }
     }
-  }, [activeSession, applyPendingSelectionToRuntime, bridge, catalog, deferSelection, fallbackModel, lastSelectedModel, queueRuntimeMutation, runtime, sessionKey, slot, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
+  }, [activeSession, applyPendingSelectionToRuntime, bridge, catalog, deferSelection, fallbackModel, lastSelectedModel, onCrossEngineModelSwitch, queueRuntimeMutation, runtime, sessionKey, slot, syncActiveSessionChoice, updateEffort, updateFast, updateModel])
 
   // Scoped to the runtime's reported tier so a catalog refresh cannot revert
   // an optimistic fast-mode toggle that the runtime has not confirmed yet.
@@ -451,6 +474,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
         pendingCrossEngineRef.current = selection
         parkSelection(selection)
       }
+      crossEngineSwitchAttemptRef.current = !deferSelection && runtime ? `${runtime.runtimeId}->${targetEngine}:${nextModelKey}` : null
       onCrossEngineModelSwitch?.(targetEngine, nextModelKey)
       return
     }

@@ -4,7 +4,7 @@ import { act, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PiModeControl } from '../../apps/desktop/src/components/PiModeControl'
-import { Sidebar } from '../../apps/desktop/src/components/Sidebar'
+import { areSidebarPropsEqual, Sidebar } from '../../apps/desktop/src/components/Sidebar'
 import { useAgentEvents } from '../../apps/desktop/src/hooks/useAgentEvents'
 import { useBootstrap } from '../../apps/desktop/src/hooks/useBootstrap'
 import { useExtensionUi } from '../../apps/desktop/src/hooks/useExtensionUi'
@@ -1477,5 +1477,136 @@ describe('harness settings surfaces', () => {
     expect(container.querySelector('[title="Projects"]')).not.toBeNull()
     expect(container.querySelector('[title="Activity"]')).not.toBeNull()
     expect(container.querySelector('[title="Quota"]')).not.toBeNull()
+  })
+
+  it('promotes Native session_persisted events immediately in useAgentEvents', async () => {
+    let handler!: (payload: { runtimeId: string; event: Record<string, unknown> }) => void
+    const nativeSession: SessionRecord = {
+      id: 'native://codex/thr-9',
+      harness: 'native',
+      projectPath: '/project',
+      filePath: 'native://codex/thr-9',
+      title: 'New Codex thread',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      status: 'running',
+      depth: 0,
+    }
+    const bridge = {
+      agent: { onEvent: (callback: typeof handler) => { handler = callback; return () => undefined } },
+      sessions: { list: vi.fn(async () => [nativeSession]) },
+    } as unknown as ApexApi
+    const promoteStartedSession = vi.fn()
+    const setSessions = vi.fn()
+    const nativeProject: ProjectRecord = { ...apexProject, id: 'native-proj', harness: 'native' }
+
+    function NativeEventsProbe() {
+      useAgentEvents({
+        bridge,
+        runtimeIdRef: { current: 'codex:rt-9' },
+        runtimeSessionsRef: { current: new Map() },
+        runtimeOwnerRef: { current: { runtimeId: 'codex:rt-9', generation: 1 } },
+        workspaceRef: { current: { generation: 1, project: nativeProject, cwd: '/project' } },
+        setSessions,
+        setRuntime: vi.fn(),
+        promoteStartedSession,
+        queueAgentEvent: vi.fn(),
+        reconcileTranscriptForEvent: vi.fn(),
+        showExtensionUi: vi.fn(),
+        clearExtensionUi: vi.fn(),
+        refreshGit: vi.fn(async () => undefined),
+        refreshGitOnTerminalEvent: false,
+        activeSessionVisible: true,
+      })
+      return <Probe />
+    }
+
+    await act(async () => { root.render(<NativeEventsProbe />) })
+    await act(async () => {
+      handler({
+        runtimeId: 'codex:rt-9',
+        event: { type: 'session_persisted', harness: 'native', sessionFile: nativeSession.filePath },
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(promoteStartedSession).toHaveBeenCalledWith(nativeSession, 'codex:rt-9')
+  })
+
+  it('hides Continue in VS Code for native:// sessions and compares loading in areSidebarPropsEqual', async () => {
+    const nativeProject: ProjectRecord = { ...apexProject, id: 'native-p', harness: 'native' }
+    const nativeSession: SessionRecord = {
+      ...apexSession,
+      id: 'native://codex/s1',
+      harness: 'native',
+      filePath: 'native://codex/s1',
+      title: 'Native chat',
+    }
+    const baseProps = {
+      projects: [nativeProject],
+      sessions: [nativeSession],
+      loading: false,
+      activeProjectId: nativeProject.id,
+      activeSessionId: nativeSession.id,
+      activeView: 'session' as const,
+      activeHarness: 'native' as const,
+      onContinueInVsCode: vi.fn(),
+      onOpenSessionInHarness: vi.fn(),
+      onSelectProject: vi.fn(),
+      onSelectSession: vi.fn(),
+      onNavigate: vi.fn(),
+      onNewSession: vi.fn(),
+      onAddProject: vi.fn(),
+      onRemoveProject: vi.fn(),
+      onClose: vi.fn(),
+      onRenameSession: vi.fn(async () => undefined),
+      onArchiveSession: vi.fn(async () => undefined),
+    }
+
+    expect(areSidebarPropsEqual(baseProps, { ...baseProps, loading: true })).toBe(false)
+    expect(areSidebarPropsEqual(baseProps, { ...baseProps, loading: false })).toBe(true)
+
+    window.localStorage.setItem('prime-work.sidebar-collapsed-projects', JSON.stringify({ [nativeProject.id]: false }))
+    await act(async () => {
+      root.render(<Sidebar {...baseProps} />)
+    })
+
+    const moreBtn = container.querySelector<HTMLButtonElement>('.session-row__more')!
+    expect(moreBtn).not.toBeNull()
+    await click(moreBtn)
+
+    expect(container.textContent).toContain('Open in Pi')
+    expect(container.textContent).not.toContain('Continue in VS Code')
+  })
+
+  it('omits dead runtime-path-native input, formats non-semver versions cleanly, and uses agent copy in AgentSettings', async () => {
+    const settings = { ...DEFAULT_SETTINGS } as AppSettings
+    const nativeMeta: AppMeta = {
+      ...allDetectedMeta,
+      harnesses: {
+        pi: { path: '/usr/local/bin/pi', version: '0.84.1' },
+        native: { path: '/usr/local/bin/codex', version: 'codex + antigravity' },
+      },
+    }
+
+    await act(async () => {
+      root.render(
+        <AgentSettings
+          settings={settings}
+          meta={nativeMeta}
+          onUpdate={vi.fn(async () => undefined)}
+          onRefreshHarnesses={vi.fn(async () => undefined)}
+        />,
+      )
+    })
+
+    expect(container.querySelector('#runtime-path-pi')).not.toBeNull()
+    expect(container.querySelector('#runtime-path-native')).toBeNull()
+    expect(container.textContent).toContain('v0.84.1')
+    expect(container.textContent).toContain('codex + antigravity')
+    expect(container.textContent).not.toContain('vcodex + antigravity')
+    expect(container.textContent).toContain('Enter while agent is working')
+    expect(container.textContent).not.toContain('Enter while Pi is working')
   })
 })

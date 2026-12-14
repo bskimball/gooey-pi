@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import * as S from 'effect/Schema'
+import { assign, createActor, setup, waitFor, type ActorRefFrom } from 'xstate'
 import { safeChildEnvironment } from '../process-utils'
 import { mcpHubRecordKey, redactError, type McpHubServerRecord } from './store'
 
@@ -7,28 +8,56 @@ const MAX_BYTES = 8 * 1024 * 1024
 const TIMEOUT = 30_000
 const version = '2025-03-26'
 const rpc = S.Struct({
-  jsonrpc: S.Literal('2.0'), id: S.optional(S.Union([S.Finite, S.String, S.Null])),
-  result: S.optional(S.Unknown), error: S.optional(S.Struct({ message: S.String })),
+  jsonrpc: S.Literal('2.0'),
+  id: S.optional(S.Union([S.Finite, S.String, S.Null])),
+  result: S.optional(S.Unknown),
+  error: S.optional(S.Struct({ message: S.String })),
 })
 const decode = S.decodeUnknownOption(S.fromJsonString(rpc))
-const tool = S.Struct({ name: S.NonEmptyString, description: S.optional(S.String), inputSchema: S.optional(S.Unknown) })
+const object = S.Record(S.String, S.Unknown)
+const handshake = S.decodeUnknownOption(
+  S.Struct({
+    protocolVersion: S.optional(S.NonEmptyString),
+    capabilities: S.optional(object),
+    serverInfo: S.optional(S.Struct({ name: S.NonEmptyString, version: S.String })),
+  }),
+)
+const tool = S.Struct({ name: S.NonEmptyString, description: S.optional(S.String), inputSchema: S.optional(object) })
+const block = S.Union([
+  S.Struct({ type: S.optional(S.Literal('text')), text: S.String }),
+  S.Struct({ type: S.Literal('image'), data: S.NonEmptyString, mimeType: S.NonEmptyString }),
+  object.check(S.makeFilter((value) => S.is(S.NonEmptyString)(value.type) && value.type !== 'text' && value.type !== 'image')),
+])
+const callResult = S.Struct({
+  content: S.optional(S.Array(block)),
+  structuredContent: S.optional(object),
+  isError: S.optional(S.Boolean),
+  text: S.optional(S.String),
+}).check(S.makeFilter((value) => value.content !== undefined || value.structuredContent !== undefined || value.text !== undefined))
+const callResponse = S.decodeUnknownOption(callResult)
+export type McpCallResult = typeof callResult.Type
 const page = S.decodeUnknownOption(S.Struct({ tools: S.Array(tool), nextCursor: S.optional(S.NullOr(S.String)) }))
 export type McpHubTool = typeof tool.Type
 export interface McpHubClient {
-  request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<unknown>
+  request(method: string, params: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<unknown>
   notify(method: string): Promise<void> | void
   close(): Promise<void> | void
 }
 
+class RpcError extends Error {}
 function result(frame: typeof rpc.Type) {
-  if (frame.error) throw new Error(frame.error.message)
+  if (frame.error) throw new RpcError(frame.error.message)
   if (frame.result === undefined) throw new Error('Missing MCP result')
   return frame.result
 }
 
-function stdioClient(record: Extract<McpHubServerRecord, { transport: 'stdio' }>): McpHubClient {
+function stdioClient(record: Extract<McpHubServerRecord, { transport: 'stdio' }>, onFailure: (error: Error) => void): McpHubClient {
   const child = spawn(record.command, record.args ?? [], {
-    shell: false, windowsHide: true, cwd: record.cwd, env: safeChildEnvironment(record.env), stdio: ['pipe', 'pipe', 'ignore'],
+    shell: false,
+    windowsHide: true,
+    cwd: record.cwd,
+    env: safeChildEnvironment(record.env),
+    stdio: ['pipe', 'pipe', 'ignore'],
   })
   const pending = new Map<number, (error?: Error, frame?: typeof rpc.Type) => void>()
   let buffer = ''
@@ -37,6 +66,7 @@ function stdioClient(record: Extract<McpHubServerRecord, { transport: 'stdio' }>
   function stop(error: Error) {
     if (closed) return
     closed = error
+    onFailure(error)
     for (const finish of pending.values()) finish(error)
     child.stdin.destroy()
     if (child.exitCode === null && child.signalCode === null) {
@@ -49,7 +79,9 @@ function stdioClient(record: Extract<McpHubServerRecord, { transport: 'stdio' }>
   child.on('error', stop)
   child.stdin.on('error', stop)
   child.stdout.on('error', stop)
-  child.once('close', code => stop(new Error(`MCP process exited (${code})`)))
+  const exited = (code: number | null) => stop(new Error(`MCP process exited (${code})`))
+  child.once('exit', exited)
+  child.once('close', exited)
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
     buffer += chunk
     if (Buffer.byteLength(buffer) > MAX_BYTES) return stop(new Error('MCP response too large'))
@@ -63,17 +95,28 @@ function stdioClient(record: Extract<McpHubServerRecord, { transport: 'stdio' }>
     }
   })
   return {
-    request(method, params, timeoutMs = TIMEOUT) {
+    request(method, params, timeoutMs = TIMEOUT, signal) {
       return new Promise((resolve, reject) => {
+        signal?.throwIfAborted()
         if (closed) return reject(closed)
         const id = ++sequence
         const line = JSON.stringify({ jsonrpc: '2.0', id, method, params })
         const timer = setTimeout(() => finish(new Error(`MCP ${method} timed out`)), timeoutMs)
+        function cancel() {
+          finish(signal?.reason)
+          if (!closed) child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })}\n`)
+        }
+        signal?.addEventListener('abort', cancel, { once: true })
         function finish(error?: Error, frame?: typeof rpc.Type) {
+          signal?.removeEventListener('abort', cancel)
           clearTimeout(timer)
           pending.delete(id)
           if (!frame) return reject(error)
-          try { resolve(result(frame)) } catch (cause) { reject(cause) }
+          try {
+            resolve(result(frame))
+          } catch (cause) {
+            reject(cause)
+          }
         }
         pending.set(id, finish)
         child.stdin.write(`${line}\n`)
@@ -102,9 +145,13 @@ async function readResponse(response: Response, id: number) {
       buffer += decoder.decode(value, { stream: !done })
       if (sse) {
         const events = buffer.split(/\r?\n\r?\n/)
-        buffer = done ? '' : events.pop() ?? ''
+        buffer = done ? '' : (events.pop() ?? '')
         for (const event of events) {
-          const data = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+          const data = event
+            .split(/\r?\n/)
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trimStart())
+            .join('\n')
           if (!data) continue
           const frame = decode(data)
           if (frame._tag === 'Some' && frame.value.id === id) return result(frame.value)
@@ -133,10 +180,13 @@ function httpClient(record: Extract<McpHubServerRecord, { transport: 'http' }>):
     if (session) values.set('mcp-session-id', session)
     return values
   }
-  async function post(method: string, params?: Record<string, unknown>, timeoutMs = TIMEOUT) {
+  async function post(method: string, params?: Record<string, unknown>, timeoutMs = TIMEOUT, signal?: AbortSignal) {
     const id = params ? ++sequence : undefined
     const response = await fetch(record.url, {
-      method: 'POST', headers: headers(), redirect: 'error', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
+      method: 'POST',
+      headers: headers(),
+      redirect: 'error',
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
     })
     if (!response.ok) {
@@ -148,16 +198,23 @@ function httpClient(record: Extract<McpHubServerRecord, { transport: 'http' }>):
     return readResponse(response, id)
   }
   return {
-    request: post, notify: async method => { await post(method) },
+    request: post,
+    notify: async (method) => {
+      await post(method)
+    },
     async close() {
       controller.abort()
-      if (session) await fetch(record.url, { method: 'DELETE', headers: headers(), redirect: 'error', signal: AbortSignal.timeout(2000) }).then(r => r.body?.cancel()).catch(() => {})
+      if (session)
+        await fetch(record.url, { method: 'DELETE', headers: headers(), redirect: 'error', signal: AbortSignal.timeout(2000) })
+          .then((r) => r.body?.cancel())
+          .catch(() => {})
     },
   }
 }
 
 async function initialize(client: McpHubClient) {
-  await client.request('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'apex-mcp-hub', version: '1.0.0' } })
+  const initialized = handshake(await client.request('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'apex-mcp-hub', version: '1.0.0' } }))
+  if (initialized._tag === 'None') throw new Error('Invalid MCP initialize response')
   await client.notify('notifications/initialized')
   const tools: McpHubTool[] = []
   let cursor: string | undefined
@@ -172,65 +229,124 @@ async function initialize(client: McpHubClient) {
   return tools
 }
 
-interface ConnectedServer {
+type ConnectionEvent = { type: 'connect' } | { type: 'ready'; tools: McpHubTool[] } | { type: 'fail'; message: string } | { type: 'close' }
+const connection = setup({
+  types: {} as { events: ConnectionEvent; context: { tools: McpHubTool[]; lastError?: string; retryAt: number } },
+}).createMachine({
+  initial: 'disconnected',
+  context: { tools: [], retryAt: 0 },
+  on: { close: '.closed' },
+  states: {
+    disconnected: { on: { connect: 'connecting' } },
+    connecting: {
+      on: {
+        ready: { target: 'connected', actions: assign({ tools: ({ event }) => event.tools }) },
+        fail: { target: 'failed', actions: assign({ lastError: ({ event }) => event.message, retryAt: () => Date.now() + 5000 }) },
+      },
+    },
+    connected: { on: { fail: { target: 'failed', actions: assign({ tools: [], lastError: ({ event }) => event.message }) } } },
+    failed: {},
+    closed: { type: 'final' },
+  },
+})
+
+interface Entry {
+  actor: ActorRefFrom<typeof connection>
+  waiters: number
   client?: McpHubClient
-  ready: Promise<McpHubTool[]>
-  tools?: McpHubTool[]
-  lastError?: string
 }
 
 export class McpHubClientPool {
-  private readonly servers = new Map<string, ConnectedServer>()
+  private readonly servers = new Map<string, Entry>()
   constructor(private readonly options: { createClient?: (record: McpHubServerRecord) => McpHubClient } = {}) {}
 
   getState(keyOrRecord: string | Pick<McpHubServerRecord, 'id' | 'scope' | 'projectPath'>) {
     const key = typeof keyOrRecord === 'string' ? keyOrRecord : mcpHubRecordKey(keyOrRecord.id, keyOrRecord.scope, keyOrRecord.projectPath)
-    const entry = this.servers.get(key)
-    const status = entry?.lastError ? 'error' : entry?.tools ? 'connected' : 'idle'
-    return { status, toolCount: entry?.tools?.length ?? 0, lastError: entry?.lastError } as const
+    const snapshot = this.servers.get(key)?.actor.getSnapshot()
+    const status = snapshot?.matches('failed') ? 'error' : snapshot?.matches('connected') ? 'connected' : 'idle'
+    return { status, toolCount: snapshot?.context.tools.length ?? 0, lastError: snapshot?.context.lastError } as const
   }
 
-  async connect(record: McpHubServerRecord, forceRefresh = false) {
+  private fail(entry: Entry, record: McpHubServerRecord, error: unknown) {
+    const state = entry.actor.getSnapshot()
+    if (!state.matches('connecting') && !state.matches('connected')) return
+    entry.actor.send({ type: 'fail', message: redactError(record, error) })
+    const client = entry.client
+    entry.client = undefined
+    void Promise.resolve()
+      .then(() => client?.close())
+      .catch(() => {})
+  }
+
+  private async open(record: McpHubServerRecord, entry: Entry, closing: Promise<void>) {
+    const fail = (error: unknown) => this.fail(entry, record, error)
+    try {
+      await closing
+      if (!entry.actor.getSnapshot().matches('connecting')) return
+      const client = this.options.createClient?.(record) ?? (record.transport === 'stdio' ? stdioClient(record, fail) : httpClient(record))
+      entry.client = client
+      const tools = await initialize(client)
+      entry.actor.send({ type: 'ready', tools })
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  async connect(record: McpHubServerRecord, forceRefresh = false, signal?: AbortSignal) {
+    signal?.throwIfAborted()
     if (!record.enabled) throw new Error('MCP server disabled')
     const key = mcpHubRecordKey(record.id, record.scope, record.projectPath)
-    const current = this.servers.get(key)
-    if (!forceRefresh && current && !current.lastError) return current.ready
-    const closing = this.disconnect(key)
-    const entry: ConnectedServer = { ready: closing.then(async () => {
-      if (this.servers.get(key) !== entry) throw new Error('MCP client disconnected')
-      try {
-        const client = this.options.createClient?.(record) ?? (record.transport === 'stdio' ? stdioClient(record) : httpClient(record))
-        entry.client = client
-        entry.tools = await initialize(client)
-        return entry.tools
-      } catch (error) {
-        entry.lastError = redactError(record, error)
-        if (this.servers.get(key) === entry) await entry.client?.close()
-        throw new Error(entry.lastError)
-      }
-    }) }
-    this.servers.set(key, entry)
-    return entry.ready
+    let entry = this.servers.get(key)
+    const current = entry?.actor.getSnapshot()
+    if (!entry || forceRefresh || (current?.matches('failed') && current.context.retryAt <= Date.now())) {
+      const closing = this.disconnect(key)
+      entry = { actor: createActor(connection).start(), waiters: 0 }
+      entry.actor.send({ type: 'connect' })
+      this.servers.set(key, entry)
+      void this.open(record, entry, closing)
+    }
+    entry.waiters++
+    try {
+      const state = await waitFor(entry.actor, (snapshot) => !snapshot.matches('connecting'), { signal })
+      signal?.throwIfAborted()
+      if (!state.matches('connected')) throw new Error(state.context.lastError ?? 'MCP client disconnected')
+      return state.context.tools
+    } finally {
+      if (--entry.waiters === 0 && signal?.aborted && entry.actor.getSnapshot().matches('connecting')) await this.disconnect(key)
+    }
   }
 
   async disconnect(keyOrRecord: string | Pick<McpHubServerRecord, 'id' | 'scope' | 'projectPath'>) {
     const key = typeof keyOrRecord === 'string' ? keyOrRecord : mcpHubRecordKey(keyOrRecord.id, keyOrRecord.scope, keyOrRecord.projectPath)
     const entry = this.servers.get(key)
     this.servers.delete(key)
-    if (entry && !entry.lastError) await entry.client?.close()
+    entry?.actor.send({ type: 'close' })
+    await entry?.client?.close()
   }
 
-  listTools(record: McpHubServerRecord) { return this.connect(record) }
+  listTools(record: McpHubServerRecord, signal?: AbortSignal) {
+    return this.connect(record, false, signal)
+  }
 
-  async callTool(record: McpHubServerRecord, toolName: string, args: Record<string, unknown>, timeoutMs = TIMEOUT) {
+  async callTool(record: McpHubServerRecord, toolName: string, args: Record<string, unknown>, timeoutMs = TIMEOUT, signal?: AbortSignal) {
     const key = mcpHubRecordKey(record.id, record.scope, record.projectPath)
-    const ready = this.connect(record)
+    const ready = this.connect(record, false, signal)
     const entry = this.servers.get(key)
     const tools = await ready
+    signal?.throwIfAborted()
     if (!entry?.client || entry !== this.servers.get(key)) throw new Error('MCP client disconnected')
-    if (!tools.some(tool => tool.name === toolName)) throw new Error('Unknown MCP tool')
-    return entry.client.request('tools/call', { name: toolName, arguments: args }, timeoutMs)
+    if (!tools.some((tool) => tool.name === toolName)) throw new Error('Unknown MCP tool')
+    try {
+      const response = callResponse(await entry.client.request('tools/call', { name: toolName, arguments: args }, timeoutMs, signal))
+      if (response._tag === 'None') throw new Error('Invalid MCP tools/call response')
+      return response.value
+    } catch (error) {
+      if (!signal?.aborted && !(error instanceof RpcError)) this.fail(entry, record, error)
+      throw error
+    }
   }
 
-  async closeAll() { await Promise.all([...this.servers.keys()].map(id => this.disconnect(id))) }
+  async closeAll() {
+    await Promise.all([...this.servers.keys()].map((id) => this.disconnect(id)))
+  }
 }

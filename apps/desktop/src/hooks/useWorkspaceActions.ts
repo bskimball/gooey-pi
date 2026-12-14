@@ -6,6 +6,7 @@ import type { SessionLiveMap } from '@/app/session-live'
 import { clearComposerDraft } from '@/lib/composer-draft'
 import { errorMessage } from '@/lib/errors'
 import { startWorkspaceRuntime } from '@/lib/runtime-start'
+import { engineForModelKey } from '@/lib/native-engine'
 import { HARNESS_AGENT_NAMES, hasPiExtensionCommand, parsePiModeCommand, piHydraTierFromCommand, piModeFromCommand, savePiBehaviorMode, savePiHydraTier } from '@/lib/harness'
 import { parseBashCommand, parseCompactCommand, parseMcpCommand } from '@/lib/composer-commands'
 import { runBashCommand, runExtensionCommandNow } from '@/lib/runtime-commands'
@@ -13,7 +14,7 @@ import { parseSessionActionSnapshot, streamingBehaviorForIntent } from '@/lib/se
 import type { DEFAULT_SETTINGS } from '@/lib/data'
 import { isAgentBusy, isSubmissionAdmitting, type AgentTurnHandle } from '@/app/agentTurnMachine'
 import { findProjectForSession, findRuntimeForWorkspace, newSessionProject, projectContainsPath, workspaceCwd } from '@/lib/workspace'
-import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
+import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, NativePermissionMode, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, RuntimeInfo, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
 import type { useAppSettings } from '@/hooks/useAppSettings'
 import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
@@ -29,6 +30,7 @@ export interface WorkspaceActionsDeps {
   sessions: SessionRecord[]
   /** Live phase and pending questions keyed by session file path; optional so callers without live state fall back to stored status. */
   liveBySession?: SessionLiveMap
+  permissionMode?: NativePermissionMode
   activeProject: ProjectRecord | undefined
   workspace: ReturnType<typeof useWorkspaceRuntime>
   settingsState: ReturnType<typeof useAppSettings>
@@ -194,7 +196,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     if (!bridge) workspace.setMessages([])
     setView('session'); setPaletteOpen(false)
     void touchProject(project).catch(reportError)
-    if (!bridge) return
+    if (!bridge || project.harness === 'native') return
     const promise = (async () => {
       const granted = await grantProject(project)
       const session = await bridge.sessions.create(granted.primaryFolder, granted.harness)
@@ -494,11 +496,22 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         if (!submissionIsCurrent() && !continueInBackground) return
         const selected = admitted
         if (!selected.cwd) throw new Error('The selected workspace has no working directory.')
-        const liveRuntimes = (await bridge.agent.list()).filter((candidate) => candidate.harness === activeHarness)
+        const targetEngine = activeHarness === 'native' && model ? engineForModelKey(model) : undefined
+        const matchesTargetEngine = (candidate: RuntimeInfo) => {
+          if (activeHarness !== 'native' || !targetEngine || targetEngine === 'pi') return true
+          const candidateEngine = candidate.engine
+            ?? (candidate.runtimeId.startsWith('codex:') ? 'codex-app-server'
+              : candidate.runtimeId.startsWith('antigravity:') ? 'antigravity-acp'
+              : undefined)
+          return !candidateEngine || candidateEngine === targetEngine
+        }
+        const liveRuntimes = (await bridge.agent.list()).filter(
+          (candidate) => candidate.harness === activeHarness && matchesTargetEngine(candidate),
+        )
         if (!submissionIsCurrent() && !continueInBackground) return
         const owner = submissionIsCurrent() ? workspace.runtimeOwnerRef.current : null
         const tracked = workspace.runtimeIdRef.current ? liveRuntimes.find((item) => item.runtimeId === workspace.runtimeIdRef.current) : undefined
-        const belongsHere = Boolean(tracked && owner?.runtimeId === tracked.runtimeId && owner.generation === generation && tracked.cwd === selected.cwd && (!selected.sessionFile || tracked.sessionFile === selected.sessionFile))
+        const belongsHere = Boolean(tracked && owner?.runtimeId === tracked.runtimeId && owner.generation === generation && tracked.cwd === selected.cwd && (!selected.sessionFile || tracked.sessionFile === selected.sessionFile) && matchesTargetEngine(tracked))
         let activeRuntime = belongsHere ? tracked : findRuntimeForWorkspace(liveRuntimes, selected.cwd, selected.sessionFile)
         const selectedSession = selected.sessionFile ? sessions.find((session) => session.filePath === selected.sessionFile) : undefined
         const selectedRunning = isSessionRunning(selectedSession, selectedSession ? liveBySession?.[selectedSession.filePath] : undefined)
@@ -550,7 +563,20 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
           try {
             if (!model) throw new Error(`No model is available for ${HARNESS_AGENT_NAMES[activeHarness]}. Enable or connect a provider, then try again.`)
             if (!compactCommand && !modeCommand && !bashCommand) beginOptimisticPrompt()
-            activeRuntime = await startWorkspaceRuntime(bridge, { cwd: selected.cwd, sessionPath: selected.sessionFile, model, thinking, fast, harness: activeHarness }, generation)
+            const { permissionMode } = getDeps()
+            activeRuntime = await startWorkspaceRuntime(
+              bridge,
+              {
+                cwd: selected.cwd,
+                sessionPath: selected.sessionFile,
+                model,
+                thinking,
+                fast,
+                harness: activeHarness,
+                ...(activeHarness === 'native' && permissionMode ? { permissionMode } : {}),
+              },
+              generation,
+            )
           } catch (startError) {
             // A mode command must reach the modes extension; as a follow-up it would be chat text.
             if (!modeCommand && !bashCommand && images.length === 0 && selected.sessionFile && await followUpExternalSession(selected.sessionFile)) {

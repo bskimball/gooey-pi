@@ -14,6 +14,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { ApexButton } from '../ui'
 import { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
 import { ArrowUp, CaretRight, CircleNotch, Question, WarningCircle } from '../icons'
+import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
 import { StatusMark } from '../activity/StatusMark'
 import type { MessagePart, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
 import { coalesceAssistantTurns } from '../transcript/grouping'
@@ -165,17 +166,24 @@ function NativeSubAgentComposer({
   live,
   dispatch,
   onSent,
+  onSendingChange,
 }: {
   taskId: string
   agent: string
   live: boolean
   dispatch: MessageNativeTaskFn
   onSent: () => void
+  onSendingChange?: (sending: boolean) => void
 }) {
   const [snapshot, send] = useMachine(nativeSubAgentComposerMachine)
   const sending = snapshot.matches('sending')
   const { draft, error } = snapshot.context
   const placeholder = live ? `Steer ${agent}…` : `Message ${agent}…`
+
+  useEffect(() => {
+    onSendingChange?.(sending)
+    return () => { onSendingChange?.(false) }
+  }, [sending, onSendingChange])
 
   useEffect(() => {
     send({ type: 'RESET' })
@@ -327,6 +335,25 @@ function WorkOrderTurn({ text }: { text: string }) {
   )
 }
 
+function transcriptMessageSignature(message: TranscriptMessage | undefined): string {
+  if (!message) return ''
+  const partsSig = message.parts.map((part) => {
+    if (part.type === 'text' || part.type === 'thinking') return `${part.type}:${part.text.length}:${part.text.slice(-32)}`
+    if (part.type === 'toolCall') return `tc:${part.id ?? ''}:${part.name}`
+    if (part.type === 'toolResult') return `tr:${part.toolCallId ?? ''}:${part.isError ? 1 : 0}:${part.streaming ? 1 : 0}:${part.text.length}:${part.text.slice(-32)}`
+    return part.type
+  }).join('|')
+  return `${message.id}:${message.role}:${message.streaming ? 1 : 0}:${partsSig}:${message.errorMessage ?? ''}`
+}
+
+function transcriptsEquivalent(previous: TranscriptMessage[], next: TranscriptMessage[]): boolean {
+  if (previous.length !== next.length) return false
+  for (let i = 0; i < previous.length; i++) {
+    if (transcriptMessageSignature(previous[i]) !== transcriptMessageSignature(next[i])) return false
+  }
+  return true
+}
+
 export const SpecialistsPanel = memo(function SpecialistsPanel({
   messages,
   trackedSpecialists,
@@ -376,6 +403,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
   }, [active, homeDir])
 
   const reloadTranscriptRef = useRef<(() => void) | null>(null)
+  const [composerSending, setComposerSending] = useState(false)
 
   useEffect(() => {
     if (!active || !candidateSessionPath || typeof window === 'undefined' || !window.apex?.sessions?.read) {
@@ -397,7 +425,19 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
       void window.apex.sessions.read(targetPath).then((loaded) => {
         if (cancelled) return
         if (Array.isArray(loaded) && loaded.length > 0) {
-          setDiskTranscript({ sessionKey: targetSessionKey, specId: targetId, path: targetPath, status: targetStatus, messages: loaded })
+          setDiskTranscript((current) => {
+            if (
+              current &&
+              current.sessionKey === targetSessionKey &&
+              current.specId === targetId &&
+              current.path === targetPath &&
+              current.status === targetStatus &&
+              transcriptsEquivalent(current.messages, loaded)
+            ) {
+              return current
+            }
+            return { sessionKey: targetSessionKey, specId: targetId, path: targetPath, status: targetStatus, messages: loaded }
+          })
         } else {
           setDiskTranscript((current) =>
             current?.sessionKey === targetSessionKey && current?.specId === targetId && current?.path === targetPath
@@ -416,7 +456,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
     }
     reloadTranscriptRef.current = load
     load()
-    if (!isLiveSpecialist(active.status)) {
+    if (!isLiveSpecialist(active.status) && !composerSending) {
       return () => {
         cancelled = true
         if (reloadTranscriptRef.current === load) reloadTranscriptRef.current = null
@@ -443,7 +483,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
       if (reloadTranscriptRef.current === load) reloadTranscriptRef.current = null
       window.clearInterval(timer)
     }
-  }, [active?.id, active?.status, active?.activity, active?.turns, candidateSessionPath, sessionKey])
+  }, [active?.id, active?.status, candidateSessionPath, composerSending, sessionKey])
 
   const tabstripRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -627,6 +667,10 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
                   }}
                 >
                   {spec.status === 'waiting' ? <Question size={12} /> : <StatusMark state={specialistMarkState(spec.status)} size={12} />}
+                  {(() => {
+                    const logo = nativeEngineForSpecialist({ agent: spec.agent, model: spec.model, sessionFile: spec.sessionFile })
+                    return logo ? <NativeEngineLogo engine={logo} size={12} /> : null
+                  })()}
                   <strong>{spec.agent}</strong>
                   {model ? <span>{model}</span> : spec.taskId ? <span>{spec.taskId}</span> : null}
                 </motion.button>,
@@ -640,6 +684,10 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
         <details className={`specialist-header__details ${stylex.props(agentsStyles.specialistHeaderDetails).className ?? ""}`}>
           <summary title="Show run details">
             <CaretRight size={12} aria-hidden="true" className={`specialist-header__caret ${stylex.props(agentsStyles.specialistHeaderCaret).className ?? ""}`} />
+            {(() => {
+              const logo = nativeEngineForSpecialist({ agent: active.agent, model: active.model, sessionFile: active.sessionFile })
+              return logo ? <NativeEngineLogo engine={logo} size={13} /> : null
+            })()}
             <strong className={`specialist-header__agent ${stylex.props(agentsStyles.specialistHeaderAgent).className ?? ""}`}>{active.agent}</strong>
             {active.taskId ? <span className={`specialist-header__handle mono ${stylex.props(agentsStyles.specialistHeaderHandle, activityStyles.mono).className ?? ""}`}>{active.taskId}</span> : null}
             {turnsBadge ? <span className={`specialist-header__turns ${stylex.props(agentsStyles.specialistHeaderTurns).className ?? ""}`}>{turnsBadge}</span> : null}
@@ -720,8 +768,17 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
           taskId={active.taskId}
           agent={active.agent}
           live={isLiveSpecialist(active.status)}
-          dispatch={window.apex.specialists.messageNativeTask}
+          dispatch={(taskId, message) => {
+            const sendNative = window.apex.specialists.messageNativeTask as (
+              taskId: string,
+              message: string,
+              parentSessionFile?: string,
+              childThreadFile?: string,
+            ) => Promise<{ ok: boolean; status: string; error?: string }>
+            return sendNative(taskId, message, sessionKey, active.sessionFile)
+          }}
           onSent={() => reloadTranscriptRef.current?.()}
+          onSendingChange={setComposerSending}
         />
       ) : null}
     </div></MarkdownScopeContext.Provider>

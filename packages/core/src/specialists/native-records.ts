@@ -1,3 +1,4 @@
+import * as S from 'effect/Schema'
 import type { MessagePart, TranscriptMessage } from '../types/api'
 import { isLiveSpecialist, type SpecialistStatus } from './status'
 import type { ToolResultPart } from './tool-calls'
@@ -12,8 +13,14 @@ export interface NativeSpecialistContext {
   buildMessagesFromTurns: (turns: SpecialistTurnDraft[]) => TranscriptMessage[]
 }
 
+const record = S.Record(S.String, S.Unknown)
+const decodeRecord = S.decodeUnknownOption(record)
+const decodeJson = S.decodeUnknownOption(S.fromJsonString(record))
+const decodeContent = S.decodeUnknownOption(S.Struct({ content: S.Array(S.Struct({ text: S.optional(S.String) })) }))
+const decodeIds = S.decodeUnknownOption(S.Array(S.NonEmptyString))
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+  const decoded = decodeRecord(value)
+  return decoded._tag === 'Some' ? decoded.value : undefined
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -24,17 +31,16 @@ function nonEmptyString(value: unknown): string | undefined {
 
 function parseJsonRecord(result: ToolResultPart | undefined): Record<string, unknown> | undefined {
   if (!result) return undefined
-  const trimmed = result.text.trim()
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown
-      const record = asRecord(parsed)
-      if (record) return record
-    } catch {
-      // Fall through to structured details if text is not valid JSON.
+  const parsed = decodeJson(result.text)
+  const value = parsed._tag === 'Some' ? parsed.value : asRecord(result.details)
+  const blocks = decodeContent(value)
+  if (blocks._tag === 'Some') {
+    for (const block of blocks.value.content) {
+      const inner = decodeJson(block.text)
+      if (inner._tag === 'Some') return inner.value
     }
   }
-  return asRecord(result.details)
+  return value
 }
 
 /** Strips MCP server prefixes (`mcp__apex__`, `mcp_apex_`, `apex__`, `apex/`, `apex:`). */
@@ -53,6 +59,8 @@ const NATIVE_SPECIALIST_TOOLS = new Set([
   'apex_task_cancel',
   'collab_agent',
   'spawn_agent',
+  'spawnAgent',
+  'waitAgent',
   'antigravity_subagent',
   'start_subagent',
 ])
@@ -61,28 +69,68 @@ export function isNativeSpecialistTool(name: string): boolean {
   return NATIVE_SPECIALIST_TOOLS.has(normalizeNativeToolName(name))
 }
 
+function modelCodename(rawModel: string | undefined): string | undefined {
+  if (!rawModel) return undefined
+  const trimmed = rawModel.trim()
+  if (!trimmed) return undefined
+  const bare = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed
+  const lower = bare.toLowerCase()
+  if (lower.includes('astra')) return 'Astra'
+  if (lower.includes('neon')) return 'Neon'
+  if (lower.includes('sonnet')) return 'Sonnet'
+  if (lower.includes('opus')) return 'Opus'
+  if (lower.includes('haiku')) return 'Haiku'
+  if (lower.includes('gemini')) return 'Gemini'
+  if (lower.includes('codex')) return 'Codex'
+  if (/^gpt[-_]/i.test(bare)) return bare.replace(/^gpt[-_]/i, 'GPT-')
+  return bare
+}
+
+function cleanDelegatedRole(role: string): string | undefined {
+  const cleaned = role
+    .replace(/\b(?:sub[-\s]?agent|subagent)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[-·:\s]+|[-·:\s]+$/g, '')
+    .trim()
+  return cleaned || undefined
+}
+
 function deriveDelegatedAgentName(
   args: Record<string, unknown> | undefined,
   parsed: Record<string, unknown> | undefined,
 ): string {
-  const explicitRole = nonEmptyString(parsed?.role) ?? nonEmptyString(args?.role)
-  if (explicitRole) return explicitRole
+  const modelHint = nonEmptyString(parsed?.model) ?? nonEmptyString(args?.model)
+  const codename = modelCodename(modelHint)
+  const rawRole = nonEmptyString(parsed?.role) ?? nonEmptyString(args?.role)
+  const cleanedRole = rawRole ? cleanDelegatedRole(rawRole) : undefined
+
+  if (cleanedRole) {
+    const lower = cleanedRole.toLowerCase()
+    const isGenericModelName =
+      lower === 'agent'
+      || lower === 'codex'
+      || lower === 'antigravity'
+      || (codename !== undefined && lower === codename.toLowerCase())
+    if (!isGenericModelName) return cleanedRole
+    if (codename) return `Agent · ${codename}`
+  }
+
+  if (codename) return `Agent · ${codename}`
 
   const hints = [
     nonEmptyString(parsed?.engine),
     nonEmptyString(parsed?.provider),
-    nonEmptyString(parsed?.model),
+    modelHint,
     nonEmptyString(args?.provider),
-    nonEmptyString(args?.model),
   ]
     .filter((value): value is string => Boolean(value))
     .map((value) => value.toLowerCase())
 
   for (const hint of hints) {
-    if (hint === 'antigravity' || hint.startsWith('antigravity/') || hint.includes('gemini')) return 'Antigravity'
-    if (hint === 'codex' || hint.startsWith('codex/') || hint.includes('codex') || hint.includes('gpt-')) return 'Codex'
+    if (hint === 'antigravity' || hint.startsWith('antigravity/') || hint.includes('gemini')) return 'Agent · Antigravity'
+    if (hint === 'codex' || hint.startsWith('codex/') || hint.includes('codex') || hint.includes('gpt-')) return 'Agent · Codex'
   }
-  return 'Sub-agent'
+  return 'Agent'
 }
 
 function deriveDelegatedStatus(
@@ -290,7 +338,16 @@ export function handleNativeSubagentToolCall(
     return true
   }
 
-  if (toolName === 'collab_agent' || toolName === 'spawn_agent') {
+  if (toolName === 'waitAgent') {
+    const parsed = parseJsonRecord(ctx.getPairedResult(index, false))
+    for (const [receiver, raw] of Object.entries(asRecord(parsed?.agentsStates) ?? {})) {
+      const state = asRecord(raw)
+      if (state) applyNativeTaskUpdate(ctx, { status: state.status, report: state.message }, `codex:${receiver}`, false)
+    }
+    return true
+  }
+
+  if (toolName === 'collab_agent' || toolName === 'spawn_agent' || toolName === 'spawnAgent') {
     const result = ctx.getPairedResult(index, true)
     const finalResult = result && !result.streaming ? result : undefined
     const agent =
@@ -305,30 +362,34 @@ export function handleNativeSubagentToolCall(
       ''
     const rawPrompt = fullPrompt.replace(/\s+/g, ' ')
     const mission = rawPrompt.slice(0, 120) || 'Codex sub-agent'
-    const model = nonEmptyString(args?.model)
-    const status: SpecialistStatus = finalResult ? (finalResult.isError ? 'error' : 'done') : 'running'
-    const responseText = nonEmptyString(finalResult?.text)
-    const id = ctx.uniqueId(part.id ?? `codex-subagent-${ctx.specialists.length + 1}`)
-    const turn: SpecialistTurnDraft = {
-      id: `${id}-turn-1`,
-      prompt: fullPrompt,
-      activities: [],
-      responseText,
-      isError: status === 'error',
-      streaming: status === 'running',
+    const parsed = parseJsonRecord(finalResult)
+    const model = nonEmptyString(parsed?.model) ?? nonEmptyString(args?.model)
+    const thinking = nonEmptyString(parsed?.reasoningEffort) ?? nonEmptyString(args?.reasoningEffort)
+    const ids = decodeIds(parsed?.receiverThreadIds ?? args?.receiverThreadIds)
+    const states = asRecord(parsed?.agentsStates)
+    const receivers = ids._tag === 'Some' && ids.value.length ? ids.value : Object.keys(states ?? {})
+    for (const receiver of receivers.length ? receivers : [undefined]) {
+      const state = receiver && states ? asRecord(states[receiver]) : undefined
+      const status: SpecialistStatus = finalResult?.isError ? 'error' : state ? deriveWaitStatus(state, false) ?? 'running'
+        : toolName === 'spawnAgent' || receiver || !finalResult ? 'running' : 'done'
+      const responseText = nonEmptyString(state?.message) ?? (status === 'running' ? undefined : nonEmptyString(finalResult?.text))
+      const id = ctx.uniqueId(part.id ?? `codex-subagent-${ctx.specialists.length + 1}`)
+      const turn: SpecialistTurnDraft = {
+        id: `${id}-turn-1`, prompt: fullPrompt, activities: [], responseText,
+        isError: status === 'error', streaming: status === 'running',
+      }
+      ctx.turnsBySpecId.set(id, [turn])
+      const entry: PiSpecialistSession = {
+        id,
+        ...(part.id ? { launchCallId: part.id } : {}),
+        ...(receiver ? { sessionFile: `native://codex/${encodeURIComponent(receiver)}` } : {}),
+        agent, model, thinking, mission, prompt: fullPrompt, status,
+        ...(status === 'done' && responseText ? { finalReport: responseText } : {}),
+        messages: ctx.buildMessagesFromTurns([turn]),
+      }
+      if (receiver) ctx.nativeByTaskId.set(`codex:${receiver}`, entry)
+      ctx.specialists.push(entry)
     }
-    ctx.turnsBySpecId.set(id, [turn])
-    ctx.specialists.push({
-      id,
-      ...(part.id ? { launchCallId: part.id } : {}),
-      agent,
-      ...(model ? { model } : {}),
-      mission,
-      prompt: fullPrompt,
-      status,
-      ...(status === 'done' && responseText ? { finalReport: responseText } : {}),
-      messages: ctx.buildMessagesFromTurns([turn]),
-    })
     return true
   }
 

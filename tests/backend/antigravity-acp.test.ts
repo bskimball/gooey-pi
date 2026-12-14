@@ -290,6 +290,16 @@ describe('AcpJsonRpcPeer framing, timeouts, and abort handling', () => {
 })
 
 describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', () => {
+  it('retains sparse tool output and completes tools which start in terminal status', () => {
+    const state = createAcpTranslationState()
+    translateAcpSessionUpdate({ sessionUpdate: 'tool_call', toolCallId: 'a', rawOutput: 'retained' }, state)
+    const end = translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed' }, state)
+    expect(end).toMatchObject([{ type: 'tool_execution_end', result: { content: [{ text: 'retained' }] } }])
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'tool_call', toolCallId: 'b', status: 'failed' }, state))
+      .toMatchObject([{ type: 'tool_execution_start' }, { type: 'tool_execution_end', isError: true }])
+    expect(state.tools.size).toBe(0)
+  })
+
   it('translates text chunks, thought chunks, tool lifecycle, usage, and config updates', () => {
     const state = createAcpTranslationState()
 
@@ -673,6 +683,39 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     }
   })
 
+  it('retires the crashed generation and refuses auth recovery while another session is active', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_, id) => server.respond(id, defaultSessionResult('live')))
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({ spawner: server.spawner, onEvent: event => events.push(event) })
+    const runtime = await client.startSession({ cwd: '/repo', permissionMode: 'supervised' })
+    expect(runtime.permissionMode).toBe('supervised')
+    server.onRequest('session/new', (_, id) => server.respondError(id, 401, 'unauthorized'))
+    await expect(client.startSession({ cwd: '/repo' })).rejects.toThrow('agy login')
+    expect(server.terminated).toBe(false)
+    server.notify('session/update', { sessionId: 'live', update: { sessionUpdate: 'tool_call', toolCallId: 'a' } })
+    server.serverToClient.end()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(events.slice(-2).map(e => e.event.type)).toEqual(['tool_execution_end', 'runtime_exit'])
+    expect(client.listRuntimes()).toEqual([])
+    await expect(client.sendCommand(runtime.runtimeId, { type: 'prompt', message: 'stale' })).rejects.toThrow('Unknown')
+    expect(server.spawnCalls).toHaveLength(1)
+    await client.dispose()
+  })
+
+  it('rolls back a session whose initial model configuration fails', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_, id) => server.respond(id, defaultSessionResult()))
+    server.onRequest('session/set_config_option', (_, id) => server.respondError(id, -1, 'unsupported model'))
+    const client = new AntigravityAcpClient({ spawner: server.spawner })
+    await expect(client.startSession({ cwd: '/repo', model: 'unsupported' })).rejects.toThrow('unsupported model')
+    expect(client.listRuntimes()).toEqual([])
+    expect(client.getDaemonSnapshot().context.activeSessions).toEqual([])
+    await client.dispose()
+  })
+
   it('streams chunks, tools, usage, and handles interactive permission dialog roundtrip', async () => {
     const server = new FakeAgyServer()
     server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
@@ -793,7 +836,9 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
 
     // Wait a tick for the initial session/prompt to be dispatched.
     await new Promise((resolve) => setTimeout(resolve, 10))
-    const steerResult = await client.sendCommand(runtime.runtimeId, { type: 'steer', message: 'Actually focus on X' })
+    const image = { type: 'image' as const, mimeType: 'image/png', data: 'YQ==' }
+    const steerResult = await client.sendCommand(runtime.runtimeId, { type: 'follow_up', message: 'Actually focus on X', images: [image] })
+    expect(server.received.filter(m => m.method === 'session/prompt').at(-1)?.params?.prompt).toContainEqual(image)
     expect(steerResult).toEqual({ accepted: true, steers: 1 })
 
     const finalResult = await turnPromise

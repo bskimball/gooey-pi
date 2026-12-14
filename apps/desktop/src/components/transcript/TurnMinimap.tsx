@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { splitAnnotationBlock } from '@/lib/browser-annotations'
 import { splitCapabilityRouting } from '@/lib/capability-mentions'
+import { stripModelRoutingNote } from '@/lib/model-mentions'
 import { boundText } from '@/lib/render-bounds'
 import { splitSessionRouting } from '@/lib/session-mentions'
 import { splitTaskContext } from '@/lib/task-context'
@@ -28,7 +29,7 @@ function promptPreview(message: TranscriptMessage) {
     .flatMap((part) => {
       if (!part || part.type !== 'text') return []
       const terminal = splitTerminalContextBlock(splitTaskContext(part.text).text)
-      const capability = splitCapabilityRouting(splitAnnotationBlock(terminal.text).text)
+      const capability = splitCapabilityRouting(stripModelRoutingNote(splitAnnotationBlock(terminal.text).text))
       return splitSessionRouting(capability.text).text
     })
     .join(' ')

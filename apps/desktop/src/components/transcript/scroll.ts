@@ -5,7 +5,12 @@ import { newestWindow } from '@/lib/render-bounds'
 // Allow fractional layout/scroll rounding, not several lines of deliberate scrollback.
 const BOTTOM_SLOP = 4
 
-export function useTranscriptScroll(messages: TranscriptMessage[], active = false, externalScrollRef?: RefObject<HTMLDivElement | null>) {
+export function useTranscriptScroll(
+  messages: TranscriptMessage[],
+  active = false,
+  externalScrollRef?: RefObject<HTMLDivElement | null>,
+  workingName = 'Pi',
+) {
   const localScrollRef = useRef<HTMLDivElement>(null)
   const scrollRef = externalScrollRef ?? localScrollRef
   const previousCountRef = useRef(0)
@@ -43,11 +48,11 @@ export function useTranscriptScroll(messages: TranscriptMessage[], active = fals
       setPausedAt(null)
     }
     if (live || previousStreamingRef.current || messages.length > previousCountRef.current) pinToBottom()
-    if (previousStreamingRef.current && !streaming) setAnnouncement('Pi response complete.')
-    else if (!previousStreamingRef.current && streaming) setAnnouncement('Pi is working.')
+    if (previousStreamingRef.current && !streaming) setAnnouncement(`${workingName} response complete.`)
+    else if (!previousStreamingRef.current && streaming) setAnnouncement(`${workingName} is working.`)
     previousStreamingRef.current = streaming
     previousCountRef.current = messages.length
-  }, [live, messages, pinToBottom, streaming])
+  }, [live, messages, pinToBottom, streaming, workingName])
 
   useLayoutEffect(() => {
     // Removing “Jump to latest” clamps scrollTop. Record the new bottom before

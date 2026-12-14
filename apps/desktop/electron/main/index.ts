@@ -130,6 +130,7 @@ import { DesignStoreService } from "./design/store";
 import { McpHubAgentBridge } from "./mcp-hub/agent-bridge";
 import { McpHubService } from "./mcp-hub/service";
 import { McpHubStore } from "./mcp-hub/store";
+import { SkillPreferencesStore } from "./plugins/skill-preferences";
 
 protocol.registerSchemesAsPrivileged([
 	{ scheme: INTERACTIVE_PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
@@ -483,6 +484,7 @@ export async function confirmAppClose(
 function pendingShutdownPrompt(): ShutdownPrompt | null {
 	const runtimes = [
 		...(piAgents?.list() ?? []),
+		...(nativeHarnesses?.list() ?? []),
 	];
 	return shutdownPrompt(
 		activeShutdownWork(runtimes, automation?.hasActiveSchedules() ?? false),
@@ -986,9 +988,23 @@ async function bootstrap(): Promise<void> {
 		branch: (cwd) => git.branch(cwd),
 		stopProjectProcesses: async (roots) => {
 			piPlugins.evictProjects(roots);
+			nativePlugins.evictProjects(roots);
+			const normalizeRoot = (value: string) => {
+				const resolved = resolve(value);
+				return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+			};
+			const sep = process.platform === "win32" ? "\\" : "/";
+			const nativeStops = (nativeHarnesses?.list() ?? [])
+				.filter((rt) => roots.some((root) => {
+					const normRoot = normalizeRoot(root);
+					const normCwd = normalizeRoot(rt.cwd);
+					return normCwd === normRoot || normCwd.startsWith(`${normRoot}${sep}`);
+				}))
+				.map((rt) => nativeHarnesses?.stop(rt.runtimeId).catch(() => false));
 			await Promise.all([
 				piManager.stopForProjectRoots(roots),
 				terminals!.killForProjectRoots(roots),
+				...nativeStops,
 			]);
 		},
 	});
@@ -1096,11 +1112,13 @@ async function bootstrap(): Promise<void> {
 	};
 	// Pi runtimes inject the
 	// same apex-* extension files (accepted naming drift; never forked).
+	const skillPreferences = new SkillPreferencesStore(join(userDataPath, "skill-preferences.json"));
 	const piPlugins = new PluginService(
 		piExecutable,
 		(path) => piProjects.authorizeProjectRoot(path),
 		{
 			harness: "pi",
+			skillPreferences,
 			builtInSkills: async () => [
 				{
 					id: "apex-schedules",
@@ -1142,6 +1160,14 @@ async function bootstrap(): Promise<void> {
 				},
 				await computerUseSkill(),
 			],
+		},
+	);
+	const nativePlugins = new PluginService(
+		() => null,
+		(path) => piProjects.authorizeProjectRoot(path),
+		{
+			harness: "native",
+			skillPreferences,
 		},
 	);
 	const piScheduledRuns = new ScheduledRunExecutor(
@@ -1250,6 +1276,9 @@ async function bootstrap(): Promise<void> {
 		sessionStorePath: join(userDataPath, "native-sessions.json"),
 		appVersion: app.getVersion(),
 	});
+	nativeHarnessesInstance.setWorkspaceUseProvider((cwd, owner, retireIfIdle) =>
+		repositoryUseGate.beginWorkspaceUse(cwd, owner, retireIfIdle),
+	);
 	nativeHarnesses = nativeHarnessesInstance;
 	const sessions = createCompositeSessionService(piSessions, nativeHarnessesInstance);
 	const agents = createCompositeAgentManager(piManager, nativeHarnessesInstance);
@@ -1490,6 +1519,7 @@ async function bootstrap(): Promise<void> {
 			mcpHub: localMcpHub,
 			git,
 			plugins: piPlugins,
+			nativePlugins,
 			catalog: piCatalog,
 			settings,
 			updates,

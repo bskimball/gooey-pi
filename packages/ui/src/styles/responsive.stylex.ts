@@ -2,10 +2,6 @@ import * as stylex from '@stylexjs/stylex'
 
 export const styles = stylex.create({
   "permissionsChip": { "display": { "default": null, "@container (max-width: 620px)": "none", "@media (max-width: 1180px)": "none" } },
-  "composerControls": {
-    "minWidth": { "default": null, "@container (max-width: 620px)": 0 },
-    "flexWrap": { "default": null, "@container (max-width: 490px)": "wrap", "@media (max-width: 720px)": "wrap" },
-  },
   "conversationBottomDock": {
     "paddingTop": { "default": null, "@media (max-width: 720px)": 0 },
     "paddingRight": { "default": null, "@media (max-width: 720px)": "9px" },
@@ -97,7 +93,6 @@ export const styles = stylex.create({
     "width": { "default": null, "@media (max-width: 720px)": "calc(100% - 18px)" },
   },
   "composer": { "minHeight": { "default": null, "@media (max-width: 720px)": "118px" } },
-  "composerFooter": { "alignItems": { "default": null, "@media (max-width: 720px)": "flex-end" } },
   "terminalDrawer": {
     "height": { "default": null, "@media (max-width: 720px)": "var(--terminal-height, 46vh)" },
     "flexBasis": { "default": null, "@media (max-width: 720px)": "var(--terminal-height, 46vh)" },

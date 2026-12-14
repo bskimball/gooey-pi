@@ -56,13 +56,19 @@ const sidebarLayoutStyles = stylex.create({
   collapsedTitlebar: { height: 0, flexBasis: 0, overflow: 'hidden' },
   topPrimary: { paddingTop: 8 },
   harnessSwitcher: { display: 'grid', width: '100%' },
+  harnessFooter: {
+    flexShrink: 0,
+    paddingTop: 6,
+    paddingBottom: 10,
+    paddingInline: 10,
+  },
   searchRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
   searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   instantDestination: { '::before': { transition: 'none' } },
   nativeDestinations: {
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-    '::before': { width: 'calc((100% - 4px) / 3)' },
+    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+    '::before': { width: 'calc((100% - 4px) / 4)' },
   },
   quotaSelected: { '--i': '4' },
   navCountUrgent: {
@@ -138,6 +144,13 @@ const sidebarLayoutStyles = stylex.create({
     color: 'var(--text-secondary)',
     cursor: 'pointer',
     padding: 0,
+  },
+  menuActionButton: {
+    width: '100%',
+    justifyContent: 'flex-start',
+    borderWidth: 0,
+    boxShadow: 'none',
+    backgroundImage: 'none',
   },
 })
 
@@ -477,16 +490,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
             </div>
 
             <nav className={`sidebar__primary ${stylex.props(sidebarStyles.sidebarPrimary, collapseTitlebar && sidebarLayoutStyles.topPrimary).className ?? ""}`} aria-label="Primary">
-              {onSwitchHarness ? (
-                <div {...stylex.props(sidebarLayoutStyles.harnessSwitcher)}>
-                  <Segmented<HarnessId>
-                    label="Workspace harness"
-                    value={activeHarness}
-                    options={HARNESS_SWITCHER_OPTIONS}
-                    onChange={onSwitchHarness}
-                  />
-                </div>
-              ) : null}
               <div {...stylex.props(sidebarLayoutStyles.searchRow)}>
                 <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch, sidebarLayoutStyles.searchField).className ?? ""}`}>
                   <MagnifyingGlass size={13} />
@@ -519,11 +522,9 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                   <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span>
                 </button>
                 {activeHarness !== 'native' ? (
-                  <>
-                    <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
-                    <button type="button" title={t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.capabilities')}</span></button>
-                  </>
+                  <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
                 ) : null}
+                <button type="button" title={activeHarness === 'native' ? 'Skills & MCP' : t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{activeHarness === 'native' ? 'Skills & MCP' : t('nav.capabilities')}</span></button>
                 <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
               </div>
             </nav>
@@ -674,23 +675,27 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
                                         <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
                                       </button>
-                                      <IconButton size="small"
-                                        className={`session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''}`}
-                                        xstyle={[sidebarStyles.rowIconButton, sidebarStyles.sessionRowArchive, archiveTarget?.id === session.id && sidebarStyles.sessionRowArchiveIsConfirming]}
-                                        label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
-                                        data-archive-confirming={archiveTarget?.id === session.id}
-                                        onClick={() => {
-                                          setSessionMenu(null)
-                                          if (archiveTarget?.id !== session.id) { setArchiveTarget(session); return }
-                                          setArchiveTarget(null)
-                                          void onArchiveSession(session)
-                                        }}
-                                      >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</IconButton>
-                                      <IconButton size="small" className="session-row__more" xstyle={[sidebarStyles.rowIconButton, sidebarStyles.sessionRowMore]}
-                                        aria-expanded={menuOpen} label={`Session options for ${session.title}`}
-                                        onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}>
-                                        <DotsThree size={13} />
-                                      </IconButton>
+                                      <span className={`session-row__action session-row__action--archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.sessionRowArchive).className ?? ''}`}>
+                                        <IconButton size="small"
+                                          className={`session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''}`}
+                                          xstyle={[sidebarStyles.rowIconButton, archiveTarget?.id === session.id && sidebarStyles.sessionRowArchiveIsConfirming]}
+                                          label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
+                                          data-archive-confirming={archiveTarget?.id === session.id}
+                                          onClick={() => {
+                                            setSessionMenu(null)
+                                            if (archiveTarget?.id !== session.id) { setArchiveTarget(session); return }
+                                            setArchiveTarget(null)
+                                            void onArchiveSession(session)
+                                          }}
+                                        >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</IconButton>
+                                      </span>
+                                      <span className={`session-row__action session-row__action--more ${stylex.props(sidebarStyles.sessionRowMore).className ?? ''}`}>
+                                        <IconButton size="small" className="session-row__more" xstyle={[sidebarStyles.rowIconButton]}
+                                          aria-expanded={menuOpen} label={`Session options for ${session.title}`}
+                                          onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}>
+                                          <DotsThree size={13} />
+                                        </IconButton>
+                                      </span>
                                       <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu key="session-menu" kind="session" label="Session options" instant={skipEnter}>
                                         <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
                                         <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
@@ -698,16 +703,18 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                           const sourceHarness: HarnessId = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
                                           const targetHarness: HarnessId = sourceHarness === 'native' ? 'pi' : 'native'
                                           return (
-                                            <button
-                                              type="button"
+                                            <ApexButton
+                                              variant="quiet"
+                                              compact
+                                              icon={targetHarness === 'native' ? <Lightning size={12} /> : <Robot size={12} />}
+                                              xstyle={sidebarLayoutStyles.menuActionButton}
                                               onClick={() => { setSessionMenu(null); onOpenSessionInHarness(session, targetHarness) }}
                                             >
-                                              {targetHarness === 'native' ? <Lightning size={12} /> : <Robot size={12} />}
-                                              {targetHarness === 'native' ? ' Open in Native' : ' Open in Pi'}
-                                            </button>
+                                              {targetHarness === 'native' ? 'Open in Native' : 'Open in Pi'}
+                                            </ApexButton>
                                           )
                                         })() : null}
-                                        {onContinueInVsCode && !runtimeOwners?.has(session.filePath) ? <button
+                                        {onContinueInVsCode && !session.filePath.startsWith('native://') && session.harness !== 'native' && !runtimeOwners?.has(session.filePath) ? <button
                                           type="button"
                                           disabled={sessionRunning || effectiveStatus === 'waiting'}
                                           title={sessionRunning || effectiveStatus === 'waiting' ? 'Stop the current run before continuing in VS Code.' : 'Move this session to VS Code. You can close Desktop afterward.'}
@@ -742,6 +749,19 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
         ) : null}
       </motion.div>
 
+      {onSwitchHarness ? (
+        <div className={`sidebar__footer ${stylex.props(sidebarLayoutStyles.harnessFooter).className ?? ''}`}>
+          <div {...stylex.props(sidebarLayoutStyles.harnessSwitcher)}>
+            <Segmented<HarnessId>
+              label="Workspace harness"
+              value={activeHarness}
+              options={HARNESS_SWITCHER_OPTIONS}
+              onChange={onSwitchHarness}
+            />
+          </div>
+        </div>
+      ) : null}
+
       <AnimatePresence initial={false}>
         {removeTarget ? <Modal key="remove-project" title="Remove project" onClose={() => setRemoveTarget(null)} footer={<><ApexButton variant="quiet" onClick={() => setRemoveTarget(null)}>Cancel</ApexButton><ApexButton variant="danger" onClick={() => { const target = removeTarget; setRemoveTarget(null); onRemoveProject(target) }}>Remove</ApexButton></>}><p>Remove “{removeTarget.name}” from {HARNESS_PRODUCT_NAMES[activeHarness]}? The folder and saved sessions will not be deleted.</p></Modal> : null}
       </AnimatePresence>
@@ -753,6 +773,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
 export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps): boolean {
   return previous.projects === next.projects
     && previous.sessions === next.sessions
+    && previous.loading === next.loading
     && previous.activeProjectId === next.activeProjectId
     && previous.activeSessionId === next.activeSessionId
     && previous.activeView === next.activeView

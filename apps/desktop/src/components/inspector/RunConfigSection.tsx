@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useState } from 'react'
 import { CaretRight, Check, WarningCircle } from '../icons'
 import { collapseMotionProps, useInstantMotion } from '../ContentMotion'
-import type { EffectiveCapability, EffectiveInstructionSource, EffectiveRunConfig, RuntimeInfo } from '@/types/api'
+import type { EffectiveCapability, EffectiveInstructionSource, EffectiveRunConfig, HarnessId, RuntimeInfo } from '@/types/api'
 
 const styles = stylex.create({
   body: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', rowGap: 14, paddingTop: 8, paddingBottom: 4 },
@@ -106,19 +106,22 @@ function capabilityLabel({ capability }: EffectiveCapability): string {
 }
 
 interface RunConfigSectionProps {
+  harness?: HarnessId
   runtime?: RuntimeInfo | null
   behaviorMode?: string
   cwd?: string
   sessionKey?: string
 }
 
-export function RunConfigSection({ runtime, behaviorMode, cwd, sessionKey }: RunConfigSectionProps) {
+export function RunConfigSection({ harness, runtime, behaviorMode, cwd, sessionKey }: RunConfigSectionProps) {
   const [open, setOpen] = useState(false)
   const [keyboardToggle, setKeyboardToggle] = useState(false)
   const instant = useInstantMotion() || keyboardToggle
   const bodyId = useId()
-  const isNative = runtime?.harness === 'native'
-  const nativeEngineLabel = runtime?.engine === 'antigravity-acp' ? 'Antigravity ACP' : 'Codex App-Server'
+  const isNative = harness === 'native' || runtime?.harness === 'native' || Boolean(sessionKey?.startsWith('native://'))
+  const nativeEngineLabel = runtime?.engine === 'antigravity-acp' || sessionKey?.startsWith('native://antigravity/')
+    ? 'Antigravity ACP'
+    : 'Codex App-Server'
   const config = useEffectiveRunConfig(isNative ? undefined : cwd, sessionKey)
   const model = runtime?.executingModel?.label ?? runtime?.model?.name ?? runtime?.model?.id
   const effort = runtime?.thinkingLevel

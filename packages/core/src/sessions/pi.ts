@@ -67,11 +67,20 @@ function summarizeImportedParts(parts: readonly MessagePart[], role: 'user' | 'a
     const summary = [...counts.entries()].slice(0, 8).map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)).join(', ')
     chunks.push(`[Tools used: ${summary}]`)
   }
-  const combined = chunks.join('\n\n').trim()
+  const combined = stripNativeRouting(chunks.join('\n\n'))
   if (!combined) return ''
   return combined.length > MAX_IMPORT_MESSAGE_CHARS
     ? `${combined.slice(0, MAX_IMPORT_MESSAGE_CHARS)}\n… [truncated]`
     : combined
+}
+
+export function stripNativeRouting(text: string): string {
+  return text
+    .replace(/===== BEGIN GOOEYPI CAPABILITY ROUTING =====[\s\S]*?(?:===== END GOOEYPI CAPABILITY ROUTING =====|$)/g, '')
+    .replace(/===== BEGIN APEX MODEL ROUTING =====[\s\S]*?(?:===== END APEX MODEL ROUTING =====|$)/g, '')
+    .replace(/<!--\s*apex:(capability|model)-routing\s*-->[\s\S]*?(?:<!--\s*(?:\/apex:\1-routing|apex:\1-routing:end|apex:end-\1-routing)\s*-->|$)/gi, '')
+    .replace(/\[Delegation hint:[^\]\r\n]*\]/gi, '')
+    .trim()
 }
 
 function isoTimestamp(value: string | number | undefined, fallback: string): string {
@@ -106,11 +115,12 @@ export async function createPiSessionFileFromTranscript(
     lines.push(JSON.stringify({ ...entry, id: entryId, parentId }))
     parentId = entryId
   }
-  if (options.title?.trim()) {
-    pushEntry({ type: 'session_info', timestamp: nowIso, name: options.title.trim().slice(0, 200) })
+  const title = stripNativeRouting(options.title ?? '').slice(0, 200)
+  if (title) {
+    pushEntry({ type: 'session_info', timestamp: nowIso, name: title })
   }
   if (options.sourceFile) {
-    pushEntry({ type: 'custom', customType: 'apex-handoff-source', timestamp: nowIso, data: { sourceFile: options.sourceFile } })
+    pushEntry({ type: 'custom', customType: 'apex-handoff-source', timestamp: nowIso, data: { sourceFile: stripNativeRouting(options.sourceFile).slice(0, 4096) } })
   }
   const retained = options.messages.slice(-MAX_IMPORT_MESSAGES)
   for (const msg of retained) {

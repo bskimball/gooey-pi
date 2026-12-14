@@ -39,6 +39,17 @@ const PI_MODE_COMMANDS: readonly ComposerCommand[] = [
   { name: 'orchestrate', description: 'Toggle Apex Orchestrate mode', source: 'extension' },
 ]
 
+/** Native harness fallback commands listed before a Native runtime has reported its own commands. */
+const NATIVE_FALLBACK_COMMANDS: readonly ComposerCommand[] = [
+  { name: 'compact', description: 'Compact conversation context', source: 'runtime' },
+  { name: 'plan', description: 'Toggle planning mode', source: 'runtime' },
+  { name: 'clear', description: 'Clear the current conversation', source: 'runtime' },
+]
+
+const ANTIGRAVITY_FALLBACK_COMMANDS: readonly ComposerCommand[] = [
+  { name: 'goal', description: 'Set or update the active goal', source: 'runtime' },
+]
+
 /** Commands Apex executes itself instead of sending them to the agent. `/compact` keeps its RPC route. */
 export type LocalCommandName = 'model' | 'thinking' | 'new' | 'resume' | 'name' | 'session' | 'design' | 'copy' | 'settings' | 'login' | 'logout'
 
@@ -136,10 +147,33 @@ export function catalogCommands(skills: readonly SkillRecord[]): ComposerCommand
  * Built-ins first, then the runtime's commands (templates, extensions, skills).
  * The runtime listing is authoritative once known; the catalog only fills in before then.
  */
-export function availableCommands(harness: HarnessId, runtimeCommands: readonly ComposerCommand[] | undefined, skills: readonly SkillRecord[]): ComposerCommand[] {
-  const fallback = [...(harness === 'pi' ? PI_MODE_COMMANDS : []), ...catalogCommands(skills)]
+export function availableCommands(
+  harness: HarnessId,
+  runtimeCommands: readonly ComposerCommand[] | undefined,
+  skills: readonly SkillRecord[],
+  engine?: string,
+): ComposerCommand[] {
+  const disabledSkillNames = new Set(
+    skills
+      .filter((skill) => skill.kind === 'skill' && !skill.enabled)
+      .map((skill) => skill.name.trim().toLowerCase()),
+  )
+  const enabledSkillNames = new Set(
+    skills
+      .filter((skill) => skill.kind === 'skill' && skill.enabled)
+      .map((skill) => skill.name.trim().toLowerCase()),
+  )
+  const fallback = harness === 'native'
+    ? [...NATIVE_FALLBACK_COMMANDS, ...(engine === 'antigravity-acp' ? ANTIGRAVITY_FALLBACK_COMMANDS : [])]
+    : [...(harness === 'pi' ? PI_MODE_COMMANDS : []), ...catalogCommands(skills)]
   const sourceOrder: Record<ComposerCommandSource, number> = { builtin: 0, runtime: 1, prompt: 2, extension: 3, skill: 4 }
-  const listed = [...(runtimeCommands ?? fallback)].sort((left, right) => sourceOrder[left.source] - sourceOrder[right.source])
+  const listed = [...(runtimeCommands ?? fallback)]
+    .filter((command) => {
+      if (command.source !== 'skill') return true
+      const rawName = (command.name.startsWith('skill:') ? command.name.slice(6) : command.name).trim().toLowerCase()
+      return !disabledSkillNames.has(rawName) || enabledSkillNames.has(rawName)
+    })
+    .sort((left, right) => sourceOrder[left.source] - sourceOrder[right.source])
   const seen = new Set<string>()
   return [...BUILTIN_COMPOSER_COMMANDS, ...(harness === 'pi' ? PI_TASK_COMMANDS : []), ...listed].filter((command) => {
     if (seen.has(command.name)) return false

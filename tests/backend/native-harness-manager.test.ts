@@ -236,12 +236,23 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
     expect(rows).toMatchObject([{ filePath: file, title: 'Question', updatedAt: '2023-11-14T22:13:20.000Z' }])
     expect(elsewhere).toEqual([])
     expect(await manager.readSession(file)).toMatchObject([{ role: 'user' }])
-    expect(readThread).toHaveBeenCalledWith('old')
-    expect(manager.renameSession(file, 'Saved')).toBe(true)
-    expect(manager.archiveSession(file, true)).toBe(true)
+    expect(readThread).toHaveBeenCalledWith('old', '/repo')
+    expect(await manager.renameSession(file, 'Saved')).toBe(true)
+    expect(await manager.archiveSession(file, true)).toBe(true)
     expect(await manager.listSessions()).toEqual([])
     expect(await manager.listSessions(undefined, true)).toMatchObject([{ title: 'Saved', archived: true }])
     expect(listThreads).toHaveBeenCalledOnce()
+    await manager.dispose()
+  })
+
+  it.each(['codex', 'antigravity'])('checks unknown %s IDs before history or resume', async provider => {
+    const client = { sessionCwd: async () => '/other', readThread: vi.fn(), startThread: vi.fn(), startSession: vi.fn(), dispose: async () => {} }
+    const manager = new NativeHarnessManager({ authorizeCwd: async cwd => cwd,
+      codexClient: client as unknown as CodexAppServerClient, antigravityClient: client as unknown as AntigravityAcpClient })
+    await expect(manager.resumeSession('/repo', `native://${provider}/unknown`)).rejects.toThrow('another workspace')
+    expect(client.readThread).not.toHaveBeenCalled()
+    expect(client.startThread).not.toHaveBeenCalled()
+    expect(client.startSession).not.toHaveBeenCalled()
     await manager.dispose()
   })
 
@@ -272,7 +283,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       runtime.isStreaming = true
       expect(await manager.listSessions('/repo')).toMatchObject([{ harness: 'native', filePath: file, title: 'Hello', firstPrompt: 'Hello', status: 'running', thinkingLevel: 'high' }])
       expect(await manager.listSessions('/elsewhere')).toEqual([])
-      expect(manager.renameSession(file, 'New title')).toBe(true)
+      expect(await manager.renameSession(file, 'New title')).toBe(true)
       for (const delta of ['Hi', '!']) manager['forwardEvent']({ runtimeId: runtime.runtimeId,
         event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } } })
       const transcript = [{ role: 'user', parts: [{ text: 'Hello' }] }, { role: 'assistant', parts: [{ text: 'Hi!' }] }]
@@ -280,7 +291,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       runtime.isStreaming = false
       manager['forwardEvent']({ runtimeId: runtime.runtimeId, event: { type: 'agent_end' } })
       expect(changed).toHaveBeenCalledTimes(3)
-      expect(manager.archiveSession(file, true)).toBe(true)
+      expect(await manager.archiveSession(file, true)).toBe(true)
       await manager.stop(runtime.runtimeId)
       unsubscribe()
       await manager.dispose()
@@ -288,7 +299,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       expect(await reopened.listSessions()).toEqual([])
       expect(await reopened.listSessions(undefined, true)).toMatchObject([{ archived: true, title: 'New title', messageCount: 2 }])
       expect(await reopened.readSession(file)).toMatchObject(transcript)
-      expect(reopened.archiveSession(file, false)).toBe(true)
+      expect(await reopened.archiveSession(file, false)).toBe(true)
       await reopened.start({ cwd: '/repo', engine: 'codex-app-server', sessionId: 't' })
       reopened.subscribe((event) => events.push(event))
       await reopened.command(runtime.runtimeId, { type: 'prompt', message: 'Next' })
@@ -312,7 +323,8 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
     const prompt = buildThreadContinuityPrompt(messages, request, { maxChars: latest.length })
     expect(prompt).not.toContain('User: old')
     expect(prompt).toContain(`${latest}\n\n[Current Request]\n${request}`)
-    expect(buildThreadContinuityPrompt(messages, request, { maxChars: 15 })).toContain('Assistant: [Use\n\n[Current Request]')
+    expect(buildThreadContinuityPrompt(messages, request, { maxChars: 15, startIndex: 8 })).toContain('[...truncated]\n\n[Current Request]')
+    expect(buildThreadContinuityPrompt(messages, request, { maxChars: 15, startIndex: 8 })).toContain('indices 8..8')
   })
 
   it('re-seats one thread, retries failed continuity and resumes Codex with only the unseen turns', async () => {
@@ -378,7 +390,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       const reopened = new NativeHarnessManager(options)
       try {
         expect(await reopened.readSession(threadFile)).toMatchObject(
-          ['$plan first', 'Original answer', 'Failed', '$run next', 'New answer', 'Again', 'Final answer', 'Back'].map((text) => ({ parts: [{ text }] })),
+          ['$plan first', 'Original answer', '$run next', 'New answer', 'Again', 'Final answer', 'Back'].map((text) => ({ parts: [{ text }] })),
         )
         expect(await reopened.listSessions()).toMatchObject([{ filePath: threadFile, provider: 'codex' }])
       } finally {
@@ -495,6 +507,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       expect(firstPromptSent).toContain('Found token expiry bug in middleware.ts')
       expect(firstPromptSent).toContain('Now fix it')
 
+      manager['forwardEvent']({ runtimeId: started.runtimeId, event: { type: 'agent_end', stopReason: 'stop' } })
       // Turn 2 should send plain prompt without re-injecting continuity
       await manager.command(started.runtimeId, { type: 'prompt', message: 'Run tests' })
       const secondPromptSent = (sendCommand.mock.calls[1] as unknown as [string, { message: string }])?.[1]?.message
@@ -514,7 +527,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
         title: 'Native to Pi handoff',
         sourceFile: 'native://antigravity/abc-123',
         messages: [
-          { id: '1', role: 'user', parts: [{ type: 'text', text: 'Check MCP hub latency' }] },
+          { id: '1', role: 'user', parts: [{ type: 'text', text: 'Check MCP hub latency\n[Delegation hint: use a model.]\n<!-- apex:model-routing -->hidden<!-- /apex:model-routing -->' }] },
           {
             id: '2',
             role: 'assistant',

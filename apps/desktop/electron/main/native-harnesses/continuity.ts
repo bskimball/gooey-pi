@@ -1,5 +1,9 @@
-import type { TranscriptMessage } from 'apex-core/types/api'
+import { createMachine, initialTransition, transition } from 'xstate'
+import type { ApexEventEnvelope, TranscriptMessage } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
+import { stripNativeRouting } from '../../../../../packages/core/src/sessions/pi'
+
+export { stripNativeRouting }
 
 export function escapeThreadContinuitySkillTokens(text: string): string {
   return text.replace(/(^|\s)(\$[a-zA-Z0-9_-]+)/g, '$1\\$2')
@@ -8,6 +12,7 @@ export function escapeThreadContinuitySkillTokens(text: string): string {
 function formatTurn({ role, parts }: TranscriptMessage): string {
   if (role !== 'user' && role !== 'assistant') return ''
   let text = parts.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n')
+  text = stripNativeRouting(text)
   if (!text.trim() && role === 'assistant') {
     const tools = new Set(parts.flatMap((part) => part.type === 'toolCall' ? [part.name] : []))
     if (tools.size) text = `[Used tools: ${[...tools].join(', ')}]`
@@ -18,12 +23,13 @@ function formatTurn({ role, parts }: TranscriptMessage): string {
 export function buildThreadContinuityPrompt(
   messages: readonly TranscriptMessage[],
   userMessage: string,
-  options?: { maxChars?: number },
+  options?: { maxChars?: number; startIndex?: number },
 ): string {
   return buildThreadContinuityPromptWithMeta(messages, userMessage, options).prompt
 }
 
-export function buildThreadContinuityPromptWithMeta(messages: readonly TranscriptMessage[], userMessage: string, options?: { maxChars?: number }) {
+export function buildThreadContinuityPromptWithMeta(messages: readonly TranscriptMessage[], userMessage: string, options?: { maxChars?: number; startIndex?: number }) {
+  const start = options?.startIndex ?? 0
   let remaining = options?.maxChars ?? 24_000
   let omittedCount = messages.length
   const turns: string[] = []
@@ -32,10 +38,11 @@ export function buildThreadContinuityPromptWithMeta(messages: readonly Transcrip
     if (turn.length > remaining && turns.length) break
     omittedCount = i
     if (!turn) continue
-    turns.push(turn.slice(0, remaining))
+    const marker = '[...truncated]'
+    turns.push(turn.length > remaining ? turn.slice(0, Math.max(0, remaining - marker.length)) + marker : turn)
     remaining -= turn.length + 1
   }
-  const hint = omittedCount ? `Earlier turns (indices 0..${omittedCount - 1}) were omitted for brevity. Call apex_read_thread(offset, limit) if you need verbatim earlier history.\n` : ''
+  const hint = omittedCount ? `Earlier turns (indices ${start}..${start + omittedCount - 1}) were omitted for brevity. Call apex_read_thread(fromTurn: ${start}, toTurn: ${start + Math.min(50, omittedCount) - 1}) for earlier history.\n` : ''
   const prompt = !turns.length && !hint ? userMessage : `[Thread Continuity Context]
 ${hint}The following conversation already took place in this thread before switching models. Continue naturally without mentioning an agent or model handoff.
 
@@ -46,12 +53,41 @@ ${userMessage}`
   return { prompt, omittedCount, totalCount: messages.length }
 }
 
+// A message can fail before a bare agent_end. Only an uninterrupted turn commits its replay cursor.
+const turnMachine = createMachine({
+  initial: 'running',
+  states: {
+    running: { on: { FAIL: 'failed', OVERFLOW: 'overflow', END: 'complete' } },
+    failed: { on: { OVERFLOW: 'overflow' } },
+    overflow: {},
+    complete: {},
+  },
+})
+export const [initialTurn] = initialTransition(turnMachine)
+const terminalMessage = S.decodeUnknownOption(S.Struct({
+  stopReason: S.optional(S.NullOr(S.String)), errorMessage: S.optional(S.NullOr(S.String)), contextWindowExceeded: S.optional(S.Boolean),
+}))
+const failedReasons = new Set(['error', 'failed', 'abort', 'aborted', 'interrupted', 'cancelled', 'canceled', 'max_tokens'])
+
+export function trackTurn(turn: typeof initialTurn, event: ApexEventEnvelope['event']) {
+  if (event.type === 'agent_start') return initialTurn
+  if (event.type !== 'message_end' && event.type !== 'agent_end' && event.type !== 'error' && event.type !== 'transport_error') return turn
+  const decoded = event.message ? terminalMessage(event.message) : undefined
+  const message = decoded?._tag === 'Some' ? decoded.value : undefined
+  const error = event.errorMessage ?? message?.errorMessage ?? event.error
+  if (event.contextWindowExceeded || message?.contextWindowExceeded || (error && isContextOverflowError(error))) return transition(turnMachine, turn, { type: 'OVERFLOW' })[0]
+  if (event.type === 'error' || event.type === 'transport_error' || error || [event.stopReason, message?.stopReason].some(reason => typeof reason === 'string' && failedReasons.has(reason))) {
+    return transition(turnMachine, turn, { type: 'FAIL' })[0]
+  }
+  return event.type === 'agent_end' ? transition(turnMachine, turn, { type: 'END' })[0] : turn
+}
+
 const errorDetails = S.decodeUnknownOption(S.Struct({ code: S.optional(S.Unknown), message: S.optional(S.String) }))
 
 export function isContextOverflowError(error: unknown): boolean {
   const details = errorDetails(error)
   const message = typeof error === 'string' ? error : details._tag === 'Some' ? [details.value.code, details.value.message].filter(value => typeof value === 'string').join(' ') : ''
-  return /context_length_exceeded|maximum context length|context window|(?:prompt|input) is too long|token limit|exceeds the maximum number of tokens/i.test(message) ||
+  return /contextWindowExceeded|context_length_exceeded|maximum context length|context window|(?:prompt|input) is too long|token limit|exceeds the maximum number of tokens/i.test(message) ||
     (/RESOURCE_EXHAUSTED/i.test(message) && /context|token/i.test(message))
 }
 
@@ -62,7 +98,7 @@ export function threadHistoryPage(history: readonly TranscriptMessage[], { offse
   const start = Math.min(history.length, Math.floor(offset))
   for (let index = start; index < history.length && messages.length < Math.floor(limit); index++) {
     const { role, parts } = history[index]
-    const text = parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+    const text = stripNativeRouting(parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'))
     const tools = parts.flatMap(part => part.type === 'toolCall' ? [part.name.slice(0, 100)] : []).slice(0, 10)
     if (needle && ![text, ...tools].some(value => value.toLowerCase().includes(needle))) continue
     const row = { index, role, text: text.slice(0, 8000), tools }

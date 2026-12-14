@@ -19,6 +19,7 @@ export const EMPTY_ANTIGRAVITY_CAPABILITIES: AntigravityCapabilities = {
 }
 
 export interface AntigravityDaemonContext {
+  daemonGeneration: number
   capabilities: AntigravityCapabilities
   agentName: string | null
   agentVersion: string | null
@@ -60,6 +61,7 @@ export const antigravityDaemonMachine = setup({
   id: 'antigravityDaemon',
   initial: 'idle',
   context: {
+    daemonGeneration: 0,
     capabilities: EMPTY_ANTIGRAVITY_CAPABILITIES,
     agentName: null,
     agentVersion: null,
@@ -84,6 +86,7 @@ export const antigravityDaemonMachine = setup({
       },
     },
     starting: {
+      entry: assign({ daemonGeneration: ({ context }) => context.daemonGeneration + 1 }),
       on: {
         READY: {
           target: 'ready',

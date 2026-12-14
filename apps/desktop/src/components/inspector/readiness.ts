@@ -1,4 +1,5 @@
 import { setup, transition, type SnapshotFrom } from 'xstate'
+import { normalizeNativeToolName } from '@/lib/specialist-records'
 import type { MessagePart, TranscriptMessage } from '@/types/api'
 
 export type CheckKind = 'test' | 'lint' | 'typecheck' | 'build' | 'format'
@@ -60,10 +61,37 @@ function observeCheck(previous: SnapshotFrom<typeof checkMachine> | undefined, o
   return transition(checkMachine, previous ?? checkMachine.resolveState({ value: outcome }), { type: 'OBSERVED', outcome })[0]
 }
 
-const SHELL_TOOLS = new Set(['bash', 'powershell', 'exec_command', 'command', 'shell', 'execute', 'run_command'])
-const FILE_MUTATING_TOOLS = new Set(['edit', 'write', 'apply_patch', 'multi_edit', 'file_change', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'])
-const TASK_TOOLS = new Set(['task', 'task_start', 'task_wait', 'task_status', 'task_send', 'task_chain', 'async task settled', 'async-task-settled'])
-const VERDICT_TOOLS = new Set(['task', 'task_wait', 'task_status', 'async task settled', 'async-task-settled'])
+const SHELL_TOOLS = new Set(['bash', 'powershell', 'exec_command', 'commandexecution', 'command', 'shell', 'execute', 'run_command'])
+const FILE_MUTATING_TOOLS = new Set(['edit', 'write', 'apply_patch', 'multi_edit', 'file_change', 'filechange', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'])
+const TASK_TOOLS = new Set([
+  'task',
+  'task_start',
+  'task_wait',
+  'task_status',
+  'task_send',
+  'task_chain',
+  'apex_delegate_task',
+  'apex_task_wait',
+  'apex_task_status',
+  'spawn_agent',
+  'spawnagent',
+  'start_subagent',
+  'async task settled',
+  'async-task-settled',
+])
+const VERDICT_TOOLS = new Set([
+  'task',
+  'task_wait',
+  'task_status',
+  'apex_delegate_task',
+  'apex_task_wait',
+  'apex_task_status',
+  'spawn_agent',
+  'spawnagent',
+  'start_subagent',
+  'async task settled',
+  'async-task-settled',
+])
 const RELEVANT_TOOLS = new Set([...SHELL_TOOLS, ...FILE_MUTATING_TOOLS, ...TASK_TOOLS, 'codemode', 'shipping'])
 const REVIEW_AGENTS: readonly string[] = ['oracle', 'inspector']
 const WRITER_AGENTS = new Set(['machinist', 'artisan', 'stevedore', 'scribe', 'picasso'])
@@ -91,7 +119,7 @@ interface SimpleCommand {
   redirects: boolean
 }
 
-const toolName = (name: string | undefined) => name?.toLowerCase()
+const toolName = (name: string | undefined) => (name ? normalizeNativeToolName(name).toLowerCase() : undefined)
 
 /**
  * A verdict inside a fenced block or blockquote is a quotation of an earlier report, not this result's verdict.
@@ -198,8 +226,8 @@ function isTaskBoundary(message: TranscriptMessage): boolean {
 }
 
 export function isReadinessPart(part: MessagePart): boolean {
-  if (part.type === 'toolCall') return RELEVANT_TOOLS.has(part.name.toLowerCase())
-  if (part.type === 'toolResult') return part.name === undefined || RELEVANT_TOOLS.has(part.name.toLowerCase())
+  if (part.type === 'toolCall') return RELEVANT_TOOLS.has(toolName(part.name) ?? '')
+  if (part.type === 'toolResult') return part.name === undefined || RELEVANT_TOOLS.has(toolName(part.name) ?? '')
   return false
 }
 
@@ -306,10 +334,24 @@ export function extractReadiness(messages: TranscriptMessage[]): Readiness {
   return readinessFromParts(parts, boundaries)
 }
 
+function parseJsonPayload(result: ToolResultPart | undefined): Record<string, unknown> | undefined {
+  if (!result) return undefined
+  const raw = result.text.trim()
+  if (!raw.startsWith('{') || !raw.endsWith('}')) return undefined
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function receiptWorkerId(result: ToolResultPart | undefined): string | undefined {
   const details: unknown = result?.details
   const worker = details && typeof details === 'object' && 'worker' in details ? details.worker : undefined
-  return worker && typeof worker === 'object' && 'id' in worker && typeof worker.id === 'string' ? worker.id : undefined
+  if (worker && typeof worker === 'object' && 'id' in worker && typeof worker.id === 'string') return worker.id
+  const payload = parseJsonPayload(result)
+  return typeof payload?.taskId === 'string' ? payload.taskId : undefined
 }
 
 function settledWorkerIds(name: string, result: ToolResultPart | undefined): string[] {
@@ -317,16 +359,28 @@ function settledWorkerIds(name: string, result: ToolResultPart | undefined): str
   if (name === 'async task settled' || name === 'async-task-settled') {
     return [...result.text.matchAll(/^(task_\d+):\s*settled\b/gm)].map((match) => match[1])
   }
+  const payload = parseJsonPayload(result)
+  if (Array.isArray(payload?.settled)) {
+    return payload.settled.flatMap((entry) =>
+      entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).taskId === 'string'
+        ? [(entry as Record<string, unknown>).taskId as string]
+        : [],
+    )
+  }
   const detailsWorker = receiptWorkerId(result)
   if (detailsWorker !== undefined) return [detailsWorker]
-  const matched = /^(task_\d+)\b/m.exec(result.text)?.[1]
+  const matched = /^((?:n)?task_\d+)\b/m.exec(result.text)?.[1]
   return matched ? [matched] : []
 }
 
 function agentsOf(name: string, args: Record<string, unknown> | undefined, workerAgents: ReadonlyMap<string, string>, result: ToolResultPart | undefined): string[] {
   if (typeof args?.agent === 'string') return [args.agent.toLowerCase()]
+  if (typeof args?.role === 'string') return [args.role.toLowerCase()]
+  if (typeof args?.subagent_type === 'string') return [args.subagent_type.toLowerCase()]
+  if (typeof args?.agent_type === 'string') return [args.agent_type.toLowerCase()]
   if (typeof args?.id === 'string') return [workerAgents.get(args.id)].filter((agent): agent is string => agent !== undefined)
-  if (Array.isArray(args?.ids) || name === 'async task settled' || name === 'async-task-settled') {
+  if (typeof args?.taskId === 'string') return [workerAgents.get(args.taskId)].filter((agent): agent is string => agent !== undefined)
+  if (Array.isArray(args?.ids) || Array.isArray(args?.taskIds) || name === 'async task settled' || name === 'async-task-settled') {
     return settledWorkerIds(name, result)
       .map((id) => workerAgents.get(id))
       .filter((agent): agent is string => agent !== undefined)
@@ -383,7 +437,7 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
     if (taskBoundaries.has(index)) reset()
     const part = parts[index]
     if (part?.type !== 'toolCall') continue
-    const name = part.name.toLowerCase()
+    const name = toolName(part.name) ?? ''
     const args = part.args && typeof part.args === 'object' ? (part.args as Record<string, unknown>) : undefined
     const shellCommand = typeof args?.command === 'string'
       ? args.command
@@ -404,15 +458,33 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
       if (result && !result.streaming && !result.isError) reset()
     } else if (TASK_TOOLS.has(name)) {
       const found = pairedResults.get(index)
-      if (name === 'task_start' && typeof args?.agent === 'string' && found) {
-        const started = receiptWorkerId(found.part) ?? /\b(?:started|reused)\s+(task_\d+)\b/i.exec(found.part.text)?.[1]
-        if (started !== undefined) workerAgents.set(started, args.agent.toLowerCase())
+      const startedRole = typeof args?.agent === 'string'
+        ? args.agent
+        : typeof args?.role === 'string'
+          ? args.role
+          : typeof args?.subagent_type === 'string'
+            ? args.subagent_type
+            : typeof args?.agent_type === 'string'
+              ? args.agent_type
+              : undefined
+      if ((name === 'task_start' || name === 'apex_delegate_task') && startedRole && found) {
+        const started = receiptWorkerId(found.part) ?? /\b(?:started|reused)\s+((?:n)?task_\d+)\b/i.exec(found.part.text)?.[1]
+        if (started !== undefined) workerAgents.set(started, startedRole.toLowerCase())
       }
       const agents = agentsOf(name, args, workerAgents, found?.part)
       if (agents.some((agent) => WRITER_AGENTS.has(agent))) changeIndexes.push(found?.index ?? index)
       const agent = agents[0]
       if (VERDICT_TOOLS.has(name) && agent && REVIEW_AGENTS.includes(agent) && found && !found.part.streaming && !RECEIPT.test(found.part.text)) {
-        const verdict = VERDICT.exec(withoutQuotedText(found.part.text))?.[1]
+        const payload = parseJsonPayload(found.part)
+        const settledText = typeof payload?.report === 'string'
+          ? payload.report
+          : Array.isArray(payload?.settled)
+            ? payload.settled
+                .map((entry) => (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).report === 'string' ? (entry as Record<string, unknown>).report as string : ''))
+                .filter(Boolean)
+                .join('\n')
+            : found.part.text
+        const verdict = VERDICT.exec(withoutQuotedText(settledText))?.[1]
         if (verdict) latestReviews.set(agent as ReviewAgent, { verdict: verdict.toUpperCase(), index })
       }
     }

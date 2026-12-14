@@ -50,8 +50,9 @@ async function setup() {
   const bridge = new ApexNativeMcpBridge({ orchestrator: registry, design: { listWorkspaces: () => [] } })
   await bridge.start()
   cleanup.push(() => registry.dispose(), () => bridge.close())
+  let tenantId = 0
   const tenant = () => {
-    const { url, token } = bridge.registerTenant({ cwd, engine: 'codex-app-server', runtimeId: 'codex:one' })
+    const { url, token } = bridge.registerTenant({ cwd, engine: 'codex-app-server', runtimeId: 'codex:one', threadFile: `native://codex/${++tenantId}` })
     return rpc(url, `Bearer ${token}`)
   }
   function emit(event: ApexEventEnvelope['event'], runtimeId = 'antigravity:1') {
@@ -80,9 +81,12 @@ it.each([true, false])('collects Gemini reports for Codex with wait=%s without a
   const delegated = api.call('apex_delegate_task', { model: gemini, role: 'Reviewer', task: 'Inspect', wait })
   await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('antigravity:1', 'Role: Reviewer\n\nInspect'))
   expect(startChild).toHaveBeenCalledWith(expect.objectContaining({ engine: 'antigravity-acp', model: gemini, parentRuntimeId: 'codex:one' }))
-  const taskId = 'ntask_1'
+  let taskId: string | undefined
   if (!wait) {
-    expect((await delegated).result.content[0].text).toContain('"status":"running"')
+    const text = (await delegated).result.content[0].text
+    expect(text).toContain('"status":"running"')
+    taskId = /"taskId":"(ntask_[a-f0-9-]{12})"/.exec(text)?.[1]
+    expect(taskId).toBeDefined()
     for (const name of ['apex_task_status', 'apex_task_cancel', 'apex_task_wait']) {
       expect((await tenant().call(name, { taskId })).result).toMatchObject({ isError: true, content: [{ text: 'Unknown taskId for this session.' }] })
     }
@@ -99,15 +103,16 @@ it.each([true, false])('collects Gemini reports for Codex with wait=%s without a
 it('times out without killing a child and returns the first finished parallel report', async () => {
   const { registry, emit, stopChild } = await setup()
   const parent = { cwd, engine: 'codex-app-server' as const }
-  await expect(registry.delegate(parent, { model: gemini, task: 'a', timeoutSec: 0 })).resolves.toMatchObject({ timedOut: true, status: 'running' })
+  const first = await registry.delegate(parent, { model: gemini, task: 'a', timeoutSec: 0 })
+  expect(first).toMatchObject({ timedOut: true, status: 'running' })
   expect(stopChild).not.toHaveBeenCalled()
-  await registry.delegate(parent, { model: gemini, task: 'b', wait: false })
-  const result = registry.wait(['ntask_1', 'ntask_2'])
+  const second = await registry.delegate(parent, { model: gemini, task: 'b', wait: false })
+  const result = registry.wait([first.taskId, second.taskId])
   emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Done' }] } })
   emit({ type: 'agent_end' })
-  await expect(result).resolves.toMatchObject({ settled: [{ taskId: 'ntask_1', report: 'Done' }], stillRunning: ['ntask_2'] })
+  await expect(result).resolves.toMatchObject({ settled: [{ taskId: first.taskId, report: 'Done' }], stillRunning: [second.taskId] })
   emit({ type: 'runtime_exit' }, 'antigravity:2')
-  expect(registry.status('ntask_2').status).toBe('failed')
+  expect(registry.status(second.taskId).status).toBe('failed')
 })
 
 it('rejects non-repositories and removes unused detached worktrees on disposal', async () => {

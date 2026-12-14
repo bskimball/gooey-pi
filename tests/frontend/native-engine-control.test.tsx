@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActiveConfigOverview } from '../../apps/desktop/src/components/ActiveConfigOverview'
 import { Composer } from '../../apps/desktop/src/components/Composer'
-import { NativeEngineDockChip } from '../../apps/desktop/src/components/NativeEngineControl'
+import { NativeEngineDockChip, NativePermissionToggle } from '../../apps/desktop/src/components/NativeEngineControl'
+import { createAgentTurnHandle } from '../../apps/desktop/src/app/agentTurnMachine'
 import { useProviderCatalog } from '../../apps/desktop/src/hooks/useProviderCatalog'
 import { createWorkspaceActions, type WorkspaceActionsDeps } from '../../apps/desktop/src/hooks/useWorkspaceActions'
 import {
@@ -481,12 +482,14 @@ describe('Option A unified model-to-harness routing & native UI', () => {
     expect(command).not.toHaveBeenCalled()
 
     const settledCodexRuntime: RuntimeInfo = { ...streamingCodexRuntime, isStreaming: false }
+    onCrossEngineModelSwitch.mockClear()
     await act(async () => {
       root.render(<Harness turnActive={false} runtime={settledCodexRuntime} />)
     })
     expect(latest.current?.model).toBe('antigravity/gemini-4-neon')
     expect(command).not.toHaveBeenCalled()
     expect(rememberModel).not.toHaveBeenCalledWith('codex/gpt-6.3-astra')
+    expect(onCrossEngineModelSwitch).toHaveBeenCalledWith('antigravity-acp', 'antigravity/gemini-4-neon')
   })
 
   it('always renders direct ModelPicker in ActiveConfigOverview dock in Native mode even in Fusion or Hydra mode', async () => {
@@ -522,7 +525,7 @@ describe('Option A unified model-to-harness routing & native UI', () => {
     expect(container.textContent).not.toContain('Hydra')
   })
 
-  it('hides Pi-only Mode controls and shows NativeEngineDockChip in Native mode Composer', async () => {
+  it('keeps native engine and permissions together outside the model and send row, without Pi-only settings', async () => {
     await act(async () => {
       root.render(
         <Composer
@@ -547,10 +550,19 @@ describe('Option A unified model-to-harness routing & native UI', () => {
       )
     })
 
-    expect(container.textContent).toContain('Codex')
+    const primary = container.querySelector('.composer__footer')!
+    expect(primary.querySelector('[aria-label="Add context"][data-composer-menu-trigger]')).not.toBeNull()
+    expect(primary.querySelector('[aria-label="Chat settings"]')).not.toBeNull()
+    expect(primary.querySelector('[aria-label="Choose model: GPT-6.3 Astra"]')).not.toBeNull()
+    expect(primary.querySelector('[aria-label="Send message"]')).not.toBeNull()
+    const native = container.querySelector('[role="group"][aria-label="Native engine and permissions"]')!
+    expect(primary.contains(native)).toBe(false)
+    expect(native.querySelector('[aria-label="Permission mode: Full access"]')?.getAttribute('aria-pressed')).toBe('false')
+    const engine = native.querySelector<HTMLButtonElement>('[aria-label="Active native engine: Codex"]')!
+    expect(engine.textContent).toContain('Codex')
 
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click()
+      engine.click()
     })
 
     const dialog = document.body.querySelector('[role="dialog"]')
@@ -603,5 +615,152 @@ describe('Option A unified model-to-harness routing & native UI', () => {
     expect(updateSettings).toHaveBeenCalledWith({ activeHarness: 'pi' })
     expect(setView).toHaveBeenCalledWith('session')
     expect(activateWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('skips bridge.sessions.create on newSession for Native projects', () => {
+    const createSession = vi.fn()
+    const activateWorkspace = vi.fn(() => 2)
+    const nativeProject = {
+      id: 'native-proj',
+      harness: 'native' as const,
+      name: 'Repo',
+      path: '/repo',
+      folders: ['/repo'],
+      primaryFolder: '/repo',
+      pinned: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastOpenedAt: '2026-01-01T00:00:00.000Z',
+      sessionCount: 0,
+    }
+    const deps = {
+      bridge: {
+        sessions: { create: createSession },
+        projects: { touch: vi.fn(async () => undefined) },
+      },
+      initialized: true,
+      projects: [nativeProject],
+      sessions: [],
+      activeProject: nativeProject,
+      workspace: {
+        activateWorkspace,
+        workspaceRef: { current: { generation: 1, project: nativeProject, cwd: '/repo' } },
+      },
+      settingsState: { settings: { activeHarness: 'native' }, setSidebarOpen: vi.fn() },
+      layout: { compactLayout: false, setSmallestSidebarAllowed: vi.fn() },
+      setProjects: vi.fn(),
+      setSessions: vi.fn(),
+      setView: vi.fn(),
+      setPaletteOpen: vi.fn(),
+      reportError: vi.fn(),
+    } as unknown as WorkspaceActionsDeps
+
+    const actions = createWorkspaceActions(() => deps)
+    actions.newSession(nativeProject)
+
+    expect(activateWorkspace).toHaveBeenCalledWith(nativeProject)
+    expect(createSession).not.toHaveBeenCalled()
+  })
+
+  it('forwards permissionMode and does not reuse a stale runtime from the other Native engine on sendPrompt', async () => {
+    const staleCodexRuntime: RuntimeInfo = {
+      runtimeId: 'codex:stale-1',
+      harness: 'native',
+      engine: 'codex-app-server',
+      cwd: '/repo',
+      isStreaming: false,
+    }
+    const freshAgyRuntime: RuntimeInfo = {
+      runtimeId: 'antigravity:fresh-1',
+      harness: 'native',
+      engine: 'antigravity-acp',
+      cwd: '/repo',
+      isStreaming: false,
+    }
+    const start = vi.fn(async () => freshAgyRuntime)
+    const command = vi.fn(async () => ({ type: 'response', success: true, data: {} }))
+    const bridge = {
+      agent: {
+        list: vi.fn(async () => [staleCodexRuntime]),
+        start,
+        command,
+        stop: vi.fn(async () => true),
+      },
+    } as unknown as ApexApi
+    const nativeProject = {
+      id: 'native-proj',
+      harness: 'native' as const,
+      name: 'Repo',
+      path: '/repo',
+      folders: ['/repo'],
+      primaryFolder: '/repo',
+      pinned: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastOpenedAt: '2026-01-01T00:00:00.000Z',
+      sessionCount: 0,
+    }
+    const workspaceRef = { current: { generation: 3, project: nativeProject, cwd: '/repo', session: undefined, sessionFile: undefined } }
+    const deps = {
+      bridge,
+      initialized: true,
+      projects: [nativeProject],
+      sessions: [],
+      permissionMode: 'supervised' as const,
+      activeProject: nativeProject,
+      workspace: {
+        runtime: staleCodexRuntime,
+        runtimeIdRef: { current: staleCodexRuntime.runtimeId },
+        runtimeOwnerRef: { current: { runtimeId: staleCodexRuntime.runtimeId, generation: 3 } },
+        workspaceRef,
+        prepareForPrompt: () => true,
+        attachRuntime: vi.fn(),
+        setRuntime: vi.fn(),
+        setMessages: vi.fn(),
+        removeQueuedPrompt: vi.fn(),
+        markQueuedPromptFlushFailed: vi.fn(),
+      },
+      settingsState: { settings: { activeHarness: 'native' } },
+      provider: {
+        model: 'antigravity/gemini-4-neon',
+        effort: 'medium' as const,
+        fast: false,
+        selectedModel: MODELS[2],
+        flushPendingMutations: vi.fn(async () => undefined),
+      },
+      agentTurn: createAgentTurnHandle(),
+      demoTimerRef: { current: [] },
+      setSessions: vi.fn(),
+      setSubmitting: vi.fn(),
+      setToast: vi.fn(),
+      reportError: vi.fn(),
+    } as unknown as WorkspaceActionsDeps
+
+    const actions = createWorkspaceActions(() => deps)
+    await actions.sendPrompt('Hello Antigravity', [], 'queue')
+
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: '/repo',
+        harness: 'native',
+        engine: 'antigravity-acp',
+        model: 'antigravity/gemini-4-neon',
+        permissionMode: 'supervised',
+      }),
+    )
+    expect(command).toHaveBeenCalledWith(
+      'antigravity:fresh-1',
+      expect.objectContaining({ type: 'prompt', message: 'Hello Antigravity' }),
+    )
+  })
+
+  it('uses platform-aware shortcut labels in NativePermissionToggle', async () => {
+    await act(async () => {
+      root.render(<NativePermissionToggle mode="full" platform="darwin" onToggle={vi.fn()} />)
+    })
+    expect(container.querySelector('button')?.title).toContain('⌘⇧A')
+
+    await act(async () => {
+      root.render(<NativePermissionToggle mode="supervised" platform="win32" onToggle={vi.fn()} />)
+    })
+    expect(container.querySelector('button')?.title).toContain('Ctrl+Shift+A')
   })
 })

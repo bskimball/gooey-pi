@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +19,12 @@ afterEach(async () => {
 const remote = { id: 'demo', transport: 'http', url: 'https://example.org/mcp', headers: { Authorization: 'Bearer hidden' } }
 const target = { server: 'demo', tool: 'echo' }
 const echo = { name: 'echo', description: 'Repeat a message', inputSchema: { type: 'object', required: ['message'] } }
-const response = { content: [{ type: 'text', text: 'hello' }, { type: 'text', text: 'world' }] }
+const response = {
+  content: [
+    { type: 'text', text: 'hello' },
+    { type: 'text', text: 'world' },
+  ],
+}
 function storeFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'apex-hub-'))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
@@ -34,7 +39,7 @@ it('persists atomically, preserves omitted credentials and exposes sorted keys o
   const local = store.upsert({ id: 'cli', transport: 'stdio', command: 'demo', env: { Z: 'secret', A: 'hidden' } })
   const reopened = new McpHubStore(path)
   expect(reopened.get('demo')).toMatchObject(remote)
-  const summaries = reopened.list().map(record => summarizeMcpHubServer(record))
+  const summaries = reopened.list().map((record) => summarizeMcpHubServer(record))
   expect(summaries).toMatchObject([{ headerKeys: ['Authorization'] }, { envKeys: ['A', 'Z'] }])
   expect(JSON.stringify(summaries)).not.toMatch(/hidden|secret/)
   expect(reopened.setEnabled(local.id, false)).toMatchObject({ enabled: false, env: { Z: 'secret', A: 'hidden' } })
@@ -46,15 +51,47 @@ it('persists atomically, preserves omitted credentials and exposes sorted keys o
   expect(() => new McpHubStore(path)).toThrow(/configuration/)
 })
 
+it('binds omitted credentials to the same HTTP origin and path or stdio command', () => {
+  const { store } = storeFixture()
+  const http = { id: remote.id, transport: remote.transport }
+  for (const url of ['https://elsewhere.example/mcp', 'https://example.org/other', 'http://example.org/mcp']) {
+    store.upsert(remote)
+    expect(store.upsert({ ...http, url: 'https://EXAMPLE.org:443/./mcp?v=2' })).toMatchObject({ headers: remote.headers })
+    expect(store.upsert({ ...http, url })).toHaveProperty('headers', undefined)
+  }
+  const local = { id: 'cli', transport: 'stdio', command: 'first' }
+  store.upsert({ ...local, env: { TEST: 'hidden' } })
+  expect(store.upsert(local)).toMatchObject({ env: { TEST: 'hidden' } })
+  expect(store.upsert({ ...local, command: 'second' })).toHaveProperty('env', undefined)
+  expect(() => store.upsert({ ...http, url: 'https://user:pass@example.org/mcp' })).toThrow(/Invalid/)
+})
+
+it('masks query and command secrets in summaries and runtime errors without changing stored values', () => {
+  const { store } = storeFixture()
+  const http = store.upsert({ ...remote, url: `${remote.url}?token=private1&API_KEY=private2&token=private3&v=2` })
+  const args = ['--token', 'private4', '--key=private5', '--secret', 'private6', '--password=private7', '--verbose']
+  const local = store.upsert({ id: 'cli', transport: 'stdio', command: 'node', args })
+  const summaries = [http, local].map((record) => summarizeMcpHubServer(record, { status: 'error', toolCount: 0, lastError: record.transport === 'http' ? record.url : args.join(' ') }))
+  expect(JSON.stringify(summaries)).not.toContain('private')
+  expect(summaries[0].url).toContain('v=2')
+  expect(summaries[1].args).toEqual(['--token', '***', '--key=***', '--secret', '***', '--password=***', '--verbose'])
+  expect(store.get('cli')).toMatchObject({ args })
+})
+
 it('rejects invalid inputs without overwriting the saved configuration', () => {
   const { store, path } = storeFixture()
   store.upsert(remote)
   const local = { transport: 'stdio', id: 'cli', command: 'node' }
   for (const bad of [
-    ...['__proto__', 'constructor', 'prototype', 'bad id', '.x', 'a'.repeat(65)].map(id => ({ ...remote, id })),
-    { ...remote, url: 'file:///tmp' }, { ...remote, headers: { key: 42 } }, { ...local, command: ' ' },
-    { ...local, command: 'a\0b' }, { ...local, args: Array(65).fill('x') }, { ...local, env: { x: true } },
-  ]) expect(() => store.upsert(bad)).toThrow()
+    ...['__proto__', 'constructor', 'prototype', 'bad id', '.x', 'a'.repeat(65)].map((id) => ({ ...remote, id })),
+    { ...remote, url: 'file:///tmp' },
+    { ...remote, headers: { key: 42 } },
+    { ...local, command: ' ' },
+    { ...local, command: 'a\0b' },
+    { ...local, args: Array(65).fill('x') },
+    { ...local, env: { x: true } },
+  ])
+    expect(() => store.upsert(bad)).toThrow()
   expect(new McpHubStore(path).list()).toMatchObject([remote])
 })
 
@@ -77,7 +114,10 @@ it('negotiates HTTP sessions, reads JSON and finishes SSE before the stream clos
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  cleanup.push(() => { server.close(); server.closeAllConnections() })
+  cleanup.push(() => {
+    server.close()
+    server.closeAllConnections()
+  })
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Missing address')
   const record = storeFixture().store.upsert({ ...remote, url: `http://127.0.0.1:${address.port}/mcp` })
@@ -85,8 +125,44 @@ it('negotiates HTTP sessions, reads JSON and finishes SSE before the stream clos
   cleanup.push(() => pool.closeAll())
   expect(await pool.listTools(record)).toEqual([echo])
   expect(await pool.callTool(record, 'echo', {})).toEqual(response)
-  expect(requests.map(r => r.method)).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call'])
-  expect(requests.slice(1).every(r => r.session === 'demo-session' && r.authorization === remote.headers.Authorization)).toBe(true)
+  expect(requests.map((r) => r.method)).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'tools/call'])
+  expect(requests.slice(1).every((r) => r.session === 'demo-session' && r.authorization === remote.headers.Authorization)).toBe(true)
+})
+
+it('reinitializes a lost HTTP session on the next call and forwards cancellation to fetch', async () => {
+  const { store } = storeFixture()
+  const record = store.upsert(remote)
+  const pool = new McpHubClientPool()
+  const service = new McpHubService(store, pool)
+  const controller = new AbortController()
+  let sessions = 0
+  let calls = 0
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+    const { id, method } = JSON.parse(String(init?.body))
+    if (method === 'initialize') sessions++
+    if (method === 'tools/call') {
+      calls++
+      if (calls === 1) return new Response(null, { status: 404 })
+      if (calls === 3) {
+        controller.abort()
+        expect(init?.signal?.aborted).toBe(true)
+        init?.signal?.throwIfAborted()
+      }
+    }
+    const result = method === 'tools/list' ? { tools: [echo] } : method === 'tools/call' ? response : {}
+    return Response.json({ jsonrpc: '2.0', id, result })
+  })
+  try {
+    await expect(pool.callTool(record, 'echo', {})).rejects.toThrow(/404/)
+    expect(calls).toBe(1)
+    expect(await pool.callTool(record, 'echo', {})).toEqual(response)
+    expect(sessions).toBe(2)
+    await expect(service.executeHubTool('apex_mcp_call', { calls: [target] }, { signal: controller.signal })).rejects.toThrow(/abort/i)
+    expect(fetchMock.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true)
+  } finally {
+    fetchMock.mockRestore()
+    await service.close()
+  }
 })
 
 it('speaks newline JSON-RPC to a real stdio child and times out unanswered calls', async () => {
@@ -106,23 +182,87 @@ it('speaks newline JSON-RPC to a real stdio child and times out unanswered calls
   await expect(pool.callTool(record, 'echo', { hang: true }, 40)).rejects.toThrow(/timed out/)
 })
 
+it('evicts a stdio child on exit and reconnects without replaying the interrupted call', async () => {
+  const { store, dir } = storeFixture()
+  const marker = join(dir, 'called')
+  const script = `
+    const fs = require('node:fs')
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line)
+      if (!id) return
+      if (method === 'tools/call') {
+        fs.appendFileSync(process.argv[1], 'x')
+        if (fs.statSync(process.argv[1]).size === 1) process.exit(1)
+        setTimeout(() => process.exit(0), 50)
+      }
+      const result = method === 'tools/list' ? { tools: [{ name: 'echo' }] } : { text: 'ok' }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })`
+  const record = store.upsert({ id: 'cli', transport: 'stdio', command: process.execPath, args: ['-e', script, marker] })
+  const pool = new McpHubClientPool()
+  cleanup.push(() => pool.closeAll())
+  await expect(pool.callTool(record, 'echo', {})).rejects.toThrow(/exited/)
+  expect(pool.getState(record)).toMatchObject({ status: 'error', toolCount: 0 })
+  expect(await pool.listTools(record)).toEqual([{ name: 'echo' }])
+  expect(await pool.callTool(record, 'echo', {})).toEqual({ text: 'ok' })
+  await vi.waitFor(() => expect(pool.getState(record)).toMatchObject({ status: 'error', toolCount: 0 }))
+  expect(await pool.listTools(record)).toEqual([{ name: 'echo' }])
+  expect(readFileSync(marker, 'utf8')).toBe('xx')
+})
+
+it('retries failed discovery after cooldown and rejects malformed MCP responses', async () => {
+  const record = storeFixture().store.upsert(remote)
+  let attempts = 0
+  const pool = new McpHubClientPool({
+    createClient: () => ({
+      async request(method) {
+        if (method === 'initialize') return ++attempts === 1 ? { protocolVersion: 42 } : {}
+        if (method === 'tools/list') return attempts === 2 ? { tools: [{ name: 123 }] } : { tools: [echo] }
+        return { content: [{ type: 'image', data: false }] }
+      },
+      notify() {},
+      close() {},
+    }),
+  })
+  cleanup.push(() => pool.closeAll())
+  const time = vi.spyOn(Date, 'now')
+  try {
+    const now = Date.now()
+    time.mockReturnValue(now)
+    await expect(pool.listTools(record)).rejects.toThrow(/initialize/)
+    await expect(pool.listTools(record)).rejects.toThrow(/initialize/)
+    expect(attempts).toBe(1)
+    time.mockReturnValue(now + 5001)
+    await expect(pool.listTools(record)).rejects.toThrow(/tools\/list/)
+    time.mockReturnValue(now + 10002)
+    await expect(pool.callTool(record, 'echo', {})).rejects.toThrow(/tools\/call/)
+    expect(attempts).toBe(3)
+  } finally {
+    time.mockRestore()
+  }
+})
+
 function serviceFixture() {
   const close = vi.fn()
   let active = 0
   let peak = 0
-  const pool = new McpHubClientPool({ createClient: record => ({
-    async request(method, params) {
-      if (record.id === 'offline') throw new Error('Offline: Bearer hidden')
-      if (method === 'tools/list') return { tools: [echo] }
-      if (method === 'tools/call') {
-        peak = Math.max(peak, ++active)
-        await new Promise(resolve => setTimeout(resolve, 5))
-        active--
-        return params.arguments && Object.keys(params.arguments).length ? { content: [{ text: '😀'.repeat(20000) }] } : response
-      }
-      return {}
-    }, notify() {}, close,
-  }) })
+  const pool = new McpHubClientPool({
+    createClient: (record) => ({
+      async request(method, params) {
+        if (record.id === 'offline') throw new Error('Offline: Bearer hidden')
+        if (method === 'tools/list') return { tools: [echo] }
+        if (method === 'tools/call') {
+          peak = Math.max(peak, ++active)
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          active--
+          return params.arguments && Object.keys(params.arguments).length ? { content: [{ text: '😀'.repeat(20000) }] } : response
+        }
+        return {}
+      },
+      notify() {},
+      close,
+    }),
+  })
   const { store } = storeFixture()
   const service = new McpHubService(store, pool)
   cleanup.push(() => service.close())
@@ -169,9 +309,9 @@ it('exposes five progressive tools through native loopback, never downstream reg
   const pool = new McpHubClientPool()
   cleanup.push(() => pool.closeAll())
   const record = storeFixture().store.upsert({ ...remote, url: tenant.url, headers: { Authorization: `Bearer ${tenant.token}` } })
-  expect((await pool.listTools(record)).map(tool => tool.name)).toEqual(names)
+  expect((await pool.listTools(record)).map((tool) => tool.name)).toEqual(names)
   async function call(method: string, args: Record<string, unknown>) {
-    const result = await pool.callTool(record, `apex_mcp_${method}`, args) as typeof response
+    const result = (await pool.callTool(record, `apex_mcp_${method}`, args)) as typeof response
     return JSON.parse(result.content[0].text)
   }
   expect(await call('manage', { action: 'add', id: 'demo', url: remote.url })).toMatchObject({ toolCount: 1 })
@@ -188,14 +328,86 @@ it('gates Pi registration on broker credentials and calls the authenticated brid
   await bridge.start()
   cleanup.push(() => bridge.stop())
   const tools: Parameters<Parameters<typeof registerHub>[0]['registerTool']>[0][] = []
-  const api = { registerTool: (tool: typeof tools[number]) => tools.push(tool) }
+  const api = { registerTool: (tool: (typeof tools)[number]) => tools.push(tool) }
   vi.stubEnv('APEX_MCP_HUB_TOKEN', undefined)
   await registerHub(api)
   expect(tools).toHaveLength(0)
   for (const [key, value] of Object.entries(bridge.environmentFor({ cwd: process.cwd() }))) vi.stubEnv(key, value)
   await registerHub(api)
-  expect(tools.map(tool => tool.name)).toEqual(names)
+  expect(tools.map((tool) => tool.name)).toEqual(names)
   expect((await tools[3].execute('list', {})).content[0]).toEqual({ type: 'text', text: '[]' })
+  const mock = vi.spyOn(globalThis, 'fetch')
+  try {
+    const item = { ...target, ok: true, text: 'snapshot', images: [{ data: 'YQ==', mimeType: 'image/png' }] }
+    mock.mockResolvedValueOnce(Response.json({ ok: true, result: [item] }))
+    const result = await tools[2].execute('call', { calls: [target] })
+    expect(result.content[1]).toEqual({ type: 'image', ...item.images[0] })
+    mock.mockResolvedValueOnce(Response.json({ ok: true, result: [{ ...item, images: [{ data: 42 }] }] }))
+    await expect(tools[2].execute('call', { calls: [target] })).rejects.toThrow(/Invalid MCP Hub call response/)
+  } finally {
+    mock.mockRestore()
+  }
+})
+
+it('uses the authenticated project even with a forged __cwd and limits agent lists to effective servers', async () => {
+  const { service, store } = serviceFixture()
+  const { dir } = storeFixture()
+  const cwd = join(dir, 'project')
+  const other = join(dir, 'other')
+  const alias = join(dir, 'alias')
+  mkdirSync(cwd)
+  symlinkSync(cwd, alias, 'junction')
+  store.upsert(remote)
+  store.upsert({ ...remote, scope: 'project', projectPath: cwd })
+  store.upsert({ ...remote, id: 'other', scope: 'project', projectPath: other })
+  const bridge = new McpHubAgentBridge(service)
+  await bridge.start()
+  cleanup.push(() => bridge.stop())
+  const env = bridge.environmentFor({ cwd: alias })
+  async function send(method: string, params = {}) {
+    const res = await fetch(String(env.APEX_MCP_HUB_URL), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.APEX_MCP_HUB_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ method, params: { ...params, __cwd: other } }),
+    })
+    return res.json()
+  }
+  expect(await send('list_servers')).toMatchObject({ ok: true, result: [{ id: 'demo', scope: 'project' }] })
+  expect(await send('search')).toMatchObject({ ok: true, result: [target] })
+  expect(await send('manage', { action: 'remove', id: 'other', projectPath: other })).toMatchObject({ ok: false, error: expect.stringMatching(/scope/) })
+  expect(await service.executeHubTool('apex_mcp_list', {})).toMatchObject([{ id: 'demo', scope: 'global' }])
+  expect(await service.executeHubTool('apex_mcp_manage', { action: 'add', id: 'local', scope: 'project', command: 'demo' }, { callerCwd: alias })).toMatchObject({ ok: true })
+  expect(store.get('local', { scope: 'project', projectPath: cwd })).toBeDefined()
+})
+
+it('blocks restricted, cross-project, unconfirmed and cancelled mutations before persistence or spawn', async () => {
+  const { store, dir } = storeFixture()
+  const createClient = vi.fn(() => {
+    throw new Error('Unexpected spawn')
+  })
+  const service = new McpHubService(store, new McpHubClientPool({ createClient }))
+  const callerCwd = join(dir, 'project')
+  const action = { action: 'add', scope: 'project', id: 'demo', command: 'demo' }
+  const manage = 'apex_mcp_manage'
+  await expect(service.executeHubTool(manage, action, { callerCwd, allowManage: false })).rejects.toThrow(/permission/i)
+  await expect(service.executeHubTool(manage, { ...action, projectPath: dir }, { callerCwd })).rejects.toThrow(/scope/i)
+  await expect(service.executeHubTool(manage, action, { callerCwd, confirmManage: async () => false })).rejects.toThrow(/confirm/i)
+  const controller = new AbortController()
+  await expect(
+    service.executeHubTool(manage, action, {
+      callerCwd,
+      signal: controller.signal,
+      confirmManage: async () => {
+        controller.abort()
+        return true
+      },
+    }),
+  ).rejects.toThrow(/abort/i)
+  expect(store.list()).toEqual([])
+  store.upsert({ ...remote, enabled: false })
+  await expect(service.executeHubTool(manage, { action: 'enable', id: remote.id }, { callerCwd, confirmManage: async () => false })).rejects.toThrow(/confirm/i)
+  expect(store.get(remote.id)?.enabled).toBe(false)
+  expect(createClient).not.toHaveBeenCalled()
 })
 
 it('isolates project-only MCP servers from other projects, lets project override global, and matches subdirectories', async () => {
@@ -206,19 +418,19 @@ it('isolates project-only MCP servers from other projects, lets project override
   store.upsert({ id: 'db', scope: 'project', projectPath: projectA, transport: 'http', url: 'https://db-a.example.org/mcp' })
   store.upsert({ id: 'exa', scope: 'project', projectPath: projectA, transport: 'http', url: 'https://exa-override.example.org/mcp' })
 
-  expect(service.listServers(projectA).map(s => `${s.scope}:${s.id}`)).toEqual(['global:exa', 'project:db', 'project:exa'])
-  expect(service.listServers(projectB).map(s => `${s.scope}:${s.id}`)).toEqual(['global:exa'])
+  expect(service.listServers(projectA).map((s) => `${s.scope}:${s.id}`)).toEqual(['global:exa', 'project:db', 'project:exa'])
+  expect(service.listServers(projectB).map((s) => `${s.scope}:${s.id}`)).toEqual(['global:exa'])
 
   const toolsInA = await service.searchTools({ projectPath: join(projectA, 'packages', 'sub') })
-  expect(toolsInA.map(t => t.server).sort()).toEqual(['db', 'exa'])
+  expect(toolsInA.map((t) => t.server).sort()).toEqual(['db', 'exa'])
   const toolsInB = await service.searchTools({ projectPath: projectB })
-  expect(toolsInB.map(t => t.server)).toEqual(['exa'])
+  expect(toolsInB.map((t) => t.server)).toEqual(['exa'])
 
   // Chat-driven project-scoped add via manage(..., cwd)
   const managed = await service.manage({ action: 'add', id: 'linear', scope: 'project', url: 'https://mcp.linear.app/mcp' }, projectB)
   expect(managed).toMatchObject({ ok: true, server: { id: 'linear', scope: 'project' } })
-  expect(service.listServers(projectB).map(s => s.id)).toContain('linear')
-  expect(service.listServers(projectA).map(s => s.id)).not.toContain('linear')
+  expect(service.listServers(projectB).map((s) => s.id)).toContain('linear')
+  expect(service.listServers(projectA).map((s) => s.id)).not.toContain('linear')
 })
 
 it('preserves image content blocks from MCP servers through Native loopback and Pi extension, and syncs computer-use', async () => {
@@ -255,9 +467,9 @@ it('preserves image content blocks from MCP servers through Native loopback and 
   const clientPool = new McpHubClientPool()
   cleanup.push(() => clientPool.closeAll())
   const bridgeRecord = storeFixture().store.upsert({ id: 'bridge', transport: 'http', url: tenant.url, headers: { Authorization: `Bearer ${tenant.token}` } })
-  const nativeCall = await clientPool.callTool(bridgeRecord, 'apex_mcp_call', {
+  const nativeCall = (await clientPool.callTool(bridgeRecord, 'apex_mcp_call', {
     calls: [{ server: 'computer-use', tool: 'get_window_state' }],
-  }) as { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> }
+  })) as { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> }
   expect(nativeCall.content).toHaveLength(2)
   expect(nativeCall.content[0]).toMatchObject({ type: 'text' })
   expect(nativeCall.content[0].text).not.toContain(imgData)
@@ -265,4 +477,7 @@ it('preserves image content blocks from MCP servers through Native loopback and 
 
   const disabled = await service.syncComputerUseServer('/usr/local/bin/cua-driver', false)
   expect(disabled).toMatchObject({ id: 'computer-use', enabled: false, status: 'disabled' })
+  expect(await service.syncComputerUseServer(true, '/usr/local/bin/cua-driver')).toMatchObject({ ok: true, server: { enabled: true } })
+  await service.removeServer('computer-use')
+  expect(await service.syncComputerUseServer(true, '/usr/local/bin/cua-driver')).toMatchObject({ ok: true, server: { id: 'computer-use', enabled: true } })
 })

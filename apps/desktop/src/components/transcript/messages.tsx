@@ -11,6 +11,7 @@ import type { GitStatus, HarnessId, MessagePart, TranscriptMessage } from '@/typ
 import { parseAnnotationReferences, splitAnnotationBlock } from '@/lib/browser-annotations'
 import { BrowserReferenceCards } from './BrowserReferenceCards'
 import { splitCapabilityRouting } from '@/lib/capability-mentions'
+import { splitModelRoutingNote } from '@/lib/model-mentions'
 import { routedSessionReferences, splitSessionRouting, type RoutedSessionReference } from '@/lib/session-mentions'
 import { splitTerminalContextBlock } from '@/lib/terminal-context'
 import { writeClipboardText } from '@/lib/clipboard'
@@ -291,21 +292,23 @@ function SessionReferenceText({ text, references, onOpen }: { text: string; refe
 function visibleUserText(text: string): string {
   const terminal = splitTerminalContextBlock(splitTaskContext(text).text)
   const annotations = splitAnnotationBlock(terminal.text)
-  const capability = splitCapabilityRouting(annotations.text)
+  const modelRouting = splitModelRoutingNote(annotations.text)
+  const capability = splitCapabilityRouting(modelRouting.text)
   return splitSessionRouting(capability.text).text
 }
 
 function UserText({ text, images, onOpenSessionReference }: { text: string; images: Extract<MessagePart, { type: 'image' }>[]; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
   // Sent prompts can carry verbose model-facing context blocks. Keep both
-  // attachments collapsed and capability routing hidden while preserving the
+  // attachments collapsed and capability/model routing hidden while preserving the
   // user's own message.
   const task = splitTaskContext(text)
   const terminal = splitTerminalContextBlock(task.text)
   const annotations = splitAnnotationBlock(terminal.text)
-  const capability = splitCapabilityRouting(annotations.text)
+  const modelRouting = splitModelRoutingNote(annotations.text)
+  const capability = splitCapabilityRouting(modelRouting.text)
   const sessions = splitSessionRouting(capability.text)
   const references = routedSessionReferences(sessions.block)
-  if (!task.block && !sessions.block && !capability.block && !annotations.block && !terminal.block) return <InlineText text={text} />
+  if (!task.block && !sessions.block && !capability.block && !modelRouting.block && !annotations.block && !terminal.block) return <InlineText text={text} />
   return (
     <>
       {sessions.text && sessions.text !== '[Page annotations]' && sessions.text !== '[Terminal selection]' ? <SessionReferenceText text={sessions.text} references={references} onOpen={onOpenSessionReference} /> : null}

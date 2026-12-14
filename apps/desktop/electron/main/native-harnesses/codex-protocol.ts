@@ -5,7 +5,11 @@ const id = S.NonEmptyString
 const rpcId = S.Union([id, S.Int])
 const object = S.Record(S.String, S.Unknown)
 const version = S.optional(S.Literal('2.0')) // Codex stdio omits the JSON-RPC version.
-const failure = S.Struct({ message: S.String })
+const failure = S.Struct({ message: S.String, codexErrorInfo: S.optional(S.Unknown), contextWindowExceeded: S.optional(S.Boolean) })
+export function codexFailure(error?: typeof failure.Type | null) {
+  const contextWindowExceeded = error?.codexErrorInfo === 'contextWindowExceeded' || error?.contextWindowExceeded === true
+  return { stopReason: 'error', errorMessage: error?.message ?? 'Codex turn failed', ...(contextWindowExceeded ? { contextWindowExceeded } : {}) }
+}
 export const decodeFrame = S.decodeUnknownSync(
   S.fromJsonString(
     S.Union([
@@ -123,6 +127,7 @@ const tool = S.Union([
     contentItems: S.optional(S.Unknown),
     success: S.optional(S.NullOr(S.Boolean)),
     agentsStates: S.optional(S.Unknown),
+    receiverThreadIds: S.optional(S.Array(id)), model: optionalText, reasoningEffort: optionalText,
   }),
   S.Struct({
     type: S.Literals(['webSearch', 'imageView', 'imageGeneration', 'sleep']),
@@ -148,6 +153,8 @@ function result(text: string) {
   return { content: [{ type: 'text', text }] }
 }
 
+const mcpContent = S.decodeUnknownOption(S.Struct({ content: S.Array(S.Struct({ text: S.optional(S.String) })), isError: S.optional(S.Boolean) }))
+
 function toolEvent(item: typeof tool.Type, started: boolean, previous: string) {
   let toolName: string = item.type
   let args: unknown
@@ -169,6 +176,18 @@ function toolEvent(item: typeof tool.Type, started: boolean, previous: string) {
       toolName = item.server ? `${item.server}/${item.tool}` : item.tool
       args = item.arguments ?? { prompt: item.prompt }
       text = item.error?.message ?? JSON.stringify(item.result ?? item.contentItems ?? item.agentsStates) ?? text
+      if (item.type === 'mcpToolCall' && !item.error) {
+        const decoded = mcpContent(item.result)
+        if (decoded._tag === 'Some') {
+          text = decoded.value.content.map(block => block.text).filter(Boolean).join('\n') || text
+          isError ||= decoded.value.isError === true
+        }
+      }
+      if (item.type === 'collabAgentToolCall') {
+        const metadata = { receiverThreadIds: item.receiverThreadIds, model: item.model, reasoningEffort: item.reasoningEffort }
+        args = { prompt: item.prompt, ...metadata }
+        text = JSON.stringify({ ...metadata, agentsStates: item.agentsStates, error: item.error?.message })
+      }
       isError ||= !!item.error || item.success === false
       break
     default:
@@ -178,7 +197,7 @@ function toolEvent(item: typeof tool.Type, started: boolean, previous: string) {
   return started ? { type: 'tool_execution_start', toolCallId: item.id, toolName, args } : { type: 'tool_execution_end', toolCallId: item.id, toolName, isError, result: result(text) }
 }
 
-export function translateCodexNotification({ method, params }: { method: string; params: unknown }, context: { previousOutput?: string; errorReported?: boolean } = {}): ApexEventEnvelope['event'][] {
+export function translateCodexNotification({ method, params }: { method: string; params: unknown }, context: { previousOutput?: string; errorReported?: boolean; failure?: ReturnType<typeof codexFailure> } = {}): ApexEventEnvelope['event'][] {
   switch (method) {
     case 'turn/started':
       return isTurn(params) ? [{ type: 'agent_start' }, { type: 'turn_start' }] : []
@@ -209,14 +228,15 @@ export function translateCodexNotification({ method, params }: { method: string;
     }
     case 'error':
       if (!isTurnError(params) || params.willRetry || context.errorReported) return []
-      return [{ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: params.error.message } }]
+      return [{ type: 'message_end', message: { role: 'assistant', ...codexFailure(params.error) } }]
     case 'turn/completed': {
       if (!isTurn(params)) return []
-      if (context.errorReported) return [{ type: 'agent_end' }]
-      const stopReason = params.turn.status === 'interrupted' ? 'aborted' : params.turn.status === 'failed' ? 'error' : 'stop'
+      const outcome = context.errorReported || params.turn.status === 'failed'
+        ? context.failure ?? codexFailure(params.turn.error)
+        : { stopReason: params.turn.status === 'interrupted' ? 'aborted' : 'stop' }
       return [
-        { type: 'message_end', message: { role: 'assistant', stopReason, ...(stopReason === 'error' ? { errorMessage: params.turn.error?.message ?? 'Codex turn failed' } : {}) } },
-        { type: 'agent_end' },
+        ...(context.errorReported ? [] : [{ type: 'message_end', message: { role: 'assistant', ...outcome } }]),
+        { type: 'agent_end', ...outcome },
       ]
     }
     default:

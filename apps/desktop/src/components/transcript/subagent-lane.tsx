@@ -8,6 +8,7 @@ import type { PiSpecialistSummary } from '../inspector/session-summary'
 import { normalizeNativeToolName } from '@/lib/specialist-records'
 import { isLiveSpecialist, shortModelName, specialistOutcome, workerDetails, type SpecialistStatus } from '@/lib/specialist-status'
 import { ArrowUpRight, CaretRight } from '../icons'
+import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
 import { PlanStatusMark } from '../PlanStatusMark'
 import type { MessagePart } from '@/types/api'
 import { boundText } from '@/lib/render-bounds'
@@ -204,10 +205,36 @@ export function pairSubagentCalls(parts: MessagePart[]): SubagentPairs {
     }
     const isNativeControl = norm === 'apex_task_wait' || norm === 'apex_task_status' || norm === 'apex_task_cancel'
     if (!isNativeControl && !['task_wait', 'task_send', 'task_status', 'task_close', 'task_abort'].includes(callName)) return
-    const id = text(callArgs.id) ?? text(callArgs.taskId) ?? (Array.isArray(callArgs.taskIds) && callArgs.taskIds.length === 1 ? text(callArgs.taskIds[0]) : undefined)
-    const start = starts.get(id ?? '')
-    if (!start) return
-    followUps.set(start, [...followUps.get(start) ?? [], { call: part, result }])
+    const candidateIds = new Set<string>()
+    const pushId = (value: unknown) => {
+      const parsed = text(value)
+      if (parsed) candidateIds.add(parsed)
+    }
+    pushId(callArgs.id)
+    pushId(callArgs.taskId)
+    if (Array.isArray(callArgs.taskIds)) {
+      for (const item of callArgs.taskIds) pushId(item)
+    }
+    if (Array.isArray(callArgs.ids)) {
+      for (const item of callArgs.ids) pushId(item)
+    }
+    const parsedResult = parseJsonResult(result)
+    pushId(parsedResult?.taskId)
+    if (Array.isArray(parsedResult?.settled)) {
+      for (const item of parsedResult.settled) pushId(record(item)?.taskId)
+    }
+    if (Array.isArray(parsedResult?.stillRunning)) {
+      for (const item of parsedResult.stillRunning) pushId(text(item) ?? record(item)?.taskId)
+    }
+    const matchedStarts = new Set<ToolCall>()
+    for (const candidateId of candidateIds) {
+      const start = starts.get(candidateId)
+      if (start) matchedStarts.add(start)
+    }
+    if (matchedStarts.size === 0) return
+    for (const start of matchedStarts) {
+      followUps.set(start, [...followUps.get(start) ?? [], { call: part, result }])
+    }
     if ((callName === 'task_wait' || norm === 'apex_task_wait') && !result?.isError) {
       absorbed.add(part)
       if (result) absorbed.add(result)
@@ -234,7 +261,12 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const specialist = (part.id ? specialists.find((candidate) => candidate.launchCallId === part.id) : undefined)
     ?? (instanceId && !result?.isError ? specialists.find((candidate) => candidate.instanceId === instanceId) : undefined)
     ?? (handleMatches.length === 1 && (!instanceId || !handleMatches[0]?.instanceId) ? handleMatches[0] : undefined)
-  const nativeRole = text(args.role) ?? text(args.subagent_type) ?? text(args.agent_type) ?? specialist?.agent
+  const rawFallbackRole = (text(args.role) ?? text(args.subagent_type) ?? text(args.agent_type))
+    ?.replace(/\b(?:sub[-\s]?agent|subagent)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[-·:\s]+|[-·:\s]+$/g, '')
+    .trim()
+  const nativeRole = specialist?.agent ?? (rawFallbackRole ? `Agent · ${rawFallbackRole}` : undefined)
   const roles = effectiveName === 'task_chain'
     ? steps.map((step) => text(step?.agent)!)
     : text(args.agent)
@@ -250,12 +282,30 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const latestOutput = latest.result?.text ?? ''
   const latestNative = parseJsonResult(latest.result)
   const latestSettledNative = Array.isArray(latestNative?.settled)
-    ? latestNative.settled.map(record).find((item) => text(item?.taskId) === taskId) ?? record(latestNative.settled[0])
+    ? latestNative.settled.map(record).find((item) => text(item?.taskId) === taskId)
     : latestNative
+  const stillRunningIds = Array.isArray(latestNative?.stillRunning)
+    ? latestNative.stillRunning
+        .map((item) => text(item) ?? text(record(item)?.taskId))
+        .filter((id): id is string => Boolean(id))
+    : []
+  const isStillRunning = Boolean(!latestSettledNative && taskId && stillRunningIds.includes(taskId))
   const pending = !latest.result || latest.result.streaming || followUps.some((followUp) => !followUp.result || followUp.result.streaming)
-  const background = !pending && (latest.call.name === 'task_start' || (norm === 'apex_delegate_task' && text(latestSettledNative?.status) === 'running'))
+  const background = !pending && (
+    latest.call.name === 'task_start'
+    || isStillRunning
+    || (norm === 'apex_delegate_task' && text(latestSettledNative?.status) === 'running')
+  )
   let outcome: SpecialistStatus = pending || background ? 'running' : latest.result?.isError || text(latestSettledNative?.status) === 'failed' ? 'error' : 'done'
-  for (const followUp of followUps) outcome = specialistOutcome({ previous: outcome, tool: followUp.call.name, result: followUp.result, startsGeneration: record(followUp.call.args)?.mode === 'prompt' })
+  for (const followUp of followUps) {
+    const normalizedTool = normalizeNativeToolName(unwrapSubagentCall(followUp.call).name)
+    outcome = specialistOutcome({
+      previous: outcome,
+      tool: normalizedTool === 'apex_task_cancel' ? 'task_close' : normalizedTool,
+      result: followUp.result,
+      startsGeneration: record(followUp.call.args)?.mode === 'prompt',
+    })
+  }
   const state = specialist?.status ?? (effectiveName === 'task_chain' && targets.length ? chainStatus(targets) : outcome)
   const stateLabel = LANE_STATUS_LABEL[state]
   const nativeReport = text(latestSettledNative?.report) ?? text(latestSettledNative?.error)
@@ -271,11 +321,19 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const hasBody = Boolean(report) || (Boolean(onOpen) && targets.length > 0)
   const avatarLetter = (roleLabel.trim().charAt(0) || 'A').toUpperCase()
   // Fusion workers all share one role, so the task id is what tells parallel lanes apart.
-  const workerName = taskId && /^(?:n)?task_\d+$/.test(taskId) && effectiveName !== 'task_chain' ? taskId : undefined
+  const workerName = taskId && /^(?:n)?task_(?:\d+|[a-f0-9-]{8,})$/.test(taskId) && effectiveName !== 'task_chain' ? taskId : undefined
   const resultWorker = workerDetails(latest.result?.details ?? result?.details)
   const models = effectiveName === 'task_chain'
     ? [...new Set(targets.flatMap((target) => target.model ? [target.model] : []))]
     : [specialist?.model ?? text(latestSettledNative?.model) ?? text(resultWorker?.model) ?? text(args.model)].filter((model): model is string => Boolean(model))
+  const nativeLogoEngine = effectiveName === 'task_chain'
+    ? null
+    : nativeEngineForSpecialist({
+        agent: roleLabel,
+        model: models[0],
+        engine: text(latestSettledNative?.engine) ?? text(args.provider),
+        sessionFile: text(latestSettledNative?.childThreadFile),
+      })
   const thinking = effectiveName === 'task_chain' ? undefined : specialist?.thinking ?? text(latestSettledNative?.thinking) ?? text(resultWorker?.thinking) ?? text(args.thinking)
   const modelLabel = models.length ? `${models.map((model) => shortModelName(model) ?? model).join(', ')}${thinking ? ` · ${thinking}` : ''}` : undefined
 
@@ -285,9 +343,13 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   }
   const summaryContent = <>
     <span className={`subagent-lane__avatar is-${state} ${stylex.props(transcriptStyles.subagentLaneAvatar).className ?? ''}`} aria-hidden="true">
-      <MorphInline morphKey={avatarLetter} instant={instant}>
-        {avatarLetter}
-      </MorphInline>
+      {nativeLogoEngine ? (
+        <NativeEngineLogo engine={nativeLogoEngine} size={13} />
+      ) : (
+        <MorphInline morphKey={avatarLetter} instant={instant}>
+          {avatarLetter}
+        </MorphInline>
+      )}
     </span>
     <span className={`subagent-lane__main ${stylex.props(transcriptStyles.subagentLaneMain).className ?? ''}`}>
       <span className={`subagent-lane__identity ${stylex.props(transcriptStyles.subagentLaneIdentity).className ?? ''}`}>

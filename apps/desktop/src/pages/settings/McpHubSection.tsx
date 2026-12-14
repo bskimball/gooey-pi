@@ -13,7 +13,7 @@ import { collapseMotionProps, useInstantMotion } from '@/components/ContentMotio
 import { ArrowsClockwise, Globe, HardDrives, Laptop, Lightning, Plus, Trash } from '@/components/icons'
 import { ApexButton, EmptyState, Segmented } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
-import type { McpHubScope, McpHubServerSummary, McpHubTransport, ProjectRecord } from '@/types/api'
+import type { McpHubScope, McpHubServerSummary, McpHubTestResult, McpHubTransport, ProjectRecord } from '@/types/api'
 import { buildMcpHubServerInput, mcpHubMachine, mcpServerKey } from './mcpHubMachine'
 
 const styles = stylex.create({
@@ -127,7 +127,6 @@ export function McpHubSection({
   const instant = useInstantMotion()
   const formId = useId()
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all')
-  const [enablingCua, setEnablingCua] = useState(false)
   const [snapshot, send, actor] = useMachine(mcpHubMachine)
   const { servers, listError, draft, validationError, activeServerKey, feedback } = snapshot.context
 
@@ -137,6 +136,7 @@ export function McpHubSection({
   const testing = snapshot.matches({ operation: 'testing' })
   const toggling = snapshot.matches({ operation: 'toggling' })
   const removing = snapshot.matches({ operation: 'removing' })
+  const enablingCua = snapshot.matches({ operation: 'enablingCua' })
   const busy = saving || testing || toggling || removing || enablingCua
 
   const projectOptions = useMemo(() => {
@@ -166,6 +166,16 @@ export function McpHubSection({
 
   const hasComputerUseServer = servers.some((server) => server.id === 'computer-use' && server.enabled)
   const showScopeBar = Boolean(defaultProjectPath || servers.some((server) => server.scope === 'project'))
+
+  useEffect(() => {
+    if (!showScopeBar && scopeFilter !== 'all') setScopeFilter('all')
+  }, [scopeFilter, showScopeBar])
+
+  useEffect(() => {
+    if (formOpen && draft.scope === 'project' && !draft.projectPath && defaultProjectPath) {
+      send({ type: 'UPDATE_DRAFT', fields: { projectPath: defaultProjectPath } })
+    }
+  }, [defaultProjectPath, draft.projectPath, draft.scope, formOpen, send])
 
   const refreshServers = useCallback(
     async (silent = false) => {
@@ -261,22 +271,53 @@ export function McpHubSection({
   }
 
   const handleEnableComputerUse = async () => {
-    if (!onEnableComputerUse || enablingCua) return
-    setEnablingCua(true)
+    if (!onEnableComputerUse || !actor.getSnapshot().matches({ operation: 'idle' })) return
+    send({ type: 'ENABLE_CUA_START' })
     try {
+      const syncComputerUse = (
+        mcpHub as typeof mcpHub & { syncComputerUse?: () => Promise<McpHubTestResult | null> }
+      ).syncComputerUse
+      if (typeof syncComputerUse === 'function') {
+        const result = await syncComputerUse()
+        if (result?.ok && result.server.enabled) {
+          send({
+            type: 'ENABLE_CUA_DONE',
+            server: result.server,
+            feedback: { kind: 'success', message: 'Computer Use enabled and registered in Global MCP Hub.' },
+          })
+          return
+        }
+        if (result && !result.ok) {
+          send({
+            type: 'ENABLE_CUA_DONE',
+            server: result.server,
+            feedback: {
+              kind: 'error',
+              message: result.error || result.server.lastError || 'Could not enable Computer Use in MCP Hub.',
+            },
+          })
+          return
+        }
+        const refreshed = await mcpHub.list()
+        send({ type: 'LOAD_SUCCEEDED', servers: refreshed })
+        const enabledServer = refreshed.find((server) => server.id === 'computer-use' && server.enabled)
+        send({
+          type: 'ENABLE_CUA_DONE',
+          feedback: enabledServer
+            ? { kind: 'success', message: 'Computer Use enabled and registered in Global MCP Hub.' }
+            : { kind: 'error', message: 'Computer Use could not be registered in MCP Hub.' },
+        })
+        return
+      }
       await onEnableComputerUse()
+      const refreshed = await mcpHub.list()
+      send({ type: 'LOAD_SUCCEEDED', servers: refreshed })
       send({
-        type: 'SET_FEEDBACK',
+        type: 'ENABLE_CUA_DONE',
         feedback: { kind: 'success', message: 'Computer Use enabled and registered in Global MCP Hub.' },
       })
-      await refreshServers(true)
     } catch (error) {
-      send({
-        type: 'SET_FEEDBACK',
-        feedback: { kind: 'error', message: errorMessage(error) },
-      })
-    } finally {
-      setEnablingCua(false)
+      send({ type: 'ENABLE_CUA_FAILED', error: errorMessage(error) })
     }
   }
 
@@ -490,10 +531,12 @@ export function McpHubSection({
                       )}
                     />
                     <strong {...stylex.props(styles.serverId)}>{server.id}</strong>
-                    <Badge
-                      variant={isProject ? 'info' : 'neutral'}
-                      label={isProject ? `Project · ${folderLabel(server.projectPath)}` : 'Global'}
-                    />
+                    <span title={isProject ? server.projectPath : undefined}>
+                      <Badge
+                        variant={isProject ? 'info' : 'neutral'}
+                        label={isProject ? `Project · ${folderLabel(server.projectPath)}` : 'Global'}
+                      />
+                    </span>
                     <Badge variant={statusMeta.variant} label={statusMeta.label} />
                     <Badge variant="neutral" label={server.transport === 'stdio' ? 'Stdio' : 'HTTP'} />
                     <Badge variant="info" label={formatToolCount(server.toolCount)} />

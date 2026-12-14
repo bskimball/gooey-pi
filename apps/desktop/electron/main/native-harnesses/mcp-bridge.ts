@@ -6,7 +6,7 @@ import * as Schema from 'effect/Schema'
 import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService } from '../mcp-hub/service'
 import type { AcpMcpServerConfig } from './antigravity-acp'
 import { delegationArgs, NativeToolError, timeoutSec, type NativeMcpOrchestrator } from './orchestration'
-import type { NativeSessionRecord } from './session-store'
+import { isNativeSessionFile, type NativeSessionRecord } from './session-store'
 
 export interface NativeMcpServices {
   orchestrator?: NativeMcpOrchestrator
@@ -24,7 +24,8 @@ export interface NativeMcpServices {
   design?: { listWorkspaces(cwd: string): unknown }
 }
 
-type TenantScope = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean }
+export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
+type TenantScope = NativeMcpTenant
 const MAX_BODY = 4 * 1024 * 1024
 const MAX_TEXT = 64 * 1024
 const object = Schema.Record(Schema.String, Schema.Unknown)
@@ -78,27 +79,36 @@ const waitArgs = Schema.Struct({
   taskIds: Schema.optional(Schema.NonEmptyArray(Schema.NonEmptyString)), timeoutSec,
 }).check(Schema.makeFilter(({ taskId, taskIds }) => Boolean(taskId) !== Boolean(taskIds)))
 
+const turnIndex = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const historyArgs = Schema.Struct({
+  fromTurn: Schema.optional(turnIndex),
+  toTurn: Schema.optional(turnIndex),
   offset: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
   limit: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(50))),
   query: Schema.optional(Schema.String),
-})
+}).check(Schema.makeFilter(({ fromTurn, toTurn, offset, limit }) => (fromTurn === undefined && toTurn === undefined) ||
+  (offset === undefined && limit === undefined && fromTurn !== undefined && toTurn !== undefined && fromTurn <= toTurn && toTurn - fromTurn < 50)))
 
 function desktopTools({ git, browser, design, orchestrator, threadHistory, mcpHub }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
-  const { cwd, sessionKey } = scope
+  const { cwd } = scope
+  const child = scope.isChild || scope.isSubagent
   const tools = []
-  if (orchestrator && !scope.isSubagent) {
+  if (orchestrator && !child) {
     tools.push(tool('apex_orchestrator_capabilities', 'List live providers and models for delegation.', noArgs, () => orchestrator.capabilities(), READ_ONLY))
-    tools.push(tool('apex_delegate_task', 'Delegate a task. Use wait: false for parallel work.', delegationArgs, (input) => orchestrator.delegate(scope, input), SAFE_ACTION))
+    tools.push(tool('apex_delegate_task', 'Delegate a task. Use wait: false for parallel work. Omit role or use a concise task role like Reviewer, Scout, Oracle, or Builder (never "Sub-Agent").', delegationArgs, (input) => {
+      if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Parent thread is not bound yet.')
+      return orchestrator.delegate(scope, input)
+    }, SAFE_ACTION))
     tools.push(tool('apex_task_wait', 'Wait for any task. Supply taskId or taskIds.', waitArgs, (args) =>
       orchestrator.wait(args.taskId ? [args.taskId] : [...(args.taskIds ?? [])], args.timeoutSec, scope), READ_ONLY))
     tools.push(tool('apex_task_status', 'Read a delegated task status.', taskArgs, ({ taskId }) => orchestrator.status(taskId, scope), READ_ONLY))
     tools.push(tool('apex_task_cancel', 'Stop a delegated task.', taskArgs, ({ taskId }) => orchestrator.cancel(taskId, scope), SAFE_ACTION))
   }
   // A daemon may cache tools/list before thread/start returns its new session ID.
-  if (threadHistory && (scope.threadFile || pendingThread)) {
+  if (threadHistory && !child && (scope.threadFile || pendingThread)) {
     tools.push(tool('apex_read_thread', 'Read earlier messages by zero-based index, optionally filtering by text or tool name.', historyArgs, args => {
       if (!scope.threadFile) throw new NativeToolError('Thread history is not ready yet.')
+      if (args.fromTurn !== undefined && args.toTurn !== undefined) return threadHistory.read(scope.threadFile, { offset: args.fromTurn, limit: args.toTurn - args.fromTurn + 1, query: args.query })
       return threadHistory.read(scope.threadFile, args)
     }))
   }
@@ -121,17 +131,24 @@ function desktopTools({ git, browser, design, orchestrator, threadHistory, mcpHu
       return { __mcpContent: [{ type: 'text' as const, text }, ...images], isError: results.every(item => !item.ok) }
     }, SAFE_ACTION))
     tools.push(tool('apex_mcp_list_servers', 'List configured global and project MCP Hub servers and connection status without credentials.', noArgs, () => mcpHub.listServers(cwd), READ_ONLY))
-    tools.push(tool('apex_mcp_manage', 'Manage global or project-only MCP servers at user request. Set scope to "project" for project-only servers or "global" for all projects.', manageArgs, args => mcpHub.manage(args, cwd), SAFE_ACTION))
+    if (!child) tools.push(tool('apex_mcp_manage', 'Manage global or project-only MCP servers at user request. Set scope to "project" for project-only servers or "global" for all projects.', manageArgs, args => {
+      if (scope.permissionMode === 'supervised') throw new NativeToolError('Manage MCP servers in Settings while supervised.')
+      return mcpHub.manage(args, cwd)
+    }, SAFE_ACTION))
   }
   if (git) {
     tools.push(tool('apex_git_status', 'Get Git status for this workspace.', noArgs, () => git.status(cwd), READ_ONLY))
     tools.push(tool('apex_git_diff', 'Get a diff for one workspace-relative file.', diffArgs, ({ path, staged }) => git.diff(cwd, path, staged ?? false), READ_ONLY))
   }
-  if (browser && sessionKey) {
-    tools.push(tool('apex_browser_tabs', 'List browser tabs available to this session.', noArgs, () => browser.listTabs(sessionKey), READ_ONLY))
-    tools.push(tool('apex_browser_read_page', 'Read text or interactive elements from the active or specified tab.', readArgs, (args) => browser.readPage(sessionKey, args), READ_ONLY))
+  if (browser && (scope.threadFile || scope.sessionKey || pendingThread)) {
+    const sessionKey = () => {
+      if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Browser session is not bound yet.')
+      return scope.threadFile
+    }
+    tools.push(tool('apex_browser_tabs', 'List browser tabs available to this session.', noArgs, () => browser.listTabs(sessionKey()), READ_ONLY))
+    tools.push(tool('apex_browser_read_page', 'Read text or interactive elements from the active or specified tab.', readArgs, (args) => browser.readPage(sessionKey(), args), READ_ONLY))
     const navigate = browser.navigate?.bind(browser)
-    if (navigate) tools.push(tool('apex_browser_navigate', 'Navigate the active or specified tab to an HTTP(S) URL.', navigateArgs, (args) => navigate(sessionKey, args), SAFE_ACTION))
+    if (navigate) tools.push(tool('apex_browser_navigate', 'Navigate the active or specified tab to an HTTP(S) URL.', navigateArgs, (args) => navigate(sessionKey(), args), SAFE_ACTION))
   }
   if (design) tools.push(tool('apex_design_list', 'List Design workspaces for this project.', noArgs, () => design.listWorkspaces(cwd), READ_ONLY))
   return tools
@@ -224,10 +241,15 @@ export class ApexNativeMcpBridge {
     const tenant = this.tenants.get(tenantKey)
     if (!tenant) return
     tenant.scope.runtimeId = runtimeId
-    if (threadFile && !tenant.scope.threadFile) {
+    if (threadFile) {
       tenant.scope.threadFile = threadFile
+      tenant.scope.sessionKey = threadFile
       tenant.tools = desktopTools(this.services, tenant.scope)
     }
+  }
+
+  setPermissionMode(runtimeId: string, mode: 'full' | 'supervised') {
+    for (const { scope } of this.tenants.values()) if (scope.runtimeId === runtimeId) scope.permissionMode = mode
   }
 
   registerTenant(input: TenantScope, pendingThread = false) {
@@ -245,7 +267,7 @@ export class ApexNativeMcpBridge {
       token,
       url,
       acpServerConfig: { type: 'http', name: 'apex', url, headers: [{ name: 'Authorization', value: authorization }] } satisfies AcpMcpServerConfig,
-      codexMcpConfig: { url, http_headers: { Authorization: authorization }, default_tools_approval_mode: 'approve', tool_timeout_sec: 900 },
+      codexMcpConfig: { url, http_headers: { Authorization: authorization }, default_tools_approval_mode: input.permissionMode ? 'prompt' : 'approve', tool_timeout_sec: 900 },
       release: () => {
         this.tenants.delete(tenantKey)
         for (const response of active) response.destroy()

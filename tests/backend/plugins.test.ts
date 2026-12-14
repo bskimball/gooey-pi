@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginService, beginPluginDiscoveryShutdown } from '../../apps/desktop/electron/main/plugins'
+import { SkillPreferencesStore } from '../../apps/desktop/electron/main/plugins/skill-preferences'
 import { removeMcpDefinition, updateMcpSettings, updateMcpState } from '../../apps/desktop/electron/main/plugins/mcp'
 import { executePiPluginInstall, executePiPluginRemove } from '../../apps/desktop/electron/main/plugins/package-execution'
 import { ProjectService } from '../../apps/desktop/electron/main/projects'
@@ -1459,5 +1460,67 @@ describe('PluginService Pi parity', () => {
     expect(records.some((record) => record.path === outsideSkill || record.path === realpathSync(outsideSkill))).toBe(false)
     expect(service.authorizeReveal(localSkill)).toBe(realpathSync(localSkill))
     expect(() => service.authorizeReveal(outsideSkill)).toThrow('plugin path was not discovered')
+  })
+
+  it('discovers global and per-project skills for Native mode and persists global/project toggles', async () => {
+    const root = temp()
+    const home = join(root, 'home')
+    const agentDir = join(home, '.pi', 'agent')
+    const projectA = join(root, 'project-a')
+    const projectB = join(root, 'project-b')
+    const globalCodexSkill = join(home, '.codex', 'skills', 'deploy-check', 'SKILL.md')
+    const projectSkill = join(projectA, '.agents', 'skills', 'repo-audit', 'SKILL.md')
+    const projectGeminiSkill = join(projectA, '.gemini', 'skills', 'design-pass', 'SKILL.md')
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(resolve(globalCodexSkill, '..'), { recursive: true })
+    mkdirSync(resolve(projectSkill, '..'), { recursive: true })
+    mkdirSync(resolve(projectGeminiSkill, '..'), { recursive: true })
+    mkdirSync(projectB, { recursive: true })
+    writeFileSync(globalCodexSkill, '---\nname: deploy-check\ndescription: Global Codex deploy skill\n---\n')
+    writeFileSync(projectSkill, '---\nname: repo-audit\ndescription: Project A audit skill\n---\n')
+    writeFileSync(projectGeminiSkill, '---\nname: design-pass\ndescription: Project A Gemini skill\n---\n')
+    const os = await import('node:os')
+    vi.mocked(os.homedir).mockReturnValue(home)
+    const prefs = new SkillPreferencesStore(join(root, 'skill-preferences.json'))
+    const service = new PluginService(() => null, async (path) => realpathSync(path), {
+      agentDir,
+      harness: 'native',
+      skillPreferences: prefs,
+    })
+
+    const initialA = (await service.list(projectA)).skills
+    expect(initialA).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'deploy-check', location: 'user', enabled: true }),
+      expect.objectContaining({ name: 'repo-audit', location: 'project', enabled: true }),
+      expect.objectContaining({ name: 'design-pass', location: 'project', enabled: true }),
+    ]))
+    const initialB = (await service.list(projectB)).skills
+    expect(initialB.some((s) => s.name === 'deploy-check')).toBe(true)
+    expect(initialB.some((s) => s.name === 'repo-audit')).toBe(false)
+
+    // Disable project skill in projectA only
+    const repoAudit = initialA.find((s) => s.name === 'repo-audit')!
+    const res1 = await service.setSkillEnabled({
+      skillId: repoAudit.id,
+      skillPath: repoAudit.path,
+      scope: 'project',
+      projectPath: projectA,
+      enabled: false,
+    })
+    expect(res1.ok).toBe(true)
+    const afterDisableProject = (await service.list(projectA)).skills
+    expect(afterDisableProject.find((s) => s.name === 'repo-audit')?.enabled).toBe(false)
+    expect(afterDisableProject.find((s) => s.name === 'deploy-check')?.enabled).toBe(true)
+
+    // Disable global skill globally
+    const deployCheck = initialA.find((s) => s.name === 'deploy-check')!
+    const res2 = await service.setSkillEnabled({
+      skillId: deployCheck.id,
+      skillPath: deployCheck.path,
+      scope: 'user',
+      enabled: false,
+    })
+    expect(res2.ok).toBe(true)
+    expect((await service.list(projectB)).skills.find((s) => s.name === 'deploy-check')?.enabled).toBe(false)
   })
 })

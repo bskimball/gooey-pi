@@ -98,6 +98,9 @@ export type McpHubMachineEvent =
   | { type: 'REMOVE_START'; key: string }
   | { type: 'REMOVE_DONE'; key: string }
   | { type: 'REMOVE_FAILED'; error: string }
+  | { type: 'ENABLE_CUA_START' }
+  | { type: 'ENABLE_CUA_DONE'; server?: McpHubServerSummary; feedback: McpHubFeedback }
+  | { type: 'ENABLE_CUA_FAILED'; error: string }
   | { type: 'DISMISS_FEEDBACK' }
 
 export function formatTestFeedback(result: McpHubTestResult): McpHubFeedback {
@@ -157,11 +160,13 @@ function parseKeyValueLines(
   return { map }
 }
 
+const RESERVED_SERVER_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+
 export function buildMcpHubServerInput(draft: McpHubFormDraft): { input?: McpHubServerInput; error?: string } {
   const id = draft.id.trim()
   if (!id) return { error: 'Server ID is required.' }
-  if (!/^[a-zA-Z0-9._-]+$/.test(id)) {
-    return { error: 'Server ID can only include letters, numbers, dots, underscores, and hyphens.' }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id) || RESERVED_SERVER_IDS.has(id)) {
+    return { error: 'Server ID must start with a letter or number, be at most 64 characters, and use only letters, numbers, dots, underscores, or hyphens.' }
   }
   const scope: McpHubScope = draft.scope === 'project' ? 'project' : 'global'
   const projectPath = scope === 'project' ? draft.projectPath.trim() : undefined
@@ -277,6 +282,13 @@ export const mcpHubMachine = setup({
         error: {
           on: {
             LOAD: { target: 'loading', actions: assign({ listError: '' }) },
+            LOAD_SUCCEEDED: {
+              target: 'ready',
+              actions: assign({
+                servers: ({ event }) => event.servers,
+                listError: '',
+              }),
+            },
           },
         },
       },
@@ -381,6 +393,10 @@ export const mcpHubMachine = setup({
               target: 'removing',
               actions: assign({ activeServerKey: ({ event }) => event.key, feedback: null }),
             },
+            ENABLE_CUA_START: {
+              target: 'enablingCua',
+              actions: assign({ activeServerKey: null, feedback: null }),
+            },
           },
         },
         saving: {
@@ -449,6 +465,25 @@ export const mcpHubMachine = setup({
               }),
             },
             REMOVE_FAILED: {
+              target: 'idle',
+              actions: assign({
+                activeServerKey: null,
+                feedback: ({ event }) => ({ kind: 'error', message: event.error }),
+              }),
+            },
+          },
+        },
+        enablingCua: {
+          on: {
+            ENABLE_CUA_DONE: {
+              target: 'idle',
+              actions: assign({
+                servers: ({ context, event }) => (event.server ? upsertServer(context.servers, event.server) : context.servers),
+                activeServerKey: null,
+                feedback: ({ event }) => event.feedback,
+              }),
+            },
+            ENABLE_CUA_FAILED: {
               target: 'idle',
               actions: assign({
                 activeServerKey: null,

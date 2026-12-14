@@ -43,6 +43,7 @@ export const styles = stylex.create({
     },
     "paddingRight": {
       "default": "24px",
+      "@container (max-width: 480px)": "9px",
       "@media (max-width: 720px)": {
         "default": "9px"
       }
@@ -55,6 +56,7 @@ export const styles = stylex.create({
     },
     "paddingLeft": {
       "default": "24px",
+      "@container (max-width: 480px)": "9px",
       "@media (max-width: 720px)": {
         "default": "9px"
       }
@@ -85,31 +87,6 @@ export const styles = stylex.create({
       "default": 106,
       "@media (max-width: 720px)": {
         "default": "118px"
-      }
-    }
-  },
-  "composerFooter": {
-    "alignItems": {
-      "default": "center",
-      "@media (max-width: 720px)": {
-        "default": "flex-end"
-      }
-    }
-  },
-  "composerControls": {
-    "minWidth": {
-      "default": 0,
-      "@container (max-width: 620px)": {
-        "default": 0
-      }
-    },
-    "flexWrap": {
-      "default": "wrap",
-      "@container (max-width: 490px)": {
-        "default": "wrap"
-      },
-      "@media (max-width: 720px)": {
-        "default": "wrap"
       }
     }
   },

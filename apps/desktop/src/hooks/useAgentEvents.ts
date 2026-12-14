@@ -63,7 +63,7 @@ export function useAgentEvents({
     const unsubscribe = bridge.agent.onEvent(({ runtimeId, event }) => {
       const type = typeof event.type === 'string' ? event.type : ''
       if (type === 'session_persisted' && typeof event.sessionFile === 'string'
-        && event.harness === 'pi') {
+        && (event.harness === 'pi' || event.harness === 'native')) {
         const harness = event.harness
         const persistedFile = event.sessionFile
         runtimeSessionsRef.current.set(runtimeId, persistedFile)

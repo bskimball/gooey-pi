@@ -1,7 +1,7 @@
 import type { McpHubServerSummary, McpHubServerTarget, McpHubTestResult, McpHubToolMatch } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
-import { McpHubClientPool, type McpHubTool } from './client-pool'
-import { McpHubStore, mcpHubRecordKey, redactError, serverFields, serverId, summarizeMcpHubServer, type McpHubServerRecord } from './store'
+import { McpHubClientPool, type McpCallResult, type McpHubTool } from './client-pool'
+import { McpHubStore, mcpHubRecordKey, mcpProjectPathKey, normalizeMcpProjectPath, redactError, serverFields, serverId, summarizeMcpHubServer, type McpHubServerRecord } from './store'
 
 export interface McpHubImageBlock {
   data: string
@@ -17,6 +17,20 @@ export interface McpHubToolCallOutput {
   images?: McpHubImageBlock[]
 }
 
+export interface McpHubContext {
+  callerCwd?: string
+  allowManage?: boolean
+  confirmManage?: (summary: string, input: unknown) => Promise<boolean>
+  authorizeProjectPath?: (path: string) => Promise<string>
+  signal?: AbortSignal
+}
+
+function decode<T extends S.ConstraintDecoder<unknown>>(schema: T, params: unknown): T['Type'] {
+  const decoded = S.decodeUnknownOption(schema, { onExcessProperty: 'error' })(params)
+  if (decoded._tag === 'None') throw new TypeError('Invalid MCP Hub parameters')
+  return decoded.value
+}
+
 const MAX_IMAGES = 4
 const MAX_IMAGE_BASE64_BYTES = 8 * 1024 * 1024
 const target = { server: serverId, tool: S.NonEmptyString }
@@ -25,16 +39,19 @@ export const searchArgs = S.Struct({ query: S.optional(S.String), server: S.opti
 export const describeArgs = S.Struct({ items: S.NonEmptyArray(S.Struct(target)).check(S.isMaxLength(20)) })
 export const callArgs = S.Struct({ calls: S.NonEmptyArray(S.Struct({ ...target, arguments: S.optional(object) })).check(S.isMaxLength(16)) })
 export const manageArgs = S.Struct({
-  action: S.Literals(['add', 'update', 'remove', 'enable', 'disable', 'test', 'list']), id: S.optional(serverId),
-  transport: S.optional(S.Literals(['stdio', 'http'])), ...serverFields,
-}).check(S.makeFilter(({ action, id, transport, command, url, scope: _scope, projectPath: _projectPath, ...options }) => {
-  if (action !== 'list' && !id) return false
-  if (action !== 'add' && action !== 'update') return !transport && !command && !url && !Object.keys(options).length
-  return transport === 'http' || url ? Boolean(url && !command && transport !== 'stdio') : Boolean(command)
-}))
+  action: S.Literals(['add', 'update', 'remove', 'enable', 'disable', 'test', 'list']),
+  id: S.optional(serverId),
+  transport: S.optional(S.Literals(['stdio', 'http'])),
+  ...serverFields,
+}).check(
+  S.makeFilter(({ action, id, transport, command, url, scope: _scope, projectPath: _projectPath, ...options }) => {
+    if (action !== 'list' && !id) return false
+    if (action !== 'add' && action !== 'update') return !transport && !command && !url && !Object.keys(options).length
+    return transport === 'http' || url ? Boolean(url && !command && transport !== 'stdio') : Boolean(command)
+  }),
+)
 const parseManage = S.decodeUnknownOption(manageArgs, { onExcessProperty: 'error' })
 const schemaSummary = S.decodeUnknownOption(S.Struct({ required: S.optional(S.Array(S.String)), properties: S.optional(object) }))
-const callResult = S.decodeUnknownOption(S.Struct({ content: S.optional(S.Array(object)), isError: S.optional(S.Boolean), structuredContent: S.optional(S.Unknown) }))
 const textBlock = S.decodeUnknownOption(S.Struct({ text: S.String }))
 const imageBlock = S.decodeUnknownOption(S.Struct({ type: S.Literal('image'), data: S.NonEmptyString, mimeType: S.NonEmptyString }))
 
@@ -50,10 +67,8 @@ function bounded(text: string) {
   return bytes.length <= 65536 ? text : `${bytes.subarray(0, 65520).toString('utf8')}\n[truncated]`
 }
 
-function formatResult(raw: unknown) {
-  const result = callResult(raw)
-  if (result._tag === 'None') throw new Error('Invalid MCP tool result')
-  const { content, structuredContent, isError } = result.value
+function formatResult(raw: McpCallResult) {
+  const { content, structuredContent, isError } = raw
   const images: McpHubImageBlock[] = []
   const textParts: string[] = []
   for (const block of content ?? []) {
@@ -67,23 +82,62 @@ function formatResult(raw: unknown) {
     const plain = textBlock(block)
     textParts.push(plain._tag === 'Some' ? plain.value.text : JSON.stringify(block))
   }
-  const text = textParts.join('\n')
-    || (structuredContent !== undefined ? JSON.stringify(structuredContent) : '')
-    || (images.length ? `[Returned ${images.length} ${images.length === 1 ? 'image' : 'images'}]` : JSON.stringify(raw))
+  const text =
+    textParts.join('\n') ||
+    raw.text ||
+    (structuredContent !== undefined ? JSON.stringify(structuredContent) : '') ||
+    (images.length ? `[Returned ${images.length} ${images.length === 1 ? 'image' : 'images'}]` : JSON.stringify(raw))
   return { ok: !isError, text: bounded(text), isError, ...(images.length ? { images } : {}) }
 }
 
 export class McpHubService {
   private readonly listeners = new Set<() => void>()
-  constructor(private readonly store: McpHubStore, private readonly pool = new McpHubClientPool()) {}
+  constructor(
+    private readonly store: McpHubStore,
+    private readonly pool = new McpHubClientPool(),
+    private readonly hooks: Pick<McpHubContext, 'authorizeProjectPath' | 'confirmManage'> = {},
+  ) {}
+
+  private effectiveSummaries(cwd?: string) {
+    return this.store.effectiveForProject(cwd).map((record) => this.summary(record))
+  }
+
+  async executeHubTool(name: string, params: unknown, context: McpHubContext = {}) {
+    const { callerCwd, signal } = context
+    signal?.throwIfAborted()
+    if (name === 'apex_mcp_manage') return this.manage(params, callerCwd, context)
+    const authorize = context.authorizeProjectPath ?? this.hooks.authorizeProjectPath
+    const cwd = callerCwd === undefined ? undefined : normalizeMcpProjectPath(authorize ? await authorize(callerCwd) : callerCwd)
+    signal?.throwIfAborted()
+    switch (name) {
+      case 'apex_mcp_search':
+        return this.searchTools({ ...decode(searchArgs, params), projectPath: cwd }, signal)
+      case 'apex_mcp_describe':
+        return this.describeTools(decode(describeArgs, params).items, cwd, signal)
+      case 'apex_mcp_call':
+        return this.callTools(decode(callArgs, params).calls, cwd, signal)
+      case 'apex_mcp_list':
+      case 'apex_mcp_list_servers':
+        decode(S.Struct({}), params)
+        return this.effectiveSummaries(cwd)
+      default:
+        throw new TypeError('Unsupported MCP Hub method')
+    }
+  }
 
   onChanged(listener: () => void) {
     this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+    return () => {
+      this.listeners.delete(listener)
+    }
   }
 
-  private changed() { for (const listener of this.listeners) listener() }
-  private summary(record: McpHubServerRecord) { return summarizeMcpHubServer(record, this.pool.getState(record)) }
+  private changed() {
+    for (const listener of this.listeners) listener()
+  }
+  private summary(record: McpHubServerRecord) {
+    return summarizeMcpHubServer(record, this.pool.getState(record))
+  }
   private requireServer(id: string, target?: McpHubServerTarget) {
     const record = this.store.get(id, target)
     if (!record) throw new Error(`Unknown MCP server: ${id}`)
@@ -91,22 +145,28 @@ export class McpHubService {
   }
 
   listServers(projectPath?: string): McpHubServerSummary[] {
-    return this.store.list(projectPath).map(record => this.summary(record))
+    return this.store.list(projectPath).map((record) => this.summary(record))
   }
 
-  async upsertServer(input: unknown): Promise<McpHubTestResult> {
+  async upsertServer(input: unknown, signal?: AbortSignal): Promise<McpHubTestResult> {
+    signal?.throwIfAborted()
     const record = this.store.upsert(input)
     const target: McpHubServerTarget = { scope: record.scope, projectPath: record.projectPath }
-    if (record.enabled) return this.testServer(record.id, target)
+    if (record.enabled) return this.testServer(record.id, target, signal)
     await this.pool.disconnect(record)
     this.changed()
     return { ok: true, server: this.summary(record), tools: [] }
   }
 
-  async syncComputerUseServer(executable: string | null, enabled: boolean): Promise<McpHubServerSummary | null> {
+  async syncComputerUseServer(enabled: boolean, executablePath: string | null): Promise<McpHubTestResult | null>
+  async syncComputerUseServer(executablePath: string | null, enabled: boolean): Promise<(McpHubServerSummary & McpHubTestResult) | null>
+  async syncComputerUseServer(first: boolean | string | null, second: boolean | string | null) {
+    const enabled = typeof first === 'boolean' ? first : second
+    const executable = typeof first === 'boolean' ? second : first
     const existing = this.store.get('computer-use', { scope: 'global' })
-    if (enabled && executable) {
-      const record = this.store.upsert({
+    let result: McpHubTestResult
+    if (enabled && typeof executable === 'string' && executable) {
+      result = await this.upsertServer({
         id: 'computer-use',
         scope: 'global',
         transport: 'stdio',
@@ -115,16 +175,12 @@ export class McpHubService {
         enabled: true,
         description: existing?.description || 'Cua Driver desktop computer-use automation',
       })
-      if (existing && (existing.transport !== 'stdio' || existing.command !== executable)) {
-        await this.pool.disconnect(record)
-      }
-      this.changed()
-      return this.summary(record)
+    } else {
+      if (!existing || enabled) return null
+      const server = existing.enabled ? await this.setEnabled('computer-use', false, { scope: 'global' }) : this.summary(existing)
+      result = { ok: true, server, tools: [] }
     }
-    if (!enabled && existing?.enabled) {
-      return this.setEnabled('computer-use', false, { scope: 'global' })
-    }
-    return existing ? this.summary(existing) : null
+    return typeof first === 'boolean' ? result : { ...result.server, ...result }
   }
 
   async removeServer(id: string, target?: McpHubServerTarget) {
@@ -142,95 +198,142 @@ export class McpHubService {
     return this.summary(record)
   }
 
-  async testServer(id: string, target?: McpHubServerTarget): Promise<McpHubTestResult> {
+  async testServer(id: string, target?: McpHubServerTarget, signal?: AbortSignal): Promise<McpHubTestResult> {
     const record = this.requireServer(id, target)
     try {
-      const tools = await this.pool.connect(record, true)
-      return { ok: true, server: this.summary(record), tools: tools.map(tool => match(id, tool)) }
+      const tools = await this.pool.connect(record, true, signal)
+      return { ok: true, server: this.summary(record), tools: tools.map((tool) => match(id, tool)) }
     } catch (error) {
+      signal?.throwIfAborted()
       return { ok: false, server: this.summary(record), tools: [], error: redactError(record, error) }
-    } finally { this.changed() }
+    } finally {
+      this.changed()
+    }
   }
 
-  async searchTools(options: { query?: string; server?: string; limit?: number; projectPath?: string } = {}): Promise<McpHubToolMatch[]> {
+  async searchTools(options: { query?: string; server?: string; limit?: number; projectPath?: string } = {}, signal?: AbortSignal): Promise<McpHubToolMatch[]> {
     const terms = options.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? []
-    const servers = this.store.effectiveForProject(options.projectPath).filter(record => record.enabled && (!options.server || record.id === options.server))
-    const groups = await Promise.all(servers.map(async record => {
-      const status = this.pool.getState(record).status
-      if (status === 'error') return []
-      try {
-        const tools = await this.pool.listTools(record)
-        return tools.flatMap(tool => {
-          const name = tool.name.toLowerCase()
-          const score = terms.reduce((total, term) => total + (name === term ? 10 : name.includes(term) ? 5 : record.id.toLowerCase().includes(term) ? 3 : tool.description?.toLowerCase().includes(term) ? 1 : 0), 0)
-          return score || !terms.length ? [{ score, record, tool }] : []
-        })
-      } catch { return [] } finally { if (status === 'idle') this.changed() }
-    }))
-    return groups.flat().sort((a, b) => b.score - a.score).slice(0, Math.min(40, Math.max(0, options.limit ?? 15))).map(({ record, tool }) => match(record.id, tool))
+    const servers = this.store.effectiveForProject(options.projectPath).filter((record) => record.enabled && (!options.server || record.id === options.server))
+    const groups = await Promise.all(
+      servers.map(async (record) => {
+        const status = this.pool.getState(record).status
+        try {
+          const tools = await this.pool.listTools(record, signal)
+          return tools.flatMap((tool) => {
+            const name = tool.name.toLowerCase()
+            const score = terms.reduce(
+              (total, term) => total + (name === term ? 10 : name.includes(term) ? 5 : record.id.toLowerCase().includes(term) ? 3 : tool.description?.toLowerCase().includes(term) ? 1 : 0),
+              0,
+            )
+            return score || !terms.length ? [{ score, record, tool }] : []
+          })
+        } catch {
+          signal?.throwIfAborted()
+          return []
+        } finally {
+          if (status !== this.pool.getState(record).status) this.changed()
+        }
+      }),
+    )
+    return groups
+      .flat()
+      .sort((a, b) => b.score - a.score)
+      .slice(0, Math.min(40, Math.max(0, options.limit ?? 15)))
+      .map(({ record, tool }) => match(record.id, tool))
   }
 
-  async describeTools(items: readonly { server: string; tool: string }[], projectPath?: string) {
+  async describeTools(items: readonly { server: string; tool: string }[], projectPath?: string, signal?: AbortSignal) {
     if (items.length > 20) throw new RangeError('Describe at most 20 tools')
-    const effective = new Map(this.store.effectiveForProject(projectPath).map(record => [record.id, record]))
-    const results = await Promise.all(items.map(async ({ server, tool }) => {
-      const record = effective.get(server)
-      const tools = record?.enabled ? await this.pool.listTools(record).catch(() => []) : []
-      const found = tools.find(candidate => candidate.name === tool)
-      return found ? { server, tool, description: found.description ?? '', inputSchema: found.inputSchema ?? { type: 'object' } } : { server, tool }
-    }))
-    return { tools: results.filter(item => 'inputSchema' in item), missing: results.filter(item => !('inputSchema' in item)) }
+    const effective = new Map(this.store.effectiveForProject(projectPath).map((record) => [record.id, record]))
+    const results = await Promise.all(
+      items.map(async ({ server, tool }) => {
+        const record = effective.get(server)
+        const tools = record?.enabled
+          ? await this.pool.listTools(record, signal).catch(() => {
+              signal?.throwIfAborted()
+              return []
+            })
+          : []
+        const found = tools.find((candidate) => candidate.name === tool)
+        return found ? { server, tool, description: found.description ?? '', inputSchema: found.inputSchema ?? { type: 'object' } } : { server, tool }
+      }),
+    )
+    return { tools: results.filter((item) => 'inputSchema' in item), missing: results.filter((item) => !('inputSchema' in item)) }
   }
 
-  async callTools(calls: readonly { server: string; tool: string; arguments?: Record<string, unknown> }[], projectPath?: string): Promise<McpHubToolCallOutput[]> {
+  async callTools(calls: readonly { server: string; tool: string; arguments?: Record<string, unknown> }[], projectPath?: string, signal?: AbortSignal): Promise<McpHubToolCallOutput[]> {
     if (calls.length > 16) throw new RangeError('Call at most 16 tools')
-    const effective = new Map(this.store.effectiveForProject(projectPath).map(record => [record.id, record]))
-    return Promise.all(calls.map(async ({ server, tool, arguments: args }) => {
-      const record = effective.get(server)
-      if (!record?.enabled) return { server, tool, ok: false, text: 'Unknown or disabled MCP server' }
-      try {
-        return { server, tool, ...formatResult(await this.pool.callTool(record, tool, args ?? {})) }
-      } catch (error) {
-        return { server, tool, ok: false, text: redactError(record, error) }
-      }
-    }))
+    const effective = new Map(this.store.effectiveForProject(projectPath).map((record) => [record.id, record]))
+    return Promise.all(
+      calls.map(async ({ server, tool, arguments: args }) => {
+        const record = effective.get(server)
+        if (!record?.enabled) return { server, tool, ok: false, text: 'Unknown or disabled MCP server' }
+        try {
+          return { server, tool, ...formatResult(await this.pool.callTool(record, tool, args ?? {}, undefined, signal)) }
+        } catch (error) {
+          signal?.throwIfAborted()
+          return { server, tool, ok: false, text: redactError(record, error) }
+        }
+      }),
+    )
   }
 
-  async manage(rawInput: unknown, cwd?: string): Promise<Record<string, unknown>> {
+  async manage(rawInput: unknown, cwd?: string, context: McpHubContext = {}): Promise<Record<string, unknown>> {
+    if (context.allowManage === false) throw new Error('Permission denied: MCP Hub management is not allowed')
+    const { signal } = context
+    signal?.throwIfAborted()
     const parsed = parseManage(rawInput)
     if (parsed._tag === 'None') throw new TypeError('Invalid MCP Hub action or server parameters')
     const { action, id, scope, projectPath, ...config } = parsed.value
-    const resolvedProjectPath = scope === 'project' ? (projectPath ?? cwd) : projectPath
-    if (scope === 'project' && !resolvedProjectPath?.trim()) {
-      throw new TypeError('Project-scoped MCP server requires an active project path')
-    }
-    const target: McpHubServerTarget = scope === 'project'
-      ? { scope: 'project', projectPath: resolvedProjectPath }
-      : scope === 'global'
-        ? { scope: 'global' }
-        : { projectPath: cwd }
-    if (action === 'list') return { ok: true, action, servers: this.listServers(cwd) }
+    const authorize = context.authorizeProjectPath ?? this.hooks.authorizeProjectPath
+    const confirm = context.confirmManage ?? this.hooks.confirmManage
+    const root = cwd === undefined ? undefined : normalizeMcpProjectPath(authorize ? await authorize(cwd) : cwd)
+    const upsertScope = scope ?? (projectPath ? 'project' : 'global')
+    if (scope === 'global' && projectPath) throw new TypeError('Global MCP server must not specify projectPath')
+    const scopeError = 'MCP server is outside the authorized project scope'
+    if (root && projectPath && mcpProjectPathKey(root) !== mcpProjectPathKey(projectPath)) throw new Error(scopeError)
+    const resolvedProjectPath = upsertScope === 'project' ? (root ?? (projectPath && authorize ? await authorize(projectPath) : projectPath)) : undefined
+    if (upsertScope === 'project' && !resolvedProjectPath?.trim()) throw new TypeError('Project-scoped MCP server requires an active project path')
+    signal?.throwIfAborted()
+    if (action === 'list') return { ok: true, action, servers: this.effectiveSummaries(root) }
     if (!id) throw new TypeError('Missing MCP server id')
+    const target: McpHubServerTarget = resolvedProjectPath ? { scope: 'project', projectPath: resolvedProjectPath } : scope === 'global' ? { scope } : { projectPath: root }
+    const upsert = action === 'add' || action === 'update'
+    const mutationTarget = upsert ? { scope: upsertScope, projectPath: resolvedProjectPath } : target
+    const existing = this.store.get(id, mutationTarget)
+    if (root && existing?.projectPath && mcpProjectPathKey(root) !== mcpProjectPathKey(existing.projectPath)) throw new Error(scopeError)
+    if (confirm && (upsert || action === 'enable')) {
+      const input = upsert ? { ...parsed.value, scope: upsertScope, projectPath: resolvedProjectPath } : this.summary(this.requireServer(id, target))
+      const approved = await confirm(`${action} MCP server ${id}`, input)
+      signal?.throwIfAborted()
+      if (approved !== true) throw new Error('MCP server change was not confirmed')
+      if (this.store.get(id, mutationTarget) !== existing) throw new Error('MCP server changed during confirmation')
+    }
     if (action === 'remove') return { ok: await this.removeServer(id, target), action, id, scope: scope ?? 'auto' }
     if (action === 'enable' || action === 'disable') {
       const server = await this.setEnabled(id, action === 'enable', target)
       return { ok: true, action, server }
     }
     const transport = config.transport ?? (config.url ? 'http' : config.command ? 'stdio' : undefined)
-    const upsertScope = scope ?? (resolvedProjectPath ? 'project' : 'global')
-    const result = action === 'test'
-      ? await this.testServer(id, target)
-      : await this.upsertServer({
-          id,
-          ...config,
-          transport,
-          scope: upsertScope,
-          ...(upsertScope === 'project' ? { projectPath: resolvedProjectPath } : {}),
-        })
+    const result =
+      action === 'test'
+        ? await this.testServer(id, target, signal)
+        : await this.upsertServer(
+            {
+              id,
+              ...config,
+              transport,
+              scope: upsertScope,
+              ...(upsertScope === 'project' ? { projectPath: resolvedProjectPath } : {}),
+            },
+            signal,
+          )
     return { ok: result.ok, action, server: result.server, toolCount: result.tools.length, sampleTools: result.tools.slice(0, 5), error: result.error }
   }
 
-  async close() { await this.pool.closeAll() }
+  async close() {
+    await this.pool.closeAll()
+  }
 }
 
 export { mcpHubRecordKey }

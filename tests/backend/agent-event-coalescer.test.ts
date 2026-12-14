@@ -67,3 +67,19 @@ it('bounds merged UTF-8 bytes without dropping data', () => {
   expect(send).toHaveBeenCalledTimes(2)
   expect(send).toHaveBeenLastCalledWith(update('abc', 2))
 })
+
+it('coalesces Native envelopes stamped with harness while keeping harnesses separated', () => {
+  const sent: ApexEventEnvelope[] = []
+  const queue = new AgentEventCoalescer((item) => sent.push(item))
+  queue.push({ ...update('hel', 1, 'nat-1'), harness: 'native' })
+  queue.push({ ...update('lo', 2, 'nat-1'), harness: 'native' })
+  vi.advanceTimersByTime(16)
+  expect(sent).toEqual([{ ...update('hello', 2, 'nat-1'), harness: 'native' }])
+  queue.push({ ...update('a', 3, 'shared'), harness: 'pi' })
+  queue.push({ ...update('b', 4, 'shared'), harness: 'native' })
+  vi.advanceTimersByTime(16)
+  expect(sent.slice(1)).toEqual([
+    { ...update('a', 3, 'shared'), harness: 'pi' },
+    { ...update('b', 4, 'shared'), harness: 'native' },
+  ])
+})

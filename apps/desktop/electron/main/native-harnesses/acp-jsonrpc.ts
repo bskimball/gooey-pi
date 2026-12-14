@@ -139,7 +139,13 @@ export const AcpAvailableModelSchema = Schema.Struct({
   name: Schema.optional(Schema.String),
 })
 
+export const decodeAcpSessionList = Schema.decodeUnknownSync(Schema.Struct({
+  sessions: Schema.Array(Schema.Struct({ sessionId: Schema.NonEmptyString, cwd: Schema.NonEmptyString })),
+  nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
+}))
+
 export const AcpNewSessionResultSchema = Schema.Struct({
+  cwd: Schema.optional(Schema.NonEmptyString),
   sessionId: Schema.optional(Schema.String),
   configOptions: Schema.optional(Schema.Array(AcpConfigOptionSchema)),
   models: Schema.optional(

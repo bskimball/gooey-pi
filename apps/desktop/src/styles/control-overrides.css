@@ -15,7 +15,6 @@
   background: transparent;
   box-shadow: none;
 }
-.composer .dock-model__trigger { padding-inline: 6px; height: 30px; }
 .composer .dock-model__trigger:is(:hover, [aria-expanded="true"]),
 .chat-settings__field:has(:focus-visible, :enabled:hover, [aria-expanded="true"]) { background-color: var(--surface-hover); }
 .chat-settings__field { border-radius: 8px; }

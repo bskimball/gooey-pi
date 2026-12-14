@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentSettings } from '../../apps/desktop/src/pages/settings/AgentSettings'
+import { buildMcpHubServerInput, EMPTY_DRAFT } from '../../apps/desktop/src/pages/settings/mcpHubMachine'
 import { McpHubSection } from '../../apps/desktop/src/pages/settings/McpHubSection'
 import type {
   ApexApi,
@@ -455,5 +456,98 @@ describe('McpHubSection', () => {
     )
     await flush()
     expect(container.querySelector('[aria-label="MCP Hub"]')).toBeTruthy()
+  })
+
+  it('rejects reserved and invalid server IDs in buildMcpHubServerInput', () => {
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: '__proto__', command: 'npx' }).error).toBeTruthy()
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: 'constructor', command: 'npx' }).error).toBeTruthy()
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: 'prototype', command: 'npx' }).error).toBeTruthy()
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: '-bad', command: 'npx' }).error).toBeTruthy()
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: 'a'.repeat(65), command: 'npx' }).error).toBeTruthy()
+    expect(buildMcpHubServerInput({ ...EMPTY_DRAFT, id: 'valid_1.0-mcp', command: 'npx' }).input?.id).toBe('valid_1.0-mcp')
+  })
+
+  it('clears list error on background recovery, resets scope filter when last project server is removed, and calls syncComputerUse', async () => {
+    const mock = createMockMcpHub([
+      {
+        id: 'global-one',
+        scope: 'global',
+        transport: 'http',
+        enabled: true,
+        url: 'https://example.com/mcp',
+        status: 'connected',
+        toolCount: 2,
+        updatedAt: '2026-04-20T00:00:00.000Z',
+      },
+      {
+        id: 'proj-one',
+        scope: 'project',
+        projectPath: '/workspace/alpha',
+        transport: 'http',
+        enabled: true,
+        url: 'https://example.com/proj',
+        status: 'connected',
+        toolCount: 1,
+        updatedAt: '2026-04-20T00:00:00.000Z',
+      },
+    ])
+    const listMock = mock.api.list as ReturnType<typeof vi.fn>
+    listMock.mockRejectedValueOnce(new Error('Temporary IPC failure'))
+    const syncComputerUse = vi.fn(async (): Promise<McpHubTestResult> => ({
+      ok: true,
+      server: {
+        id: 'computer-use',
+        scope: 'global',
+        transport: 'stdio',
+        enabled: true,
+        command: 'npx',
+        status: 'connected',
+        toolCount: 5,
+        updatedAt: '2026-04-20T00:00:00.000Z',
+      },
+      tools: [],
+    }))
+    ;(window as unknown as { apex?: Partial<ApexApi> }).apex = {
+      mcpHub: { ...mock.api, syncComputerUse } as ApexApi['mcpHub'],
+    }
+
+    const enableCua = vi.fn(async () => undefined)
+    act(() =>
+      root.render(
+        <McpHubSection
+          computerUseEnabled={true}
+          onEnableComputerUse={enableCua}
+        />,
+      ),
+    )
+    await flush()
+
+    expect(container.textContent).toContain('Temporary IPC failure')
+
+    // Background recovery via onChanged clears the error banner
+    act(() => mock.emitChanged())
+    await flush()
+    expect(container.textContent).not.toContain('Temporary IPC failure')
+
+    // Project scope badge has full projectPath tooltip
+    const projCard = container.querySelector<HTMLElement>('[data-mcp-server-id="proj-one"]')!
+    expect(projCard.querySelector('[title="/workspace/alpha"]')).not.toBeNull()
+
+    // Filter to Project, then remove the last project server -> scopeFilter resets to 'all' and global server stays visible
+    const projectTab = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"], button')).find((el) =>
+      el.textContent?.startsWith('Project ('),
+    )!
+    act(() => projectTab.click())
+    expect(container.querySelector('[data-mcp-server-id="global-one"]')).toBeNull()
+
+    act(() => findButton(container.querySelector<HTMLElement>('[data-mcp-server-id="proj-one"]')!, 'Remove').click())
+    await flush()
+    expect(container.querySelector('[data-mcp-server-id="global-one"]')).not.toBeNull()
+
+    // Enable Computer Use calls syncComputerUse even when computerUseEnabled was already true
+    act(() => findButton(container, 'Enable Computer Use').click())
+    await flush()
+    expect(syncComputerUse).toHaveBeenCalledOnce()
+    expect(container.querySelector('[data-mcp-server-id="computer-use"]')).not.toBeNull()
   })
 })

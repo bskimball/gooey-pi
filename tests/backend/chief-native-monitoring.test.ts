@@ -103,7 +103,7 @@ it('lists both engines alongside Pi, reads supervised operations, waits and cont
   await native.command(codex.runtimeId, { type: 'extension_ui_response', id: 'confirm', cancelled: true })
   expect(native.sessionSnapshot(codex.runtimeId).dialogs).toEqual([])
   expect(await call('stop', target)).toMatchObject({ stopped: true })
-  expect(sendCommand.mock.calls.map(([, command]) => command)).toMatchObject([{ type: 'prompt' }, { type: 'steer' }, { type: 'extension_ui_response' }, { type: 'abort' }])
+  expect(sendCommand.mock.calls.map(([, command]) => command).filter((command) => (command as { type?: string }).type !== 'set_permission_mode')).toMatchObject([{ type: 'prompt' }, { type: 'steer' }, { type: 'extension_ui_response' }, { type: 'abort' }])
 })
 
 it.each(['global', 'space'])('persists %s watches and wakes the Pi Chief for Native decisions, failures and completions', async (scope) => {

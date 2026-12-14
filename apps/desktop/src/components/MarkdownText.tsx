@@ -370,21 +370,15 @@ const FrozenMarkdownBlock = memo(function FrozenMarkdownBlock({ block, isFirst }
 /** Render model-authored Markdown without enabling raw HTML or remote images. */
 export const MarkdownText = memo(function MarkdownText({ text, streaming = false, variant = 'body' }: MarkdownTextProps) {
   const scope = useContext(MarkdownScopeContext)
-  const parseStateRef = useRef<StreamingParseState>({ boundary: text.length, lastParseAt: Date.now() })
-  const [, setParseRevision] = useState(0)
-
-  if (!streaming) {
-    parseStateRef.current = { boundary: text.length, lastParseAt: Date.now() }
-  } else {
-    const immediate = advanceStreamingParse(parseStateRef.current, text.length, Date.now())
-    if (immediate.state !== parseStateRef.current) {
-      parseStateRef.current = immediate.state
-    }
-  }
+  const parseStateRef = useRef<StreamingParseState>({ boundary: text.length, lastParseAt: 0 })
+  const [committedBoundary, setCommittedBoundary] = useState(text.length)
+  const [wasStreaming, setWasStreaming] = useState(streaming)
 
   useEffect(() => {
+    if (streaming) setWasStreaming(true)
     if (!streaming) {
       parseStateRef.current = { boundary: text.length, lastParseAt: Date.now() }
+      setCommittedBoundary(text.length)
       return
     }
     const decide = (): number | undefined => {
@@ -392,7 +386,7 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       const result = advanceStreamingParse(current, text.length, Date.now())
       if (result.state !== current) {
         parseStateRef.current = result.state
-        setParseRevision((revision) => revision + 1)
+        setCommittedBoundary(result.state.boundary)
       }
       return result.delayMs
     }
@@ -402,12 +396,12 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
     return () => window.clearTimeout(timer)
   }, [streaming, text])
 
-  const boundary = streaming ? Math.min(parseStateRef.current.boundary, text.length) : text.length
+  const boundary = streaming ? Math.min(committedBoundary, text.length) : text.length
   const committedText = boundary === text.length ? text : text.slice(0, boundary)
   const parsedText = streaming ? stabilizeStreamingMarkdown(committedText) : committedText
   const splitBlocks = useMemo(
-    () => (streaming ? splitStreamingMarkdownBlocks(parsedText) : null),
-    [streaming, parsedText],
+    () => (streaming || wasStreaming ? splitStreamingMarkdownBlocks(parsedText) : null),
+    [streaming, wasStreaming, parsedText],
   )
   const hasFrozenBlocks = Boolean(splitBlocks && splitBlocks.frozen.length > 0)
   const activeText = hasFrozenBlocks ? splitBlocks!.active : parsedText

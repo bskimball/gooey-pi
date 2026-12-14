@@ -192,8 +192,8 @@ const api: ApexApi = {
 		list: (sessionFile) => invoke("specialists:list", sessionFile),
 		track: (sessionFiles) => invoke("specialists:track", sessionFiles),
 		watchWorkers: (workerFiles) => invoke("specialists:watch-workers", workerFiles),
-		messageNativeTask: (taskId, message) =>
-			invoke("specialists:message-native-task", taskId, message),
+		messageNativeTask: (taskId, message, parentSessionFile, childThreadFile) =>
+			invoke("specialists:message-native-task", taskId, message, parentSessionFile, childThreadFile),
 		onChanged: (callback) =>
 			subscribe<SpecialistRosterChange>("specialists:changed", callback),
 		onWorkerChanged: (callback) =>
@@ -209,7 +209,8 @@ const api: ApexApi = {
 		setEnabled: (id, enabled, target) => invoke("mcp-hub:set-enabled", id, enabled, target),
 		test: (id, target) => invoke("mcp-hub:test", id, target),
 		search: (query, server, limit, projectPath) => invoke("mcp-hub:search", query, server, limit, projectPath),
-		onChanged: (callback) => subscribe<void>("mcp-hub:changed", () => callback()),
+		syncComputerUse: () => invoke("mcp-hub:sync-computer-use"),
+		onChanged: (callback) => subscribeSignal("mcp-hub:changed", callback),
 	},
 	agent: {
 		start: (options) => invoke("agent:start", options),
@@ -330,6 +331,8 @@ const api: ApexApi = {
 			invoke("plugins:connect-mcp", input, harness),
 		setMcpEnabled: (input, harness) =>
 			invoke("plugins:set-mcp-enabled", input, harness),
+		setSkillEnabled: (input, harness) =>
+			invoke("plugins:set-skill-enabled", input, harness),
 		mutateCapability: (input, harness) =>
 			invoke("plugins:mutate-capability", input, harness),
 	},

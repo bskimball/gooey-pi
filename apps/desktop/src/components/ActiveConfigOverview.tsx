@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   APEX_THINKING_LABELS,
@@ -19,8 +19,9 @@ import {
   type PiHydraTier,
 } from '@/lib/harness'
 import { isNativeModelKey } from '@/lib/native-engine'
+import { useInstantMotion } from './ContentMotion'
 import { ModelPicker } from './ModelPicker'
-import { CaretDown, Check, Lightning, SlidersHorizontal, Warning } from './icons'
+import { CaretDown, Check, Gauge, Lightning, SlidersHorizontal, Warning } from './icons'
 
 export interface ActiveConfigOverviewProps {
   dock?: boolean
@@ -54,23 +55,27 @@ const styles = stylex.create({
     flex: '0 1 auto',
   },
   dockRoot: {
-    paddingInlineStart: 7,
-    borderInlineStart: '1px solid var(--border)',
-    maxWidth: 'calc(100% - 76px)',
+    paddingInlineStart: { default: 6, '@container (max-width: 280px)': 2 },
+    maxWidth: '100%',
     gap: 2,
   },
   dockTrigger: {
-    height: 30,
-    paddingInline: 6,
+    height: 32,
+    paddingInline: { default: 6, '@container (max-width: 280px)': 3 },
+    gap: { default: 5, '@container (max-width: 280px)': 3 },
     borderWidth: 0,
-    fontSize: 'var(--fs-ui)',
+    fontSize: { default: 'var(--fs-ui)', '@container (max-width: 280px)': 'var(--fs-meta)' },
     fontWeight: 540,
     color: { default: 'var(--text-secondary)', ':hover:not(:disabled)': 'var(--text)' },
     backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
     cursor: { default: 'pointer', ':disabled': 'default' },
     opacity: { default: 1, ':disabled': 0.6 },
   },
-  dockLabel: { flexShrink: 0, maxWidth: '38%' },
+  modeTrigger: { flexShrink: 0, maxWidth: { default: '100%', '@container (max-width: 360px)': '34%' } },
+  effortTrigger: { flexShrink: 0, minWidth: 32, justifyContent: 'center' },
+  effortLabel: { display: { default: 'inline', '@container (max-width: 240px)': 'none' } },
+  effortIcon: { display: { default: 'none', '@container (max-width: 240px)': 'block' }, flexShrink: 0 },
+  dockCaret: { display: { default: 'block', '@container (max-width: 220px)': 'none' }, flexShrink: 0 },
   effortList: {
     left: 'auto',
     right: 0,
@@ -424,11 +429,7 @@ export function ActiveConfigOverview({
   const insidePress = useRef<PointerEvent | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverId = useId()
-  const prefersReducedMotion = useReducedMotion()
-  const skipMotion =
-    Boolean(prefersReducedMotion)
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+  const skipMotion = useInstantMotion()
 
   useEffect(() => {
     if (!menu) return
@@ -501,7 +502,7 @@ export function ActiveConfigOverview({
       {showSetup && <button
         ref={triggerRef}
         type="button"
-        className={`active-config-overview__trigger ${stylex.props(styles.trigger, dock && styles.dockTrigger, directPicker && styles.dockLabel, open && styles.triggerOpen).className ?? ''}`}
+        className={`active-config-overview__trigger ${stylex.props(styles.trigger, dock && styles.dockTrigger, directPicker && styles.modeTrigger, open && styles.triggerOpen).className ?? ''}`}
         aria-label="Active mode and models"
         aria-description={tooltipText}
         aria-haspopup="dialog"
@@ -516,7 +517,7 @@ export function ActiveConfigOverview({
         {modeSummary && <span {...stylex.props(directPicker ? styles.model : styles.mode)}>{modeSummary}</span>}
         {modeSummary && !directPicker && <span {...stylex.props(styles.sep)} aria-hidden="true">·</span>}
         {!directPicker && <span {...stylex.props(styles.model)}>{modelSummary}</span>}
-        {dock && <CaretDown size={11} aria-hidden="true" />}
+        {dock && <CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} />}
       </button>}
       {directPicker && (
         <>
@@ -533,8 +534,9 @@ export function ActiveConfigOverview({
           <button
             ref={effortRef}
             type="button"
-            {...stylex.props(styles.trigger, styles.dockTrigger, styles.dockLabel, effortOpen && styles.triggerOpen)}
+            {...stylex.props(styles.trigger, styles.dockTrigger, styles.effortTrigger, effortOpen && styles.triggerOpen)}
             aria-label={`Reasoning effort: ${THINKING_LABELS[effort]}`}
+            title={`Reasoning effort: ${THINKING_LABELS[effort]}`}
             aria-haspopup="listbox"
             aria-expanded={effortOpen}
             aria-controls={effortOpen ? effortListId : undefined}
@@ -550,8 +552,9 @@ export function ActiveConfigOverview({
               }
             }}
           >
-            <span {...stylex.props(styles.model)}>{THINKING_LABELS[effort]}</span>
-            {canChooseEffort && <CaretDown size={11} aria-hidden="true" />}
+            <Gauge size={16} aria-hidden="true" {...stylex.props(styles.effortIcon)} />
+            <span {...stylex.props(styles.model, styles.effortLabel)}>{THINKING_LABELS[effort]}</span>
+            {canChooseEffort && <CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} />}
           </button>
           {effortOpen && canChooseEffort && (
             <div

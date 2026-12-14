@@ -3,13 +3,15 @@ import { useStableCallback } from '@/hooks/useStableCallback'
 import { writeClipboardText } from '@/lib/clipboard'
 import { type ComposerCommand, type ComposerCommandAction, parseRuntimeCommands } from '@/lib/composer-commands'
 import type { SettingsSection } from '@/pages/settings/contracts'
-import type { InspectorTab, ApexApi, SessionRecord, TranscriptMessage } from '@/types/api'
+import type { HarnessId, InspectorTab, ApexApi, SessionRecord, TranscriptMessage } from '@/types/api'
 
-/** Last `get_commands` listing per project, so a new session lists extension commands before its runtime starts. */
+/** Last `get_commands` listing per harness, engine, and project, so commands never bleed across runtimes. */
 const commandsByProject = new Map<string, ComposerCommand[]>()
 
 interface ComposerCommandsDeps {
   bridge: ApexApi | null
+  harness?: HarnessId
+  engine?: string
   runtimeId: string | undefined
   projectId: string | undefined
   activeSession: SessionRecord | undefined
@@ -36,20 +38,21 @@ function lastAgentText(messages: readonly TranscriptMessage[]): string {
 
 /** The runtime's slash commands and the app actions behind local commands such as `/new` and `/name`. */
 export function useComposerCommands(deps: ComposerCommandsDeps) {
-  const { bridge, runtimeId, projectId } = deps
-  const [runtimeCommands, setRuntimeCommands] = useState(() => (projectId ? commandsByProject.get(projectId) : undefined))
+  const { bridge, harness = 'pi', engine, runtimeId, projectId } = deps
+  const cacheKey = projectId ? `${harness}:${engine ?? ''}:${projectId}` : undefined
+  const [runtimeCommands, setRuntimeCommands] = useState(() => (cacheKey ? commandsByProject.get(cacheKey) : undefined))
 
   useEffect(() => {
-    setRuntimeCommands(projectId ? commandsByProject.get(projectId) : undefined)
-    if (!bridge || !runtimeId || !projectId) return
+    setRuntimeCommands(cacheKey ? commandsByProject.get(cacheKey) : undefined)
+    if (!bridge || !runtimeId || !cacheKey) return
     let current = true
     bridge.agent.command(runtimeId, { type: 'get_commands' }).then((response) => {
       const commands = parseRuntimeCommands(response)
-      commandsByProject.set(projectId, commands)
+      commandsByProject.set(cacheKey, commands)
       if (current) setRuntimeCommands(commands)
     }).catch(() => undefined)
     return () => { current = false }
-  }, [bridge, projectId, runtimeId])
+  }, [bridge, cacheKey, runtimeId])
 
   const runCommand = useStableCallback((action: ComposerCommandAction) => {
     switch (action.type) {

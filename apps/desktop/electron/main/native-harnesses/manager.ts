@@ -8,6 +8,7 @@ import type {
   NativeEngineStatus,
   NativeExternalEngineId,
   NativeHarnessStatusSnapshot,
+  NativePermissionMode,
   NativeRelayRequest,
   NativeRelayResult,
   RuntimeInfo,
@@ -22,7 +23,7 @@ import {
   type AntigravityCommand,
 } from './antigravity-acp'
 import { CodexAppServerClient, resolveCodexExecutable } from './codex-app-server'
-import { buildThreadContinuityPrompt, isContextOverflowError, threadHistoryPage } from './continuity'
+import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, stripNativeRouting, threadHistoryPage, trackTurn } from './continuity'
 import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry } from './orchestration'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, defaultModelForEngine, type RelayGitReader } from './relay'
@@ -45,6 +46,7 @@ const NativeStartSchema = S.Struct({
   sessionId: S.optional(S.NonEmptyString),
   threadFile: S.optional(S.NonEmptyString),
   resume: S.optional(S.Boolean),
+  permissionMode: S.optional(S.Literals(['full', 'supervised'])),
   isSubagent: S.optional(S.Boolean),
   parentRuntimeId: S.optional(S.NonEmptyString),
   parentTurnId: S.optional(S.NonEmptyString),
@@ -165,10 +167,18 @@ export class NativeHarnessManager {
     threadFile: string
     projection: DesktopSessionProjection
     pendingContinuityFrom?: number
-    lastOutcome?: 'complete' | 'failed'
+    turn: typeof initialTurn
+    admit?: () => void
+    retryOverflow?: () => Promise<Record<string, unknown>>
   }>()
   private readonly sessionListeners = new Set<(event: SessionChangeEvent) => void>()
   private readonly tenantReleases = new Map<string, () => void>()
+  private readonly workspaceLeases = new Map<string, { release(): void }>()
+  private workspaceUseProvider?: (
+    cwd: string,
+    owner: { kind: 'agent'; harness: 'native'; runtimeId: string },
+    retireIfIdle?: () => Promise<boolean>,
+  ) => Promise<{ release(): void }>
   private readonly appVersion: string
   private readonly codexApprovalPolicy: 'never' | 'on-request'
   private readonly codexSandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
@@ -180,6 +190,7 @@ export class NativeHarnessManager {
   private eventSink: (envelope: ApexEventEnvelope) => void = () => undefined
   private readonly subscribers = new Set<(envelope: ApexEventEnvelope) => void>()
   private readonly catalogCache = new Map<NativeExternalEngineId, { at: number; value: ApexModelCatalog }>()
+  private readonly catalogRequests = new Map<string, Promise<ApexModelCatalog>>()
   private readonly failedProbes = new Map<NativeExternalEngineId, number>()
   private threads?: { at: number; result: Promise<NativeSessionRecord[]> }
   private readonly discovered = new Map<string, NativeSessionRecord>()
@@ -211,8 +222,25 @@ export class NativeHarnessManager {
     if (options.antigravityClient) this.antigravity = options.antigravityClient
   }
 
-  async messageDelegatedTask(taskId: string, message: string): Promise<{ ok: boolean; status: string; error?: string }> {
-    return this.delegation.sendMessage(taskId, message)
+  async messageDelegatedTask(taskId: string, message: string, scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: 'full' | 'supervised' }): Promise<{ ok: boolean; status: string; error?: string }> {
+    return this.delegation.sendMessage(taskId, message, scope)
+  }
+
+  setWorkspaceUseProvider(
+    provider: (
+      cwd: string,
+      owner: { kind: 'agent'; harness: 'native'; runtimeId: string },
+      retireIfIdle?: () => Promise<boolean>,
+    ) => Promise<{ release(): void }>,
+  ): void {
+    this.workspaceUseProvider = provider
+  }
+
+  private releaseWorkspaceLease(runtimeId: string): void {
+    const lease = this.workspaceLeases.get(runtimeId)
+    if (!lease) return
+    this.workspaceLeases.delete(runtimeId)
+    lease.release()
   }
 
   setEventSink(sink: (envelope: ApexEventEnvelope) => void): void {
@@ -262,7 +290,7 @@ export class NativeHarnessManager {
         const createdAt = millis(thread.createdAt)
         this.discovered.set(toNativeSessionFile('codex-app-server', thread.id), {
           engine: 'codex-app-server', nativeSessionId: thread.id, cwd: thread.cwd, model: thread.model,
-          title: thread.title, firstPrompt: thread.preview, createdAt, updatedAt: millis(thread.updatedAt) ?? createdAt ?? 0,
+          title: stripNativeRouting(thread.title ?? '').slice(0, 200) || undefined, firstPrompt: stripNativeRouting(thread.preview ?? '').slice(0, 500) || undefined, createdAt, updatedAt: millis(thread.updatedAt) ?? createdAt ?? 0,
         })
       }
       return [...this.discovered.values()]
@@ -286,7 +314,7 @@ export class NativeHarnessManager {
     const aliases = new Set([...records.values()].flatMap((record) =>
       record.bindings?.['codex-app-server']?.sessionId !== record.nativeSessionId ? [record.bindings?.['codex-app-server']?.sessionId] : []))
     for (const thread of threads) {
-      if (aliases.has(thread.nativeSessionId)) continue
+      if (aliases.has(thread.nativeSessionId) || this.sessionStore.get(thread.engine, thread.nativeSessionId)?.isSubagent) continue
       const file = toNativeSessionFile(thread.engine, thread.nativeSessionId)
       const local = records.get(file)
       records.set(file, local ? { ...thread, ...local } : thread)
@@ -297,8 +325,8 @@ export class NativeHarnessManager {
       const runtime = live.get(filePath)
       if (!runtime && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()) continue
       const effectiveEngine = record.activeEngine ?? record.engine
-      const outcome = runtime && this.projections.get(runtime.runtimeId)?.lastOutcome
-      const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : outcome ?? 'idle'
+      const outcome = runtime && this.projections.get(runtime.runtimeId)?.turn.value
+      const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : !outcome || outcome === 'running' ? 'idle' : outcome === 'complete' ? 'complete' : 'failed'
       const row = {
         id: filePath, filePath, harness: 'native' as const, projectPath: record.cwd, depth: 0,
         provider: effectiveEngine === 'codex-app-server' ? 'codex' : 'antigravity',
@@ -354,9 +382,9 @@ export class NativeHarnessManager {
     const nativeSessionId = randomUUID()
     const filePath = toNativeSessionFile(engine, nativeSessionId)
     const now = Date.now()
-    const firstUserText = options.firstPrompt?.trim()
-      || options.messages.find((m) => m.role === 'user')?.parts.find((p): p is Extract<typeof p, { type: 'text' }> => p.type === 'text' && Boolean(p.text.trim()))?.text.trim()
-    const title = options.title?.trim() || firstUserText?.slice(0, 100) || 'Imported session'
+    const firstUserText = stripNativeRouting(options.firstPrompt?.trim()
+      || options.messages.find((m) => m.role === 'user')?.parts.find((p): p is Extract<typeof p, { type: 'text' }> => p.type === 'text' && Boolean(p.text.trim()))?.text.trim() || '').slice(0, 500)
+    const title = stripNativeRouting(options.title ?? '').slice(0, 200) || firstUserText?.slice(0, 100) || 'Imported session'
     const copied = options.messages.map((m) => ({ ...m, parts: [...m.parts] }))
     this.sessionStore.saveTranscript(engine, nativeSessionId, copied)
     this.sessionStore.upsert({
@@ -371,6 +399,7 @@ export class NativeHarnessManager {
       createdAt: now,
       updatedAt: now,
     })
+    await this.sessionStore.flush()
     this.sessionsChanged(filePath)
     return {
       id: filePath,
@@ -388,7 +417,7 @@ export class NativeHarnessManager {
     }
   }
 
-  async readSession(filePath: string): Promise<TranscriptMessage[]> {
+  async readSession(filePath: string, requestedCwd?: string): Promise<TranscriptMessage[]> {
     const session = parseNativeSessionFile(filePath)
     if (!session) return []
     const { engine, nativeSessionId } = session
@@ -397,9 +426,16 @@ export class NativeHarnessManager {
         return live.projection.messages
       }
     }
+    const stored = this.sessionStore.get(engine, nativeSessionId)
+    let verified: string | undefined
+    if (!stored) {
+      const reported = this.discovered.get(filePath)?.cwd ?? await (engine === 'codex-app-server' ? this.ensureCodex() : this.ensureAntigravity()).sessionCwd(nativeSessionId)
+      verified = await this.authorizeCwd(reported)
+      if (workspaceKey(verified) !== workspaceKey(reported) || (requestedCwd && workspaceKey(verified) !== workspaceKey(requestedCwd))) throw new Error('Native session belongs to another workspace')
+    }
     const local = this.sessionStore.readTranscript(engine, nativeSessionId)
     if (local.length || engine !== 'codex-app-server') return local
-    return this.ensureCodex().readThread(nativeSessionId)
+    return this.ensureCodex().readThread(nativeSessionId, verified)
   }
 
   private editableSession(filePath: string) {
@@ -409,16 +445,18 @@ export class NativeHarnessManager {
     return session
   }
 
-  renameSession(filePath: string, title: string): boolean {
+  async renameSession(filePath: string, title: string): Promise<boolean> {
     const session = this.editableSession(filePath)
     if (!session || !this.sessionStore.rename(session.engine, session.nativeSessionId, title)) return false
+    await this.sessionStore.flush()
     this.sessionsChanged(filePath)
     return true
   }
 
-  archiveSession(filePath: string, archived: boolean): boolean {
+  async archiveSession(filePath: string, archived: boolean): Promise<boolean> {
     const session = this.editableSession(filePath)
     if (!session || !this.sessionStore.setArchived(session.engine, session.nativeSessionId, archived)) return false
+    await this.sessionStore.flush()
     this.sessionsChanged(filePath)
     return true
   }
@@ -436,7 +474,7 @@ export class NativeHarnessManager {
     if (this.childFiles.has(threadFile)) return
     const record = this.sessionStore.get(anchorEngine, anchorId)
     if (!record) return
-    const firstPrompt = record.firstPrompt ?? prompt
+    const firstPrompt = record.firstPrompt ?? (prompt !== undefined ? stripNativeRouting(prompt).slice(0, 500) : undefined)
     const bindings = synced ? {
       ...record.bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: messages.length },
     } : record.bindings
@@ -455,21 +493,35 @@ export class NativeHarnessManager {
     const runtimeId = this.aliases.get(envelope.runtimeId) ?? envelope.runtimeId
     const live = this.projections.get(runtimeId)
     if (live) {
+      if (event.type === 'agent_start' || event.type === 'message_update' || event.type === 'message_end' || event.type === 'agent_end') live.admit?.()
+      live.turn = trackTurn(live.turn, event)
+      if (live.turn.matches('overflow') && live.retryOverflow && event.type !== 'runtime_exit') {
+        if (event.type === 'agent_end') {
+          const retry = live.retryOverflow
+          live.retryOverflow = undefined
+          void retry().then(result => {
+            if (result.success === false) this.endFailedTurn(runtimeId, result.error)
+          }).catch(error => this.endFailedTurn(runtimeId, error))
+        }
+        return
+      }
       live.projection.apply(event)
-      if (event.type === 'agent_start') live.lastOutcome = undefined
-      if (event.type === 'error' || event.stopReason === 'error') live.lastOutcome = 'failed'
       if (event.type === 'agent_end' || event.type === 'runtime_exit') {
         live.projection.dialogs.clear()
-        if (event.type === 'agent_end') live.lastOutcome ??= 'complete'
+        live.retryOverflow = undefined
+        if (event.type === 'agent_end' && live.turn.matches('complete')) live.pendingContinuityFrom = undefined
       }
       if (event.type === 'agent_end' || event.type === 'message_end' || event.type === 'runtime_exit') {
         try {
-          this.persist(runtimeId, undefined, event.type !== 'runtime_exit' && event.stopReason !== 'error', event.type !== 'runtime_exit')
+          this.persist(runtimeId, undefined, event.type === 'agent_end' && live.turn.matches('complete'), event.type !== 'runtime_exit')
         } catch (error) {
           // A disk error must not swallow the daemon's terminal event.
           process.emitWarning(`Could not persist native transcript: ${String(error)}`)
         }
         if (event.type === 'runtime_exit') {
+          this.tenantReleases.get(runtimeId)?.()
+          this.tenantReleases.delete(runtimeId)
+          this.releaseWorkspaceLease(runtimeId)
           this.aliases.delete(envelope.runtimeId)
           this.projections.delete(runtimeId)
         }
@@ -565,8 +617,10 @@ export class NativeHarnessManager {
     return this.start({ cwd, engine, threadFile })
   }
 
-  private async startAuthorized(options: NativeStartOptions, replacing?: RuntimeInfo): Promise<RuntimeInfo> {
-    const { cwd, engine, isSubagent, parentRuntimeId } = options
+  private async startAuthorized(options: NativeStartOptions, replacing?: RuntimeInfo, overflow = false): Promise<RuntimeInfo> {
+    const { cwd, engine, parentRuntimeId } = options
+    const configuredSupervision = engine === 'codex-app-server' ? this.codexApprovalPolicy === 'on-request' : !this.antigravityAutoApprove
+    const permissionMode: NativePermissionMode = replacing?.permissionMode ?? options.permissionMode ?? (configuredSupervision ? 'supervised' : 'full')
     const previous = replacing && this.projections.get(replacing.runtimeId)
     const sessionId = options.sessionId ?? (!options.threadFile && options.resume ? this.sessionStore.getLatest(engine, cwd)?.nativeSessionId : undefined)
     const requestedFile = options.threadFile ?? (sessionId && toNativeSessionFile(engine, sessionId))
@@ -574,12 +628,13 @@ export class NativeHarnessManager {
     const threadFile = anchor ? requestedFile : undefined
     const persisted = threadFile ? this.sessionStore.getByFilePath(threadFile) ?? this.discovered.get(threadFile) : undefined
     if (persisted && workspaceKey(persisted.cwd) !== workspaceKey(cwd)) throw new Error('Native session belongs to another workspace')
+    const isSubagent = persisted?.isSubagent ?? options.isSubagent
     const binding = persisted?.bindings?.[engine]
     const isImportedUnbound = Boolean(persisted?.importedFrom && !binding)
     const targetSessionId = replacing || isImportedUnbound
       ? undefined
       : binding?.sessionId ?? (anchor?.engine === engine ? anchor.nativeSessionId : undefined)
-    const prior = threadFile ? await this.readSession(threadFile) : undefined
+    const prior = threadFile ? await this.readSession(threadFile, cwd) : undefined
     if (threadFile) {
       for (const old of this.list()) {
         if (old.sessionFile !== threadFile || old.engine === engine) continue
@@ -591,19 +646,19 @@ export class NativeHarnessManager {
     const thinking = options.thinking ?? persisted?.thinking
 
     await this.mcpBridge.start()
-    const tenant = this.mcpBridge.registerTenant({ cwd, engine, isSubagent, threadFile, sessionKey: targetSessionId ?? `${engine}:${cwd}` }, !threadFile && !isSubagent)
+    const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent)
     const instructions = buildNativeOrchestrationInstructions(engine, { isSubagent })
     const launch = async (sessionId?: string) => {
       if (engine === 'codex-app-server') {
         const client = this.ensureCodex()
         return client.startThread({
-          cwd, model, thinking, fast: options.fast, threadId: sessionId, mcpServers: { apex: tenant.codexMcpConfig },
+          cwd, model, thinking, permissionMode, fast: options.fast, threadId: sessionId, mcpServers: { apex: tenant.codexMcpConfig },
           developerInstructions: instructions, threadSource: isSubagent ? 'subagent' : 'user',
           parentTurnId: options.parentTurnId ?? (parentRuntimeId?.startsWith(CODEX_RUNTIME_PREFIX) ? client.getActiveTurnId(this.projections.get(parentRuntimeId)?.backendId ?? parentRuntimeId) : undefined),
         })
       }
       return this.ensureAntigravity(cwd).startSession({
-        cwd, sessionId, model, thinkingLevel: thinking, mcpServers: [tenant.acpServerConfig], systemPromptAppend: instructions,
+        cwd, sessionId, model, permissionMode, thinkingLevel: thinking, mcpServers: [tenant.acpServerConfig], systemPromptAppend: instructions,
       })
     }
     try {
@@ -611,17 +666,18 @@ export class NativeHarnessManager {
         if (!persisted || options.sessionId || options.threadFile || replacing) throw error
         return launch()
       })
-      const runtime = toApexRuntimeInfo(started, engine, threadFile)
+      if (workspaceKey(started.cwd) !== workspaceKey(cwd)) throw new Error('Native session belongs to another workspace')
+      const runtime = toApexRuntimeInfo({ ...started, permissionMode }, engine, threadFile)
       const backendId = started.runtimeId
+      if (started.permissionMode && started.permissionMode !== permissionMode) {
+        const result = await this.dispatch(backendId, 'set_permission_mode', { type: 'set_permission_mode', mode: permissionMode })
+        if (result.success === false) throw new Error('Could not set native permission mode')
+      }
       if (replacing) {
         // Keep the public runtime ID stable. Only retire its backend after the replacement is ready.
         if (backendId === previous?.backendId) throw new Error('Backend reused the exhausted thread')
         const detach = (id: string) => engine === 'codex-app-server' ? this.ensureCodex().stopThread(id) : this.ensureAntigravity().stopSession(id, true)
         try {
-          if (replacing.permissionMode && runtime.permissionMode !== replacing.permissionMode) {
-            const result = await this.dispatch(backendId, 'set_permission_mode', { type: 'set_permission_mode', mode: replacing.permissionMode })
-            if (result.success === false) throw new Error('Could not restore permission mode')
-          }
           if (!previous || !started.sessionId || previous !== this.projections.get(replacing.runtimeId)) throw new Error('Native thread changed during reset')
           if (await detach(previous.backendId) === false) throw new Error('Could not detach native thread')
         } catch (error) {
@@ -632,7 +688,19 @@ export class NativeHarnessManager {
         this.aliases.set(backendId, replacing.runtimeId)
       }
       runtime.runtimeId = this.aliases.get(backendId) ?? backendId
-      this.mcpBridge.bindTenantRuntime(tenant.tenantKey, runtime.runtimeId, isSubagent ? threadFile : runtime.sessionFile)
+      if (this.workspaceUseProvider && !this.workspaceLeases.has(runtime.runtimeId)) {
+        const lease = await this.workspaceUseProvider(
+          runtime.cwd,
+          { kind: 'agent', harness: 'native', runtimeId: runtime.runtimeId },
+          async () => {
+            const live = this.list().find((item) => item.runtimeId === runtime.runtimeId)
+            if (!live || live.isStreaming) return false
+            return this.stop(runtime.runtimeId)
+          },
+        )
+        this.workspaceLeases.set(runtime.runtimeId, lease)
+      }
+      this.mcpBridge.bindTenantRuntime(tenant.tenantKey, runtime.runtimeId, runtime.sessionFile)
       this.tenantReleases.get(runtime.runtimeId)?.()
       this.tenantReleases.set(runtime.runtimeId, tenant.release)
       if (runtime.sessionId && runtime.sessionFile) {
@@ -646,7 +714,7 @@ export class NativeHarnessManager {
         if (!existing?.importedFrom) {
           bindings[anchorEngine] ??= { sessionId: anchorId, syncedMessageCount: messages.length }
         }
-        const syncedCount = replacing ? messages.length : targetSessionId === backendSessionId
+        const syncedCount = overflow ? 0 : replacing ? messages.length : targetSessionId === backendSessionId
           ? Math.min(bindings[engine]?.syncedMessageCount ?? messages.length, messages.length) : 0
         const now = Date.now()
         if (isSubagent) {
@@ -664,7 +732,7 @@ export class NativeHarnessManager {
         })
         this.projections.set(runtime.runtimeId, {
           engine, backendSessionId, backendId, options, anchorEngine, anchorId, threadFile: runtime.sessionFile,
-          projection: new DesktopSessionProjection(messages),
+          projection: new DesktopSessionProjection(messages), turn: initialTurn,
           pendingContinuityFrom: messages.length > syncedCount ? syncedCount : undefined,
         })
         if (threadFile && existing?.activeEngine !== engine) this.sessionsChanged(runtime.sessionFile)
@@ -676,12 +744,12 @@ export class NativeHarnessManager {
     }
   }
 
-  private async resetContext(runtimeId: string) {
+  private async resetContext(runtimeId: string, overflow = false) {
     const live = this.projections.get(runtimeId)
     const runtime = this.list().find(row => row.runtimeId === runtimeId)
     if (!live || !runtime || runtime.isStreaming) throw new Error('Cannot reset an unavailable or streaming thread')
     await this.startAuthorized({ ...live.options, threadFile: live.threadFile, sessionId: undefined, model: runtime.model?.id ?? live.options.model,
-      thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, runtime)
+      thinking: runtime.thinkingLevel ?? live.options.thinking, fast: runtime.serviceTier ? runtime.serviceTier === 'priority' : live.options.fast }, runtime, overflow)
   }
 
   async command(runtimeId: string, rawCommand: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -689,18 +757,40 @@ export class NativeHarnessManager {
     if (commandType === 'abort') await this.delegation.cancelChildrenOf(runtimeId)
     if (commandType === 'set_permission_mode') {
       const mode = S.decodeUnknownSync(S.Literals(['full', 'supervised']))(rawCommand.mode)
-      return this.dispatch(runtimeId, commandType, { type: commandType, mode })
+      const result = await this.dispatch(runtimeId, commandType, { type: commandType, mode })
+      if (result.success !== false) this.mcpBridge.setPermissionMode(runtimeId, mode)
+      return result
     }
-    if (commandType === 'prompt') {
+    if (commandType === 'prompt' || commandType === 'steer' || commandType === 'follow_up') {
       const live = this.projections.get(runtimeId)
       if (live) {
         const { message, images } = S.decodeUnknownSync(promptSchema)(rawCommand)
+        const content = [{ type: 'text', text: message }, ...(images ?? [])]
+        const admit = () => {
+          const current = this.projections.get(runtimeId)
+          if (!current) return
+          current.projection.apply({ type: 'message_end', message: { role: 'user', content } })
+          this.persist(runtimeId, message)
+        }
+        if (commandType !== 'prompt') {
+          // An idle ACP follow-up opens a turn and can stream before the RPC resolves.
+          const admitFollowUp = () => { live.admit = undefined; admit() }
+          if (commandType === 'follow_up' && live.engine === 'antigravity-acp') live.admit = admitFollowUp
+          try {
+            const result = await this.dispatch(runtimeId, commandType, rawCommand)
+            if (result.accepted === false) return { ...result, success: false, error: result.error ?? 'Native backend refused the message' }
+            if (result.success !== false && (commandType !== 'follow_up' || live.engine !== 'antigravity-acp' || live.admit === admitFollowUp)) admit()
+            return result
+          } finally {
+            if (live.admit === admitFollowUp) live.admit = undefined
+          }
+        }
         const slash = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/.exec(message)
         const action = slash?.[1]
         if (action === 'compact') return this.dispatch(runtimeId, 'compact', { type: 'compact' })
         if (action === 'clear') {
           await this.resetContext(runtimeId)
-          return { type: 'response', command: 'prompt', success: true, cleared: true }
+          return { type: 'response', command: 'prompt', success: true, cleared: true, data: { disposition: 'handled' } }
         }
         const rest = message.slice(slash?.[0].length)
         const goal = action === 'goal' && live.engine === 'antigravity-acp'
@@ -709,33 +799,53 @@ export class NativeHarnessManager {
         const prior = this.currentMessages(runtimeId)
         const from = live.pendingContinuityFrom
         const wireMessage = !goal && from !== undefined && from < prior.length
-          ? buildThreadContinuityPrompt(prior.slice(from), request) : request
-        const content = [{ type: 'text', text: message }, ...(images ?? [])]
-        live.projection.apply({ type: 'message_end', message: { role: 'user', content } })
-        this.persist(runtimeId, message)
-        const send = (message: string) => this.dispatch(runtimeId, commandType, { ...rawCommand, message })
-        const result = await send(wireMessage).catch((error: unknown) => {
-          if (!isContextOverflowError(error)) throw error
-          if (!prior.length) {
-            if (live.engine === 'antigravity-acp') this.endFailedTurn(runtimeId, error)
-            throw error
-          }
-          return { success: false, error }
-        })
-        if (result.success === false && prior.length && isContextOverflowError(result.error)) {
-          try {
-            await this.resetContext(runtimeId)
-          } catch (error) {
-            if (live.engine === 'antigravity-acp') this.endFailedTurn(runtimeId, error)
-            throw error
-          }
-          return send(buildThreadContinuityPrompt(prior, request, { maxChars: 16_000 })).catch((error: unknown) => {
-            if (live.engine === 'antigravity-acp' && isContextOverflowError(error)) this.endFailedTurn(runtimeId, error)
-            throw error
-          })
+          ? buildThreadContinuityPrompt(prior.slice(from), request, { startIndex: from }) : request
+        const send = async (message: string) => {
+          const result = await this.dispatch(runtimeId, commandType, { ...rawCommand, message })
+          if (result.accepted === false) return { ...result, success: false, error: result.error ?? 'Native backend refused the prompt' }
+          if (result.success !== false) live.admit?.()
+          return result
         }
-        if (result.success !== false && !goal) live.pendingContinuityFrom = undefined
-        return result
+        // ACP awaits the entire turn. Its start event admits the message before any deltas.
+        live.admit = () => {
+          live.admit = undefined
+          admit()
+        }
+        live.turn = initialTurn
+        live.retryOverflow = prior.length ? async () => {
+          live.retryOverflow = undefined
+          await this.resetContext(runtimeId, true)
+          const replacement = this.projections.get(runtimeId)
+          if (replacement && live.admit) replacement.admit = () => {
+            replacement.admit = undefined
+            live.admit?.()
+          }
+          try {
+            return await send(buildThreadContinuityPrompt(prior, request, { maxChars: 16_000 }))
+          } finally {
+            if (replacement) replacement.admit = undefined
+          }
+        } : undefined
+        try {
+          const result = await send(wireMessage)
+          if (result.success === false) {
+            if (live.retryOverflow && isContextOverflowError(result.error)) return await live.retryOverflow()
+            live.retryOverflow = undefined
+          }
+          return result
+        } catch (error) {
+          if (live.retryOverflow && isContextOverflowError(error)) {
+            try { return await live.retryOverflow() } catch (retryError) {
+              if (live.engine === 'antigravity-acp' && isContextOverflowError(retryError)) this.endFailedTurn(runtimeId, retryError)
+              throw retryError
+            }
+          }
+          live.retryOverflow = undefined
+          if (live.engine === 'antigravity-acp' && isContextOverflowError(error)) this.endFailedTurn(runtimeId, error)
+          throw error
+        } finally {
+          live.admit = undefined
+        }
       }
     }
     return this.dispatch(runtimeId, commandType, rawCommand)
@@ -798,11 +908,7 @@ export class NativeHarnessManager {
       if (commandType === 'set_service_tier') {
         return { type: 'response', command: 'set_service_tier', success: true }
       }
-      const normalized =
-        commandType === 'follow_up'
-          ? ({ type: 'steer', message: String(rawCommand.message ?? '') } as AntigravityCommand)
-          : (rawCommand as AntigravityCommand)
-      const result = await client.sendCommand(backendId, normalized)
+      const result = await client.sendCommand(backendId, rawCommand as AntigravityCommand)
       return typeof result === 'object' && result !== null
         ? { type: 'response', command: commandType, success: true, ...(result as Record<string, unknown>) }
         : { type: 'response', command: commandType, success: true }
@@ -819,6 +925,7 @@ export class NativeHarnessManager {
       if (!this.codex) return false
       const stopped = await this.codex.stopThread(backendId)
       if (stopped) {
+        this.releaseWorkspaceLease(runtimeId)
         this.aliases.delete(backendId)
         // Codex unsubscribes without emitting runtime_exit, even for interrupted turns.
         const live = this.projections.get(runtimeId)
@@ -828,13 +935,16 @@ export class NativeHarnessManager {
         }
         this.projections.delete(runtimeId)
       }
+      await this.sessionStore.flush()
       return stopped
     }
     if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) {
       if (!this.antigravity) return false
       await this.antigravity.stopSession(backendId)
+      this.releaseWorkspaceLease(runtimeId)
       this.aliases.delete(backendId)
       this.projections.delete(runtimeId)
+      await this.sessionStore.flush()
       return true
     }
     return false
@@ -853,10 +963,15 @@ export class NativeHarnessManager {
   async catalog(engine: NativeExternalEngineId, cwd?: string, force = false): Promise<ApexModelCatalog> {
     const cached = this.catalogCache.get(engine)
     if (!force && cached && Date.now() - cached.at < 300_000) return structuredClone(cached.value)
-    const value =
-      engine === 'codex-app-server'
-        ? await this.ensureCodex().listModels()
-        : await this.ensureAntigravity(cwd).discoverModels(cwd ? await this.authorizeCwd(cwd) : undefined)
+    const authorized = engine === 'antigravity-acp' && cwd ? await this.authorizeCwd(cwd) : undefined
+    const key = `${engine}:${authorized ?? ''}`
+    let request = this.catalogRequests.get(key)
+    if (!request) {
+      request = (engine === 'codex-app-server' ? this.ensureCodex().listModels() : this.ensureAntigravity(authorized).discoverModels(authorized))
+        .finally(() => this.catalogRequests.delete(key))
+      this.catalogRequests.set(key, request)
+    }
+    const value = await request
     this.catalogCache.set(engine, { at: Date.now(), value })
     return structuredClone(value)
   }
@@ -931,6 +1046,8 @@ export class NativeHarnessManager {
     await this.delegation.dispose()
     for (const release of this.tenantReleases.values()) release()
     this.tenantReleases.clear()
+    for (const lease of this.workspaceLeases.values()) lease.release()
+    this.workspaceLeases.clear()
     this.codex?.dispose()
     await this.antigravity?.dispose().catch(() => undefined)
     await this.mcpBridge.close().catch(() => undefined)
@@ -938,5 +1055,6 @@ export class NativeHarnessManager {
     this.projections.clear()
     this.aliases.clear()
     this.sessionListeners.clear()
+    await this.sessionStore.flush()
   }
 }

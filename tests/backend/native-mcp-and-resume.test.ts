@@ -59,6 +59,20 @@ describe('ApexNativeMcpBridge', () => {
     expect(listTabs).not.toHaveBeenCalled()
   })
 
+  it('denies direct management calls from children and supervised tenants', async () => {
+    const manage = vi.fn()
+    bridge = new ApexNativeMcpBridge({ mcpHub: { manage, searchTools: vi.fn(), describeTools: vi.fn(), callTools: vi.fn(), listServers: vi.fn() } })
+    await bridge.start()
+    const base = { engine: 'codex-app-server' as const, cwd: '/repo' }
+    const child = bridge.registerTenant({ ...base, isChild: true })
+    const supervised = bridge.registerTenant({ ...base, permissionMode: 'supervised' })
+    const call = { name: 'apex_mcp_manage', arguments: { action: 'remove', id: 'demo' } }
+    expect(JSON.stringify(await rpc(child, 'tools/list'))).not.toContain(call.name)
+    expect(await rpc(child, 'tools/call', call)).toMatchObject({ error: { code: -32602 } })
+    expect(await rpc(supervised, 'tools/call', call)).toMatchObject({ result: { isError: true } })
+    expect(manage).not.toHaveBeenCalled()
+  })
+
   it('rejects missing, wrong, swapped and revoked credentials without affecting other tenants', async () => {
     const { a, b } = await setup()
     for (const token of ['', 'wrong', b.token]) expect((await post({ url: a.url, token }, {})).status).toBe(401)
@@ -75,12 +89,16 @@ describe('ApexNativeMcpBridge', () => {
     expect(await call(a, 'apex_git_status')).toMatchObject({ result: { content: [{ text: '{"cwd":"/one"}' }] } })
     expect(await call(b, 'apex_git_diff', { path: 'src/foo.ts', staged: true })).toMatchObject({ result: { content: [{ text: 'diff output' }] } })
     expect(diff).toHaveBeenCalledWith('/two', 'src/foo.ts', true)
+    expect(await call(a, 'apex_browser_tabs')).toMatchObject({ result: { isError: true } })
+    expect(listTabs).not.toHaveBeenCalled()
+    bridge.bindTenantRuntime(a.tenantKey, 'antigravity:first', 'native://antigravity/first')
+    bridge.bindTenantRuntime(b.tenantKey, 'codex:second', 'native://codex/second')
     await call(a, 'apex_browser_tabs')
-    expect(listTabs).toHaveBeenCalledWith('first')
+    expect(listTabs).toHaveBeenCalledWith('native://antigravity/first')
     await call(b, 'apex_browser_read_page', { tabId: 'tab', mode: 'text' })
-    expect(readPage).toHaveBeenCalledWith('second', { tabId: 'tab', mode: 'text' })
+    expect(readPage).toHaveBeenCalledWith('native://codex/second', { tabId: 'tab', mode: 'text' })
     await call(a, 'apex_browser_navigate', { url: 'https://example.com/' })
-    expect(navigate).toHaveBeenCalledWith('first', { url: 'https://example.com/' })
+    expect(navigate).toHaveBeenCalledWith('native://antigravity/first', { url: 'https://example.com/' })
     const response = await post(b, { jsonrpc: '2.0', id: 'call', method: 'tools/call', params: { name: 'apex_design_list' } }, 'application/json, text/event-stream')
     expect(response.headers.get('content-type')).toBe('text/event-stream')
     expect(await response.text()).toContain('data: {"jsonrpc":"2.0","id":"call","result":')
@@ -140,13 +158,14 @@ describe('NativeSessionStore', () => {
   }
   afterEach(() => rmSync(dir, { force: true, recursive: true }))
 
-  it('persists metadata, normalizes workspace paths and separates engines sharing an id', () => {
+  it('persists metadata, normalizes workspace paths and separates engines sharing an id', async () => {
     const file = fixture()
     const store = new NativeSessionStore(file)
     expect(store.list()).toEqual([])
     const newer = { ...base, nativeSessionId: 'thread', updatedAt: 3, model: 'model', thinking: 'high', title: 'title' }
     const acp: NativeSessionRecord = { ...base, engine: 'antigravity-acp', updatedAt: 2 }
     for (const row of [base, acp, { ...newer, updatedAt: 0 }, newer]) store.upsert(row)
+    await store.flush()
     const reopened = new NativeSessionStore(file)
     expect(reopened.list()).toEqual([newer, acp, base])
     expect(reopened.list(base.engine)).toEqual([newer, base])
@@ -154,11 +173,12 @@ describe('NativeSessionStore', () => {
     expect(reopened.getLatest(base.engine, '/PROJECT')).toEqual(process.platform === 'win32' ? newer : undefined)
     expect(reopened.getLatest(base.engine, '/another')).toBeUndefined()
     reopened.remove(base.engine, 'id')
+    await reopened.flush()
     expect(new NativeSessionStore(file).list()).toEqual([newer, acp])
     expect(readdirSync(join(dir, 'store'))).toEqual(['sessions.json'])
   })
 
-  it('bounds transcript history and ignores missing or corrupt files', () => {
+  it('bounds transcript history and quarantines corrupt files', async () => {
     const store = new NativeSessionStore(fixture())
     const id = '../unsafe:thread'
     const messages = Array.from({ length: 501 }, (_, n) => ({ id: String(n), role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'Hi' }] }))
@@ -166,36 +186,47 @@ describe('NativeSessionStore', () => {
     expect(store.readTranscript(base.engine, id)).toEqual(messages.slice(1))
     expect(store.readTranscript('antigravity-acp', id)).toEqual([])
     const path = join(dir, 'store', 'native-transcripts', base.engine)
+    await store.flush()
     const files = readdirSync(path)
     expect(files).toHaveLength(1)
     for (const invalid of ['{', '[{"id":"1","role":"assistant","parts":[{"type":"text","text":42}]}]']) {
       writeFileSync(join(path, files[0]), invalid)
-      expect(store.readTranscript(base.engine, id)).toEqual([])
+      expect(() => store.readTranscript(base.engine, id)).toThrow('quarantined')
+      expect(readdirSync(path).some(name => name.startsWith(`${files[0]}.corrupt.`))).toBe(true)
     }
   })
 
-  it('recovers from malformed JSON and invalid record shapes', () => {
+  it('recovers from malformed JSON and invalid record shapes', async () => {
     const file = fixture()
-    new NativeSessionStore(file).upsert(base)
+    const original = new NativeSessionStore(file)
+    original.upsert(base)
+    await original.flush()
     for (const invalid of ['{', JSON.stringify([{ ...base, updatedAt: 'yesterday' }])]) {
       writeFileSync(file, invalid)
       const store = new NativeSessionStore(file)
       expect(store.list()).toEqual([])
       store.upsert(base)
+      await store.flush()
       expect(new NativeSessionStore(file).list()).toEqual([base])
     }
   })
 
-  it('evicts the oldest timestamp rather than the first inserted record', () => {
+  it('keeps older user sessions and excludes hidden children from resume', async () => {
     const file = fixture()
-    new NativeSessionStore(file).upsert(base)
+    const original = new NativeSessionStore(file)
+    original.upsert(base)
+    await original.flush()
     const rows = Array.from({ length: 500 }, (_, updatedAt) => ({ ...base, updatedAt, nativeSessionId: `id-${updatedAt}` })).reverse()
     writeFileSync(file, JSON.stringify(rows))
     const store = new NativeSessionStore(file)
     store.upsert({ ...base, updatedAt: 500 })
-    const saved = new NativeSessionStore(file).list()
-    expect(saved).toHaveLength(500)
+    store.upsert({ ...base, nativeSessionId: 'child', isSubagent: true, updatedAt: 501 })
+    await store.flush()
+    const reopened = new NativeSessionStore(file)
+    expect(reopened.getLatest(base.engine, base.cwd)?.nativeSessionId).toBe(base.nativeSessionId)
+    const saved = reopened.list()
+    expect(saved).toHaveLength(501)
     expect(saved[0]?.updatedAt).toBe(500)
-    expect(saved.at(-1)?.updatedAt).toBe(1)
+    expect(saved.at(-1)?.updatedAt).toBe(0)
   })
 })

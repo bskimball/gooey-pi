@@ -3,7 +3,7 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { memo } from 'react'
 import { CalendarDots } from '../icons'
 import { StatusMark, type StatusMarkState } from '../activity/StatusMark'
-import type { AutomationScheduleRecord, GitStatus, RuntimeInfo } from '@/types/api'
+import type { AutomationScheduleRecord, GitStatus, HarnessId, RuntimeInfo } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { RunConfigSection } from "./RunConfigSection"
 import type { Check as ReadinessCheck, Readiness, Review } from './readiness'
@@ -58,6 +58,7 @@ interface SummaryPanelProps {
   summary: SessionSummary
   readiness: Readiness
   runtime?: RuntimeInfo | null
+  harness?: HarnessId
   behaviorMode?: string
   cwd?: string
   sessionKey?: string
@@ -68,11 +69,11 @@ interface SummaryPanelProps {
 }
 
 /** Overview sections that the chat, Composer, and toolbar do not already show: plan, agents, progress, automations. */
-export const SummaryPanel = memo(function SummaryPanel({ summary, readiness, runtime, behaviorMode, cwd, sessionKey, git, automations, onOpenAutomation, onOpenSpecialist }: SummaryPanelProps) {
+export const SummaryPanel = memo(function SummaryPanel({ summary, readiness, runtime, harness, behaviorMode, cwd, sessionKey, git, automations, onOpenAutomation, onOpenSpecialist }: SummaryPanelProps) {
   const { toolCount, todos } = summary
   return (
     <div className={`summary-panel ${stylex.props(inspectorStyles.summaryPanel).className ?? ""}`}>
-      <RunConfigSection runtime={runtime} behaviorMode={behaviorMode} cwd={cwd} sessionKey={sessionKey} />
+      <RunConfigSection runtime={runtime} harness={harness} behaviorMode={behaviorMode} cwd={cwd} sessionKey={sessionKey} />
       {todos.length > 0 ? <SummaryPlan key={sessionKey} todos={todos} /> : null}
       <SummaryAgentsSection specialists={summary.specialists} onOpenSpecialist={onOpenSpecialist} />
       <section className={`summary-section ${stylex.props(inspectorStyles.summarySection).className ?? ""}`}><h3>Readiness</h3><div className={`progress-list readiness-list ${stylex.props(inspectorStyles.progressList).className ?? ""}`}>

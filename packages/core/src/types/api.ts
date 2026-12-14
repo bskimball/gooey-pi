@@ -512,6 +512,14 @@ export interface McpStateInput {
   enabled: boolean
 }
 
+export interface SkillStateInput {
+  skillId: string
+  skillPath?: string
+  scope: 'user' | 'project'
+  projectPath?: string
+  enabled: boolean
+}
+
 export interface CapabilityMutationInput {
   kind: 'package' | 'mcp'
   action: 'enable' | 'disable' | 'remove'
@@ -1363,7 +1371,7 @@ export interface ApexApi {
     runtimeOwners(): Promise<RuntimeOwnerView[]>
     /** Transfers an idle session to VS Code by default; attach keeps Desktop's runtime running. */
     continueInVsCode(filePath: string, mode?: 'transfer' | 'attach'): Promise<void>
-    /** Opens (or imports with full transcript continuity) a session in either Pi or Native mode. */
+    /** Opens (or clones with transcript continuity) a session in either Pi or Native mode. */
     openInHarness(filePath: string, targetHarness: HarnessId, engine?: NativeExternalEngineId): Promise<SessionRecord>
   }
   /** Sub-agents per session, owned by the main process and pushed on change. */
@@ -1374,7 +1382,7 @@ export interface ApexApi {
     /** Replaces the worker transcripts this window is showing (at most 8); changes arrive through onWorkerChanged. */
     watchWorkers(workerFiles: string[]): Promise<void>
     /** Send a follow-up prompt or steering message directly to a delegated Native sub-agent task. */
-    messageNativeTask?(taskId: string, message: string): Promise<{ ok: boolean; status: string; error?: string }>
+    messageNativeTask?(taskId: string, message: string, parentSessionFile?: string, childThreadFile?: string): Promise<{ ok: boolean; status: string; error?: string }>
     onChanged(callback: (event: SpecialistRosterChange) => void): () => void
     onWorkerChanged(callback: (event: SpecialistWorkerChange) => void): () => void
   }
@@ -1389,10 +1397,11 @@ export interface ApexApi {
     setEnabled(id: string, enabled: boolean, target?: McpHubServerTarget): Promise<McpHubServerSummary>
     test(id: string, target?: McpHubServerTarget): Promise<McpHubTestResult>
     search(query?: string, server?: string, limit?: number, projectPath?: string): Promise<McpHubToolMatch[]>
+    syncComputerUse?(): Promise<McpHubTestResult | null>
     onChanged(callback: () => void): () => void
   }
   agent: {
-    start(options: { cwd: string; sessionPath?: string; model?: string; thinking?: string; fast?: boolean; harness?: HarnessId; engine?: NativeEngineId }): Promise<RuntimeInfo>
+    start(options: { cwd: string; sessionPath?: string; model?: string; thinking?: string; fast?: boolean; harness?: HarnessId; engine?: NativeEngineId; permissionMode?: NativePermissionMode }): Promise<RuntimeInfo>
     command(runtimeId: string, command: Record<string, unknown>): Promise<Record<string, unknown>>
     stop(runtimeId: string): Promise<boolean>
     list(): Promise<RuntimeInfo[]>
@@ -1473,6 +1482,7 @@ export interface ApexApi {
     setMcpSupport(enabled: boolean, harness?: HarnessId): Promise<ProcessOutcome>
     connectMcp(input: McpConnectionInput, harness?: HarnessId): Promise<ProcessOutcome>
     setMcpEnabled(input: McpStateInput, harness?: HarnessId): Promise<ProcessOutcome>
+    setSkillEnabled?(input: SkillStateInput, harness?: HarnessId): Promise<ProcessOutcome>
     mutateCapability(input: CapabilityMutationInput, harness?: HarnessId): Promise<ProcessOutcome>
   }
   settings: { get(): Promise<AppSettings>; update(patch: Partial<AppSettings>): Promise<AppSettings>; resetBrowserData(): Promise<boolean> }

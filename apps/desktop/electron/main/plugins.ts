@@ -7,8 +7,10 @@ import { HARNESSES } from './harness'
 import { createAdmissionQueue, createSingleFlight } from 'apex-core/lib/async'
 import { resolveExecutable, type ExecutableSource } from './process-utils'
 import { isRecord, requireString } from 'apex-core/validation'
+import * as S from 'effect/Schema'
 import { discoverPlugins } from './plugins/catalog'
 import { readAtMost } from './plugins/file-io'
+import type { SkillPreferencesStore } from './plugins/skill-preferences'
 import { acquireSettingsLock, prepareProjectSettingsPath, removeMcpDefinition, settingsFingerprint, updateMcpSettings, updateMcpState, updatePackageState, validateCapabilityMutation, validateMcpConnection, validateMcpStateInput } from './plugins/mcp'
 import type { ProjectSettingsPath } from './plugins/mcp'
 import { executePiPluginInstall, executePiPluginRemove, validatePackageSource } from './plugins/package-execution'
@@ -16,11 +18,20 @@ import { validateExtensionInstallInput } from './plugins/extension-installation'
 
 type PluginDiscovery = typeof discoverPlugins
 
+const SkillStateInputSchema = S.Struct({
+  skillId: S.String.check(S.isMinLength(1), S.isMaxLength(256)),
+  skillPath: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
+  scope: S.Literals(['user', 'project']),
+  projectPath: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
+  enabled: S.Boolean,
+})
+
 interface PluginServiceOptions {
-  harness?: 'pi'
+  harness?: HarnessId
   agentDir?: string
   discover?: PluginDiscovery
   builtInSkills?: SkillRecord[] | (() => SkillRecord[] | Promise<SkillRecord[]>)
+  skillPreferences?: SkillPreferencesStore
 }
 
 interface PiMcpAdapterState {
@@ -99,6 +110,7 @@ export class PluginService {
   private readonly discoverCatalog: PluginDiscovery
   private readonly builtInSkills: () => SkillRecord[] | Promise<SkillRecord[]>
   private readonly harness: HarnessId
+  private readonly skillPreferences?: SkillPreferencesStore
 
   constructor(
     private readonly agentPath: ExecutableSource,
@@ -106,9 +118,10 @@ export class PluginService {
     options: PluginServiceOptions = {},
   ) {
     this.harness = options.harness ?? 'pi'
-    if (this.harness !== 'pi') throw new TypeError('Invalid harness')
+    if (this.harness !== 'pi' && this.harness !== 'native') throw new TypeError('Invalid harness')
     this.agentDir = options.agentDir ?? HARNESSES.pi.agentDir(homedir())
     this.discoverCatalog = options.discover ?? discoverPlugins
+    this.skillPreferences = options.skillPreferences
     const builtInSkills = options.builtInSkills
     this.builtInSkills = typeof builtInSkills === 'function'
       ? builtInSkills
@@ -151,10 +164,22 @@ export class PluginService {
       ? result.skills.filter((item) => !(item.kind === 'package' && isOfficialPiMcpAdapterSource(item.source ?? '')))
       : result.skills
     const fixed = [...builtInSkills, ...harnessCapabilities]
-    const combined = dedupeAssociatedMcpPackages([...fixed, ...discovered.filter((item) => !fixed.some((builtIn) => builtIn.id === item.id))])
+    const combinedBase = dedupeAssociatedMcpPackages([...fixed, ...discovered.filter((item) => !fixed.some((builtIn) => builtIn.id === item.id))])
       .map((item) => this.harness === 'pi' && !piMcpState?.enabled && item.kind === 'mcp' && item.availability?.available !== false
         ? { ...item, availability: { available: false, detail: PI_MCP_ADAPTER_REQUIRED_DETAIL } }
         : item)
+    const combined = this.skillPreferences
+      ? await Promise.all(combinedBase.map(async (item) => {
+          if (item.kind !== 'skill' || (item.location !== 'user' && item.location !== 'project')) return item
+          const enabled = await this.skillPreferences!.isEnabled({
+            skillId: item.id,
+            skillPath: item.path,
+            location: item.location,
+            projectPath: safeProjectPath,
+          })
+          return enabled === item.enabled ? item : { ...item, enabled }
+        }))
+      : combinedBase
     const knownPaths = combined.flatMap((item) => item.path ? [item.path] : []).slice(0, MAX_KNOWN_PATHS_PER_OWNER)
     // Delete-then-set keeps insertion order as LRU order for owner eviction.
     this.knownPathsByOwner.delete(ownerKey)
@@ -397,6 +422,24 @@ export class PluginService {
     if (this.harness !== 'pi') return await operation()
     const release = await acquireSettingsLock(join(this.agentDir, PI_MCP_ADMISSION_LOCK))
     try { return await operation() } finally { await release() }
+  }
+
+  async setSkillEnabled(rawInput: unknown): Promise<ProcessOutcome> {
+    if (!this.skillPreferences) {
+      return { ok: false, reason: 'blocked', output: 'Skill preferences storage is not configured.' }
+    }
+    const input = S.decodeUnknownSync(SkillStateInputSchema)(rawInput)
+    const safeProjectPath = input.scope === 'project'
+      ? await this.authorizeProject(requireString(input.projectPath, 'projectPath', { min: 1, max: 4096 }))
+      : undefined
+    await this.skillPreferences.setEnabled({
+      skillId: input.skillId,
+      skillPath: input.skillPath,
+      scope: input.scope,
+      projectPath: safeProjectPath,
+      enabled: input.enabled,
+    })
+    return { ok: true, output: input.enabled ? 'Skill enabled.' : 'Skill disabled.' }
   }
 
   /** Revokes a removed project's revealable paths. */

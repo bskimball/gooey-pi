@@ -67,7 +67,12 @@ const styles = stylex.create({
   },
   dockRoot: { width: 'auto', minWidth: 0, flexShrink: 1 },
   dockTrigger: {
-    borderWidth: 0, paddingInline: 6, backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
+    borderWidth: 0,
+    paddingLeft: { default: 6, '@container (max-width: 280px)': 3 },
+    paddingRight: { default: 6, '@container (max-width: 280px)': 3 },
+    gap: 5,
+    fontSize: { default: 'var(--fs-ui)', '@container (max-width: 280px)': 'var(--fs-meta)' },
+    backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
     color: 'var(--text)', fontWeight: 560, overflow: 'hidden',
   },
   dockPanel: { width: 'min(340px, calc(100vw - 24px))', borderRadius: 16, padding: 8 },

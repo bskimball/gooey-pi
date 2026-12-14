@@ -346,10 +346,44 @@ function addMcpSettingsMetadata(
 }
 
 export async function discoverPlugins(agentDir: string, safeProjectPath: string | undefined, _agentPath: string | null, harness: HarnessId = 'pi'): Promise<PluginCatalog> {
-  if (harness !== 'pi') throw new TypeError('Invalid harness')
+  if (harness !== 'pi' && harness !== 'native') throw new TypeError('Invalid harness')
   const candidates: Candidate[] = []
   const warnings: PluginWarning[] = []
   const budget: DiscoveryBudget = { candidates: 0, directories: 0, entries: 0, seenCandidates: new Set() }
+
+  if (harness === 'native') {
+    const home = homedir()
+    const nativeGlobalSkillDirs = [
+      join(home, '.agents', 'skills'),
+      join(home, '.codex', 'skills'),
+      join(home, '.gemini', 'skills'),
+      join(agentDir, 'skills'),
+    ]
+    for (const dir of nativeGlobalSkillDirs) {
+      await collectDirectory(dir, 'skill', 'user', candidates, budget, { skillRoot: true })
+    }
+    if (safeProjectPath && isAbsolute(safeProjectPath) && await pathExists(safeProjectPath)) {
+      const projectRoots = [safeProjectPath]
+      const nativeProjectSkillDirs = [
+        join(safeProjectPath, '.agents', 'skills'),
+        join(safeProjectPath, '.codex', 'skills'),
+        join(safeProjectPath, '.gemini', 'skills'),
+        join(safeProjectPath, '.pi', 'skills'),
+      ]
+      for (const dir of nativeProjectSkillDirs) {
+        let overlapsGlobal = false
+        for (const globalDir of nativeGlobalSkillDirs) {
+          if (await samePath(globalDir, dir)) { overlapsGlobal = true; break }
+        }
+        if (!overlapsGlobal) {
+          await collectDirectory(dir, 'skill', 'project', candidates, budget, { skillRoot: true, containmentRoots: projectRoots })
+        }
+      }
+    }
+    const result = await buildCandidateRecords(candidates, safeProjectPath, harness)
+    return { skills: result.sort((a, b) => a.location.localeCompare(b.location) || a.name.localeCompare(b.name)), warnings }
+  }
+
   const globalRead = await readSettings(join(agentDir, 'settings.json'), 'user')
   if (globalRead.warning) warnings.push(globalRead.warning)
   const globalSettings = globalRead.settings

@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { prepareInspectorWindow } from "./inspector-window";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stat } from "node:fs/promises";
@@ -101,6 +102,7 @@ interface Services {
 	mcpHub?: McpHubService;
 	git: GitService;
 	plugins: PluginService;
+	nativePlugins?: PluginService;
 	catalog: ModelCatalogProvider;
 	settings: SettingsService;
 	updates: UpdateService;
@@ -113,6 +115,46 @@ interface Services {
 	/** Applies the persisted interface scale to every live app renderer. */
 	applyInterfaceZoom?(scale: number): void;
 }
+
+const NativeEngineIdSchema = S.Literals(["codex-app-server", "antigravity-acp"]);
+const AgentEngineIdSchema = S.Literals(["pi", "codex-app-server", "antigravity-acp"]);
+const HarnessIdSchema = S.Literals(["pi", "native"]);
+const PermissionModeSchema = S.Literals(["full", "supervised"]);
+const McpHubScopeSchema = S.Literals(["global", "project"]);
+const trimmedNonEmpty = (max: number) =>
+	S.String.check(S.isMaxLength(max), S.makeFilter((value) => Boolean(value.trim()) && !value.includes("\0")));
+
+const MessageNativeTaskArgsSchema = S.Struct({
+	taskId: trimmedNonEmpty(128),
+	message: trimmedNonEmpty(200_000),
+	parentSessionFile: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
+	childThreadFile: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
+});
+
+const OpenInHarnessArgsSchema = S.Struct({
+	filePath: S.String.check(S.isMinLength(1), S.isMaxLength(4096)),
+	targetHarness: HarnessIdSchema,
+	engine: S.optional(NativeEngineIdSchema),
+});
+
+const McpHubTargetSchema = S.Struct({
+	scope: S.optional(McpHubScopeSchema),
+	projectPath: S.optional(trimmedNonEmpty(1024)),
+});
+
+const McpHubIdSchema = trimmedNonEmpty(64);
+
+const McpHubSearchArgsSchema = S.Struct({
+	query: S.optional(S.String.check(S.isMaxLength(512))),
+	server: S.optional(trimmedNonEmpty(64)),
+	limit: S.optional(S.Number.check(S.makeFilter((n) => Number.isInteger(n) && n >= 1 && n <= 100))),
+	projectPath: S.optional(trimmedNonEmpty(1024)),
+});
+
+const NativeCatalogArgsSchema = S.Struct({
+	engine: NativeEngineIdSchema,
+	cwd: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
+});
 
 /** Historical identifiers must never route to Pi services. */
 function requireHarness(value: unknown): HarnessId {
@@ -252,7 +294,7 @@ export function registerIpc(
 
 	const projectsFor = (_harness: HarnessId) => services.projects;
 	const checkoutsFor = (_harness: HarnessId) => services.checkouts.pi;
-	const pluginsFor = (_harness: HarnessId) => services.plugins;
+	const pluginsFor = (harness: HarnessId) => (harness === "native" ? (services.nativePlugins ?? services.plugins) : services.plugins);
 	const nativeManager = () => {
 		if (!services.nativeHarnesses) throw new Error("Native harness daemons are unavailable");
 		return services.nativeHarnesses;
@@ -327,6 +369,7 @@ export function registerIpc(
 			() => services.projects.authorizePath(requested),
 			() => services.sessions.requireSessionPath(requested),
 			() => services.plugins.authorizeReveal(requested),
+			...(services.nativePlugins ? [() => services.nativePlugins!.authorizeReveal(requested)] : []),
 			...(services.design ? [() => services.design!.store.authorizeGlobalPath(requested)] : []),
 		];
 		for (const authorize of authorizations) {
@@ -486,10 +529,22 @@ export function registerIpc(
 			services.nativeHarnesses && isNativeSessionFile(filePath)
 				? services.nativeHarnesses.readSession(filePath)
 				: services.sessions.read(filePath),
-		requireSessionPath: async (filePath) =>
-			services.nativeHarnesses && isNativeSessionFile(filePath)
-				? filePath
-				: services.sessions.requireSessionPath(filePath),
+		requireSessionPath: async (filePath) => {
+			if (services.nativeHarnesses && isNativeSessionFile(filePath)) {
+				const record = await services.nativeHarnesses.getSessionRecord(filePath);
+				if (record?.projectPath) {
+					await services.projects.authorizePath(record.projectPath);
+					return filePath;
+				}
+				const live = services.nativeHarnesses.list().find((rt) => rt.sessionFile === filePath);
+				if (live) {
+					await services.projects.authorizePath(live.cwd);
+					return filePath;
+				}
+				throw new Error("Native session was not found or is not authorized.");
+			}
+			return services.sessions.requireSessionPath(filePath);
+		},
 	});
 	const specialistSender = (contents: WebContents) => (push: SpecialistPush): void => {
 		if (
@@ -507,11 +562,36 @@ export function registerIpc(
 	handle("specialists:watch-workers", (event, workerFiles) =>
 		specialists.watchWorkers(event.sender.id, specialistSender(event.sender), workerFiles),
 	);
-	handle("specialists:message-native-task", (_event, taskId, message) => {
-		if (!services.nativeHarnesses) throw new Error("Native harness daemons are unavailable");
-		if (typeof taskId !== "string" || !taskId.trim()) throw new Error("taskId is required");
-		if (typeof message !== "string" || !message.trim()) throw new Error("message is required");
-		return services.nativeHarnesses.messageDelegatedTask(taskId.trim(), message.trim());
+	handle("specialists:message-native-task", async (_event, taskId, message, parentSessionFile, childThreadFile) => {
+		const native = nativeManager();
+		const parsed = S.decodeUnknownSync(MessageNativeTaskArgsSchema)({
+			taskId,
+			message,
+			...(parentSessionFile !== undefined && parentSessionFile !== null ? { parentSessionFile } : {}),
+			...(childThreadFile !== undefined && childThreadFile !== null ? { childThreadFile } : {}),
+		});
+		if (parsed.parentSessionFile) {
+			const record = await native.getSessionRecord(parsed.parentSessionFile);
+			const live = native.list().find((rt) => rt.sessionFile === parsed.parentSessionFile);
+			const cwdToCheck = live?.cwd ?? record?.projectPath;
+			if (!cwdToCheck) throw new Error("Parent native session is not authorized.");
+			await services.projects.authorizePath(cwdToCheck);
+		}
+		const nativeWithScope = native as NativeHarnessManager & {
+			messageDelegatedTask(
+				id: string,
+				text: string,
+				scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: "full" | "supervised" },
+			): Promise<{ ok: boolean; status: string; error?: string }>;
+		};
+		const liveParent = parsed.parentSessionFile
+			? native.list().find((rt) => rt.sessionFile === parsed.parentSessionFile)
+			: undefined;
+		return nativeWithScope.messageDelegatedTask(parsed.taskId.trim(), parsed.message.trim(), {
+			...(parsed.parentSessionFile ? { parentThreadFile: parsed.parentSessionFile } : {}),
+			...(parsed.childThreadFile ? { childThreadFile: parsed.childThreadFile } : {}),
+			...(liveParent?.permissionMode ? { permissionMode: liveParent.permissionMode } : {}),
+		});
 	});
 	handle("sessions:finish-review", (_event, runtimeId, filePath) => services.finishTask.review(runtimeId, filePath));
 	handle("sessions:finish-confirm", (_event, runtimeId, filePath, token, confirmation) => services.finishTask.finish(runtimeId, filePath, token, confirmation));
@@ -590,16 +670,14 @@ export function registerIpc(
 			: (await sessionsForPath(filePath)).service.rename(filePath, title),
 	);
 	handle("sessions:open-in-harness", async (_event, filePath, targetHarnessValue, engineValue) => {
-		const validatedPath = requireString(filePath, "filePath", { min: 1, max: 4096 });
-		const targetHarness = requireHarness(targetHarnessValue);
-		const requestedEngine =
-			engineValue === undefined || engineValue === null
-				? undefined
-				: engineValue === "codex-app-server" || engineValue === "antigravity-acp"
-					? engineValue
-					: (() => {
-							throw new TypeError("Unsupported native engine");
-						})();
+		const decoded = S.decodeUnknownSync(OpenInHarnessArgsSchema)({
+			filePath,
+			targetHarness: targetHarnessValue,
+			...(engineValue !== undefined && engineValue !== null ? { engine: engineValue } : {}),
+		});
+		const validatedPath = decoded.filePath;
+		const targetHarness = decoded.targetHarness;
+		const requestedEngine = decoded.engine;
 		const sourceIsNative = isNativeSessionFile(validatedPath);
 		if (sourceIsNative && targetHarness === "native") {
 			const native = nativeManager();
@@ -656,55 +734,88 @@ export function registerIpc(
 	});
 	handle("sessions:runtime-owners", () => services.sessionHandoff.otherOwners());
 	handle("runtime:effective-config", (_event, cwd) => configRequests.run(cwd));
-	const parseMcpTarget = (raw: unknown): { scope?: "global" | "project"; projectPath?: string } | undefined => {
+	const authorizeMcpTarget = async (raw: unknown): Promise<{ scope?: "global" | "project"; projectPath?: string } | undefined> => {
 		if (raw === undefined || raw === null) return undefined;
-		const rec = requireRecord(raw, "mcp server target");
-		const scope = rec.scope === undefined ? undefined : rec.scope === "global" || rec.scope === "project" ? rec.scope : (() => { throw new TypeError("scope must be global or project"); })();
-		const projectPath = rec.projectPath === undefined ? undefined : requireString(rec.projectPath, "projectPath", { min: 1, max: 1024, trim: true });
-		return { ...(scope ? { scope } : {}), ...(projectPath ? { projectPath } : {}) };
+		const parsed = S.decodeUnknownSync(McpHubTargetSchema)(raw);
+		if (parsed.scope === "project" && !parsed.projectPath) {
+			throw new TypeError("projectPath is required for project-scoped MCP servers");
+		}
+		const authorizedProject = parsed.projectPath
+			? await services.projects.authorizePath(parsed.projectPath.trim())
+			: undefined;
+		return {
+			...(parsed.scope ? { scope: parsed.scope } : {}),
+			...(authorizedProject ? { projectPath: authorizedProject } : {}),
+		};
 	};
-	handle("mcp-hub:list", (_event, projectPath) =>
-		services.mcpHub?.listServers(
-			projectPath === undefined || projectPath === null
-				? undefined
-				: requireString(projectPath, "projectPath", { min: 1, max: 1024, trim: true }),
-		) ?? [],
-	);
-	handle("mcp-hub:upsert", (_event, input) => {
-		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
-		return services.mcpHub.upsertServer(input);
-	});
-	handle("mcp-hub:remove", (_event, id, target) => {
-		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
-		return services.mcpHub.removeServer(
-			requireString(id, "id", { min: 1, max: 64, trim: true }),
-			parseMcpTarget(target),
-		);
-	});
-	handle("mcp-hub:set-enabled", (_event, id, enabled, target) => {
-		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
-		if (typeof enabled !== "boolean") throw new TypeError("enabled must be a boolean");
-		return services.mcpHub.setEnabled(
-			requireString(id, "id", { min: 1, max: 64, trim: true }),
-			enabled,
-			parseMcpTarget(target),
-		);
-	});
-	handle("mcp-hub:test", (_event, id, target) => {
-		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
-		return services.mcpHub.testServer(
-			requireString(id, "id", { min: 1, max: 64, trim: true }),
-			parseMcpTarget(target),
-		);
-	});
-	handle("mcp-hub:search", (_event, query, server, limit, projectPath) => {
+	handle("mcp-hub:list", async (_event, projectPath) => {
 		if (!services.mcpHub) return [];
-		return services.mcpHub.searchTools({
-			...(typeof query === "string" ? { query } : {}),
-			...(typeof server === "string" && server.trim() ? { server: server.trim() } : {}),
-			...(typeof limit === "number" && Number.isInteger(limit) ? { limit } : {}),
-			...(typeof projectPath === "string" && projectPath.trim() ? { projectPath: projectPath.trim() } : {}),
+		if (projectPath === undefined || projectPath === null) {
+			return services.mcpHub.listServers(undefined);
+		}
+		const requested = requireString(projectPath, "projectPath", { min: 1, max: 1024, trim: true });
+		const authorized = await services.projects.authorizePath(requested);
+		return services.mcpHub.listServers(authorized);
+	});
+	handle("mcp-hub:upsert", async (_event, rawInput) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		const rec = requireRecord(rawInput, "mcp server input");
+		const normalized: Record<string, unknown> = { ...rec };
+		if (rec.scope === "project") {
+			const reqProject = requireString(rec.projectPath, "projectPath", { min: 1, max: 1024, trim: true });
+			normalized.projectPath = await services.projects.authorizePath(reqProject);
+		} else if (rec.projectPath !== undefined && rec.projectPath !== null && rec.projectPath !== "") {
+			const reqProject = requireString(rec.projectPath, "projectPath", { min: 1, max: 1024, trim: true });
+			normalized.projectPath = await services.projects.authorizePath(reqProject);
+		}
+		if (typeof rec.cwd === "string" && rec.cwd.trim()) {
+			normalized.cwd = await services.projects.authorizePath(rec.cwd.trim());
+		}
+		return services.mcpHub.upsertServer(normalized);
+	});
+	handle("mcp-hub:remove", async (_event, id, target) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		const parsedId = S.decodeUnknownSync(McpHubIdSchema)(id).trim();
+		return services.mcpHub.removeServer(parsedId, await authorizeMcpTarget(target));
+	});
+	handle("mcp-hub:set-enabled", async (_event, id, enabled, target) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		const parsedId = S.decodeUnknownSync(McpHubIdSchema)(id).trim();
+		const parsedEnabled = S.decodeUnknownSync(S.Boolean)(enabled);
+		return services.mcpHub.setEnabled(parsedId, parsedEnabled, await authorizeMcpTarget(target));
+	});
+	handle("mcp-hub:test", async (_event, id, target) => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		const parsedId = S.decodeUnknownSync(McpHubIdSchema)(id).trim();
+		return services.mcpHub.testServer(parsedId, await authorizeMcpTarget(target));
+	});
+	handle("mcp-hub:search", async (_event, query, server, limit, projectPath) => {
+		if (!services.mcpHub) return [];
+		const parsed = S.decodeUnknownSync(McpHubSearchArgsSchema)({
+			...(query !== undefined && query !== null ? { query } : {}),
+			...(server !== undefined && server !== null && server !== "" ? { server } : {}),
+			...(limit !== undefined && limit !== null ? { limit } : {}),
+			...(projectPath !== undefined && projectPath !== null && projectPath !== "" ? { projectPath } : {}),
 		});
+		const authorizedProject = parsed.projectPath
+			? await services.projects.authorizePath(parsed.projectPath.trim())
+			: undefined;
+		return services.mcpHub.searchTools({
+			...(parsed.query !== undefined ? { query: parsed.query } : {}),
+			...(parsed.server !== undefined ? { server: parsed.server.trim() } : {}),
+			...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+			...(authorizedProject ? { projectPath: authorizedProject } : {}),
+		});
+	});
+	handle("mcp-hub:sync-computer-use", async () => {
+		if (!services.mcpHub) throw new Error("MCP Hub is unavailable");
+		await services.cuaDriver.requireAvailable();
+		const current = services.settings.get();
+		if (!current.computerUseEnabled) {
+			await services.settings.update({ computerUseEnabled: true });
+			await services.agents.requestRuntimeEnvironmentRefresh();
+		}
+		return services.mcpHub.syncComputerUseServer(services.cuaDriver.executable(), true);
 	});
 	handle("sessions:continue-in-vscode", (_event, filePath, mode) => {
 		if (isNativeSessionFile(filePath)) throw new Error("Continue in VS Code is only available for Pi sessions.");
@@ -721,15 +832,15 @@ export function registerIpc(
 		return result;
 	});
 
-	handle("agent:start", (_event, rawOptions) => {
+	handle("agent:start", async (_event, rawOptions) => {
 		const options = requireRecord(rawOptions, "options");
 		const harness = requireHarness(options.harness);
 		const session = parseNativeSessionFile(options.sessionPath);
 		const model = typeof options.model === "string" ? options.model : "";
-		const engine = options.engine;
-		if (engine !== undefined && engine !== "pi" && engine !== "codex-app-server" && engine !== "antigravity-acp") {
-			throw new TypeError("Invalid native engine");
-		}
+		const engine = options.engine === undefined ? undefined : S.decodeUnknownSync(AgentEngineIdSchema)(options.engine);
+		const permissionMode = options.permissionMode === undefined
+			? undefined
+			: S.decodeUnknownSync(PermissionModeSchema)(options.permissionMode);
 		if (harness === "native" || session || (engine && engine !== "pi")) {
 			if (options.sessionPath !== undefined && !session) throw new TypeError("Invalid native session path");
 			const explicitEngine = engine === "pi" ? undefined : engine;
@@ -738,14 +849,16 @@ export function registerIpc(
 			const nativeEngine = explicitEngine ?? modelEngine ?? session?.engine ?? "codex-app-server";
 			const { harness: _harness, sessionPath: _sessionPath, ...nativeOptions } = options;
 			return nativeManager().start({
-				...nativeOptions, engine: nativeEngine,
+				...nativeOptions,
+				...(permissionMode ? { permissionMode } : {}),
+				engine: nativeEngine,
 				threadFile: session ? options.sessionPath : undefined,
 				sessionId: session?.engine === nativeEngine ? session.nativeSessionId : undefined,
 			});
 		}
 		// The manager start schema rejects unknown keys; the routing fields must
 		// not reach it.
-		const { harness: _harness, engine: _engine, ...startOptions } = options;
+		const { harness: _harness, engine: _engine, permissionMode: _permissionMode, ...startOptions } = options;
 		return services.agents.start(startOptions);
 	});
 	handle("agent:command", (_event, runtimeId, command) => {
@@ -797,14 +910,11 @@ export function registerIpc(
 		return services.nativeHarnesses.status();
 	});
 	handle("native-harnesses:catalog", (_event, engine, cwd) => {
-		if (engine !== "codex-app-server" && engine !== "antigravity-acp") {
-			throw new TypeError("Invalid native engine");
-		}
-		if (!services.nativeHarnesses) {
-			throw new Error("Native harness daemons are unavailable");
-		}
-		const resolvedCwd = cwd === undefined ? undefined : requireString(cwd, "cwd", { min: 1, max: 4096 });
-		return services.nativeHarnesses.catalog(engine, resolvedCwd);
+		const parsed = S.decodeUnknownSync(NativeCatalogArgsSchema)({
+			engine,
+			...(cwd !== undefined && cwd !== null ? { cwd } : {}),
+		});
+		return nativeManager().catalog(parsed.engine, parsed.cwd);
 	});
 	handle("native-harnesses:relay", (_event, request) => {
 		if (!services.nativeHarnesses) {
@@ -1032,6 +1142,9 @@ export function registerIpc(
 	);
 	handle("plugins:set-mcp-enabled", (_event, input, harness) =>
 		pluginsFor(requireHarness(harness)).setMcpEnabled(input),
+	);
+	handle("plugins:set-skill-enabled", (_event, input, harness) =>
+		pluginsFor(requireHarness(harness)).setSkillEnabled(input),
 	);
 	handle("plugins:mutate-capability", (_event, input, harness) =>
 		pluginsFor(requireHarness(harness)).mutateCapability(input),

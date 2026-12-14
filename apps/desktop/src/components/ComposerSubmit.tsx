@@ -97,7 +97,7 @@ export function ComposerSubmit({
         layout={instant ? false : 'position'}
         transition={{ layout: slideTransition, scale: { duration: 0.11, ease: 'easeOut' } }}
         whileTap={press}
-        {...stylex.props(styles.send, busy && enterAction === 'steer' && styles.steer)}
+        {...stylex.props(styles.actionSize, styles.send, busy && enterAction === 'steer' && styles.steer)}
         aria-label={busy ? copy.primaryLabel : 'Send message'}
         aria-description={busy ? copy.buttonDescription : undefined}
         aria-keyshortcuts={busy ? 'Enter' : undefined}
@@ -112,7 +112,7 @@ export function ComposerSubmit({
           <motion.button
             key="stop-run"
             type="button"
-            {...stylex.props(styles.send, styles.stop)}
+            {...stylex.props(styles.actionSize, styles.send, styles.stop)}
             aria-label="Stop Pi"
             title="Stop this run"
             initial={instant ? false : { opacity: 0, scale: 0.72, x: 6 }}

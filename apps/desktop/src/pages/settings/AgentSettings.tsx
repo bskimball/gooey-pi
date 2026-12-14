@@ -57,12 +57,12 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
                 <strong>{status?.path ? `${name} is ready` : `${name} not detected`}</strong>
                 <small title={status?.problem ? `${status.problem.path}: ${status.problem.reason}` : undefined}>{status?.path ?? (status?.problem ? `${status.problem.path}: ${status.problem.reason}` : `Install ${name}, then refresh harnesses.`)}</small>
               </div>
-              {status?.version ? <code>v{status.version}</code> : null}
+              {status?.version ? <code>{/^\d/.test(status.version) ? `v${status.version}` : status.version}</code> : null}
             </div>
           )
         })}
         <p className={`settings-group__description ${stylex.props(settingsStyles.settingsGroupDescription).className ?? ""}`}>Refresh after installing or changing an agent executable. New sessions use the detected executable.</p>
-        {HARNESS_IDS.map((harness) => <DraftSettingField
+        {HARNESS_IDS.filter((harness) => harness !== 'native').map((harness) => <DraftSettingField
           key={harness}
           id={`runtime-path-${harness}`}
           label={`${HARNESS_AGENT_NAMES[harness]} executable override`}
@@ -92,7 +92,7 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
         <h2>Message shortcuts</h2>
         <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ""}`}>
-          <span><strong>Enter while Pi is working</strong><small>{oppositeActionShortcut} always uses the opposite action. {newLineShortcut} adds a new line.</small></span>
+          <span><strong>Enter while agent is working</strong><small>{oppositeActionShortcut} always uses the opposite action. {newLineShortcut} adds a new line.</small></span>
           <Segmented
             label="Primary Enter action"
             value={settings.messageEnterAction}

@@ -1,3 +1,4 @@
+import { parseSpecialistRecords } from '../../packages/core/src/specialists/records'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import * as S from 'effect/Schema'
@@ -55,7 +56,7 @@ class Server extends EventEmitter {
           reply({ thread: { id: method === 'thread/resume' ? params?.threadId : `t${++this.count}`, cwd }, model, reasoningEffort: 'medium', serviceTier: null })
           break
         case 'thread/list':
-          reply({ data: [null, { id: 't1', cwd }, { id: 123 }], nextCursor: null })
+          reply(params?.cursor ? { data: [{ id: 'older', cwd }], nextCursor: null } : { data: [null, { id: 't1', cwd }, { id: 123 }], nextCursor: 'next' })
           break
         case 'thread/read':
           reply({ thread: { turns: [{ items: [
@@ -158,7 +159,7 @@ describe('Codex app-server', () => {
       ['codex:saved', 'turn_start'],
     ])
     expect((await client.forkThread('saved', { cwd })).runtimeId).toBe('codex:t2')
-    expect(await client.listThreads()).toEqual([{ id: 't1', cwd }])
+    expect(await client.listThreads()).toEqual([{ id: 't1', cwd }, { id: 'older', cwd }])
     expect(server.last()).toMatchObject({ method: 'thread/list', params: { limit: 50 } })
     const history = await client.readThread('t1')
     expect(server.last()).toMatchObject({ method: 'thread/read', params: { threadId: 't1', includeTurns: true } })
@@ -195,7 +196,7 @@ describe('Codex app-server', () => {
       ...Array.from({ length: 2 }, () => ({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'thinking' } })),
       { type: 'context_usage', contextUsage: usage },
       { type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } },
-      { type: 'agent_end' },
+      { type: 'agent_end', stopReason: 'stop' },
     ])
     expect(client.listRuntimes()[0]).toMatchObject({ isStreaming: false, contextUsage: usage })
   })
@@ -298,7 +299,7 @@ describe('Codex app-server', () => {
     expect(events.at(-1)?.event.type).toBe('agent_end')
     await client.listThreads()
     expect(servers).toHaveLength(2)
-    expect(servers[1].frames.map((f) => f.method)).toEqual(['initialize', 'initialized', 'thread/resume', 'thread/list'])
+    expect(servers[1].frames.map((f) => f.method)).toEqual(['initialize', 'initialized', 'thread/resume', 'thread/list', 'thread/list'])
     old.notify('turn/started', { threadId: 't1', turn })
     expect(client.listRuntimes()[0].isStreaming).toBe(false)
     client.dispose()
@@ -333,13 +334,39 @@ describe('Codex app-server', () => {
     expect(catalog.providers[0].availableModelCount).toBe(1)
   })
 
+  it('pairs MCP task receipts and keeps spawned Codex children running until wait reports completion', () => {
+    const spawn = { receiverThreadIds: ['child'], model, reasoningEffort: 'high' }
+    const parts = [
+      { type: 'toolCall' as const, id: 'm', name: 'apex/apex_delegate_task', args: { task: 'check' } },
+      { type: 'toolResult' as const, toolCallId: 'm', text: JSON.stringify({ content: [{ text: JSON.stringify({ taskId: 'task', status: 'running' }) }] }) },
+      { type: 'toolCall' as const, id: 's', name: 'spawnAgent', args: { prompt: 'inspect' } },
+      { type: 'toolResult' as const, toolCallId: 's', text: JSON.stringify(spawn) },
+    ]
+    expect(parseSpecialistRecords(parts)).toMatchObject([{ taskId: 'task', status: 'running' }, { sessionFile: 'native://codex/child', model, thinking: 'high', status: 'running' }])
+    expect(parseSpecialistRecords([...parts,
+      { type: 'toolCall', id: 'w', name: 'waitAgent' },
+      { type: 'toolResult', toolCallId: 'w', text: JSON.stringify({ agentsStates: { child: { status: 'completed', message: 'done' } } }) },
+    ])[1]).toMatchObject({ status: 'done', finalReport: 'done' })
+  })
+
+  it('retains a structured context overflow through the terminal event', async () => {
+    const { client, servers, events } = fixture()
+    const runtime = await client.startThread({ cwd, permissionMode: 'supervised' })
+    expect(servers[0].last()?.params?.approvalPolicy).toBe('on-request')
+    await client.sendCommand(runtime.runtimeId, prompt)
+    servers[0].notify('error', { ...ref, willRetry: false, error: { message: 'too large', codexErrorInfo: 'contextWindowExceeded' } })
+    servers[0].notify('turn/completed', { threadId: 't1', turn: { ...turn, status: 'failed' } })
+    const failure = { stopReason: 'error', errorMessage: 'too large', contextWindowExceeded: true }
+    expect(events.slice(-2).map(e => e.event)).toMatchObject([{ type: 'message_end', message: failure }, { type: 'agent_end', ...failure }])
+  })
+
   it('rejects malformed wire messages and reports terminal errors once', () => {
     expect(() => decodeFrame('{"id":true,"result":{}}')).toThrow()
     expect(() => decodeFrame('{"jsonrpc":"1.0","id":1,"result":{}}')).toThrow()
     const params = { ...ref, willRetry: false, error: { message: 'failed' } }
     expect(translateCodexNotification({ method: 'error', params })).toEqual([{ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'failed' } }])
     expect(translateCodexNotification({ method: 'error', params: { ...params, willRetry: true } })).toEqual([])
-    expect(translateCodexNotification({ method: 'turn/completed', params: { threadId: 't1', turn: { ...turn, status: 'failed' } } }, { errorReported: true })).toEqual([{ type: 'agent_end' }])
+    expect(translateCodexNotification({ method: 'turn/completed', params: { threadId: 't1', turn: { ...turn, status: 'failed' } } }, { errorReported: true })).toEqual([{ type: 'agent_end', stopReason: 'error', errorMessage: 'Codex turn failed' }])
   })
 
   it('forwards mcpServers config on thread/start, thread/resume, and thread/fork and preserves Windows cwd casing', async () => {

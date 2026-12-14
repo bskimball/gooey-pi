@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { TranscriptMessage } from 'apex-core/types/api'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync } from 'node:fs'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import * as Schema from 'effect/Schema'
 
@@ -94,19 +95,25 @@ const decodeTranscript = Schema.decodeUnknownOption(Schema.fromJsonString(Schema
   parts: Schema.mutable(Schema.Array(part)),
 }))))
 
-function writeAtomic(file: string, value: unknown) {
-  mkdirSync(dirname(file), { recursive: true })
+function quarantine(file: string) {
+  const backup = `${file}.corrupt.${Date.now()}`
+  renameSync(file, backup)
+  process.emitWarning(`Invalid native session data moved to ${backup}`)
+}
+
+async function writeAtomic(file: string, value: unknown) {
+  await mkdir(dirname(file), { recursive: true })
   const temp = `${file}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
-    renameSync(temp, file)
+    await writeFile(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+    await rename(temp, file)
   } finally {
-    rmSync(temp, { force: true })
+    await rm(temp, { force: true })
   }
 }
 
 function newestFirst(records: readonly NativeSessionRecord[]) {
-  return [...records].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 500)
+  return [...records].sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 export function workspaceKey(cwd: string) {
@@ -114,9 +121,38 @@ export function workspaceKey(cwd: string) {
   return process.platform === 'win32' ? path.toLowerCase() : path
 }
 
-/** One main-process owner per file. Publish each mutation only after the rename succeeds. */
+/** One main-process owner per file. Readers see queued snapshots until atomic rename. */
 export class NativeSessionStore {
   private records: NativeSessionRecord[] = []
+  private readonly pending = new Map<string, readonly TranscriptMessage[] | NativeSessionRecord[]>()
+  private readonly writers = new Map<string, Promise<void>>()
+  private readonly failures = new Map<string, unknown>()
+
+  private queue(file: string, value: readonly TranscriptMessage[] | NativeSessionRecord[]) {
+    this.pending.set(file, value)
+    if (this.writers.has(file)) return
+    const writer = Promise.resolve().then(async () => {
+      try {
+        while (this.pending.has(file)) {
+          const snapshot = this.pending.get(file)
+          await writeAtomic(file, snapshot)
+          this.failures.delete(file)
+          if (this.pending.get(file) === snapshot) this.pending.delete(file)
+        }
+      } catch (error) {
+        this.failures.set(file, error)
+        process.emitWarning(`Could not save native session: ${String(error)}`)
+      } finally {
+        this.writers.delete(file)
+      }
+    })
+    this.writers.set(file, writer)
+  }
+
+  async flush(): Promise<void> {
+    while (this.writers.size) await Promise.all(this.writers.values())
+    if (this.failures.size) throw new AggregateError(this.failures.values(), 'Could not save native session data')
+  }
 
   constructor(private readonly filePath?: string) {
     if (!filePath) return
@@ -129,15 +165,16 @@ export class NativeSessionStore {
     }
     const decoded = decodeFile(json)
     if (decoded._tag === 'Some') this.records = newestFirst(decoded.value)
+    else quarantine(filePath)
   }
 
   getLatest(engine: Engine, cwd: string): NativeSessionRecord | undefined {
     const key = workspaceKey(cwd)
-    return this.records.find((record) => record.engine === engine && !record.archived && workspaceKey(record.cwd) === key)
+    return this.records.find((record) => record.engine === engine && !record.isSubagent && !record.archived && workspaceKey(record.cwd) === key)
   }
 
   list(engine?: Engine): NativeSessionRecord[] {
-    return this.records.filter((record) => engine === undefined || record.engine === engine)
+    return this.records.filter((record) => !record.isSubagent && (engine === undefined || record.engine === engine))
   }
 
   upsert(record: NativeSessionRecord): void {
@@ -185,22 +222,29 @@ export class NativeSessionStore {
 
   saveTranscript(engine: Engine, nativeSessionId: string, messages: readonly TranscriptMessage[]): void {
     const file = this.transcriptPath(engine, nativeSessionId)
-    if (file) writeAtomic(file, messages.slice(-500))
+    if (file) this.queue(file, messages.slice(-500))
   }
 
   readTranscript(engine: Engine, nativeSessionId: string): TranscriptMessage[] {
     const file = this.transcriptPath(engine, nativeSessionId)
     if (!file) return []
+    const queued = this.pending.get(file)
+    if (queued) return queued.filter((row): row is TranscriptMessage => 'parts' in row)
+    let json: string
     try {
-      const decoded = decodeTranscript(readFileSync(file, 'utf8'))
-      return decoded._tag === 'Some' ? decoded.value.slice(-500) : []
-    } catch {
-      return []
+      json = readFileSync(file, 'utf8')
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+      throw error
     }
+    const decoded = decodeTranscript(json)
+    if (decoded._tag === 'Some') return decoded.value.slice(-500)
+    quarantine(file)
+    throw new Error('Corrupt native transcript quarantined')
   }
 
   private commit(next: NativeSessionRecord[]) {
-    if (this.filePath) writeAtomic(this.filePath, next)
+    if (this.filePath) this.queue(this.filePath, next)
     this.records = next
   }
 }

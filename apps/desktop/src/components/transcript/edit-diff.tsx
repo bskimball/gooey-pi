@@ -15,7 +15,8 @@ const PREVIEW_LINES = 10
 /** Bounds the DOM for very large writes; the line counts still cover the whole change. */
 const MAX_RENDERED_LINES = 1_000
 
-export const isEditTool = (name: string) => /^(?:edit|write)$/i.test(name)
+export const isEditTool = (name: string) =>
+  /^(?:edit|write|file_?change|apply_patch|multi_edit|write_to_file|replace_file_content|multi_replace_file_content)$/i.test(name)
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -56,11 +57,49 @@ export function editDiffLines(part: ToolCall, result?: ToolResult): DiffLine[] {
   if (typeof diff === 'string' && diff.trim()) return parseDiff(diff)
   const args = record(part.args)
   if (!args) return []
-  if (/^write$/i.test(part.name)) return typeof args.content === 'string' ? replacementDiff('', args.content) : []
+  if (Array.isArray(args.changes)) {
+    const changes = args.changes.map(record).filter((change): change is Record<string, unknown> => Boolean(change))
+    const showFileHeaders = changes.length > 1
+    return changes.flatMap((change, index): DiffLine[] => {
+      let body: DiffLine[] = []
+      if (typeof change.diff === 'string' && change.diff.trim()) {
+        body = parseDiff(change.diff)
+      } else if (typeof change.oldText === 'string' && typeof change.newText === 'string') {
+        body = replacementDiff(change.oldText, change.newText)
+      } else if (typeof change.content === 'string') {
+        body = replacementDiff('', change.content)
+      }
+      if (!body.length) return []
+      const filePath = typeof change.path === 'string' && change.path.trim() ? change.path.trim() : undefined
+      if (showFileHeaders && filePath) return [{ kind: 'gap', text: filePath }, ...body]
+      return index ? [{ kind: 'gap', text: '⋯' }, ...body] : body
+    })
+  }
+  if (typeof args.diff === 'string' && args.diff.trim()) return parseDiff(args.diff)
+  if (/^(?:write|write_to_file)$/i.test(part.name)) {
+    const content = typeof args.content === 'string'
+      ? args.content
+      : typeof args.CodeContent === 'string'
+        ? args.CodeContent
+        : undefined
+    return content !== undefined ? replacementDiff('', content) : []
+  }
+  if (Array.isArray(args.ReplacementChunks)) {
+    return args.ReplacementChunks.map(record).flatMap((chunk, index): DiffLine[] => {
+      if (typeof chunk?.TargetContent !== 'string' || typeof chunk.ReplacementContent !== 'string') return []
+      const change = replacementDiff(chunk.TargetContent, chunk.ReplacementContent)
+      return index && change.length ? [{ kind: 'gap', text: '⋯' }, ...change] : change
+    })
+  }
+  if (typeof args.TargetContent === 'string' && typeof args.ReplacementContent === 'string') {
+    return replacementDiff(args.TargetContent, args.ReplacementContent)
+  }
   const edits = Array.isArray(args.edits) ? args.edits.map(record) : [args]
   return edits.flatMap((edit, index) => {
-    if (typeof edit?.oldText !== 'string' || typeof edit.newText !== 'string') return []
-    const change = replacementDiff(edit.oldText, edit.newText)
+    const before = typeof edit?.oldText === 'string' ? edit.oldText : typeof edit?.old_string === 'string' ? edit.old_string : undefined
+    const after = typeof edit?.newText === 'string' ? edit.newText : typeof edit?.new_string === 'string' ? edit.new_string : undefined
+    if (before === undefined || after === undefined) return []
+    const change = replacementDiff(before, after)
     return index && change.length ? [{ kind: 'gap' as const, text: '⋯' }, ...change] : change
   })
 }

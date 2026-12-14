@@ -1,5 +1,6 @@
 import { isContextOverflowError } from './continuity'
-import { spawn, spawnSync } from 'node:child_process'
+import { workspaceKey } from './session-store'
+import { spawn } from 'node:child_process'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
@@ -10,7 +11,7 @@ import {
 } from 'apex-core/types/api'
 import {
   AcpJsonRpcPeer, JsonRpcClosedError, JsonRpcRemoteError, decodeAcpInitializeResult,
-  decodeAcpNewSessionResult, decodeAcpPermissionRequest, decodeAcpPromptResult,
+  decodeAcpSessionList, decodeAcpNewSessionResult, decodeAcpPermissionRequest, decodeAcpPromptResult,
   decodeAcpSessionUpdateParams, decodeAcpSetConfigOptionResult, extractAcpOutputText,
   findAcpConfigOption, flattenAcpConfigValues, sanitizeAcpDisplayText, semverAtLeast,
   type AcpConfigOption, type AcpNewSessionResult, type AcpPermissionOption,
@@ -51,6 +52,7 @@ export interface AntigravityClientOptions {
   spawner?: AcpProcessSpawner; onEvent?: (envelope: ApexEventEnvelope) => void; requestTimeoutMs?: number
 }
 export interface AntigravityStartSessionOptions {
+  permissionMode?: 'full' | 'supervised'
   cwd: string; sessionId?: string; model?: string; thinkingLevel?: string
   mcpServers?: AcpMcpServerConfig[]; systemPromptAppend?: string
 }
@@ -58,12 +60,12 @@ export type AntigravityCommand =
   | { type: 'prompt'; message: string; images?: PromptImage[] }
   | { type: 'compact' }
   | { type: 'set_permission_mode'; mode: 'full' | 'supervised' }
-  | { type: 'steer'; message: string; images?: PromptImage[] }
+  | { type: 'steer' | 'follow_up'; message: string; images?: PromptImage[] }
   | { type: 'abort' }
   | { type: 'set_model'; modelId: string; provider?: string }
   | { type: 'set_thinking_level'; level: string }
 export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
-export interface TrackedAcpTool { toolCallId: string; toolName: string; title?: string; args: unknown }
+export interface TrackedAcpTool { output?: string; details?: unknown; toolCallId: string; toolName: string; title?: string; args: unknown }
 export interface AcpTranslationState {
   tools: Map<string, TrackedAcpTool>; modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
   currentModelId?: string; currentThinkingLevel?: string; contextWindow?: number; contextUsage?: ApexContextUsage
@@ -73,8 +75,9 @@ interface PendingPermission {
   dialogId: string; runtimeId: string; sessionId: string
   options: readonly AcpPermissionOption[]; resolve: (result: PermissionOutcome) => void
 }
-interface ActiveTurn { activeRequest: Promise<AcpPromptResult>; steers: number }
+interface ActiveTurn { controller: AbortController; activeRequest: Promise<AcpPromptResult>; steers: number }
 interface ManagedSession {
+  daemonGeneration: number
   autoApproveOverride?: boolean
   sessionId: string; runtimeId: string; cwd: string; translation: AcpTranslationState
   availableThinkingLevels: ApexThinkingLevel[]; activeTurn?: ActiveTurn
@@ -250,7 +253,9 @@ export function translateAcpSessionUpdate(
       const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : update.kind || update.title || 'tool'
       const args = buildAcpToolArgs(update, undefined, isSubagent)
       state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
-      return [{ type: 'tool_execution_start', toolCallId, toolName, args }]
+      const start = { type: 'tool_execution_start', toolCallId, toolName, args }
+      if (update.status !== 'completed' && update.status !== 'failed' && update.status !== 'cancelled' && update.rawOutput === undefined && !update.content) return [start]
+      return [start, ...translateAcpSessionUpdate({ ...update, toolCallId, sessionUpdate: 'tool_call_update' }, state)]
     }
     case 'tool_call_update': {
       const toolCallId = update.toolCallId ?? ''
@@ -260,24 +265,20 @@ export function translateAcpSessionUpdate(
       const isSubagent = !mcp && (existing?.toolName === ANTIGRAVITY_SUBAGENT_TOOL_NAME || classifyAntigravitySubagentTool(update))
       const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : existing?.toolName || update.kind || update.title || 'tool'
       const args = buildAcpToolArgs(update, existing?.args, isSubagent)
-      if (!existing) {
-        state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
-      } else if (update.rawInput !== undefined || (isSubagent && update.title)) {
-        state.tools.set(toolCallId, { ...existing, toolName, title: update.title ?? existing.title, args })
-      }
       const outputText =
         extractAcpOutputText(update.rawOutput) ||
         extractAcpOutputText(update.content) ||
-        (typeof update.error === 'string' ? update.error : '')
-      const details = update.rawOutput !== undefined ? update.rawOutput : update.content
+        update.error || existing?.output || ''
+      const details = update.rawOutput ?? update.content ?? existing?.details
       const payload = {
         content: outputText ? [{ type: 'text', text: outputText }] : [],
         ...(details !== undefined ? { details } : {}),
       }
-      if (update.status === 'completed' || update.status === 'failed') {
+      if (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled') {
         state.tools.delete(toolCallId)
-        return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status === 'failed' }]
+        return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status !== 'completed' }]
       }
+      state.tools.set(toolCallId, { toolCallId, toolName, args, title: update.title ?? existing?.title, output: outputText, details })
       return [{ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: payload }]
     }
     case 'usage_update': {
@@ -371,9 +372,11 @@ function defaultSpawnAcp(executable: string, argv: readonly string[], options: {
   })
   const terminate = () => {
     if (exitedFlag || !proc.pid) return
+    exitedFlag = true
     if (isWindows) {
-      spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/F', '/T', '/PID', String(proc.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 })
-      proc.kill()
+      const killer = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/F', '/T', '/PID', String(proc.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 })
+      killer.once('error', () => proc.kill())
+      killer.once('exit', code => { if (code !== 0) proc.kill() })
       return
     }
     try { process.kill(-proc.pid, 'SIGTERM') } catch { proc.kill('SIGTERM') }
@@ -406,6 +409,7 @@ export class AntigravityAcpClient {
   private readonly executablePath?: string
   private readonly defaultCwd: string
   private readonly requestTimeoutMs: number
+  private readonly promptTimeoutMs: number
 
   constructor(options: AntigravityClientOptions = {}) {
     this.executablePath = options.executablePath
@@ -416,6 +420,7 @@ export class AntigravityAcpClient {
     this.spawner = options.spawner ?? defaultSpawnAcp
     this.eventSink = options.onEvent ?? (() => undefined)
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
+    this.promptTimeoutMs = options.requestTimeoutMs || 30 * 60_000
   }
 
   setEventSink(sink: (envelope: ApexEventEnvelope) => void): void { this.eventSink = sink }
@@ -446,6 +451,7 @@ export class AntigravityAcpClient {
 
   private async startDaemon(cwd: string): Promise<void> {
     this.daemon.send({ type: 'START' })
+    const generation = this.daemon.getSnapshot().context.daemonGeneration
     try {
       const executable = this.spawner === defaultSpawnAcp ? resolveAgyExecutable(this.executablePath, { cwd }) : this.executablePath ?? 'agy'
       // A daemon-wide permission bypass would also bypass supervised sessions.
@@ -454,10 +460,16 @@ export class AntigravityAcpClient {
       this.child = child
 
       const peer = new AcpJsonRpcPeer(child.stdout, child.stdin, {
-        onRequest: (method, params) => this.handleIncomingRequest(method, params),
+        onRequest: (method, params) => {
+          if (generation !== this.daemon.getSnapshot().context.daemonGeneration) throw new JsonRpcClosedError('Stale ACP request')
+          return this.handleIncomingRequest(method, params)
+        },
         onNotification: (method, params) => this.handleNotification(method, params),
         onClose: (error) => {
-          this.cancelPermissions()
+          for (const session of this.sessions.values()) {
+            if (session.daemonGeneration === generation) this.retire(session, false, error.message)
+          }
+          if (generation !== this.daemon.getSnapshot().context.daemonGeneration) return
           const snapshot = this.daemon.getSnapshot()
           if (snapshot.value !== 'stopping' && snapshot.value !== 'stopped') {
             this.daemon.send({ type: 'FAIL', error: error.message })
@@ -627,6 +639,19 @@ export class AntigravityAcpClient {
     return { method, result }
   }
 
+  async sessionCwd(sessionId: string) {
+    const peer = await this.ensureDaemonReady(this.defaultCwd)
+    let cursor: string | undefined
+    for (let page = 0; page < 5; page++) {
+      const result = await peer.request('session/list', { cursor }, { timeoutMs: this.requestTimeoutMs, decode: decodeAcpSessionList })
+      const session = result.sessions.find(row => row.sessionId === sessionId)
+      if (session) return session.cwd
+      if (!result.nextCursor) break
+      cursor = result.nextCursor
+    }
+    throw new Error('Cannot verify Antigravity session workspace')
+  }
+
   async startSession(options: AntigravityStartSessionOptions): Promise<RuntimeInfo> {
     let peer = await this.ensureDaemonReady(options.cwd)
     let opened: { method: string; result: AcpNewSessionResult }
@@ -634,6 +659,7 @@ export class AntigravityAcpClient {
       opened = await this.openSessionRpc(peer, options)
     } catch (error) {
       if (!isAntigravityAuthError(error)) throw error
+      if (this.sessions.size || peer !== this.peer) throw new Error('Antigravity authentication required. Run `agy login` and retry without interrupting active sessions.')
       peer = await this.restartDaemon(options.cwd)
       try {
         opened = await this.openSessionRpc(peer, options)
@@ -652,6 +678,9 @@ export class AntigravityAcpClient {
     const sessionId = result.sessionId ?? options.sessionId
     if (!sessionId) throw new Error(`Antigravity ${method} did not return a sessionId`)
 
+    if (peer !== this.peer || peer.isClosed) throw new JsonRpcClosedError('Antigravity daemon changed during session start')
+    if (options.sessionId && sessionId !== options.sessionId) throw new Error('Antigravity resumed a different session')
+    if (result.cwd && workspaceKey(result.cwd) !== workspaceKey(options.cwd)) throw new Error('Antigravity session belongs to another workspace')
     const tier = result._meta?.antigravity?.tier
     if (tier?.id && !isAllowedAntigravityTier(tier.id)) {
       if (!peer.isClosed) {
@@ -675,25 +704,31 @@ export class AntigravityAcpClient {
 
     const session: ManagedSession = {
       sessionId, runtimeId: toAntigravityRuntimeId(sessionId), cwd: options.cwd, translation,
+      daemonGeneration: this.daemon.getSnapshot().context.daemonGeneration,
+      autoApproveOverride: options.permissionMode === undefined ? undefined : options.permissionMode === 'full',
       availableThinkingLevels: activeModel?.availableThinkingLevels ?? [],
     }
     this.sessions.set(sessionId, session)
     this.daemon.send({ type: 'SESSION_OPENED', sessionId })
 
-    if (options.model) {
-      const targetModel = normalizeModelId(options.model)
-      if (session.translation.currentModelId !== targetModel) {
-        await this.applyConfigOption(peer, session, 'model', targetModel)
+    try {
+      if (options.model) {
+        const targetModel = normalizeModelId(options.model)
+        if (session.translation.currentModelId !== targetModel) await this.applyConfigOption(peer, session, 'model', targetModel)
       }
+      if (
+        options.thinkingLevel &&
+        session.translation.currentThinkingLevel !== options.thinkingLevel &&
+        (session.availableThinkingLevels.length === 0 || session.availableThinkingLevels.some(level => level === options.thinkingLevel))
+      ) {
+        await this.applyConfigOption(peer, session, 'thought_level', options.thinkingLevel)
+      }
+      if (this.sessions.get(sessionId) !== session) throw new JsonRpcClosedError('Antigravity session closed during configuration')
+      return this.buildRuntimeInfo(session)
+    } catch (error) {
+      if (this.sessions.get(sessionId) === session) await this.stopSession(session.runtimeId, true)
+      throw error
     }
-    if (
-      options.thinkingLevel &&
-      session.translation.currentThinkingLevel !== options.thinkingLevel &&
-      (session.availableThinkingLevels.length === 0 || session.availableThinkingLevels.includes(options.thinkingLevel as ApexThinkingLevel))
-    ) {
-      await this.applyConfigOption(peer, session, 'thought_level', options.thinkingLevel)
-    }
-    return this.buildRuntimeInfo(session)
   }
 
   private requireSession(runtimeId: string): ManagedSession {
@@ -721,7 +756,8 @@ export class AntigravityAcpClient {
 
   async sendCommand(runtimeId: string, command: AntigravityCommand): Promise<unknown> {
     const session = this.requireSession(runtimeId)
-    const peer = await this.ensureDaemonReady(session.cwd)
+    const peer = this.peer
+    if (!peer || peer.isClosed || session.daemonGeneration !== this.daemon.getSnapshot().context.daemonGeneration) throw new JsonRpcClosedError('Antigravity session disconnected')
 
     switch (command.type) {
       case 'compact':
@@ -737,15 +773,22 @@ export class AntigravityAcpClient {
         return this.buildRuntimeInfo(session)
       case 'abort':
         peer.notify('session/cancel', { sessionId: session.sessionId })
+        this.finishTools(session)
+        this.cancelPermissions(session.sessionId)
+        session.activeTurn?.controller.abort()
         return { cancelled: true }
+      case 'follow_up':
+        if (!session.activeTurn) return this.sendCommand(runtimeId, { ...command, type: 'prompt' })
+        return this.sendCommand(runtimeId, { ...command, type: 'steer' })
       case 'steer': {
         const capabilities = this.daemon.getSnapshot().context.capabilities
         const promptBlocks = buildPromptBlocks(command.message, command.images)
+        if (command.images?.length && !capabilities.image) throw new Error('Antigravity CLI does not advertise image prompt support')
         if (!session.activeTurn || !capabilities.promptSteer || promptBlocks.length === 0) return { accepted: false }
         const steerRequest = peer.request(
           'session/prompt',
           { sessionId: session.sessionId, prompt: promptBlocks },
-          { decode: decodeAcpPromptResult },
+          { decode: decodeAcpPromptResult, signal: session.activeTurn.controller.signal, timeoutMs: this.promptTimeoutMs },
         )
         void steerRequest.catch(() => undefined)
         session.activeTurn.activeRequest = steerRequest
@@ -761,13 +804,14 @@ export class AntigravityAcpClient {
         this.emit(session.runtimeId, { type: 'agent_start' })
         this.emit(session.runtimeId, { type: 'turn_start' })
 
+        const controller = new AbortController()
         const initialRequest = peer.request(
           'session/prompt',
           { sessionId: session.sessionId, prompt: promptBlocks },
-          { decode: decodeAcpPromptResult },
+          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs },
         )
         void initialRequest.catch(() => undefined)
-        const turn: ActiveTurn = { activeRequest: initialRequest, steers: 0 }
+        const turn: ActiveTurn = { controller, activeRequest: initialRequest, steers: 0 }
         session.activeTurn = turn
 
         try {
@@ -782,14 +826,25 @@ export class AntigravityAcpClient {
             }
             if (turn.activeRequest === current) break
           }
+          if (this.sessions.get(session.sessionId) !== session) throw new JsonRpcClosedError('Session closed')
+          this.finishTools(session)
+          this.cancelPermissions(session.sessionId)
           this.emit(session.runtimeId, { type: 'message_end', message: { role: 'assistant', stopReason: result.stopReason }, usage: result.usage })
           this.emit(session.runtimeId, { type: 'agent_end', stopReason: result.stopReason })
           return result
         } catch (error) {
+          if (this.sessions.get(session.sessionId) !== session) throw error
+          this.finishTools(session)
+          this.cancelPermissions(session.sessionId)
+          if (controller.signal.aborted) {
+            this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'aborted' })
+            return { stopReason: 'aborted' }
+          }
+          if (error instanceof Error && error.message.includes('no response within')) peer.notify('session/cancel', { sessionId: session.sessionId })
           if (this.deferOverflow && isContextOverflowError(error)) throw error
           const message = error instanceof Error ? error.message : String(error)
           this.emit(session.runtimeId, { type: 'error', error: message })
-          this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'error' })
+          this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'error', errorMessage: message })
           throw error
         } finally {
           if (session.activeTurn === turn) session.activeTurn = undefined
@@ -798,18 +853,31 @@ export class AntigravityAcpClient {
     }
   }
 
+  private finishTools(session: ManagedSession) {
+    for (const { toolCallId } of session.translation.tools.values()) {
+      for (const event of translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId, status: 'cancelled' }, session.translation)) this.emit(session.runtimeId, event)
+    }
+  }
+
+  private retire(session: ManagedSession, replacing: boolean, error?: string) {
+    if (this.sessions.get(session.sessionId) !== session) return
+    this.sessions.delete(session.sessionId)
+    session.activeTurn?.controller.abort()
+    this.finishTools(session)
+    this.cancelPermissions(session.sessionId)
+    this.daemon.send({ type: 'SESSION_CLOSED', sessionId: session.sessionId })
+    if (!replacing) this.emit(session.runtimeId, { type: 'runtime_exit', expected: !error, code: error ? null : 0, signal: null, error })
+  }
+
   async stopSession(runtimeId: string, replacing = false): Promise<void> {
     const sessionId = fromAntigravityRuntimeId(runtimeId)
     const session = sessionId ? this.sessions.get(sessionId) : undefined
     if (!sessionId || !session) return
-    this.cancelPermissions(sessionId)
+    this.retire(session, replacing)
     if (this.peer && !this.peer.isClosed) {
       if (session.activeTurn) this.peer.notify('session/cancel', { sessionId })
       await this.peer.request('session/close', { sessionId }, { timeoutMs: 5_000 }).catch(() => undefined)
     }
-    this.sessions.delete(sessionId)
-    this.daemon.send({ type: 'SESSION_CLOSED', sessionId })
-    if (!replacing) this.emit(runtimeId, { type: 'runtime_exit', expected: true, code: 0, signal: null })
   }
 
   listRuntimes(): RuntimeInfo[] {

@@ -115,8 +115,17 @@ export function toolPreview(part: Extract<MessagePart, { type: 'toolCall' }>): s
   const raw = part.args
   if (raw && typeof raw === 'object') {
     const args = raw as Record<string, unknown>
+    if (Array.isArray(args.changes) && args.changes.length > 0) {
+      const paths = args.changes
+        .map((item) => (item && typeof item === 'object' ? (item as Record<string, unknown>).path : undefined))
+        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      if (paths.length > 0) {
+        const summary = paths.length > 3 ? `${paths.slice(0, 3).join(', ')} (+${paths.length - 3})` : paths.join(', ')
+        return boundText(summary.replace(/\s+/g, ' ').trim(), 180, '…')
+      }
+    }
     // Plan updates and subagent calls render as TodoStep and SubagentLane rows instead.
-    const preferred = args.question ?? args.command ?? args.query ?? args.pattern ?? args.url ?? args.path ?? args.operation ?? args.id ?? args.action ?? args.code ?? args.cwd
+    const preferred = args.question ?? args.command ?? args.cmd ?? args.CommandLine ?? args.query ?? args.pattern ?? args.url ?? args.path ?? args.TargetFile ?? args.AbsolutePath ?? args.operation ?? args.id ?? args.action ?? args.code ?? args.cwd
     if (typeof preferred === 'string') return boundText(preferred.replace(/\s+/g, ' ').trim(), 180, '…')
   }
   return boundText(serialize(raw).replace(/\s+/g, ' ').trim(), 180, '…')

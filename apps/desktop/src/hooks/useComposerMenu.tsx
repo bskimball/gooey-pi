@@ -37,6 +37,7 @@ export interface ComposerMenuOptions {
   value: string
   caret: number
   harness: HarnessId
+  engine?: string
   fileRoot?: string
   sessions: readonly SessionRecord[]
   /** Sessions completed by `/resume`. */
@@ -58,6 +59,7 @@ export interface ComposerMenuOptions {
   openSettings(): void
   openHandoff?(): void
   rememberSession(session: SessionRecord): void
+  rememberSkill?(skill: SkillRecord): void
   onModelChange(value: string): void
   onEffortChange(value: ApexThinkingLevel): void
   runCommand(action: ComposerCommandAction): void
@@ -97,13 +99,14 @@ export function useComposerMenu(options: ComposerMenuOptions) {
   const fileQuery = mention?.trigger === '@' ? parseFileMentionQuery(mention.query) : null
   const files = useProjectFileIndex(options.fileRoot, harness, menu === 'mention' && fileQuery !== null)
   const commands = useMemo(
-    () => availableCommands(harness, options.runtimeCommands, options.skills),
-    [harness, options.runtimeCommands, options.skills],
+    () => availableCommands(harness, options.runtimeCommands, options.skills, options.engine),
+    [harness, options.engine, options.runtimeCommands, options.skills],
   )
 
-  const chooseMention = (target: MentionQuery, trigger: MentionTrigger, label: string, session?: SessionRecord) => {
+  const chooseMention = (target: MentionQuery, trigger: MentionTrigger, label: string, session?: SessionRecord, skill?: SkillRecord) => {
     acceptedMentionRef.current = { start: target.start, text: `${trigger}${label} ` }
     if (session) options.rememberSession(session)
+    if (skill) options.rememberSkill?.(skill)
     options.replaceBeforeCaret(target.start, `${trigger}${label} `)
   }
 
@@ -125,7 +128,7 @@ export function useComposerMenu(options: ComposerMenuOptions) {
       return [
         { key: 'files', label: 'Add files', detail: 'Attach images or reference files by path', icon: <Paperclip size={18} />, choose: options.openFilePicker },
         { key: 'skill', label: 'Use a skill', detail: 'Choose an enabled skill', shortcut: '$', icon: <Sparkle size={18} />, choose: () => options.insert('$') },
-        { key: 'mention', label: 'Add a reference', detail: harness === 'native' ? 'Reference a model, file, session, or capability' : 'Reference a file, session, or capability', shortcut: '@', icon: <At size={18} />, choose: () => options.insert('@') },
+        { key: 'mention', label: 'Add a reference', detail: harness === 'native' ? 'Reference a model, file, or session' : 'Reference a file, session, or capability', shortcut: '@', icon: <At size={18} />, choose: () => options.insert('@') },
         ...(options.openHandoff ? [{ key: 'handoff', label: 'Hand off to…', detail: 'Review a brief for another session or the Chief', icon: <ArrowSquareOut size={18} />, choose: options.openHandoff }] : []),
         { key: 'settings', label: 'Chat settings', icon: <SlidersHorizontal size={18} />, choose: options.openSettings },
       ]
@@ -142,7 +145,7 @@ export function useComposerMenu(options: ComposerMenuOptions) {
         label: `$${skill.name}`,
         detail: skill.description,
         icon: <Sparkle size={14} />,
-        choose: () => chooseMention(target, '$', skill.name),
+        choose: () => chooseMention(target, '$', skill.name, undefined, skill),
       }))
     }
     const modelSuggestions: ComposerSuggestion[] =
@@ -183,7 +186,8 @@ export function useComposerMenu(options: ComposerMenuOptions) {
         },
       }
     })
-    const others = orderedAtMentions(sessions, capabilities, query).slice(0, AT_MENU_LIMIT).map((item): ComposerSuggestion => item.kind === 'session'
+    const atCapabilities = harness === 'native' ? [] : capabilities
+    const others = orderedAtMentions(sessions, atCapabilities, query).slice(0, AT_MENU_LIMIT).map((item): ComposerSuggestion => item.kind === 'session'
       ? {
           key: `session:${item.session.harness}:${item.session.id}`,
           label: `@${item.session.title}`,
@@ -196,7 +200,7 @@ export function useComposerMenu(options: ComposerMenuOptions) {
           label: `@${item.skill.name}`,
           detail: item.skill.description,
           icon: <At size={14} />,
-          choose: () => chooseMention(target, '@', item.skill.name),
+          choose: () => chooseMention(target, '@', item.skill.name, undefined, item.skill),
         })
     return [...modelSuggestions, ...fileSuggestions, ...others]
   }

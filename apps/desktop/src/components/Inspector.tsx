@@ -16,6 +16,7 @@ import type {
 	AgentBrowserTabRecord,
 	AutomationScheduleRecord,
 	GitStatus,
+	HarnessId,
 	InspectorTab,
 	ProjectRecord,
 	RuntimeInfo,
@@ -52,6 +53,7 @@ export interface InspectorProps {
 	agentName?: string;
 	/** Agent short name for working copy. */
 	shortName?: string;
+	harness?: HarnessId;
 	project?: ProjectRecord;
 	cwd?: string;
 	runtime?: RuntimeInfo | null;
@@ -142,6 +144,7 @@ export const Inspector = memo(function Inspector({
 	onClose,
 	selectedSpecialistId,
 	onSelectSpecialist,
+	harness,
 	project,
 	cwd,
 	runtime,
@@ -338,6 +341,7 @@ export const Inspector = memo(function Inspector({
 							<div className={`inspector-scroll scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.inspectorScroll).className ?? ""}`}>
 								<SummaryPanel
 									runtime={runtime}
+									harness={harness}
 									behaviorMode={behaviorMode}
 									cwd={cwd}
 									sessionKey={agentSessionKey}

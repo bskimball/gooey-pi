@@ -3,7 +3,7 @@ import { engineForModelKey, engineForSessionFile } from '@/lib/native-engine'
 import { startWorkspaceRuntime } from '@/lib/runtime-start'
 import { findRuntimeForWorkspace } from '@/lib/workspace'
 import type { WorkspaceSnapshot } from '@/app/workspace'
-import type { HarnessId, ApexThinkingLevel, ApexApi, RuntimeInfo, SessionRecord } from '@/types/api'
+import type { HarnessId, ApexThinkingLevel, ApexApi, NativePermissionMode, RuntimeInfo, SessionRecord } from '@/types/api'
 
 interface PrewarmOptions {
   bridge: ApexApi | null
@@ -17,10 +17,11 @@ interface PrewarmOptions {
   model: string
   thinking: ApexThinkingLevel
   fast: boolean
+  permissionMode?: NativePermissionMode
   attachRuntime(runtime: RuntimeInfo, generation: number): void
 }
 
-export function useRuntimePrewarm({ bridge, ready, harness, generation, workspaceRef, runtimeId, sessionStatus, sessionFile, model, thinking, fast, attachRuntime }: PrewarmOptions): void {
+export function useRuntimePrewarm({ bridge, ready, harness, generation, workspaceRef, runtimeId, sessionStatus, sessionFile, model, thinking, fast, permissionMode, attachRuntime }: PrewarmOptions): void {
   const attempted = useRef<string | undefined>(undefined)
   useEffect(() => {
     const selected = workspaceRef.current
@@ -48,7 +49,8 @@ export function useRuntimePrewarm({ bridge, ready, harness, generation, workspac
             : runtime.harness === 'pi',
         )
         if (cancelled || !stillSelected()) return
-        const runtime = findRuntimeForWorkspace(runtimes, selected.cwd, selected.sessionFile)
+        const existingRuntime = findRuntimeForWorkspace(runtimes, selected.cwd, selected.sessionFile)
+        let runtime = existingRuntime
           ?? await startWorkspaceRuntime(
             bridge,
             {
@@ -58,10 +60,15 @@ export function useRuntimePrewarm({ bridge, ready, harness, generation, workspac
               thinking,
               fast,
               harness,
+              ...(harness === 'native' && permissionMode ? { permissionMode } : {}),
               ...(harness === 'native' && targetEngine !== 'pi' ? { engine: targetEngine } : {}),
             },
             generation,
           )
+        if (harness === 'native' && permissionMode && runtime.permissionMode !== permissionMode) {
+          const updated = await bridge.agent.command(runtime.runtimeId, { type: 'set_permission_mode', mode: permissionMode }).catch(() => null)
+          if (updated && updated.success !== false) runtime = { ...runtime, permissionMode }
+        }
         if (!cancelled && stillSelected() && runtime.cwd === selected.cwd
           && (!selected.sessionFile || runtime.sessionFile === selected.sessionFile)) attachRuntime(runtime, generation)
       })().catch(() => {
@@ -69,5 +76,5 @@ export function useRuntimePrewarm({ bridge, ready, harness, generation, workspac
       })
     }, 300)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [attachRuntime, bridge, fast, generation, harness, model, ready, runtimeId, sessionFile, sessionStatus, thinking, workspaceRef])
+  }, [attachRuntime, bridge, fast, generation, harness, model, permissionMode, ready, runtimeId, sessionFile, sessionStatus, thinking, workspaceRef])
 }

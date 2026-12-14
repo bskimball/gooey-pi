@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, rmdir } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ApexEventEnvelope, ApexModelCatalog, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
@@ -29,7 +30,7 @@ export function nativeCapabilities({ providers, models }: ApexModelCatalog) {
 
 export class NativeToolError extends Error {}
 
-type Parent = { cwd: string; runtimeId?: string; engine: Engine }
+type Parent = { cwd: string; runtimeId?: string; threadFile?: string; engine: Engine; permissionMode?: 'full' | 'supervised' }
 export const timeoutSec = S.optional(S.Finite.check(S.isGreaterThanOrEqualTo(0)))
 export const delegationArgs = S.Struct({
   model: S.optional(S.NonEmptyString), provider: S.optional(S.Literals(['codex', 'antigravity'])),
@@ -39,7 +40,7 @@ export const delegationArgs = S.Struct({
 
 interface Dependencies {
   getCapabilities(): Promise<ReturnType<typeof nativeCapabilities>>
-  startChild(options: { cwd: string; threadFile?: string; engine: Engine; model?: string; thinking?: string; parentRuntimeId?: string; parentTurnId?: string }): Promise<RuntimeInfo>
+  startChild(options: { permissionMode?: 'full' | 'supervised'; cwd: string; threadFile?: string; engine: Engine; model?: string; thinking?: string; parentRuntimeId?: string; parentTurnId?: string }): Promise<RuntimeInfo>
   sendPrompt(runtimeId: string, message: string): Promise<unknown>
   sendCommand?(runtimeId: string, command: { type: 'steer' | 'prompt'; message: string }): Promise<unknown>
   stopChild(runtimeId: string): Promise<void>
@@ -57,10 +58,25 @@ export interface NativeMcpOrchestrator {
 }
 
 const exec = promisify(execFile)
+function git(cwd: string, args: string[]) {
+  return exec('git', ['-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
+    '-c', 'core.fsmonitor=false', '-c', 'credential.helper=', '-c', 'protocol.ext.allow=never', ...args], {
+    cwd, windowsHide: true, timeout: 30_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  })
+}
+
+async function validateTree(path: string) {
+  if (dirname(path) !== await realpath(tmpdir()) || !/^apex-native-wt-ntask_[a-f0-9-]{12}-\w{6}$/.test(basename(path)) || await realpath(path) !== path) {
+    throw new NativeToolError('Invalid isolated worktree path.')
+  }
+}
+
 async function createWorktree(cwd: string, id: string) {
-  const path = await mkdtemp(join(tmpdir(), `apex-native-wt-${id}-`))
+  const path = await mkdtemp(join(await realpath(tmpdir()), `apex-native-wt-${id}-`))
   try {
-    await exec('git', ['worktree', 'add', '--detach', path, 'HEAD'], { cwd })
+    await validateTree(path)
+    await git(cwd, ['worktree', 'add', '--detach', path, 'HEAD'])
+    await validateTree(path)
     return path
   } catch {
     await rmdir(path).catch(() => undefined)
@@ -70,10 +86,12 @@ async function createWorktree(cwd: string, id: string) {
 
 async function removeWorktree(cwd: string, path: string) {
   // Preserve detached commits, ignored files and edits. Never force removal.
-  const head = (cwd: string) => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(({ stdout }) => stdout)
+  await validateTree(path)
+  const head = (cwd: string) => git(cwd, ['rev-parse', 'HEAD']).then(({ stdout }) => stdout)
   if (await head(cwd) !== await head(path)) return
-  if ((await exec('git', ['status', '--porcelain', '--ignored'], { cwd: path })).stdout) return
-  await exec('git', ['worktree', 'remove', path], { cwd })
+  if ((await git(path, ['status', '--porcelain', '--ignored'])).stdout) return
+  await validateTree(path)
+  await git(cwd, ['worktree', 'remove', path])
 }
 
 const lifecycle = createMachine({
@@ -94,6 +112,7 @@ class ChildTask {
   readonly startedAt = Date.now()
   readonly done = new Promise<void>((resolve) => this.actor.subscribe({ complete: resolve }))
   readonly parentRuntimeId?: string
+  readonly parentThreadFile?: string
   readonly engine: Engine
   cwd: string
   model?: string
@@ -112,6 +131,7 @@ class ChildTask {
     this.model = input.model
     this.thinking = input.thinking
     this.parentRuntimeId = parent.runtimeId
+    this.parentThreadFile = parent.threadFile
     this.engine = input.model?.startsWith('antigravity/') || input.provider === 'antigravity' ? 'antigravity-acp'
       : input.model?.startsWith('codex/') || input.provider === 'codex' ? 'codex-app-server' : parent.engine
   }
@@ -152,7 +172,7 @@ class ChildTask {
 }
 
 export class NativeDelegationRegistry implements NativeMcpOrchestrator {
-  private seq = 0
+  private readonly completed = new Set<string>()
   private disposed = false
   private readonly tasks = new Map<string, ChildTask>()
   private readonly trees = new Map<string, string>()
@@ -163,7 +183,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
 
   private lookup(id: string, parent?: Parent) {
     const task = this.tasks.get(id)
-    if (!task || (parent && task.parent !== parent)) throw new NativeToolError('Unknown taskId for this session.')
+    if (!task || (parent && (!parent.threadFile || task.parentThreadFile !== parent.threadFile))) throw new NativeToolError('Unknown taskId for this session.')
     return task
   }
 
@@ -174,7 +194,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       this.trees.set(task.cwd, task.parent.cwd)
     }
     if (!task.running) return
-    const child = await this.deps.startChild({ cwd: task.cwd, engine, model: task.model, thinking: task.thinking, parentRuntimeId, threadFile: task.childThreadFile })
+    const child = await this.deps.startChild({ permissionMode: task.parent.permissionMode, cwd: task.cwd, engine, model: task.model, thinking: task.thinking, parentRuntimeId, threadFile: task.childThreadFile })
     task.model ??= child.model?.id
     task.thinking ??= child.thinkingLevel
     task.childRuntimeId = child.runtimeId
@@ -244,7 +264,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
   async delegate(parent: Parent, rawInput: typeof delegationArgs.Type) {
     if (this.disposed) throw new NativeToolError('Delegation is shutting down.')
     const input = await this.resolveInput(rawInput)
-    const task = new ChildTask(`ntask_${++this.seq}`, parent, input)
+    const task = new ChildTask(`ntask_${randomUUID().slice(0, 12)}`, parent, input)
     await this.run(task)
     if (input.wait !== false) await this.wait([task.taskId], input.timeoutSec)
     if (!task.running) return task.snapshot()
@@ -255,9 +275,16 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
 
   private async run(task: ChildTask, followUp?: string) {
     const { parent } = task
+    this.completed.delete(task.taskId)
     this.tasks.set(task.taskId, task)
     task.startup = this.launch(task, followUp)
     task.stopping = task.done.then(async () => {
+      this.completed.add(task.taskId)
+      for (const id of this.completed) {
+        if (this.completed.size <= 200) break
+        this.completed.delete(id)
+        this.tasks.delete(id)
+      }
       await task.startup?.catch(() => undefined)
       if (task.childRuntimeId) await this.deps.stopChild(task.childRuntimeId)
     }).catch(() => process.emitWarning('Could not stop a native child runtime.'))
@@ -272,9 +299,10 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     }
   }
 
-  async sendMessage(taskId: string, message: string): Promise<{ ok: boolean; status: string; error?: string }> {
+  async sendMessage(taskId: string, message: string, scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: 'full' | 'supervised' }): Promise<{ ok: boolean; status: string; error?: string }> {
     const task = this.tasks.get(taskId)
-    if (!task || this.disposed) return { ok: false, status: 'not_found', error: 'Unknown delegated task.' }
+    if (!task || this.disposed || (scope?.parentThreadFile !== undefined && scope.parentThreadFile !== task.parentThreadFile) ||
+      (scope?.childThreadFile !== undefined && scope.childThreadFile !== task.childThreadFile)) return { ok: false, status: 'not_found', error: 'Unknown delegated task.' }
     try {
       if (task.running) {
         await task.startup
@@ -293,7 +321,8 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       if (!task.childThreadFile) throw new NativeToolError('No child thread to resume.')
       await task.stopping
       if (this.disposed || this.tasks.get(taskId) !== task) throw new NativeToolError('Task is no longer available.')
-      const resumed = new ChildTask(taskId, task.parent, task.input)
+      const resumedParent = scope?.permissionMode ? { ...task.parent, permissionMode: scope.permissionMode } : task.parent
+      const resumed = new ChildTask(taskId, resumedParent, task.input)
       resumed.cwd = task.cwd
       resumed.model = task.model
       resumed.childThreadFile = task.childThreadFile

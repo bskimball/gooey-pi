@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { memo } from 'react'
 import type { SessionRecord, SpecialistRosterEntry } from '@/types/api'
 import { isLiveSpecialist, shortModelName, specialistMarkState, specialistStatusLabel } from '@/lib/specialist-status'
+import { NativeEngineLogo, nativeEngineForSpecialist } from './NativeEngineAvatar'
 import { StatusMark } from './activity/StatusMark'
 import { Question } from './icons'
 
@@ -59,6 +60,7 @@ export const SidebarSubagents = memo(function SidebarSubagents({ session, specia
             {shown.map((specialist) => {
               const status = specialistStatusLabel[specialist.status]
               const model = shortModelName(specialist.model)
+              const nativeEngine = nativeEngineForSpecialist({ agent: specialist.agent, model: specialist.model, sessionFile: specialist.sessionFile })
               const isOpen = selected && openSpecialistId === specialist.id
               const mission = specialist.mission || 'No task recorded'
               return (
@@ -80,6 +82,7 @@ export const SidebarSubagents = memo(function SidebarSubagents({ session, specia
                     <span className={stylex.props(sidebarStyles.subagentMark, specialist.status === 'waiting' && sidebarStyles.subagentMarkWaiting).className} aria-hidden="true">
                       {specialist.status === 'waiting' ? <Question size={12} /> : <StatusMark state={specialistMarkState(specialist.status)} size={12} />}
                     </span>
+                    {nativeEngine ? <NativeEngineLogo engine={nativeEngine} size={11} /> : null}
                     <span className={`session-subagent__agent ${stylex.props(sidebarStyles.subagentAgent, isOpen && sidebarStyles.subagentAgentSelected).className ?? ''}`}>{specialist.agent}</span>
                     <span className={`session-subagent__mission ${stylex.props(sidebarStyles.subagentMission).className ?? ''}`}>{specialist.mission}</span>
                     {model ? <span className={`session-subagent__model ${stylex.props(sidebarStyles.subagentModel).className ?? ''}`}>{model}</span> : null}

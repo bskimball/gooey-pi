@@ -15,7 +15,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { AnimatePresence } from 'motion/react'
 import { useMemo, useState } from 'react'
-import type { CapabilityMutationInput, ExtensionInstallInput, HarnessId, McpConnectionInput, McpStateInput, PluginWarning, SkillRecord } from '@/types/api'
+import type { CapabilityMutationInput, ExtensionInstallInput, HarnessId, McpConnectionInput, McpStateInput, PluginWarning, SkillRecord, SkillStateInput } from '@/types/api'
 import { HARNESS_SHORT_NAMES } from '@/lib/harness'
 import { NETWORK_MCP_UNAVAILABLE_DETAIL } from '@/lib/mcp-policy'
 import { ApexButton, EmptyState, IconButton, Modal, SelectControl } from '@/components/ui'
@@ -71,11 +71,15 @@ interface PluginsPageProps {
   onSetMcpSupport(enabled: boolean): Promise<{ ok: boolean; output: string }>
   onConnectMcp(input: McpConnectionInput): Promise<{ ok: boolean; output: string }>
   onSetMcpEnabled(input: McpStateInput): Promise<{ ok: boolean; output: string }>
+  onSetSkillEnabled?(input: SkillStateInput): Promise<{ ok: boolean; output: string }>
+  onOpenMcpHub?(): void
   onMutateCapability?(input: CapabilityMutationInput): Promise<{ ok: boolean; output: string }>
 }
 
-export function PluginsPage({ harness, skills, warnings, loading, activeProjectPath, askUserEnabled, onSetAskUserEnabled, browserEnabled, onSetBrowserEnabled, computerUseEnabled, onSetComputerUseEnabled, onOpenExternal, onRefresh, onInstall, onInstallExtension, onSetMcpSupport, onConnectMcp, onSetMcpEnabled, onMutateCapability = async () => ({ ok: false, output: 'Capability changes are unavailable.' }) }: PluginsPageProps) {
-  const [tab, setTab] = useState<DirectoryTab>('plugins')
+export function PluginsPage({ harness, skills, warnings, loading, activeProjectPath, askUserEnabled, onSetAskUserEnabled, browserEnabled, onSetBrowserEnabled, computerUseEnabled, onSetComputerUseEnabled, onOpenExternal, onRefresh, onInstall, onInstallExtension, onSetMcpSupport, onConnectMcp, onSetMcpEnabled, onSetSkillEnabled, onOpenMcpHub, onMutateCapability = async () => ({ ok: false, output: 'Capability changes are unavailable.' }) }: PluginsPageProps) {
+  const isNative = harness === 'native'
+  const [tab, setTab] = useState<DirectoryTab>(isNative ? 'skills' : 'plugins')
+  const activeTab: DirectoryTab = isNative ? 'skills' : tab
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const instant = useInstantMotion()
@@ -102,10 +106,10 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     : skill.id === 'apex-browser' ? { ...skill, enabled: browserEnabled }
     : skill.id === 'gooeypi-computer-use' ? { ...skill, enabled: computerUseEnabled } : skill).filter((skill) => {
     const capability = skill.id === 'apex-browser' || skill.kind !== 'skill' && skill.kind !== 'prompt'
-    return (tab === 'plugins' ? capability : !capability)
+    return (activeTab === 'plugins' ? capability : !capability)
       && (filter === 'all' || filter === 'installed' && skill.enabled || filter === skill.location)
       && `${skill.name} ${skill.description}`.toLowerCase().includes(query.toLowerCase())
-  }), [askUserEnabled, browserEnabled, computerUseEnabled, skills, tab, filter, query])
+  }), [askUserEnabled, browserEnabled, computerUseEnabled, skills, activeTab, filter, query])
 
   const canAdd = addDraft.kind === 'bundle'
     ? Boolean(addDraft.source.trim())
@@ -179,6 +183,19 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     const response = await onSetMcpEnabled({ name: skill.name, scope: skill.location === 'project' ? 'project' : 'user', projectPath: skill.location === 'project' ? activeProjectPath : undefined, enabled })
     if (!response.ok) operation.setCapabilityAlert(response.output)
   })
+  const setSkill = (skill: SkillRecord, enabled: boolean) => runOperation(skill.id, async () => {
+    if (!onSetSkillEnabled) return
+    const scope = skill.location === 'project' ? 'project' : 'user'
+    const response = await onSetSkillEnabled({
+      skillId: skill.id,
+      skillPath: skill.path,
+      scope,
+      projectPath: scope === 'project' ? activeProjectPath : undefined,
+      enabled,
+    })
+    if (!response.ok) operation.setCapabilityAlert(response.output)
+    else await onRefresh()
+  })
   const disableCapability = async (skill: SkillRecord) => {
     operation.confirm()
     if (skill.id === 'gooeypi-ask-user') await setAskUser(skill, false)
@@ -186,6 +203,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     else if (skill.id === 'gooeypi-computer-use') await setComputerUse(skill, false)
     else if (skill.id === MCP_SUPPORT_SKILL_ID) await setMcpSupport(skill, false)
     else if (skill.kind === 'mcp') await setMcp(skill, false)
+    else if (skill.kind === 'skill') await setSkill(skill, false)
     else if (skill.kind === 'package') await mutate(skill, 'disable')
   }
   const mutate = (skill: SkillRecord, action: CapabilityMutationInput['action']) => runOperation(skill.id, async () => {
@@ -220,7 +238,8 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
       return <span className={`plugin-toggle ${stylex.props(pluginsStyles.pluginToggle).className ?? ""}`} role="img" aria-label={`Pi MCP Adapter required for ${skill.name}`} aria-describedby={capabilityDetailId(skill)}><ShieldCheck aria-hidden="true" size={14}/></span>
     }
     const isBrowser = skill.id === 'apex-browser'
-    const actionable = skill.id === 'gooeypi-ask-user' || isBrowser || skill.id === 'gooeypi-computer-use' || skill.id === MCP_SUPPORT_SKILL_ID || skill.kind === 'mcp' || skill.kind === 'package'
+    const skillToggleable = skill.kind === 'skill' && Boolean(onSetSkillEnabled) && (skill.location === 'user' || (skill.location === 'project' && Boolean(activeProjectPath)))
+    const actionable = skill.id === 'gooeypi-ask-user' || isBrowser || skill.id === 'gooeypi-computer-use' || skill.id === MCP_SUPPORT_SKILL_ID || skill.kind === 'mcp' || skill.kind === 'package' || skillToggleable
     if (!actionable) return <span className={[skill.enabled ? 'plugin-toggle is-enabled' : 'plugin-toggle', stylex.props(pluginsStyles.pluginToggle, skill.enabled && pluginsStyles.pluginToggleIsEnabled).className].filter(Boolean).join(' ')} aria-label={`${skill.enabled ? 'Enabled' : 'Unavailable'} ${skill.name}`}>{skill.enabled ? <Check size={14}/> : <Plus size={14}/>}</span>
     const updating = operation.busyId === skill.id
     const enable = () => {
@@ -228,6 +247,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
       if (isBrowser) return setBrowser(skill, true)
       if (skill.id === 'gooeypi-computer-use') return setComputerUse(skill, true)
       if (skill.id === MCP_SUPPORT_SKILL_ID) return setMcpSupport(skill, true)
+      if (skill.kind === 'skill') return setSkill(skill, true)
       if (skill.kind === 'package') return mutate(skill, 'enable')
       return setMcp(skill, true)
     }
@@ -238,18 +258,30 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     <div className={`page plugin-page scroll-area ${stylex.props(baseStyles.scrollArea, pagesStyles.page).className ?? ""}`}>
       <div className={`page-container plugin-container ${stylex.props(pagesStyles.pageContainer, pluginsStyles.pluginContainer, [responsiveStyles.pageContainer, responsiveLayoutStyles.pageContainerPageContainer]).className ?? ""}`}>
         <header className={`plugin-header ${stylex.props(pluginsStyles.pluginHeader, [responsiveStyles.pluginHeader, responsiveLayoutStyles.pluginHeader]).className ?? ""}`}>
-          <div><span className="eyebrow">{HARNESS_SHORT_NAMES[harness]} capabilities</span><h1>Extend {HARNESS_SHORT_NAMES[harness]}</h1><p className={stylex.props(pagesStyles.prettyText).className}>Manage packages, extensions, MCP servers, and reusable skills for this harness.</p></div>
+          <div>
+            <span className="eyebrow">{isNative ? 'Native skills & tools' : `${HARNESS_SHORT_NAMES[harness]} capabilities`}</span>
+            <h1>{isNative ? 'Skills & MCP' : `Extend ${HARNESS_SHORT_NAMES[harness]}`}</h1>
+            <p className={stylex.props(pagesStyles.prettyText).className}>
+              {isNative
+                ? 'Enable or disable global and project-scoped skills across Codex and Antigravity. Manage global and project MCP servers in Settings → MCP Hub.'
+                : 'Manage packages, extensions, MCP servers, and reusable skills for this harness.'}
+            </p>
+          </div>
           <div>
             <ApexButton icon={<ArrowsClockwise className={[loading ? 'spin' : '', stylex.props((loading) && activityStyles.spin, (loading) && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={13}/>} onClick={() => void onRefresh()}>Refresh</ApexButton>
-            <ApexButton icon={<SlidersHorizontal size={13}/>} onClick={() => setFilter('installed')}>Manage</ApexButton>
-            <ApexButton variant="primary" icon={<Plus size={14}/>} onClick={openAdd}>Add</ApexButton>
+            {isNative
+              ? (onOpenMcpHub ? <ApexButton variant="primary" icon={<Globe size={14}/>} onClick={onOpenMcpHub}>MCP Hub</ApexButton> : null)
+              : <>
+                  <ApexButton icon={<SlidersHorizontal size={13}/>} onClick={() => setFilter('installed')}>Manage</ApexButton>
+                  <ApexButton variant="primary" icon={<Plus size={14}/>} onClick={openAdd}>Add</ApexButton>
+                </>}
           </div>
         </header>
-        <TabList xstyle={[pluginsStyles.directoryTabs]} value={tab} onChange={(value) => setTab(value as DirectoryTab)} role="tablist" size="sm" className="directory-tabs"><Tab value="plugins" label="Capabilities" /><Tab value="skills" label="Skills" /></TabList>
+        {!isNative ? <TabList xstyle={[pluginsStyles.directoryTabs]} value={activeTab} onChange={(value) => setTab(value as DirectoryTab)} role="tablist" size="sm" className="directory-tabs"><Tab value="plugins" label="Capabilities" /><Tab value="skills" label="Skills" /></TabList> : null}
         <div className={`directory-tools ${stylex.props(pluginsStyles.directoryTools, [responsiveStyles.directoryTools, responsiveLayoutStyles.directoryTools]).className ?? ""}`}>
-          <TextInput label={`Search ${tab === 'plugins' ? 'capabilities' : 'skills'}`} isLabelHidden placeholder={`Search ${tab === 'plugins' ? 'capabilities' : 'skills'}`} startIcon={<MagnifyingGlass size={14}/>} value={query} onChange={setQuery} containerClassName="page-search" containerXstyle={pagesStyles.pageSearch} controlXstyle={pagesStyles.pageSearchControl} />
+          <TextInput label={`Search ${activeTab === 'plugins' ? 'capabilities' : 'skills'}`} isLabelHidden placeholder={`Search ${activeTab === 'plugins' ? 'capabilities' : 'skills'}`} startIcon={<MagnifyingGlass size={14}/>} value={query} onChange={setQuery} containerClassName="page-search" containerXstyle={pagesStyles.pageSearch} controlXstyle={pagesStyles.pageSearchControl} />
           <SelectControl label="Directory filter" value={filter} onChange={(event) => setFilter(event.target.value)}>
-            <option value="all">All sources</option><option value="installed">Installed</option><option value="bundled">Bundled</option><option value="user">Personal</option><option value="project">Project</option><option value="system">System</option>
+            <option value="all">All sources</option><option value="installed">Enabled</option>{!isNative ? <option value="bundled">Bundled</option> : null}<option value="user">Global (personal)</option><option value="project">Project</option>{!isNative ? <option value="system">System</option> : null}
           </SelectControl>
         </div>
         {warnings.map((warning) => (
@@ -260,15 +292,16 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
         {harness === 'pi' && mcpSupportAlert ? <Banner xstyle={[inspectorStyles.pageInlineError]} status="error" role="alert" className="page-inline-error" title={mcpSupportAlert} /> : null}
         {harness === 'pi' && mcpSupportNotice ? <Banner xstyle={[pluginsStyles.connectionWarning]} status="warning" role="status" className="connection-warning" title={mcpSupportNotice} /> : null}
         {harness === 'pi' && !piMcpAdapterInstalled ? <Banner xstyle={[pluginsStyles.connectionWarning]} status="warning" className="connection-warning" title="Pi core has no MCP client. Enable Pi MCP Adapter below before adding servers." /> : null}
-        <Banner xstyle={[pluginsStyles.connectionWarning]} status="warning" className="connection-warning" title={NETWORK_MCP_UNAVAILABLE_DETAIL} />
-        <div className={`directory-heading ${stylex.props(pluginsStyles.directoryHeading).className ?? ""}`}><h2>{filter === 'installed' ? 'Installed' : tab === 'plugins' ? 'Capabilities' : 'Skills'}</h2><span className={stylex.props(pagesStyles.tabularNums).className}>{visible.length} shown</span></div>
-        <SurfaceSwap contentKey={`${tab}:${filter}`} instant={instant}>
+        {!isNative ? <Banner xstyle={[pluginsStyles.connectionWarning]} status="warning" className="connection-warning" title={NETWORK_MCP_UNAVAILABLE_DETAIL} /> : null}
+        <div className={`directory-heading ${stylex.props(pluginsStyles.directoryHeading).className ?? ""}`}><h2>{filter === 'installed' ? 'Enabled' : activeTab === 'plugins' ? 'Capabilities' : 'Skills'}</h2><span className={stylex.props(pagesStyles.tabularNums).className}>{visible.length} shown</span></div>
+        <SurfaceSwap contentKey={`${activeTab}:${filter}`} instant={instant}>
           {visible.length ? (
             <div className={`directory-list ${stylex.props(pluginsStyles.directoryList, [responsiveStyles.directoryList, responsiveLayoutStyles.directoryList]).className ?? ""}`}>{visible.map((skill) => {
               const statusDetail = mcpStatusDetail(skill)
+              const locationLabel = skill.location === 'user' ? 'Global' : skill.location === 'project' ? 'Project' : skill.location
               return <article key={skill.id}>
                 <span className={[`directory-icon directory-icon--${skill.kind}`, stylex.props(pluginsStyles.directoryIcon, ((skill.kind === "mcp")) && pluginsStyles.directoryIconMcp, ((skill.kind === "prompt")) && pluginsStyles.directoryIconPrompt).className].filter(Boolean).join(' ')}><SkillIcon skill={skill}/></span>
-                <div><div><h3>{skill.name}</h3><span>{skill.location}</span></div><p id={statusDetail ? capabilityDetailId(skill) : undefined}>{skill.description}{statusDetail ? ` ${statusDetail}` : ''}</p></div>
+                <div><div><h3>{skill.name}</h3><span title={skill.path}>{locationLabel}</span></div><p id={statusDetail ? capabilityDetailId(skill) : undefined}>{skill.description}{statusDetail ? ` ${statusDetail}` : ''}</p></div>
                 <div className="capability-actions">
                   {skill.kind === 'package' || skill.kind === 'mcp' && skill.location !== 'bundled' && skill.location !== 'system' && skill.definitionRemovalAvailable !== false ? <IconButton size="small" className="plugin-remove" label={`Remove ${skill.name}`} disabled={busy} onClick={() => operation.requestRemove(skill)}><Trash size={13}/></IconButton> : null}
                   {capabilityControl(skill)}

@@ -68,7 +68,8 @@ export async function buildRelayPacket(
   if (git && request.includeGitDiff !== false) {
     try {
       const status = await git.status(request.cwd)
-      if (status.isRepo) {
+      if (status.error) sections.push('', '## Workspace Snapshot', `Git status unavailable: ${status.error.slice(0, 300)}`)
+      else if (status.isRepo) {
         const files = status.files.slice(0, MAX_RELAY_FILES)
         changedFiles = status.files.length
         const branchLine = status.branch ? `Branch: \`${status.branch}\`` : 'Branch: (detached)'
@@ -105,7 +106,7 @@ export async function buildRelayPacket(
         }
       }
     } catch {
-      /* Git context is best-effort for non-repo workspaces. */
+      sections.push('', 'Git status unavailable.')
     }
   }
 

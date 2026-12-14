@@ -10,7 +10,8 @@ function streamingDelta(envelope: ApexEventEnvelope) {
   const { type, delta, contentIndex } = update
   if ((type !== 'text_delta' && type !== 'thinking_delta') || typeof delta !== 'string') return
   // Pi's message and partial are cumulative snapshots. Keep the newest, never merge unknown payloads.
-  if (Object.keys(envelope).some((key) => !['runtimeId', 'event', 'sequence'].includes(key))) return
+  if (Object.keys(envelope).some((key) => !['runtimeId', 'event', 'sequence', 'harness'].includes(key))) return
+  if (envelope.harness !== undefined && envelope.harness !== 'pi' && envelope.harness !== 'native') return
   if (Object.keys(event).some((key) => !['type', 'assistantMessageEvent', 'message'].includes(key))) return
   if (Object.keys(update).some((key) => !['type', 'delta', 'contentIndex', 'partial'].includes(key))) return
   if (contentIndex !== undefined && !Number.isSafeInteger(contentIndex)) return
@@ -47,6 +48,7 @@ export class AgentEventCoalescer {
     if (previous) {
       const prior = previous.stream
       if (
+        previous.envelope.harness !== envelope.harness ||
         prior.type !== stream.type ||
         prior.contentIndex !== stream.contentIndex ||
         prior.bytes + stream.bytes > MAX_DELTA_BYTES ||

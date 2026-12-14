@@ -69,16 +69,18 @@ export function ContextUsageRing({
   sessionUsage,
   layout = false,
   layoutTransition,
+  xstyle,
 }: {
   contextUsage?: ApexContextUsage | null
   sessionUsage?: SessionUsage | null
   layout?: 'position' | false
   layoutTransition?: Transition
+  xstyle?: stylex.StyleXStyles
 }) {
   const percent = contextUsage?.percent === null || contextUsage?.percent === undefined ? null : Math.min(100, Math.max(0, contextUsage.percent))
   const label = contextDialLabel(contextUsage ?? undefined, sessionUsage ?? undefined)
   const color = percent === null ? 'var(--text-tertiary)' : percent >= 95 ? 'var(--danger)' : percent >= 80 ? 'var(--warning)' : 'var(--apex)'
-  const dialStyle = stylex.props(styles.dial, styles.fill(percent ?? 0, color))
+  const dialStyle = stylex.props(styles.dial, styles.fill(percent ?? 0, color), xstyle)
   return (
     <motion.span
       layout={layout}

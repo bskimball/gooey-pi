@@ -20,7 +20,7 @@ it('reports omitted indices and preserves the original request and wrapper', () 
   const history: TranscriptMessage[] = ['one', 'two', 'three'].map((text, timestamp) => ({ id: text, timestamp, role: 'user', parts: [{ type: 'text', text }] }))
   const meta = buildThreadContinuityPromptWithMeta(history, '$run', { maxChars: 11 })
   expect(meta).toMatchObject({ omittedCount: 2, totalCount: 3, prompt: buildThreadContinuityPrompt(history, '$run', { maxChars: 11 }) })
-  expect(meta.prompt).toContain('Earlier turns (indices 0..1) were omitted for brevity. Call apex_read_thread(offset, limit) if you need verbatim earlier history.')
+  expect(meta.prompt).toContain('Earlier turns (indices 0..1) were omitted for brevity. Call apex_read_thread(fromTurn: 0, toTurn: 1) for earlier history.')
   expect(meta.prompt).toContain('User: three\n\n[Current Request]\n$run')
   expect(buildThreadContinuityPrompt(history, 'next')).not.toContain('omitted')
   expect(buildThreadContinuityPromptWithMeta([], 'next')).toEqual({ prompt: 'next', omittedCount: 0, totalCount: 0 })
@@ -87,12 +87,52 @@ it.each(['throw', 'reject'])('reseats a %s overflow once without changing listen
   expect(stopThread).toHaveBeenLastCalledWith('codex:t2')
 })
 
+it.each(['error', 'aborted'])('does not advance the replay cursor after a nested %s and a bare terminal event', async stopReason => {
+  const { manager, prompt, runtimeId, sessionFile, sendCommand } = await fixture()
+  await prompt('committed')
+  manager['forwardEvent']({ runtimeId, event: { type: 'agent_end' } })
+  await prompt('unsynced')
+  manager['forwardEvent']({ runtimeId, event: { type: 'message_end', message: { role: 'assistant', stopReason } } })
+  manager['forwardEvent']({ runtimeId, event: { type: 'agent_end' } })
+  await manager.stop(runtimeId)
+  await manager.resumeSession(cwd, sessionFile)
+  await prompt('next')
+  expect(sendCommand.mock.calls.at(-1)?.[1].message).toContain('User: unsynced')
+  expect(sendCommand.mock.calls.at(-1)?.[1].message).not.toContain('User: committed')
+})
+
+it('persists admitted steering and follow-ups but not refused messages', async () => {
+  const { manager, runtimeId, sessionFile, sendCommand } = await fixture()
+  for (const type of ['prompt', 'steer', 'follow_up']) {
+    sendCommand.mockResolvedValueOnce({ accepted: false })
+    expect(await manager.command(runtimeId, { type, message: 'rejected' })).toMatchObject({ success: false })
+    await manager.command(runtimeId, { type, message: type })
+  }
+  expect(await manager.readSession(sessionFile)).toMatchObject(['prompt', 'steer', 'follow_up'].map(text => ({ role: 'user', parts: [{ text }] })))
+})
+
+it('reseats a late Codex overflow exactly once without re-admitting the prompt', async () => {
+  const { manager, prompt, runtimeId, sessionFile, sendCommand, startThread } = await fixture()
+  await prompt('history')
+  manager['forwardEvent']({ runtimeId, event: { type: 'agent_end' } })
+  await prompt('retry me')
+  const failure = { stopReason: 'error', errorMessage: 'context_length_exceeded' }
+  manager['forwardEvent']({ runtimeId, event: { type: 'message_end', message: { role: 'assistant', ...failure } } })
+  manager['forwardEvent']({ runtimeId, event: { type: 'agent_end', ...failure } })
+  await vi.waitFor(() => expect(sendCommand).toHaveBeenLastCalledWith('codex:t2', expect.objectContaining({ message: expect.stringContaining('[Current Request]\nretry me') })))
+  manager['forwardEvent']({ runtimeId: 'codex:t2', event: { type: 'agent_end', ...failure } })
+  expect(startThread).toHaveBeenCalledTimes(2)
+  expect((await manager.readSession(sessionFile)).filter(row => row.role === 'user')).toHaveLength(2)
+})
+
 it('does not loop on repeated overflow or retry without prior history', async () => {
   const { prompt, sendCommand, startThread } = await fixture()
   sendCommand.mockRejectedValue(new Error('input is too long'))
   await expect(prompt('first')).rejects.toThrow('too long')
+  sendCommand.mockResolvedValueOnce({ success: true })
+  await prompt('admitted')
   await expect(prompt('second')).rejects.toThrow('too long')
-  expect(sendCommand).toHaveBeenCalledTimes(3)
+  expect(sendCommand).toHaveBeenCalledTimes(4)
   expect(startThread).toHaveBeenCalledTimes(2)
 })
 
@@ -107,7 +147,8 @@ it('binds history to the current tenant, validates paging and returns absolute i
   expect((await rpc('tools/call', { offset: 1, limit: 1, query: 'again' })).result.content[0].text).toBe(JSON.stringify({
     totalMessages: 3, returnedStart: 2, returnedCount: 1, messages: [{ index: 2, role: 'user', text: 'TWO again', tools: [] }],
   }))
-  for (const args of [{ threadFile: 'native://codex/other' }, { offset: -1 }, { limit: 0 }, { limit: 51 }, { query: 1 }]) expect(await rpc('tools/call', args)).toMatchObject({ error: { code: -32602 } })
+  expect((await rpc('tools/call', { fromTurn: 1, toTurn: 1 })).result.content[0].text).toContain('"returnedStart":1,"returnedCount":1')
+  for (const args of [{ fromTurn: 2, toTurn: 1 }, { threadFile: 'native://codex/other' }, { offset: -1 }, { limit: 0 }, { limit: 51 }, { query: 1 }]) expect(await rpc('tools/call', args)).toMatchObject({ error: { code: -32602 } })
 })
 
 it('advertises engine commands and clears just the backend binding, including on reopen', async () => {
@@ -121,7 +162,7 @@ it('advertises engine commands and clears just the backend binding, including on
   expect(sendCommand).toHaveBeenLastCalledWith(runtimeId, { type: 'prompt', message: expect.stringContaining('[Goal]') })
   await prompt('/compact')
   expect(sendCommand).toHaveBeenLastCalledWith(runtimeId, { type: 'compact' })
-  expect(await prompt('/clear')).toMatchObject({ success: true, cleared: true })
+  expect(await prompt('/clear')).toMatchObject({ success: true, cleared: true, data: { disposition: 'handled' } })
   await prompt('new')
   expect(sendCommand).toHaveBeenLastCalledWith('codex:t2', { type: 'prompt', message: 'new' })
   expect(await manager.readSession(sessionFile)).toHaveLength(3)
@@ -141,8 +182,13 @@ it('steers a running child, then waits for a resumed turn on exactly the same ch
   cleanup.push(() => registry.dispose())
   const finish = () => listeners.forEach(fn => fn({ runtimeId: 'codex:child', event: { type: 'agent_end' } }))
   expect(await registry.sendMessage('missing', 'no')).toMatchObject({ ok: false, status: 'not_found' })
-  const { taskId } = await registry.delegate({ cwd, engine: 'codex-app-server' }, { task: 'review', model: 'codex/gpt-6.3-astra', role: 'reviewer', wait: false })
-  expect(await registry.sendMessage(taskId, 'focus')).toEqual({ ok: true, status: 'steered' })
+  const parent = { cwd, engine: 'codex-app-server' as const, threadFile: 'native://codex/parent' }
+  const { taskId } = await registry.delegate(parent, { task: 'review', model: 'codex/gpt-6.3-astra', role: 'reviewer', wait: false })
+  expect(registry.status(taskId, { ...parent })).toMatchObject({ status: 'running' })
+  expect(await registry.sendMessage(taskId, 'wrong', { parentThreadFile: 'native://codex/other' })).toMatchObject({ ok: false })
+  expect(await registry.sendMessage(taskId, 'wrong', { childThreadFile: 'native://codex/other' })).toMatchObject({ ok: false })
+  expect(sendCommand).not.toHaveBeenCalled()
+  expect(await registry.sendMessage(taskId, 'focus', { parentThreadFile: parent.threadFile, childThreadFile: 'native://codex/child' })).toEqual({ ok: true, status: 'steered' })
   expect(sendCommand).toHaveBeenCalledWith('codex:child', { type: 'steer', message: 'focus' })
   sendCommand.mockResolvedValueOnce({ accepted: false })
   await registry.sendMessage(taskId, 'idle')
@@ -191,7 +237,13 @@ it('uses Codex compact RPC, scoped approval overrides, Apex auto-approval and in
   await client.sendCommand(runtimeId, { type: 'prompt', message: 'go' })
   expect(frames.at(-1)?.params?.approvalPolicy).toBe('on-request')
   const ref = { threadId: 't1', turnId: 'turn' }
-  send({ id: 'apex', method: 'mcpServer/elicitation/request', params: { ...ref, serverName: 'apex', mode: 'form' } })
+  for (const toolName of ['apex_mcp_manage', 'apex_mcp_call', 'apex_delegate_task']) {
+    send({ id: toolName, method: 'mcpServer/elicitation/request', params: { ...ref, serverName: 'apex', mode: 'form', toolName } })
+    expect(events.at(-1)?.event).toMatchObject({ type: 'extension_ui_request', method: 'confirm' })
+    await client.sendCommand(runtimeId, { type: 'extension_ui_response', id: events.at(-1)?.event.id, confirmed: false })
+    expect(frames.at(-1)).toMatchObject({ id: toolName, result: { action: 'cancel' } })
+  }
+  send({ id: 'apex', method: 'mcpServer/elicitation/request', params: { ...ref, serverName: 'apex', mode: 'form', toolName: 'apex_read_thread' } })
   send({ id: 'q', method: 'item/tool/requestUserInput', params: { ...ref, questions: [{ id: 'pick', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] } })
   expect(frames).toContainEqual(expect.objectContaining({ id: 'apex', result: expect.objectContaining({ action: 'accept' }) }))
   expect(events.at(-1)?.event).toMatchObject({ type: 'extension_ui_request', method: 'select', options: ['A', 'B'] })

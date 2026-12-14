@@ -46,10 +46,21 @@ export function findMentionQuery(value: string): MentionQuery | null {
   return found
 }
 
-/** Lists the capabilities a typed mention can complete to: skills for `$`, everything else for `@`. */
+const scopePriority = (skill: SkillRecord): number => (skill.location === 'project' ? 0 : 1)
+
+/** Lists the capabilities a typed mention can complete to: skills for `$`, everything else for `@`. Project skills take precedence on name collisions. */
 export function capabilitiesForMention(skills: readonly SkillRecord[], mention: MentionQuery): SkillRecord[] {
   const query = mention.query.toLocaleLowerCase().trim()
-  return skills.filter((skill) => mentionable(skill) && capabilityTrigger(skill) === mention.trigger && skill.name.toLocaleLowerCase().includes(query))
+  const matched = skills
+    .filter((skill) => mentionable(skill) && capabilityTrigger(skill) === mention.trigger && skill.name.toLocaleLowerCase().includes(query))
+    .sort((left, right) => scopePriority(left) - scopePriority(right))
+  const seen = new Set<string>()
+  return matched.filter((skill) => {
+    const key = `${capabilityTrigger(skill)}${skill.name.trim().toLocaleLowerCase()}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 const MENTION_MENU_LIMIT = 8
@@ -97,11 +108,23 @@ export function orderedAtMentions(
     .slice(0, MENTION_MENU_LIMIT)
 }
 
-function mentionCandidates(skills: readonly SkillRecord[]): SkillRecord[] {
+function mentionCandidates(
+  skills: readonly SkillRecord[],
+  preferredIds?: ReadonlyMap<string, string>,
+): SkillRecord[] {
   const seen = new Set<string>()
   return skills
     .filter((skill) => skill.enabled && mentionable(skill) && skill.name.trim())
-    .sort((left, right) => right.name.length - left.name.length)
+    .sort((left, right) => {
+      const byLength = right.name.length - left.name.length
+      if (byLength !== 0) return byLength
+      const leftKey = `${capabilityTrigger(left)}${left.name.trim().toLocaleLowerCase()}`
+      const rightKey = `${capabilityTrigger(right)}${right.name.trim().toLocaleLowerCase()}`
+      const leftPreferred = preferredIds?.get(leftKey) === left.id ? 0 : 1
+      const rightPreferred = preferredIds?.get(rightKey) === right.id ? 0 : 1
+      if (leftPreferred !== rightPreferred) return leftPreferred - rightPreferred
+      return scopePriority(left) - scopePriority(right)
+    })
     .filter((skill) => {
       // Skills and other capabilities live under different triggers, so a
       // shared display name must not hide either one.
@@ -113,8 +136,12 @@ function mentionCandidates(skills: readonly SkillRecord[]): SkillRecord[] {
 }
 
 /** Resolves visible $skill and @capability mentions against the enabled catalog without treating email addresses as capabilities. */
-export function findCapabilityMentions(value: string, skills: readonly SkillRecord[]): CapabilityMention[] {
-  const candidates = mentionCandidates(skills)
+export function findCapabilityMentions(
+  value: string,
+  skills: readonly SkillRecord[],
+  preferredIds?: ReadonlyMap<string, string>,
+): CapabilityMention[] {
+  const candidates = mentionCandidates(skills, preferredIds)
   const lowerValue = value.toLocaleLowerCase()
   const mentions: CapabilityMention[] = []
   for (let index = 0; index < value.length; index += 1) {
@@ -150,8 +177,12 @@ function routingInstruction(mention: CapabilityMention): string {
 }
 
 /** Adds explicit routing semantics while keeping the user's visible prompt unchanged. */
-export function appendCapabilityRouting(prompt: string, skills: readonly SkillRecord[]): string {
-  const mentions = findCapabilityMentions(prompt, skills)
+export function appendCapabilityRouting(
+  prompt: string,
+  skills: readonly SkillRecord[],
+  preferredIds?: ReadonlyMap<string, string>,
+): string {
+  const mentions = findCapabilityMentions(prompt, skills, preferredIds)
   const unique = mentions.filter((mention, index) => mentions.findIndex((candidate) => candidate.skill.id === mention.skill.id) === index)
   if (!unique.length) return prompt
   const visiblePrompt = prompt

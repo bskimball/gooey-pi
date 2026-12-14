@@ -140,7 +140,7 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
       { key: 'previous', label: 'Previous session', detail: 'Return to the session you had open before', shortcut: key(['Control', 'Tab']), icon: <ClockCounterClockwise size={14} />, run: onPreviousSession },
       { key: 'projects', label: 'Open Projects', detail: 'Browse local workspaces', icon: <Folder size={14} />, run: () => onNavigate('projects') },
       { key: 'activity', label: 'Open Activity', detail: 'Coordinate work with Chief of Staff', icon: <Stack size={14} />, run: () => onNavigate('activity') },
-      { key: 'scheduled', label: 'Open Scheduled', detail: 'Manage recurring work', icon: <CalendarDots size={14} />, run: () => onNavigate('scheduled') },
+      ...(harness !== 'native' ? [{ key: 'scheduled', label: 'Open Scheduled', detail: 'Manage recurring work', icon: <CalendarDots size={14} />, run: () => onNavigate('scheduled') }] : []),
       { key: 'plugins', label: 'Open Capabilities', detail: 'Extend the active harness', icon: <Package size={14} />, run: () => onNavigate('plugins') },
       { key: 'quota', label: 'Open Quota', detail: 'Monitor weekly quota usage and pace', icon: <Gauge size={14} />, run: () => onNavigate('quota') },
       { key: 'changes', label: 'Show changes', detail: 'Review the diff for this workspace', shortcut: key(['Primary', '1']), icon: <GitDiff size={14} />, run: () => onOpenInspectorTab('changes') },
@@ -199,7 +199,7 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
         run: () => onOpenFile(`${fileRoot}${separator}${entry.path.split('/').join(separator)}`),
       })) : []
     return [...back, ...matchedSessions, ...matchedProjects, ...matchedCommands, ...matchedFiles]
-  }, [activeProject, activeSessionId, fileRoot, files, liveBySession, onBackToSession, onNavigate, onNewSession, onOpenBrowser, onOpenFile, onOpenInspectorTab, onPreviousSession, onSelectProject, onSelectSession, onToggleSidebar, onToggleTerminal, platform, projects, sessions, t, terms])
+  }, [activeProject, activeSessionId, fileRoot, files, harness, liveBySession, onBackToSession, onNavigate, onNewSession, onOpenBrowser, onOpenFile, onOpenInspectorTab, onPreviousSession, onSelectProject, onSelectSession, onToggleSidebar, onToggleTerminal, platform, projects, sessions, t, terms])
 
   useEffect(() => { if (open) { setQuery(''); setActive(0); requestAnimationFrame(() => inputRef.current?.focus()) } }, [open])
   useEffect(() => setActive(0), [query])
