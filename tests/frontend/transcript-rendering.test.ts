@@ -34,12 +34,12 @@ function render(messages: TranscriptMessage[], active = false, showTools = true)
 }
 
 describe('transcript rendering', () => {
-  it('counts failed tools in the collapsed summary without exposing output or hidden tools', () => {
+  it('counts unrecovered failed tools in the collapsed summary without exposing output or hidden tools', () => {
     const messages: TranscriptMessage[] = [{ id: 'checks', role: 'assistant', parts: [
-      { type: 'toolCall', name: 'bash', args: { command: 'npm test' } },
-      { type: 'toolResult', name: 'bash', text: 'private output', isError: true },
       { type: 'toolCall', name: 'bash', args: { command: 'npm run lint' } },
       { type: 'toolResult', name: 'bash', text: 'ok' },
+      { type: 'toolCall', name: 'bash', args: { command: 'npm test' } },
+      { type: 'toolResult', name: 'bash', text: 'private output', isError: true },
     ] }]
     const summary = new DOMParser().parseFromString(render(messages), 'text/html').querySelector('.work-group__summary')
     expect(summary?.textContent).toContain('Ran 2 commands')

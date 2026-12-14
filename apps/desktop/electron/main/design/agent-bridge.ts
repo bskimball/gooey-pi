@@ -94,14 +94,16 @@ export class DesignBridge extends CapabilityBridge {
     claim: CapabilityClaim,
   ): Promise<unknown> {
     if (method !== 'call') throw new TypeError(`Unsupported design method ${method}`)
+    const binding = this.bindings.get(claim.token)
+    return this.execute({ cwd: binding?.cwd ?? claim.cwd, sessionFile: binding?.sessionFile ?? claim.sessionPath }, params)
+  }
+
+  async execute({ cwd, sessionFile }: ClaimBinding, params: Record<string, unknown>): Promise<unknown> {
     const action = requireString(params.action, 'action', { min: 1, max: 32, trim: true })
     if (!VALID_ACTIONS.has(action)) {
       throw new TypeError(`action must be one of: ${[...VALID_ACTIONS].join(', ')}`)
     }
 
-    const binding = this.bindings.get(claim.token)
-    const cwd = binding?.cwd ?? claim.cwd
-    const sessionFile = binding?.sessionFile ?? claim.sessionPath
     const { store, emitEvent } = this.options
 
     if (action === 'list') {
@@ -144,19 +146,21 @@ export class DesignBridge extends CapabilityBridge {
       const preset: DesignPreset | undefined = isDesignPreset(params.preset) ? params.preset : undefined
 
       let ws = store.readWorkspace(cwd, slug)
-      const wantedFiles: string[] = []
+      const wantedSet = new Set<string>()
       if (typeof params.file === 'string' && params.file.trim()) {
         const clean = cleanDesignFile(params.file)
         if (!clean) throw new TypeError(`Invalid file path: "${params.file}"`)
-        wantedFiles.push(clean)
+        wantedSet.add(clean)
       }
       if (Array.isArray(params.files)) {
+        if (params.files.length > 100) throw new TypeError('files must contain at most 100 entries')
         for (const item of params.files) {
           if (typeof item !== 'string') continue
           const clean = cleanDesignFile(item)
-          if (clean && !wantedFiles.includes(clean)) wantedFiles.push(clean)
+          if (clean) wantedSet.add(clean)
         }
       }
+      const wantedFiles = [...wantedSet]
 
       if (!ws) {
         ws = store.createWorkspace(cwd, {
@@ -223,9 +227,12 @@ export class DesignBridge extends CapabilityBridge {
     }
 
     if (action === 'clear_pins') {
-      const ids = Array.isArray(params.ids)
-        ? params.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-        : undefined
+      let ids: string[] | undefined
+      if (params.ids !== undefined) {
+        if (!Array.isArray(params.ids)) throw new TypeError('ids must be a non-empty array of pin ids')
+        ids = params.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        if (!ids.length) throw new TypeError('ids must be a non-empty array of pin ids')
+      }
       emitEvent({
         type: 'clear-pins',
         ...(sessionFile ? { sessionFile } : {}),

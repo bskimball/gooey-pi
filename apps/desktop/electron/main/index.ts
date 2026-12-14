@@ -62,6 +62,7 @@ import { HandoffService } from "./collaboration/handoffs";
 import { ActivityCoordinatorService, buildCoordinatorInstructions, linkSpaceSession } from "./collaboration/coordinator";
 import { BackgroundJobBridge } from "./background-jobs";
 import { DesktopUiBridge } from "./desktop-ui-bridge";
+import { isNativeSessionFile } from "./native-harnesses/session-store";
 import {
 	configureGooeyPiAgentMessageSigning,
 	loadOrCreateGooeyPiAgentMessageKey,
@@ -980,7 +981,22 @@ async function bootstrap(): Promise<void> {
 	terminals = new TerminalService(
 		authorizeCwd,
 		() => stateStore.getSettings().terminalShell,
-		(path) => piSessions.requireSessionPath(path),
+		async (path) => {
+			if (nativeHarnesses && isNativeSessionFile(path)) {
+				const record = await nativeHarnesses.getSessionRecord(path);
+				if (record?.projectPath) {
+					await authorizeCwd(record.projectPath);
+					return path;
+				}
+				const live = nativeHarnesses.list().find((rt) => rt.sessionFile === path);
+				if (live) {
+					await authorizeCwd(live.cwd);
+					return path;
+				}
+				throw new Error("Native session was not found or is not authorized.");
+			}
+			return piSessions.requireSessionPath(path);
+		},
 		(cwd, owner) => repositoryUseGate.beginWorkspaceUse(cwd, owner),
 	);
 	piProjects.bindProviders({
@@ -1269,10 +1285,56 @@ async function bootstrap(): Promise<void> {
 			renderer.send("mcp-hub:changed");
 		}
 	});
+	const uiBridge = new DesktopUiBridge({
+		sendCommand: (command) => {
+			const renderer = mainWindow?.webContents;
+			if (
+				!isShutdownStarted(shutdown) &&
+				renderer &&
+				!renderer.isDestroyed() &&
+				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
+				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
+			) {
+				renderer.send("desktop-ui:command", command);
+				return true;
+			}
+			return false;
+		},
+	});
+	desktopUiBridge = uiBridge;
+	const localDesignBridge = new DesignBridge({
+		store: localDesignStore,
+		emitEvent: (event) => {
+			const renderer = mainWindow?.webContents;
+			if (
+				!isShutdownStarted(shutdown) &&
+				renderer &&
+				!renderer.isDestroyed() &&
+				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
+				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
+			) {
+				renderer.send("design:event", event);
+			}
+		},
+	});
+	designBridge = localDesignBridge;
 	const nativeHarnessesInstance = new NativeHarnessManager({
 		authorizeCwd,
 		git,
-		mcpServices: { git, browser: browserService, design: localDesignStore, mcpHub: localMcpHub },
+		mcpServices: {
+			git,
+			browser: browserService,
+			terminals,
+			design: {
+				listWorkspaces: (cwd) => localDesignStore.listWorkspaces(cwd),
+				call: (scope, params) => localDesignBridge.execute(scope, params),
+			},
+			desktopUi: {
+				get: (sessionFile) => uiBridge.execute({ sessionFile }, "get"),
+				set: (sessionFile, params) => uiBridge.execute({ sessionFile }, "set", params),
+			},
+			mcpHub: localMcpHub,
+		},
 		sessionStorePath: join(userDataPath, "native-sessions.json"),
 		appVersion: app.getVersion(),
 	});
@@ -1324,39 +1386,6 @@ async function bootstrap(): Promise<void> {
 			renderer.send("background-jobs:event", event);
 	});
 	backgroundJobBridge = jobsBridge;
-	const uiBridge = new DesktopUiBridge({
-		sendCommand: (command) => {
-			const renderer = mainWindow?.webContents;
-			if (
-				!isShutdownStarted(shutdown) &&
-				renderer &&
-				!renderer.isDestroyed() &&
-				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
-				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
-			) {
-				renderer.send("desktop-ui:command", command);
-				return true;
-			}
-			return false;
-		},
-	});
-	desktopUiBridge = uiBridge;
-	const localDesignBridge = new DesignBridge({
-		store: localDesignStore,
-		emitEvent: (event) => {
-			const renderer = mainWindow?.webContents;
-			if (
-				!isShutdownStarted(shutdown) &&
-				renderer &&
-				!renderer.isDestroyed() &&
-				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
-				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
-			) {
-				renderer.send("design:event", event);
-			}
-		},
-	});
-	designBridge = localDesignBridge;
 	await Promise.all([
 		piScheduleBridge.start(),
 		browserBridge.start(),

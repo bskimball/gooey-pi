@@ -323,33 +323,31 @@ export class DesignStoreService {
   resolveRoot(cwd?: string): DesignRootResolution {
     if (cwd && typeof cwd === 'string' && cwd.trim()) {
       const abs = resolve(cwd.trim())
-      if (existsSync(abs)) {
-        const st = statSync(abs)
-        if (st.isDirectory()) {
-          const canonicalProject = realpathSync(abs)
-          const apexDir = join(canonicalProject, '.apex')
-          const designsDir = join(apexDir, 'designs')
-          if (existsSync(apexDir)) {
-            const ast = lstatSync(apexDir)
-            if (ast.isSymbolicLink() || !ast.isDirectory()) {
-              throw new Error('Project .apex directory cannot be a symlink')
-            }
-            if (!isInside(canonicalProject, realpathSync(apexDir))) {
-              throw new Error('Project .apex directory escapes project root')
-            }
-          }
-          if (existsSync(designsDir)) {
-            const dst = lstatSync(designsDir)
-            if (dst.isSymbolicLink() || !dst.isDirectory()) {
-              throw new Error('Project .apex/designs directory cannot be a symlink')
-            }
-            if (!isInside(canonicalProject, realpathSync(designsDir))) {
-              throw new Error('Project .apex/designs directory escapes project root')
-            }
-          }
-          return { anchor: canonicalProject, root: designsDir, scope: 'project' }
+      if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+        throw new Error('Project directory is unavailable for Design workspaces')
+      }
+      const canonicalProject = realpathSync(abs)
+      const apexDir = join(canonicalProject, '.apex')
+      const designsDir = join(apexDir, 'designs')
+      if (existsSync(apexDir)) {
+        const ast = lstatSync(apexDir)
+        if (ast.isSymbolicLink() || !ast.isDirectory()) {
+          throw new Error('Project .apex directory cannot be a symlink')
+        }
+        if (!isInside(canonicalProject, realpathSync(apexDir))) {
+          throw new Error('Project .apex directory escapes project root')
         }
       }
+      if (existsSync(designsDir)) {
+        const dst = lstatSync(designsDir)
+        if (dst.isSymbolicLink() || !dst.isDirectory()) {
+          throw new Error('Project .apex/designs directory cannot be a symlink')
+        }
+        if (!isInside(canonicalProject, realpathSync(designsDir))) {
+          throw new Error('Project .apex/designs directory escapes project root')
+        }
+      }
+      return { anchor: canonicalProject, root: designsDir, scope: 'project' }
     }
     if (existsSync(this.globalRoot)) {
       const gst = lstatSync(this.globalRoot)
@@ -1122,29 +1120,56 @@ export class DesignStoreService {
   }
 
   watchWorkspace(cwd: string | undefined, slug: string | null): void {
-    for (const [key, entry] of this.watchers) {
-      if (entry.timer) clearTimeout(entry.timer)
-      try { entry.watcher.close() } catch { /* ignore */ }
-      this.watchers.delete(key)
+    this.dispose()
+    if (slug === null) return
+    const workspace = slug ? this.resolveWorkspaceDir(cwd, slug) : undefined
+    this.watchRoot(cwd)
+    if (workspace) this.watchDirectory(workspace.dir, () => this.emitChanged(cwd, slug, 'disk-changed'))
+  }
+
+  private watchRoot(cwd?: string): void {
+    const { root, anchor, scope } = this.resolveRoot(cwd)
+    const parent = dirname(root)
+    const dir = existsSync(root) ? root : existsSync(parent) ? parent : anchor
+    if (scope === 'global' && dir !== root) return
+    const expected = dir === root ? undefined : basename(dir === parent ? root : parent)
+    const reanchor = () => {
+      this.stopWatching(dir)
+      if (dir === anchor) return
+      try { this.watchRoot(cwd) } catch { /* confined path invalid or deleted */ }
     }
-    if (!slug) return
-    const resolved = this.resolveWorkspaceDir(cwd, slug)
-    if (!resolved) return
-    const key = resolved.dir
+    this.watchDirectory(dir, () => {
+      if (expected) {
+        // Revalidate confinement before following newly created directories.
+        try { this.watchRoot(cwd) } catch { return }
+        if (!existsSync(root)) return
+      } else if (!existsSync(dir)) {
+        reanchor()
+      }
+      this.emitChanged(cwd, '', 'root-changed')
+    }, expected, () => {
+      reanchor()
+      this.emitChanged(cwd, '', 'root-changed')
+    })
+  }
+
+  private watchDirectory(key: string, changed: () => void, expected?: string, onError?: () => void): void {
     try {
-      const watcher = watch(resolved.dir, { persistent: false }, (_eventType, filename) => {
-        if (filename && filename.includes('.apex-')) return
+      const watcher = watch(key, { persistent: false }, (_eventType, filename) => {
+        if (filename && (filename.includes('.apex-') || (expected && filename !== expected))) return
         const entry = this.watchers.get(key)
-        if (!entry) return
+        if (entry?.watcher !== watcher) return
         if (entry.timer) clearTimeout(entry.timer)
         entry.timer = setTimeout(() => {
           entry.timer = null
-          this.emitChanged(cwd, slug, 'disk-changed')
+          if (expected) this.stopWatching(key)
+          changed()
         }, 180)
       })
       watcher.on('error', () => {
-        try { watcher.close() } catch { /* ignore */ }
-        this.watchers.delete(key)
+        if (this.watchers.get(key)?.watcher !== watcher) return
+        this.stopWatching(key)
+        onError?.()
       })
       this.watchers.set(key, { watcher, timer: null })
     } catch {
@@ -1152,11 +1177,15 @@ export class DesignStoreService {
     }
   }
 
+  private stopWatching(key: string): void {
+    const entry = this.watchers.get(key)
+    if (!entry) return
+    this.watchers.delete(key)
+    if (entry.timer) clearTimeout(entry.timer)
+    try { entry.watcher.close() } catch { /* ignore */ }
+  }
+
   dispose(): void {
-    for (const [key, entry] of this.watchers) {
-      if (entry.timer) clearTimeout(entry.timer)
-      try { entry.watcher.close() } catch { /* ignore */ }
-      this.watchers.delete(key)
-    }
+    for (const key of this.watchers.keys()) this.stopWatching(key)
   }
 }

@@ -1,12 +1,17 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { isAllowedTabUrl } from 'apex-core/browser/service-support'
+import { isAllowedTabUrl, MAX_EVALUATE_CHARS, MAX_TYPE_CHARS } from 'apex-core/browser/service-support'
+import { cleanDesignFile, cleanWorkspaceSlug, DESIGN_PRESETS } from 'apex-core/design'
+import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
+import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
 import * as Schema from 'effect/Schema'
 import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService } from '../mcp-hub/service'
 import type { AcpMcpServerConfig } from './antigravity-acp'
 import { delegationArgs, NativeToolError, timeoutSec, type NativeMcpOrchestrator } from './orchestration'
 import { isNativeSessionFile, type NativeSessionRecord } from './session-store'
+
+type BrowserAction = (sessionKey: string, params: Record<string, unknown>) => unknown
 
 export interface NativeMcpServices {
   orchestrator?: NativeMcpOrchestrator
@@ -19,9 +24,28 @@ export interface NativeMcpServices {
   browser?: {
     listTabs(sessionKey: string): unknown
     readPage(sessionKey: string, params: Record<string, unknown>): unknown
-    navigate?(sessionKey: string, params: Record<string, unknown>): unknown
+    navigate?: BrowserAction
+    refreshExtensionState?(): Promise<void>
+    openTab?: BrowserAction
+    closeTabScoped?: BrowserAction
+    selectTabScoped?: BrowserAction
+    screenshot?(sessionKey: string, params: Record<string, unknown>): Promise<Record<string, unknown>>
+    click?: BrowserAction
+    drag?: BrowserAction
+    type?: BrowserAction
+    pressKey?: BrowserAction
+    scroll?: BrowserAction
+    evaluate?: BrowserAction
   }
-  design?: { listWorkspaces(cwd: string): unknown }
+  design?: {
+    listWorkspaces(cwd: string): unknown
+    call?(scope: { cwd: string; sessionFile?: string }, params: Record<string, unknown>): Promise<unknown>
+  }
+  terminals?: { readActive(sessionKey: string): unknown }
+  desktopUi?: {
+    get(sessionFile?: string): Promise<unknown>
+    set(sessionFile: string | undefined, params: Record<string, unknown>): Promise<unknown>
+  }
 }
 
 export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
@@ -43,9 +67,45 @@ const decodeRequest = Schema.decodeUnknownOption(
 )
 const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.NonEmptyString, arguments: Schema.optional(object) }))
 const noArgs = Schema.Record(Schema.String, Schema.Never)
-const tabId = Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(64)))
+const requiredTab = Schema.NonEmptyString.check(Schema.isMaxLength(64))
+const tabId = Schema.optional(requiredTab)
+const selectArgs = Schema.Struct({ tabId: requiredTab })
 const readArgs = Schema.Struct({ tabId, mode: Schema.optional(Schema.Literals(['text', 'interactive'])) })
-const navigateArgs = Schema.Struct({ tabId, url: Schema.NonEmptyString.check(Schema.isMaxLength(2048), Schema.makeFilter(isAllowedTabUrl)) })
+const url = Schema.NonEmptyString.check(Schema.isMaxLength(2048), Schema.makeFilter(isAllowedTabUrl))
+const openTabArgs = Schema.Struct({ url: Schema.optional(url.check(Schema.makeFilter(value => value !== 'about:blank'))) })
+const navigateArgs = Schema.Struct({ tabId, url: Schema.optional(url), action: Schema.optional(Schema.Literals(['back', 'forward', 'reload'])) })
+  .check(Schema.makeFilter(args => Boolean(args.url) !== Boolean(args.action)))
+const coordinate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20_000))
+const ref = Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)))
+const flag = Schema.optional(Schema.Boolean)
+const clickArgs = Schema.Struct({ tabId, ref, x: Schema.optional(coordinate), y: Schema.optional(coordinate),
+  button: Schema.optional(Schema.Literals(['left', 'middle', 'right'])), double: flag, fast: flag,
+}).check(Schema.makeFilter(args => args.ref !== undefined ? args.x === undefined && args.y === undefined : args.x !== undefined && args.y !== undefined))
+const dragArgs = Schema.Struct({ tabId, fromX: coordinate, fromY: coordinate, toX: coordinate, toY: coordinate })
+const typeArgs = Schema.Struct({ tabId, ref, text: Schema.String.check(Schema.isMaxLength(MAX_TYPE_CHARS)), submit: flag, fast: flag })
+const keyArgs = Schema.Struct({ tabId, key: Schema.NonEmptyString.check(Schema.isMaxLength(24)),
+  modifiers: Schema.optional(Schema.Array(Schema.Literals(['shift', 'control', 'alt', 'meta'])).check(Schema.isMaxLength(4))),
+})
+const scrollArgs = Schema.Struct({ tabId, direction: Schema.Literals(['up', 'down', 'left', 'right']),
+  amount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(20_000))),
+  x: Schema.optional(coordinate.check(Schema.isInt())), y: Schema.optional(coordinate.check(Schema.isInt())),
+}).check(Schema.makeFilter(args => (args.x === undefined) === (args.y === undefined)))
+const evaluateArgs = Schema.Struct({ tabId, code: Schema.NonEmptyString.check(Schema.isMaxLength(MAX_EVALUATE_CHARS)) })
+const designFile = Schema.NonEmptyString.check(Schema.makeFilter(value => Boolean(cleanDesignFile(value))))
+const designTarget = {
+  workspace: Schema.optional(Schema.NonEmptyString.check(Schema.makeFilter(value => Boolean(cleanWorkspaceSlug(value))))),
+  file: Schema.optional(designFile),
+}
+const openArgs = Schema.Struct({ ...designTarget, name: Schema.optional(Schema.NonEmptyString), files: Schema.optional(Schema.Array(designFile).check(Schema.isMaxLength(100))),
+  preset: Schema.optional(Schema.Literals(DESIGN_PRESETS.map(preset => preset.id))),
+})
+const exportArgs = Schema.Struct({ ...designTarget, format: Schema.Literals(['html', 'png', 'pdf']), scale: Schema.optional(Schema.Literals([1, 2])) })
+const clearPinsArgs = Schema.Struct({ ids: Schema.optional(Schema.NonEmptyArray(Schema.NonEmptyString.check(Schema.makeFilter(id => Boolean(id.trim())))).check(Schema.isMaxLength(200))) })
+const layoutArgs = Schema.Struct({
+  view: Schema.optional(Schema.Literals(WORKSPACE_VIEWS)), inspectorTab: Schema.optional(Schema.Literals(INSPECTOR_TABS)),
+  inspectorOpen: flag, inspectorExpanded: flag, sidebarOpen: flag, terminalOpen: flag,
+  settingsSection: Schema.optional(Schema.Literals(DESKTOP_SETTINGS_SECTIONS)), reason: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
+}).check(Schema.makeFilter(args => Object.keys(args).some(key => key !== 'reason')))
 const diffArgs = Schema.Struct({
   path: Schema.NonEmptyString.check(
     Schema.isMaxLength(4096),
@@ -92,7 +152,7 @@ const historyArgs = Schema.Struct({
 }).check(Schema.makeFilter(({ fromTurn, toTurn, offset, limit }) => (fromTurn === undefined && toTurn === undefined) ||
   (offset === undefined && limit === undefined && fromTurn !== undefined && toTurn !== undefined && fromTurn <= toTurn && toTurn - fromTurn < 50)))
 
-function desktopTools({ git, browser, design, orchestrator, threadHistory, mcpHub }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
+function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
   const { cwd } = scope
   const child = scope.isChild || scope.isSubagent
   const tools = []
@@ -147,17 +207,71 @@ function desktopTools({ git, browser, design, orchestrator, threadHistory, mcpHu
     tools.push(tool('apex_git_status', 'Get Git status for this workspace.', noArgs, () => git.status(cwd), READ_ONLY))
     tools.push(tool('apex_git_diff', 'Get a diff for one workspace-relative file.', diffArgs, ({ path, staged }) => git.diff(cwd, path, staged ?? false), READ_ONLY))
   }
-  if (browser && (scope.threadFile || scope.sessionKey || pendingThread)) {
-    const sessionKey = () => {
-      if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Browser session is not bound yet.')
-      return scope.threadFile
-    }
-    tools.push(tool('apex_browser_tabs', 'List browser tabs available to this session.', noArgs, () => browser.listTabs(sessionKey()), READ_ONLY))
-    tools.push(tool('apex_browser_read_page', 'Read text or interactive elements from the active or specified tab.', readArgs, (args) => browser.readPage(sessionKey(), args), READ_ONLY))
-    const navigate = browser.navigate?.bind(browser)
-    if (navigate) tools.push(tool('apex_browser_navigate', 'Navigate the active or specified tab to an HTTP(S) URL.', navigateArgs, (args) => navigate(sessionKey(), args), SAFE_ACTION))
+  const sessionKey = () => {
+    if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Native session is not bound yet.')
+    return scope.threadFile
   }
-  if (design) tools.push(tool('apex_design_list', 'List Design workspaces for this project.', noArgs, () => design.listWorkspaces(cwd), READ_ONLY))
+  const hasSession = scope.threadFile || scope.sessionKey || pendingThread
+  if (browser && hasSession) {
+    const browserTool = <S extends Schema.ConstraintDecoder<unknown>>(name: string, description: string, schema: S,
+      run: (key: string, args: S['Type']) => unknown, annotations = SAFE_ACTION) =>
+      tool(`apex_browser_${name}`, description, schema, async args => {
+        const key = sessionKey()
+        await browser.refreshExtensionState?.()
+        return run(key, args)
+      }, annotations)
+    tools.push(browserTool('tabs', 'List browser tabs available to this session.', noArgs, key => browser.listTabs(key), READ_ONLY))
+    tools.push(browserTool('read_page', 'Read text or interactive elements from the active or specified tab.', readArgs, browser.readPage.bind(browser), READ_ONLY))
+    if (browser.navigate) tools.push(browserTool('navigate', 'Supply an HTTP(S) url or a history action, not both.', navigateArgs, browser.navigate.bind(browser)))
+    if (browser.openTab) tools.push(browserTool('open_tab', 'Open a new browser tab, optionally at an HTTP(S) URL.', openTabArgs, browser.openTab.bind(browser)))
+    if (browser.closeTabScoped) tools.push(browserTool('close_tab', 'Close a browser tab.', selectArgs, browser.closeTabScoped.bind(browser)))
+    if (browser.selectTabScoped) tools.push(browserTool('select_tab', 'Select a browser tab.', selectArgs, browser.selectTabScoped.bind(browser)))
+    const screenshot = browser.screenshot?.bind(browser)
+    if (screenshot) tools.push(browserTool('screenshot', 'Capture the visible page.', Schema.Struct({ tabId }), async (key, args) => {
+      const result = await screenshot(key, args)
+      const { data, mimeType, url, title, width, height } = result
+      if (typeof data !== 'string' || !data) return result
+      const safeMime = typeof mimeType === 'string' && mimeType ? mimeType : 'image/jpeg'
+      return { __mcpContent: [{ type: 'image', data, mimeType: safeMime }, { type: 'text', text: JSON.stringify({ url, title, width, height }) }] }
+    }, READ_ONLY))
+    const click = browser.click?.bind(browser)
+    if (click) tools.push(browserTool('click', 'Click an element ref or viewport coordinates x and y.', clickArgs,
+      (key, { fast, ...args }) => click(key, fast ? { ...args, glide: false } : args)))
+    const drag = browser.drag?.bind(browser)
+    if (drag) tools.push(browserTool('drag', 'Drag between viewport coordinates.', dragArgs,
+      (key, { fromX, fromY, toX, toY, ...args }) => drag(key, { ...args, x: fromX, y: fromY, to_x: toX, to_y: toY })))
+    const type = browser.type?.bind(browser)
+    if (type) tools.push(browserTool('type', 'Type into the focused element or a ref.', typeArgs,
+      (key, { fast, ...args }) => type(key, fast ? { ...args, glide: false } : args)))
+    if (browser.pressKey) tools.push(browserTool('press_key', 'Press a key with optional modifiers.', keyArgs, browser.pressKey.bind(browser)))
+    if (browser.scroll) tools.push(browserTool('scroll', 'Scroll the page or a container at x and y.', scrollArgs, browser.scroll.bind(browser)))
+    if (browser.evaluate) tools.push(browserTool('evaluate', 'Evaluate JavaScript in the page.', evaluateArgs, browser.evaluate.bind(browser)))
+  }
+  if (design) {
+    tools.push(tool('apex_design_list', 'List Design workspaces for this project.', noArgs, () => design.listWorkspaces(cwd)))
+    const call = design.call?.bind(design)
+    if (call) {
+      const sessionAction = (action: string) => (args: Record<string, unknown>) => call({ cwd, sessionFile: sessionKey() }, { action, ...args })
+      tools.push(tool('apex_design_status', 'Inspect the Design selection and pins.', noArgs, sessionAction('status')))
+      tools.push(tool('apex_design_export', 'Export an HTML artboard.', exportArgs,
+        args => call({ cwd, sessionFile: isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined }, { action: 'export', ...args }), SAFE_ACTION))
+      if (!child) {
+        tools.push(tool('apex_design_open', 'Open a Design workspace and register artboards.', openArgs, sessionAction('open'), SAFE_ACTION))
+        tools.push(tool('apex_design_clear_pins', 'Clear the given Design pins or all pins if omitted.', clearPinsArgs, sessionAction('clear_pins'), SAFE_ACTION))
+        tools.push(tool('apex_design_close', 'Close the Design view.', noArgs, sessionAction('close'), SAFE_ACTION))
+      }
+    }
+  }
+  if (terminals && hasSession) tools.push(tool('apex_terminal_read', 'Read the active terminal for this task.', noArgs, () => {
+    const active = terminals.readActive(sessionKey())
+    if (!active) throw new NativeToolError('No active terminal is open for this task.')
+    return active
+  }))
+  if (desktopUi && hasSession) {
+    tools.push(tool('apex_desktop_ui_get', 'Read the Apex layout and tabs.', noArgs, () => desktopUi.get(sessionKey())))
+    if (!child) tools.push(tool('apex_desktop_ui_set', 'Adjust the Apex layout. Supply at least one layout field.', layoutArgs,
+      args => desktopUi.set(sessionKey(), args), SAFE_ACTION))
+  }
   return tools
 }
 
@@ -185,7 +299,27 @@ function isCustomMcpContent(value: unknown): value is { __mcpContent: McpContent
   return Boolean(value && typeof value === 'object' && '__mcpContent' in value && Array.isArray((value as { __mcpContent?: unknown }).__mcpContent))
 }
 
-async function callTool(res: ServerResponse, id: string | number, run: () => unknown, stream: boolean) {
+// Only expose known desktop validation and domain failures, never raw filesystem or Electron errors.
+const desktopErrorPrefixes = [
+  'Design workspace "', 'No HTML frame found', 'Frame "', 'Exporting "', 'Too many pending desktop UI requests',
+  'That browser tab ', 'The browser tab ', 'Browser tab access changed', 'Browser extension is not connected',
+  'Tab is paused by the user', 'There is no page to go ', 'The Preview tab ', "The user's Preview tab ",
+  'This thread already has ', 'Close unused browser tabs', 'Apex has too many open agent browser tabs',
+  'Navigate this pending tab ', 'The element position could not be determined',
+]
+
+function toolErrorMessage(name: string, error: unknown): string {
+  if (error instanceof NativeToolError) return error.message
+  if (/^apex_(browser|design|desktop_ui)_/.test(name) && error instanceof Error) {
+    const message = error.message
+    if (error instanceof TypeError && /^(?:\w+ must be |Provide either ref|No active design workspace|Invalid (workspace slug|file path)|At least one layout field|x and y must be )/.test(message)) return message.slice(0, 300)
+    if (desktopErrorPrefixes.some(prefix => message.startsWith(prefix))) return message.slice(0, 300)
+    if (message.startsWith('This thread has no browser tab yet')) return 'No browser tab is open. Use apex_browser_open_tab first.'
+  }
+  return 'Apex could not complete this tool call.'
+}
+
+async function callTool(res: ServerResponse, id: string | number, name: string, run: () => unknown, stream: boolean) {
   if (stream) {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform' })
     res.flushHeaders()
@@ -207,7 +341,7 @@ async function callTool(res: ServerResponse, id: string | number, run: () => unk
     }
   } catch (error) {
     isError = true
-    const text = error instanceof NativeToolError ? error.message : 'Apex could not complete this tool call.'
+    const text = toolErrorMessage(name, error)
     content = [{ type: 'text', text }]
   }
   if (res.destroyed) return
@@ -321,7 +455,7 @@ export class ApexNativeMcpBridge {
         if (call._tag === 'Some') {
           const entry = tenant.tools.find(({ definition }) => definition.name === call.value.name)
           const run = entry?.prepare(call.value.arguments ?? {})
-          if (run) return callTool(res, id, run, req.headers.accept?.includes('text/event-stream') ?? false)
+          if (run) return callTool(res, id, call.value.name, run, req.headers.accept?.includes('text/event-stream') ?? false)
         }
         return json(res, { ...reply, error: { code: -32602, message: 'Unknown tool or invalid arguments' } })
       }

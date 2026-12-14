@@ -11,7 +11,7 @@ import {
 } from 'apex-core/types/api'
 import { requireRecord, requireString } from 'apex-core/validation'
 
-const SETTINGS_SECTIONS = new Set([
+export const DESKTOP_SETTINGS_SECTIONS = [
   'general',
   'appearance',
   'agent',
@@ -22,7 +22,8 @@ const SETTINGS_SECTIONS = new Set([
   'terminal',
   'privacy',
   'about',
-])
+] as const
+const SETTINGS_SECTIONS = new Set<string>(DESKTOP_SETTINGS_SECTIONS)
 const VALID_VIEWS = new Set<string>(WORKSPACE_VIEWS)
 const VALID_INSPECTOR_TABS = new Set<string>(INSPECTOR_TABS)
 const DEFAULT_TIMEOUT_MS = 3_000
@@ -150,11 +151,19 @@ export class DesktopUiBridge extends CapabilityBridge {
     if (method !== 'get' && method !== 'set') {
       throw new TypeError(`Unsupported desktop UI method ${method}`)
     }
+    return this.execute({ sessionFile: this.sessions.get(claim.token) ?? claim.sessionPath }, method, params, signal)
+  }
+
+  async execute(
+    { sessionFile }: { sessionFile?: string },
+    method: 'get' | 'set',
+    params: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     if (this.pending.size >= MAX_PENDING_REQUESTS) {
       throw new Error('Too many pending desktop UI requests')
     }
 
-    const sessionFile = this.sessions.get(claim.token) ?? claim.sessionPath
     const requestId = randomUUID()
     let command: DesktopUiCommand
 

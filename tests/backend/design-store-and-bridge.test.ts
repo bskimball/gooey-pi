@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DesktopUiBridge } from '../../apps/desktop/electron/main/desktop-ui-bridge'
 import { DesignBridge } from '../../apps/desktop/electron/main/design/agent-bridge'
 import { DesignConflictError, DesignStoreService, readImageDimensions } from '../../apps/desktop/electron/main/design/store'
 import { applyDesignGuideline, DESIGN_GUIDELINE_SECTION } from '../../apps/desktop/assets/extensions/apex-design'
@@ -22,6 +23,76 @@ afterEach(() => {
 })
 
 describe('DesignStoreService & DesignBridge', () => {
+  it.each([false, true])('watches a missing designs root, then both root and selected workspace (existing .apex: %s)', async existing => {
+    const cwd = makeTempDir('apex-design-watch-')
+    const root = join(cwd, '.apex', 'designs')
+    if (existing) mkdirSync(join(cwd, '.apex'))
+    const store = new DesignStoreService()
+    const changed = vi.fn()
+    store.onWorkspaceChanged(changed)
+    const rootEvent = { cwd, workspace: '', reason: 'root-changed' }
+    try {
+      store.watchWorkspace(cwd, '')
+      mkdirSync(join(root, 'first'), { recursive: true })
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(rootEvent))
+      changed.mockClear()
+      mkdirSync(join(root, 'second'))
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(rootEvent))
+      store.watchWorkspace(cwd, 'first')
+      changed.mockClear()
+      mkdirSync(join(root, 'third'))
+      writeFileSync(join(root, 'first', 'index.html'), 'hello')
+      await vi.waitFor(() => {
+        expect(changed).toHaveBeenCalledWith(rootEvent)
+        expect(changed).toHaveBeenCalledWith({ cwd, workspace: 'first', reason: 'disk-changed' })
+      })
+      store.watchWorkspace(cwd, null)
+      changed.mockClear()
+      mkdirSync(join(root, 'fourth'))
+      writeFileSync(join(root, 'first', 'index.html'), 'updated')
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('executes Design actions directly with session-scoped state and validated inputs', async () => {
+    const cwd = makeTempDir('apex-design-direct-')
+    const emitEvent = vi.fn()
+    const bridge = new DesignBridge({ store: new DesignStoreService(), emitEvent })
+    const scope = { cwd, sessionFile: 'native://codex/one' }
+    await bridge.execute(scope, { action: 'open', workspace: 'demo' })
+    expect(emitEvent).toHaveBeenCalledWith(expect.objectContaining({ ...scope, type: 'open', workspace: 'demo' }))
+    await expect(bridge.execute(scope, { action: 'status' })).resolves.toMatchObject({ state: { open: true, workspace: 'demo' } })
+    await expect(bridge.execute({ cwd }, { action: 'status' })).resolves.toMatchObject({ state: { open: false } })
+    await expect(bridge.execute(scope, { action: 'unknown' })).rejects.toThrow(TypeError)
+    await bridge.execute(scope, { action: 'close' })
+    expect(bridge.stateFor(scope.sessionFile).open).toBe(false)
+  })
+
+  it('validates direct layout changes and matches renderer replies by request id', async () => {
+    const sendCommand = vi.fn((_command: { requestId: string }) => true)
+    const bridge = new DesktopUiBridge({ sendCommand })
+    const scope = { sessionFile: 'native://codex/one' }
+    try {
+      await expect(bridge.execute(scope, 'set', { reason: 'nothing' })).rejects.toThrow(/layout field/)
+      await expect(bridge.execute(scope, 'set', { view: 'unknown' })).rejects.toThrow(TypeError)
+      expect(sendCommand).not.toHaveBeenCalled()
+      for (const action of ['get', 'set'] as const) {
+        const params = action === 'set' ? { inspectorTab: 'design', inspectorOpen: true } : {}
+        const result = bridge.execute(scope, action, params)
+        const [command] = sendCommand.mock.lastCall ?? []
+        expect(command).toMatchObject({ ...scope, action, ...params })
+        bridge.handleResult({ requestId: command?.requestId, applied: true })
+        await expect(result).resolves.toEqual({ applied: true })
+      }
+      await expect(bridge.execute(scope, 'get', {}, AbortSignal.abort())).resolves.toEqual({ applied: false, reason: 'aborted' })
+    } finally {
+      await bridge.stop()
+    }
+  })
+
   it('resolves project-scoped .apex/designs when cwd exists and falls back to global root otherwise', () => {
     const globalRoot = makeTempDir('apex-design-global-')
     const projectDir = makeTempDir('apex-design-project-')
@@ -188,6 +259,19 @@ describe('DesignStoreService & DesignBridge', () => {
     } finally {
       await bridge.stop()
     }
+  })
+
+  it('fails closed on missing project cwd and rejects empty clear_pins arrays', async () => {
+    const globalRoot = makeTempDir('apex-design-global-')
+    const projectDir = makeTempDir('apex-design-project-')
+    const store = new DesignStoreService({ globalRoot })
+    const missingProject = join(projectDir, 'deleted-project')
+    expect(() => store.resolveRoot(missingProject)).toThrow(/unavailable/i)
+
+    const events: DesignBridgeEvent[] = []
+    const bridge = new DesignBridge({ store, emitEvent: (e) => events.push(e) })
+    await expect(bridge.execute({ cwd: projectDir, sessionFile: 'native://codex/s1' }, { action: 'clear_pins', ids: [] })).rejects.toThrow(/non-empty array/i)
+    expect(events).toEqual([])
   })
 
   it('appends apex-design guidelines once to custom prompts', () => {

@@ -106,6 +106,10 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   )
   const cwdRef = useRef(cwd)
   cwdRef.current = cwd
+  const isOpenRef = useRef(isOpen)
+  isOpenRef.current = isOpen
+  const scopeGenRef = useRef(0)
+  const wasOpenRef = useRef(isOpen)
   const sessionFileRef = useRef(sessionFile)
   sessionFileRef.current = sessionFile
   const callbacksRef = useRef({ onOpenDesignTab, onCloseDesignTab, onToast })
@@ -120,11 +124,12 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     if (!cwdChanged && !sessionChanged) return
     lastCwdRef.current = cwd
     lastSessionRef.current = sessionFile
+    if (cwdChanged) scopeGenRef.current += 1
     send({ type: 'RESET', sessionOnly: !cwdChanged })
   }, [cwd, sessionFile, send])
 
   const loadFrameContents = useCallback(
-    async (ws: DesignWorkspaceInfo) => {
+    async (ws: DesignWorkspaceInfo, gen = scopeGenRef.current, requestCwd = cwdRef.current) => {
       if (!designApi) return
       const nextBundles: Record<string, DesignBundle> = {}
       const nextImages: Record<string, DesignAssetPayload> = {}
@@ -132,16 +137,16 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         ws.frames.map(async (frame) => {
           try {
             if (frame.kind === 'html') {
-              nextBundles[frame.file] = await designApi.readBundle(cwdRef.current, ws.slug, frame.file)
+              nextBundles[frame.file] = await designApi.readBundle(requestCwd, ws.slug, frame.file)
             } else {
-              nextImages[frame.file] = await designApi.readImageAsset(cwdRef.current, ws.slug, frame.file)
+              nextImages[frame.file] = await designApi.readImageAsset(requestCwd, ws.slug, frame.file)
             }
           } catch {
             // Skip temporarily missing/unreadable frame
           }
         }),
       )
-      if (current().activeWorkspace?.slug === ws.slug) {
+      if (scopeGenRef.current === gen && cwdRef.current === requestCwd && current().activeWorkspace?.slug === ws.slug) {
         send({ type: 'BUNDLES_LOADED', bundles: nextBundles })
         send({ type: 'IMAGE_ASSET_UPDATED', imageAssets: nextImages })
       }
@@ -151,12 +156,16 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
 
   const refreshWorkspaces = useCallback(async (): Promise<DesignWorkspaceInfo[]> => {
     if (!designApi) return []
+    const gen = scopeGenRef.current
+    const requestCwd = cwdRef.current
     send({ type: 'LOAD_STARTED' })
     try {
-      const list = await designApi.listWorkspaces(cwdRef.current)
+      const list = await designApi.listWorkspaces(requestCwd)
+      if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return []
       send({ type: 'WORKSPACES_LOADED', list })
       return list.workspaces
     } catch (err) {
+      if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return []
       send({ type: 'LOAD_FAILED', error: err instanceof Error ? err.message : String(err) })
       return []
     }
@@ -165,19 +174,24 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const openWorkspace = useCallback(
     async (slug: string, preferredFile?: string): Promise<DesignWorkspaceInfo | null> => {
       if (!designApi) return null
+      const gen = scopeGenRef.current
+      const requestCwd = cwdRef.current
       send({ type: 'LOAD_STARTED' })
       try {
-        const ws = await designApi.readWorkspace(cwdRef.current, slug)
+        const ws = await designApi.readWorkspace(requestCwd, slug)
+        if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return null
         if (!ws) {
           send({ type: 'LOAD_FAILED', error: `Workspace "${slug}" not found` })
           return null
         }
         send({ type: 'WORKSPACE_OPENED', workspace: ws, preferredFile })
-        await loadFrameContents(ws)
-        void designApi.watchWorkspace(cwdRef.current, ws.slug).catch(() => undefined)
+        await loadFrameContents(ws, gen, requestCwd)
+        if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return null
+        void designApi.watchWorkspace(requestCwd, ws.slug).catch(() => undefined)
         await refreshWorkspaces()
         return ws
       } catch (err) {
+        if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return null
         const msg = err instanceof Error ? err.message : String(err)
         send({ type: 'LOAD_FAILED', error: msg })
         callbacksRef.current.onToast?.(msg)
@@ -187,10 +201,14 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     [designApi, loadFrameContents, refreshWorkspaces, send],
   )
 
-  // Load workspace list when Design tab opens or cwd changes while open
+  // Load workspace list and watch designs root when Design tab opens or cwd changes while open
   useEffect(() => {
     if (!isOpen || !designApi) return
+    const gen = scopeGenRef.current
+    const requestCwd = cwdRef.current
+    void designApi.watchWorkspace(requestCwd, current().activeWorkspace?.slug ?? '').catch(() => undefined)
     void refreshWorkspaces().then((list) => {
+      if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd || !isOpenRef.current) return
       if (!current().activeWorkspace && list.length > 0) {
         void openWorkspace(list[0].slug)
       }
@@ -201,9 +219,12 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   useEffect(() => {
     if (!designApi) return
     if (!isOpen) {
+      if (wasOpenRef.current) scopeGenRef.current += 1
       void designApi.watchWorkspace(cwdRef.current, null).catch(() => undefined)
     }
+    wasOpenRef.current = isOpen
     return () => {
+      scopeGenRef.current += 1
       void designApi.watchWorkspace(cwdRef.current, null).catch(() => undefined)
     }
   }, [designApi, isOpen])
@@ -216,9 +237,9 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         return Boolean(sessionFileRef.current && sameSessionPath(event.sessionFile, sessionFileRef.current))
       }
       if (event.cwd) {
-        return event.cwd === cwdRef.current
+        return sameSessionPath(event.cwd, cwdRef.current)
       }
-      return true
+      return false
     }
     return designApi.onEvent((event: DesignBridgeEvent) => {
       if (event.type === 'open') {
@@ -238,19 +259,27 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         return
       }
       if (event.type === 'workspace-changed') {
-        if (event.cwd && event.cwd !== cwdRef.current) return
-        void refreshWorkspaces()
+        if (event.cwd && !sameSessionPath(event.cwd, cwdRef.current)) return
+        const gen = scopeGenRef.current
+        const requestCwd = cwdRef.current
+        void refreshWorkspaces().then((list) => {
+          if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd || !isOpenRef.current) return
+          if (!current().activeWorkspace && list.length > 0) {
+            void openWorkspace(list[0].slug)
+          }
+        })
         const cur = current().activeWorkspace
         if (cur && cur.slug === event.workspace) {
           void designApi
-            .readWorkspace(cwdRef.current, cur.slug)
+            .readWorkspace(requestCwd, cur.slug)
             .then((updated) => {
+              if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return
               if (!updated) {
                 send({ type: 'WORKSPACE_REMOVED' })
                 return
               }
               send({ type: 'WORKSPACE_UPDATED', workspace: updated })
-              void loadFrameContents(updated)
+              void loadFrameContents(updated, gen, requestCwd)
             })
             .catch(() => undefined)
         }

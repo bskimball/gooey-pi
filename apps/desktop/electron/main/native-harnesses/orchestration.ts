@@ -9,15 +9,14 @@ import * as S from 'effect/Schema'
 import { createActor, createMachine } from 'xstate'
 
 export function buildNativeOrchestrationInstructions(engine: Engine, options?: { isSubagent?: boolean }): string {
-  if (options?.isSubagent) return 'You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. Return a concise, evidence-backed report.'
+  if (options?.isSubagent) return 'You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.'
   const codex = engine === 'codex-app-server'
-  return `Ordinary coding tasks need no Apex orchestration tools.
-For a sub-agent on the same engine and your own current model without isolation, prefer ${codex ? 'spawn_agent' : 'start_subagent'} to preserve native caching and allowance.
-Whenever the user requests a specific model (other than your own), another provider, or an isolated git worktree, ALWAYS call apex_orchestrator_capabilities first (once per thread) to inspect the live model keys. Match the user's requested model to its exact key from apex_orchestrator_capabilities — never guess a provider/model or silently substitute a different model. If the requested model is unavailable, say so.
-Delegate via apex_delegate_task with the exact model key, task, optional role, thinking, isolation ('shared' or 'worktree'), and wait (true by default). When the user specifies a thinking or reasoning level (e.g. off, minimal, low, medium, high, xhigh), pass the matching level from apex_orchestrator_capabilities as thinking.
-For parallel children set wait: false, then collect results with apex_task_wait using taskId or taskIds. Never busy-poll with sleep or apex_task_status. Stop unneeded children with apex_task_cancel.
-- For "add mcp server ...", update, test, enable, disable or remove requests, call apex_mcp_manage directly (stdio command or Streamable HTTP URL like Exa or executor.sh). Set scope to "project" when the user asks for a project-only server and "global" (default) for all projects. Ask only for missing required details such as URL, command or API key.
-- Discover and use configured global and project MCP Hub tools (such as Exa web search, Computer Use, or Executor if enabled) via apex_mcp_search → apex_mcp_describe → apex_mcp_call.`
+  return `Ordinary coding needs no orchestration. For same-engine, same-model delegation without isolation, prefer ${codex ? 'spawn_agent' : 'start_subagent'} for native caching and allowance.
+For another model, provider or isolated worktree, always call apex_orchestrator_capabilities first (once per thread). Never guess or substitute models; report unavailable ones. Use apex_delegate_task with exact model key, task, optional role, thinking (match requested reasoning to live levels), isolation (shared/worktree), wait (default true).
+For parallel tasks use wait:false then apex_task_wait with taskId or taskIds. Never poll with sleep or apex_task_status. Stop unused tasks with apex_task_cancel.
+For MCP server add/update/test/enable/disable/remove, call apex_mcp_manage directly (stdio or Streamable HTTP; global by default, project for project-only). Ask only for missing URL, command or key. Discover and use global/project MCP Hub tools via apex_mcp_search → apex_mcp_describe → apex_mcp_call.
+- For visual designs, prototypes or artboards, use apex_design_list to find the workspace root. Keep HTML artboards (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) and relative assets together in one .apex/designs/<slug>/ folder. Call apex_design_open when asked to show the Design tab. Use apex_design_status for selection and pins, apex_design_export for HTML/PNG/PDF, apex_design_clear_pins to clear feedback and apex_design_close to close the view.
+- Use apex_browser_* to inspect and interact with Apex Browser and Preview tabs, apex_terminal_read for the active terminal, and apex_desktop_ui_get / apex_desktop_ui_set for Apex layout and tabs.`
 }
 
 export function nativeCapabilities({ providers, models }: ApexModelCatalog) {

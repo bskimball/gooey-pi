@@ -71,7 +71,12 @@ it('lists orchestration first, exposes live models and rejects scope overrides',
   }
   expect(startChild).not.toHaveBeenCalled()
   for (const engine of ['codex-app-server', 'antigravity-acp'] as const) {
-    expect(Buffer.byteLength(buildNativeOrchestrationInstructions(engine))).toBeLessThan(1800)
+    const instructions = buildNativeOrchestrationInstructions(engine)
+    expect(Buffer.byteLength(instructions)).toBeLessThan(1800)
+    for (const tool of ['apex_design_list', 'apex_design_open', 'apex_browser_', 'apex_terminal_read', 'apex_desktop_ui_set']) {
+      expect(instructions).toContain(tool)
+    }
+    expect(buildNativeOrchestrationInstructions(engine, { isSubagent: true })).toContain('.apex/designs/<slug>/')
   }
 })
 

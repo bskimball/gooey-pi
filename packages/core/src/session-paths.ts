@@ -13,6 +13,7 @@ const MAX_CANONICAL_CACHE = 1_024
  * to the resolved lexical path when nothing exists.
  */
 export function canonicalSessionPath(pathValue: string): string {
+  if (pathValue.startsWith('native://')) return pathValue
   const resolved = resolve(pathValue)
   const cached = canonicalCache.get(resolved)
   if (cached !== undefined) return cached

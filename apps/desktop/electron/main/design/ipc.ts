@@ -303,7 +303,7 @@ export function registerDesignIpc(deps: DesignIpcDeps): void {
 
   handle('design:watch-workspace', async (_event, rawCwd, rawSlug) => {
     const cwd = await resolveAuthorizedCwd(rawCwd)
-    const slug = rawSlug === null || rawSlug === undefined ? null : requireSlug(rawSlug)
+    const slug = rawSlug === null || rawSlug === undefined ? null : rawSlug === '' ? '' : requireSlug(rawSlug)
     store.watchWorkspace(cwd, slug)
   })
 }

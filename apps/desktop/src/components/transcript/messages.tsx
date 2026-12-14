@@ -104,13 +104,14 @@ export function renderNarrativeWithActivity(
   condensed: boolean | 'current-step' = false,
   source = 'Assistant narrative',
   chatBubbles?: NarrativeBubbleOptions,
+  turnFailed = false,
 ) {
   const subagents = pairSubagentCalls(parts)
   const groups: Array<{ activity: boolean; pinned: boolean; parts: MessagePart[] }> = []
   parts.forEach((part, index) => {
     if (subagents.absorbed.has(part)) return
     const activity = part.type !== 'text' && part.type !== 'image'
-    if (chatBubbles && part.type === 'text' && !part.text.trim()) return
+    if ((chatBubbles || condensed) && part.type === 'text' && !part.text.trim()) return
     const pinned = condensed && isPinnedPart(parts, index)
     const current = groups.at(-1)
     const splitBubble = Boolean(
@@ -127,7 +128,7 @@ export function renderNarrativeWithActivity(
   const narrativeGroupCount = chatBubbles ? groups.filter((group) => !group.activity).length : 0
   return groups.map((group, index) => {
     if (group.activity && !group.pinned && condensed) {
-      return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={streaming && index === groups.length - 1} subagents={subagents} />
+      return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={streaming && index === groups.length - 1} subagents={subagents} turnFailed={turnFailed} />
     }
     // Models often emit bare newlines between tool calls; rendering them leaves an empty gap between work rows.
     if (!group.activity && group.parts.every((part) => part.type === 'text' && !part.text.trim())) return null
@@ -249,7 +250,7 @@ export const AssistantMessage = memo(
           {message.errorMessage ? <div className={`activity-line activity-line--result is-error ${stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineResult, transcriptStyles.activityLineResultIsError).className ?? ""}`} role="alert">{message.errorMessage}</div> : null}
           <section {...liveFrame(running, `work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`)} aria-label={running ? 'Agent work activity' : undefined}>
             <div {...liveFrame(running, `work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`)}>
-              {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles)}
+              {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles, Boolean(message.errorMessage))}
               {running ? <LiveWorkStatus parts={message.parts} showReasoning={showReasoning} showTools={showTools} /> : null}
             </div>
           </section>

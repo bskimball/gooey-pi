@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { canonicalSessionPath } from '../../packages/core/src/session-paths'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
 import { isNativeSessionFile, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, type NativeSessionRecord } from '../../apps/desktop/electron/main/native-harnesses/session-store'
 
@@ -57,6 +58,119 @@ describe('ApexNativeMcpBridge', () => {
     const unbound = bridge.registerTenant({ engine: 'codex-app-server', cwd: '/three' })
     expect(await rpc(unbound, 'tools/call', { name: 'apex_browser_tabs' })).toMatchObject({ error: { code: -32602 } })
     expect(listTabs).not.toHaveBeenCalled()
+  })
+
+  it('routes browser actions, translates coordinates and returns screenshot image blocks', async () => {
+    const metadata = { url: 'https://example.org', title: 'Page', width: 400, height: 300 }
+    const image = { data: 'YWJj', mimeType: 'image/jpeg' }
+    const browser = {
+      listTabs, readPage, navigate, refreshExtensionState: vi.fn(async () => {}),
+      openTab: vi.fn(), closeTabScoped: vi.fn(), selectTabScoped: vi.fn(), screenshot: vi.fn(async () => ({ ...metadata, ...image })),
+      click: vi.fn(), drag: vi.fn(), type: vi.fn(), pressKey: vi.fn(), scroll: vi.fn(), evaluate: vi.fn(),
+    }
+    bridge = new ApexNativeMcpBridge({ browser })
+    await bridge.start()
+    const threadFile = 'native://antigravity/first'
+    const tenant = bridge.registerTenant({ engine: 'antigravity-acp', cwd: '/one', threadFile })
+    const call = (name: string, args = {}) => rpc(tenant, 'tools/call', { name: `apex_browser_${name}`, arguments: args })
+    const tab = { tabId: 'a' }
+    const actions = [
+      ['open_tab', browser.openTab, { url: metadata.url }], ['select_tab', browser.selectTabScoped, tab],
+      ['navigate', navigate, { action: 'back' }], ['click', browser.click, { ref: 0, fast: true }, { ref: 0, glide: false }],
+      ['drag', browser.drag, { ...tab, fromX: 0, fromY: 1, toX: 2, toY: 3 }, { ...tab, x: 0, y: 1, to_x: 2, to_y: 3 }],
+      ['type', browser.type, { text: 'go', fast: true }, { text: 'go', glide: false }],
+      ['press_key', browser.pressKey, { key: 'a', modifiers: ['control'] }], ['scroll', browser.scroll, { direction: 'down', amount: 200 }],
+      ['evaluate', browser.evaluate, { code: 'document.title' }], ['close_tab', browser.closeTabScoped, tab],
+    ] as const
+    for (const [name, handler, args, expected] of actions) {
+      expect(await call(name, args)).toMatchObject({ result: { isError: false } })
+      expect(handler).toHaveBeenCalledWith(threadFile, expected ?? args)
+    }
+    expect(await call('screenshot', tab)).toMatchObject({ result: { content: [
+      { type: 'image', ...image }, { type: 'text', text: JSON.stringify(metadata) },
+    ] } })
+    expect(browser.screenshot).toHaveBeenCalledWith(threadFile, tab)
+    for (const [name, args] of [
+      ['open_tab', { url: 'file:///etc' }], ['navigate', {}], ['navigate', { url: metadata.url, action: 'reload' }],
+      ['click', { x: 1 }], ['drag', { x: 0 }], ['scroll', { direction: 'diagonal' }], ['evaluate', { code: '1', sessionKey: 'other' }],
+    ] as const) expect(await call(name, args)).toMatchObject({ error: { code: -32602 } })
+    expect(browser.refreshExtensionState).toHaveBeenCalledTimes(actions.length + 1)
+    browser.click.mockRejectedValueOnce(new Error('That browser tab no longer exists'))
+    expect(await call('click', { ref: 1 })).toMatchObject({ result: { isError: true, content: [{ text: 'That browser tab no longer exists' }] } })
+    browser.evaluate.mockRejectedValueOnce(new Error('internal details'))
+    expect(JSON.stringify(await call('evaluate', { code: '1' }))).not.toContain('internal details')
+  })
+
+  it('scopes Design, terminal and UI tools to bound sessions and hides foreground controls from children', async () => {
+    const design = { listWorkspaces, call: vi.fn(async () => 'ok') }
+    const desktopUi = { get: vi.fn(async () => 'layout'), set: vi.fn(async () => 'applied') }
+    const terminals = { readActive: vi.fn((): string | undefined => 'output') }
+    bridge = new ApexNativeMcpBridge({ design, desktopUi, terminals })
+    await bridge.start()
+    const base = { engine: 'codex-app-server' as const, cwd: '/repo' }
+    const parent = bridge.registerTenant(base, true)
+    const threadFile = 'native://codex/first'
+    expect(JSON.stringify(await rpc(parent, 'tools/list'))).toContain('apex_terminal_read')
+    bridge.bindTenantRuntime(parent.tenantKey, 'codex:first', threadFile)
+    const call = (tenant: Tenant, name: string, args = {}) => rpc(tenant, 'tools/call', { name: `apex_${name}`, arguments: args })
+    const layout = { inspectorTab: 'design', inspectorOpen: true, sidebarOpen: false, reason: 'Show artboards' }
+    const foreground = [
+      ['design_open', { workspace: 'site', files: ['site.html'], preset: 'desktop' }], ['design_clear_pins', { ids: ['pin'] }],
+      ['design_close', {}], ['desktop_ui_set', layout],
+    ] as const
+    for (const [name, args] of foreground) {
+      expect(await call(parent, name, args)).toMatchObject({ result: { isError: false } })
+      if (name.startsWith('design_')) expect(design.call).toHaveBeenCalledWith({ cwd: base.cwd, sessionFile: threadFile }, { action: name.slice(7), ...args })
+    }
+    expect(desktopUi.set).toHaveBeenCalledWith(threadFile, layout)
+    expect(await call(parent, 'terminal_read')).toMatchObject({ result: { content: [{ text: 'output' }] } })
+    expect(terminals.readActive).toHaveBeenCalledWith(threadFile)
+    terminals.readActive.mockReturnValueOnce(undefined)
+    expect(await call(parent, 'terminal_read')).toMatchObject({ result: { isError: true, content: [{ text: 'No active terminal is open for this task.' }] } })
+    for (const [name, args] of [
+      ['design_export', { format: 'png', scale: 3 }], ['design_open', { files: ['../outside.html'] }], ['design_status', { action: 'close' }],
+      ['desktop_ui_set', { reason: 'no layout' }], ['desktop_ui_set', { view: 'design' }], ['desktop_ui_set', { inspectorOpen: true, sessionFile: 'other' }],
+    ] as const) expect(await call(parent, name, args)).toMatchObject({ error: { code: -32602 } })
+    for (const flags of [{ isChild: true }, { isSubagent: true }]) {
+      const sessionFile = 'native://codex/child'
+      const child = bridge.registerTenant({ ...base, ...flags, threadFile: sessionFile })
+      const listing = JSON.stringify(await rpc(child, 'tools/list'))
+      for (const [name, args] of foreground) {
+        expect(listing).not.toContain(`apex_${name}`)
+        expect(await call(child, name, args)).toMatchObject({ error: { code: -32602 } })
+      }
+      await call(child, 'desktop_ui_get')
+      expect(desktopUi.get).toHaveBeenCalledWith(sessionFile)
+      for (const [action, args] of [['status', {}], ['export', { workspace: 'site', format: 'png', scale: 2 }]] as const) {
+        await call(child, `design_${action}`, args)
+        expect(design.call).toHaveBeenCalledWith({ cwd: base.cwd, sessionFile }, { action, ...args })
+      }
+    }
+  })
+
+  it('requires a bound native session for session-scoped Design and Desktop UI tools and rejects empty clear_pins ids', async () => {
+    const design = { listWorkspaces: vi.fn(() => ({ workspaces: [] })), call: vi.fn(async () => ({ ok: true })) }
+    const desktopUi = { get: vi.fn(async () => ({ applied: true })), set: vi.fn(async () => ({ applied: true })) }
+    bridge = new ApexNativeMcpBridge({ design, desktopUi })
+    await bridge.start()
+    const unbound = bridge.registerTenant({ engine: 'codex-app-server', cwd: '/repo', sessionKey: 'pending' }, true)
+    for (const [name, args] of [
+      ['apex_design_status', {}],
+      ['apex_design_open', { workspace: 'site' }],
+      ['apex_design_clear_pins', { ids: ['p1'] }],
+      ['apex_design_close', {}],
+      ['apex_desktop_ui_get', {}],
+      ['apex_desktop_ui_set', { inspectorOpen: true }],
+    ] as const) {
+      expect(await rpc(unbound, 'tools/call', { name, arguments: args })).toMatchObject({ result: { isError: true } })
+    }
+    expect(design.call).not.toHaveBeenCalled()
+    expect(desktopUi.get).not.toHaveBeenCalled()
+    expect(desktopUi.set).not.toHaveBeenCalled()
+
+    bridge.bindTenantRuntime(unbound.tenantKey, 'codex:bound', 'native://codex/bound')
+    expect(await rpc(unbound, 'tools/call', { name: 'apex_design_clear_pins', arguments: { ids: [] } })).toMatchObject({ error: { code: -32602 } })
+    expect(design.call).not.toHaveBeenCalled()
   })
 
   it('denies direct management calls from children and supervised tenants', async () => {
@@ -138,6 +252,7 @@ describe('native session paths', () => {
     const nativeSessionId = '../thread/#a?% 日'
     const file = toNativeSessionFile(engine, nativeSessionId)
     expect(isNativeSessionFile(file)).toBe(true)
+    expect(canonicalSessionPath(file)).toBe(file)
     expect(parseNativeSessionFile(file)).toEqual({ engine, nativeSessionId })
   })
 

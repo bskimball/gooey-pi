@@ -103,7 +103,8 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
           current.activeRuntimeSessionFile,
           current.view,
         )
-        respond(true, activeInView ? undefined : 'session_not_active_in_view', snapshot)
+        const { activeSessionFile: _redacted, ...redactedSnapshot } = snapshot
+        respond(true, activeInView ? undefined : 'session_not_active_in_view', activeInView ? snapshot : redactedSnapshot)
         return
       }
 
@@ -113,7 +114,8 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
         current.activeRuntimeSessionFile,
         current.view,
       )) {
-        respond(false, 'session_not_active_in_view', snapshot)
+        const { activeSessionFile: _redacted, ...redactedSnapshot } = snapshot
+        respond(false, 'session_not_active_in_view', redactedSnapshot)
         return
       }
 

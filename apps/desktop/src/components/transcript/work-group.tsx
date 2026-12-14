@@ -6,6 +6,7 @@ import { useInstantMotion } from '../ContentMotion'
 import { Brain, CaretRight } from '../icons'
 import type { MessagePart } from '@/types/api'
 import { StatusMark } from '../activity/StatusMark'
+import { normalizeNativeToolName } from '@/lib/specialist-records'
 import { isEditTool } from './edit-diff'
 import { ImageParts } from './TranscriptImage'
 import { isSubagentTool, type SubagentPairs } from './subagent-lane'
@@ -23,6 +24,7 @@ interface WorkGroupProps {
   live: boolean
   subagents: SubagentPairs
   presentation?: 'summary' | 'current-step'
+  turnFailed?: boolean
 }
 
 /** Indices of the parts that render as their own timeline row. */
@@ -53,12 +55,27 @@ function pathArg(part: ToolCall): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-interface WorkSummary { label: string; running: boolean; failures: number; thoughtsOnly: boolean }
+export interface WorkSummary { label: string; running: boolean; failures: number; thoughtsOnly: boolean }
 
-function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean): WorkSummary {
+interface ToolStepRecord {
+  normalized: string
+  family: string | null
+  state: 'succeeded' | 'failed' | 'running'
+}
+
+function toolIdentity(name?: string): { normalized: string; family: string | null } {
+  const normalized = name ? normalizeNativeToolName(name).toLowerCase() : ''
+  if (!normalized) return { normalized: '', family: null }
+  if (isEditTool(normalized)) return { normalized, family: 'edit' }
+  if (isExploreTool(normalized)) return { normalized, family: 'explore' }
+  const kind = classifyTool(normalized)
+  return { normalized, family: kind === 'mcp' ? null : kind }
+}
+
+export function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean, turnFailed = false): WorkSummary {
   let thoughts = 0, searches = 0, commands = 0, tools = 0, questions = 0, messages = 0, compactions = 0
   let running = false
-  let failures = 0
+  const toolSteps: ToolStepRecord[] = []
   const reads = new Set<string>()
   const edits = new Set<string>()
   for (const index of steps) {
@@ -69,13 +86,19 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
       compactions += 1
       if (part.status === 'running') running = true
     } else if (part.type === 'toolResult') {
-      if (part.isError && !part.streaming) failures += 1
+      toolSteps.push({
+        ...toolIdentity(part.name),
+        state: part.streaming ? 'running' : part.isError ? 'failed' : 'succeeded',
+      })
       tools += 1
     } else if (part.type === 'toolCall') {
       const next = parts[index + 1]
       const result = next?.type === 'toolResult' ? next : undefined
       if (streaming && (!result || result.streaming)) running = true
-      if (result?.isError && !result.streaming) failures += 1
+      toolSteps.push({
+        ...toolIdentity(part.name),
+        state: !result || result.streaming ? 'running' : result.isError ? 'failed' : 'succeeded',
+      })
       if (part.title) {
         tools += 1
         continue
@@ -93,6 +116,27 @@ function summarizeWork(parts: MessagePart[], steps: number[], streaming: boolean
         else tools += 1
       }
     }
+  }
+  let failures = 0
+  for (let i = 0; i < toolSteps.length; i += 1) {
+    const step = toolSteps[i]
+    if (step.state !== 'failed') continue
+    let recovered = false
+    for (let j = i + 1; j < toolSteps.length; j += 1) {
+      const later = toolSteps[j]
+      const sameTool = Boolean(step.normalized && step.normalized === later.normalized)
+      const sameFamily = Boolean(step.family && step.family === later.family)
+      if (later.state === 'succeeded') {
+        if (sameTool || sameFamily || !turnFailed) {
+          recovered = true
+          break
+        }
+      } else if (streaming && later.state === 'running' && sameTool) {
+        recovered = true
+        break
+      }
+    }
+    if (!recovered) failures += 1
   }
   const phrases: string[] = []
   if (thoughts) phrases.push('thought')
@@ -119,7 +163,7 @@ function activeToolIndex(parts: MessagePart[]): number {
 }
 
 /** A tool-only disclosure between narrative boundaries; replies never enter its scroll region. */
-export function WorkGroup({ parts, showReasoning, showTools, streaming, live, subagents, presentation = 'summary' }: WorkGroupProps) {
+export function WorkGroup({ parts, showReasoning, showTools, streaming, live, subagents, presentation = 'summary', turnFailed = false }: WorkGroupProps) {
   const [open, setOpen] = useState(false)
   const instant = useInstantMotion()
   const bodyId = useId()
@@ -143,7 +187,7 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
 
   const current = presentation === 'current-step' && live ? steps.at(-1) : undefined
   const summarized = current === undefined ? steps : steps.slice(0, -1)
-  const summary = summarizeWork(parts, summarized, streaming)
+  const summary = summarizeWork(parts, summarized, streaming, turnFailed)
   const currentLabel = live && presentation === 'summary' ? activeWorkLabel(showTools ? parts : []) : undefined
   const latestStep = steps.at(-1)
   // Transition identity is the step, not its text: streamed args update the label in place.
