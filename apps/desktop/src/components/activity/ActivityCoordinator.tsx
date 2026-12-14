@@ -91,26 +91,39 @@ export function ActivityCoordinator({
 }: ActivityCoordinatorProps) {
   const instant = useInstantMotion()
   const native = harness === 'native'
-  const model = native ? lastSelectedModel : undefined
+  // Without a remembered key, wait for the catalog rather than letting the host guess the engine.
+  const [catalogModel, setCatalogModel] = useState<string>()
+  const model = native ? lastSelectedModel?.trim() || catalogModel : undefined
   // Leave the mode unset in App: the host restores each Chief's own policy, not the open worker's.
-  const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId, native ? { harness, model, permissionMode } : { harness })
+  const coordinator = useCoordinatorRuntime(bridge, controls?.onRecoverQuestion, spaceId, native ? { harness, model, permissionMode, waitForModel: model === undefined } : { harness })
   const { state, switchEngine } = coordinator
   const ready = state.phase === 'ready'
   const runtime = ready ? state.attachment.runtime : null
   const history = ready ? { session: state.attachment.session, messages: state.messages } : state.phase === 'opening' ? state.history : undefined
-  const reportError = useCallback((error: unknown) => controls?.reportError?.(error), [controls])
+  const reportError = useCallback(
+    (error: unknown) => {
+      // A failed catalog lookup must not leave the Chief stuck opening. The host can restore its saved engine.
+      if (native) setCatalogModel((current) => current ?? '')
+      controls?.reportError?.(error)
+    },
+    [controls, native],
+  )
   const onCrossEngineModelSwitch = useCallback((_engine: ResolvedEngineId, modelKey: string) => switchEngine(modelKey), [switchEngine])
   const provider = useProviderCatalog({
     bridge,
     harness,
     runtime,
     activeSession: ready ? state.attachment.session : undefined,
-    lastSelectedModel: model,
+    lastSelectedModel: native ? lastSelectedModel : undefined,
     rememberModel: native ? rememberModel : undefined,
     onCrossEngineModelSwitch: native ? onCrossEngineModelSwitch : undefined,
     syncRuntime: coordinator.syncRuntime,
     reportError,
   })
+  useEffect(() => {
+    if (!native || !provider.catalog) return
+    setCatalogModel(provider.catalog.models.find((candidate) => candidate.enabled !== false && candidate.available)?.key ?? '')
+  }, [native, provider.catalog])
   const changePermissionMode = async (mode: NativePermissionMode) => {
     if (!native || !bridge || !runtime || !ready || state.disconnected) return
     const response = await bridge.agent.command(runtime.runtimeId, { type: 'set_permission_mode', mode })

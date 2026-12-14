@@ -153,6 +153,52 @@ it('keeps Pi and Native warm attachments separate and reopens Native only for an
   }
 })
 
+it.each([
+  { outcome: 'available', expectedModel: 'antigravity/demo' },
+  { outcome: 'empty', expectedModel: undefined },
+  { outcome: 'rejected', expectedModel: undefined },
+])('waits for the Native catalog and opens Chief once with no remembered model ($outcome)', async ({ outcome, expectedModel }) => {
+  let resolveCatalog!: (value: unknown) => void
+  let rejectCatalog!: (error: Error) => void
+  const catalog = new Promise((resolve, reject) => {
+    resolveCatalog = resolve
+    rejectCatalog = reject
+  })
+  const open = vi.fn().mockResolvedValue({
+    attachmentId: 'native-chief',
+    eventSequence: 0,
+    session: { id: 'chief' },
+    messages: [],
+    pendingDialogs: [],
+    runtime: { runtimeId: 'native-chief', engine: 'antigravity-acp', model: { provider: 'antigravity', id: 'demo' } },
+  })
+  const bridge = {
+    agent: { onEvent: () => () => {} },
+    providers: { catalog: vi.fn(() => catalog) },
+    coordinator: { open, close: vi.fn().mockResolvedValue(true) },
+  } as unknown as ApexApi
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(<ActivityCoordinator bridge={bridge} harness="native" lastSelectedModel="" embedded />))
+    expect(open).not.toHaveBeenCalled()
+    await act(async () => {
+      if (outcome === 'rejected') return rejectCatalog(new Error('Catalog unavailable'))
+      if (outcome === 'empty') return resolveCatalog({ providers: [], models: [] })
+      resolveCatalog({
+        providers: [],
+        models: [
+          { key: 'codex/disabled', provider: 'codex', id: 'disabled', enabled: false, available: true },
+          { key: 'antigravity/demo', provider: 'antigravity', id: 'demo', name: 'Demo', available: true, availableThinkingLevels: ['medium'], input: ['text'] },
+        ],
+      })
+    })
+    expect(open).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(Function), expect.objectContaining({ harness: 'native' }))
+    expect(open.mock.calls[0][2].model).toBe(expectedModel)
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
 it('renders a styled error card when coordinator.open rejects and recovers on Try again', async () => {
   const errorMessage = 'Add an explicitly granted project to open the coordinator'
   const open = vi

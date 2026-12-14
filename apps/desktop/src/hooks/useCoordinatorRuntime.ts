@@ -119,8 +119,14 @@ function release(connection: Connection) {
   else connection.idleTimer = setTimeout(() => connection.close(), WARM_MS)
 }
 
-export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?: (runtimeId: string, event: Record<string, unknown>) => void, spaceId?: string, options?: CoordinatorOpenOptions) {
+export function useCoordinatorRuntime(
+  bridge: ApexApi | null,
+  onRecoverQuestion?: (runtimeId: string, event: Record<string, unknown>) => void,
+  spaceId?: string,
+  options?: CoordinatorOpenOptions & { waitForModel?: boolean },
+) {
   const harness = options?.harness ?? 'pi'
+  const waitForModel = options?.waitForModel ?? false
   const projectId = spaceId ?? 'global-chief'
   const key = `${harness}:${projectId}`
   const selection = useRef(options)
@@ -140,17 +146,17 @@ export function useCoordinatorRuntime(bridge: ApexApi | null, onRecoverQuestion?
   useLayoutEffect(() => {
     generationRef.current += 1
     setSending(false)
-    if (!bridge) {
+    if (!bridge || waitForModel) {
       setConnection(null)
       return
     }
     const { model, thinking, fast, permissionMode } = selection.current ?? {}
-    const acquired = acquire(bridge, key, spaceId, { harness, model: engineSwitch.current?.model ?? model, thinking, fast, permissionMode })
+    const acquired = acquire(bridge, key, spaceId, { harness, model: engineSwitch.current?.model ?? (model?.trim() || undefined), thinking, fast, permissionMode })
     acquired.recoverQuestion = (runtimeId, event) => recoverQuestionRef.current?.(runtimeId, event)
     setActionError(acquired, null)
     setConnection(acquired)
     return () => release(acquired)
-  }, [bridge, harness, key, revision, spaceId])
+  }, [bridge, harness, key, revision, spaceId, waitForModel])
 
   const subscribe = useCallback(
     (listener: () => void) => {
