@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { splitAnnotationBlock } from '@/lib/browser-annotations'
 import { splitCapabilityRouting } from '@/lib/capability-mentions'
 import { stripModelRoutingNote } from '@/lib/model-mentions'
@@ -16,6 +16,7 @@ import { styles } from './turn-minimap.stylex'
 interface Turn {
   id: string
   index: number
+  messageIndex: number
   preview: string
   visible: boolean
 }
@@ -44,21 +45,33 @@ interface Props {
   messages: TranscriptMessage[]
   hiddenCount: number
   scrollRef: RefObject<HTMLDivElement | null>
-  onRevealOlder(id: string): void
+  onRevealOlder(messageIndex: number): void
 }
 
-export function TurnMinimap({ messages, hiddenCount, scrollRef, onRevealOlder }: Props) {
+function isPrompt(message: TranscriptMessage) {
+  return message.role === 'user' && message.kind !== 'steer-read-marker'
+}
+
+function sameMinimap(prev: Props, next: Props) {
+  if (prev.scrollRef !== next.scrollRef || prev.onRevealOlder !== next.onRevealOlder || prev.hiddenCount !== next.hiddenCount) return false
+  if (prev.messages === next.messages) return true
+  if (prev.messages.length !== next.messages.length || prev.messages[prev.hiddenCount]?.id !== next.messages[next.hiddenCount]?.id) return false
+  // Streaming replaces assistant rows. Only prompt identity and position affect the ticks.
+  return prev.messages.every((message, i) => message === next.messages[i] || (!isPrompt(message) && !isPrompt(next.messages[i])))
+}
+
+export const TurnMinimap = memo(function TurnMinimap({ messages, hiddenCount, scrollRef, onRevealOlder }: Props) {
   const turns = useMemo(() => {
     const result: Turn[] = []
     messages.forEach((message, i) => {
-      if (message.role === 'user' && message.kind !== 'steer-read-marker') {
-        result.push({ id: message.id, index: result.length, preview: promptPreview(message), visible: i >= hiddenCount })
+      if (isPrompt(message)) {
+        result.push({ id: message.id, index: result.length, messageIndex: i, preview: promptPreview(message), visible: i >= hiddenCount })
       }
     })
     return result
   }, [messages, hiddenCount])
   return turns.length < 2 ? null : <TickRail turns={turns} scrollRef={scrollRef} onRevealOlder={onRevealOlder} firstMessageId={messages[hiddenCount]?.id} />
-}
+}, sameMinimap)
 
 function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Props, 'scrollRef' | 'onRevealOlder'> & { turns: Turn[]; firstMessageId?: string }) {
   const instant = useInstantMotion()
@@ -166,7 +179,7 @@ function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Prop
             onClick={() => {
               if (!turn.visible) {
                 setPendingId(turn.id)
-                onRevealOlder(turn.id)
+                onRevealOlder(turn.messageIndex)
                 return
               }
               setPendingId(null)

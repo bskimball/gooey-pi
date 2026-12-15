@@ -139,7 +139,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
             <button type="button" disabled={suggestionsDisabled} onClick={() => onSuggestion('Run the test suite')}>Run the test suite</button>
           </div>
         </div> : null}
-        {hiddenCount > 0 ? <button type="button" className={`transcript__show-earlier ${stylex.props(transcriptStyles.transcriptShowEarlier).className ?? ""}`} onClick={showEarlier}>Show {Math.min(250, hiddenCount)} earlier messages</button> : null}
+        {hiddenCount > 0 ? <button type="button" className={`transcript__show-earlier ${stylex.props(transcriptStyles.transcriptShowEarlier).className ?? ""}`} onClick={() => showEarlier(hiddenCount - 1)}>Show {Math.min(250, hiddenCount)} earlier messages</button> : null}
         {visibleMessages.map((message, messageIndex) => {
           // The prompt line carries its turn's outcome, borrowed from every assistant segment
           // before the following prompt: steering and compaction can split one turn into several.
@@ -185,11 +185,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
     {!hidden && !loading && !isPinned && visibleMessages.length > 0 ? (
       <LatestOutput live={live} newOutput={newOutput} latest={visibleMessages.at(-1)} showTools={showTools} showReasoning={showReasoning} onJump={scrollToBottom} />
     ) : null}
-    {!hidden && !loading ? <TurnMinimap messages={groupedMessages} hiddenCount={hiddenCount} scrollRef={scrollRef} onRevealOlder={(id) => {
-      const target = groupedMessages.findIndex((message) => message.id === id)
-      // Batch the scroller's existing 250-message increments, only as far back as this prompt.
-      if (target >= 0) for (let start = hiddenCount; start > target; start -= 250) showEarlier()
-    }} /> : null}
+    {!hidden && !loading ? <TurnMinimap messages={groupedMessages} hiddenCount={hiddenCount} scrollRef={scrollRef} onRevealOlder={showEarlier} /> : null}
     {!hidden && !loading && !sessionActions && !externalScrollRef ? <TurnNavigator scrollRef={scrollRef} active={active} /> : null}
     {!hidden && showPinnedChanges && git.files.length ? <div className={`transcript-changes-pin ${stylex.props(workbenchStyles.transcriptChangesPin, transcriptStyles.transcriptChangesPin).className ?? ""}`}><ChangesCard git={git} onOpenChanges={onOpenChanges} /></div> : null}
   </SubagentContext.Provider></WorkspaceImageContext.Provider></BrowserReferenceContext.Provider>

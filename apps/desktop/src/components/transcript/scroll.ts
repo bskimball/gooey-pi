@@ -109,7 +109,14 @@ export function useTranscriptScroll(
     pinToBottom()
   }, [pinToBottom, scrollRef])
 
-  const showEarlier = () => setVisibleLimit((limit) => Math.min(messages.length, limit + 250))
+  const messageCount = messages.length
+  const showEarlier = useCallback((targetIndex: number) => {
+    // Reveal whole pages through the requested prompt in one state update.
+    setVisibleLimit((limit) => {
+      const pages = Math.ceil((messageCount - limit - targetIndex) / 250)
+      return pages > 0 ? Math.min(messageCount, limit + pages * 250) : limit
+    })
+  }, [messageCount])
   const newOutput = pausedAt !== null && (pausedAt.live || pausedAt.lastId !== lastId)
   return { announcement, hiddenCount, isPinned: pausedAt === null, live, newOutput, scrollRef, scrollToBottom, showEarlier, updatePinnedState, visibleMessages }
 }

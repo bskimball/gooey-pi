@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
+import { TurnMinimap } from '../../apps/desktop/src/components/transcript/TurnMinimap'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -14,6 +15,34 @@ const prompt = (id: string, text: string): TranscriptMessage => ({ id, role: 'us
 const marker = (i: number): TranscriptMessage => ({ ...prompt(`read-${i}`, 'Read by agent'), kind: 'steer-read-marker' })
 
 describe('turn minimap', () => {
+  it('skips settled prompts while streaming but refreshes edits and replacements at the same index', async () => {
+    const container = document.createElement('main')
+    const root = createRoot(container)
+    const scrollRef = { current: null }
+    const onRevealOlder = vi.fn()
+    const readRole = vi.fn(() => 'user' as const)
+    const first = { ...prompt('first', 'Start'), get role() { return readRole() } }
+    const second = prompt('second', 'Continue')
+    const render = (middle: TranscriptMessage, text: string) => act(async () => {
+      const messages: TranscriptMessage[] = [first, middle, { id: 'answer', role: 'assistant', streaming: true, parts: [{ type: 'text', text }] }]
+      root.render(<TurnMinimap messages={messages} hiddenCount={0} scrollRef={scrollRef} onRevealOlder={onRevealOlder} />)
+    })
+    try {
+      await render(second, 'A')
+      readRole.mockClear()
+      await render(second, 'AB')
+      expect(readRole).not.toHaveBeenCalled()
+      await render(prompt('second', 'Edited'), 'AB')
+      expect(container.querySelectorAll('button')[1].getAttribute('aria-label')).toBe('Turn 2 of 2: Edited')
+      await render(marker(1), 'AB')
+      expect(container.querySelector('nav')).toBeNull()
+      await render(second, 'AB')
+      expect(container.querySelectorAll('button')).toHaveLength(2)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
   it('stays out of empty and one-prompt transcripts, including those with steering receipts', () => {
     for (const messages of [[], [prompt('first', 'Start'), marker(1)]]) {
       expect(renderToStaticMarkup(<Transcript {...props} messages={messages} />)).not.toContain('Conversation turns')
