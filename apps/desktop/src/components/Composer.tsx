@@ -1657,6 +1657,7 @@ export const Composer = memo(function Composer({
 						) : (
 							<ComposerSubmit
 								busy={busy}
+								admitting={Boolean(admitting)}
 								disabled={Boolean(submitDisabled)}
 								instant={instant}
 								enterAction={messageEnterAction}

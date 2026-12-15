@@ -1,12 +1,14 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion, type Transition } from 'motion/react'
+import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useTransform, type Transition } from 'motion/react'
+import { useLayoutEffect, type Ref } from 'react'
 import type { MessageEnterAction, PromptDeliveryIntent } from '@/types/api'
 import { detectRendererPlatform, shortcutLabel } from '@/lib/platform-shortcuts'
-import { ArrowUp, Square } from './icons'
+import { ArrowUp } from './icons'
 import { styles } from './composer.stylex'
 
 interface ComposerSubmitProps {
   busy: boolean
+  admitting: boolean
   disabled: boolean
   instant: boolean
   enterAction: MessageEnterAction
@@ -77,70 +79,92 @@ export function ComposerShortcutHint({ visible, instant, enterAction }: Composer
   )
 }
 
-/** Single animated Send/Steer action paired with a trailing Stop button while a run is busy. */
-export function ComposerSubmit({
-  busy,
+// In a 32px button the arrow's shoulders fold into the top edge while the shaft widens.
+function submitPath(t: number) {
+  const top = 10.5 + 2.25 * t
+  const bottom = 21.5 - 2.25 * t
+  const side = 4.5 - 1.25 * t
+  const shoulder = 15 - 2.25 * t
+  const joint = top + 1.6 * Math.sin(t * Math.PI)
+  const width = 3.25 * (1 - (1 - t) ** 2)
+  return `M16 ${top} L${16 + side} ${shoulder} L${16 + width} ${joint} V${bottom} H${16 - width} V${joint} L${16 - side} ${shoulder} Z`
+}
+
+function AnimatedSubmitPath({ target }: { target: number }) {
+  const progress = useMotionValue<number>(target)
+  const path = useTransform(progress, submitPath)
+  useLayoutEffect(() => {
+    const distance = Math.abs(target - progress.get())
+    if (!distance) return
+    const tween = animate(progress, target, { duration: 0.22 * distance, ease: [1 / 3, 0, 2 / 3, 1] })
+    return () => tween.stop()
+  }, [progress, target])
+  return <motion.path d={path} />
+}
+
+function FollowUpButton({
+  ref,
   disabled,
   instant,
   enterAction,
   slideTransition,
   onSubmit,
-  onStop,
-}: ComposerSubmitProps) {
+}: Omit<ComposerSubmitProps, 'busy' | 'admitting' | 'onStop'> & { ref?: Ref<HTMLButtonElement> }) {
   const copy = busyShortcutCopy(enterAction)
-  const submitIntent: PromptDeliveryIntent = busy ? copy.primaryIntent : 'queue'
-  const press = instant || disabled ? undefined : { scale: 0.96 }
+  const present = useIsPresent()
+  return (
+    <motion.button
+      ref={ref}
+      type="button"
+      {...stylex.props(styles.actionSize, styles.send, disabled ? styles.sendDisabled : enterAction === 'steer' && styles.steer)}
+      aria-label={copy.primaryLabel}
+      aria-description={copy.buttonDescription}
+      aria-keyshortcuts="Enter"
+      title={copy.buttonTitle}
+      inert={!present}
+      disabled={disabled}
+      initial={instant ? false : { opacity: 0, x: 32 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={instant ? undefined : { opacity: 0, x: 32 }}
+      transition={{ x: slideTransition, opacity: { duration: instant ? 0 : 0.14, ease: [0.2, 0, 0, 1] } }}
+      whileTap={instant || disabled ? undefined : { scale: 0.96 }}
+      onClick={() => onSubmit(copy.primaryIntent)}
+    >
+      <ArrowUp size={16} aria-hidden="true" />
+    </motion.button>
+  )
+}
+
+export function ComposerSubmit({ busy, admitting, onStop, ...props }: ComposerSubmitProps) {
+  const { disabled, instant, onSubmit } = props
+  const unavailable = !busy && disabled
+  const target = busy ? 1 : 0
   return (
     <>
+      <AnimatePresence mode="popLayout" initial={false} anchorX="right">
+        {busy ? <FollowUpButton key="follow-up" {...props} /> : null}
+      </AnimatePresence>
       <motion.button
         type="button"
-        layout={instant ? false : 'position'}
-        transition={{ layout: slideTransition, scale: { duration: 0.11, ease: 'easeOut' } }}
-        whileTap={press}
-        {...stylex.props(styles.actionSize, styles.send, busy && enterAction === 'steer' && styles.steer)}
-        aria-label={busy ? copy.primaryLabel : 'Send message'}
-        aria-description={busy ? copy.buttonDescription : undefined}
-        aria-keyshortcuts={busy ? 'Enter' : undefined}
-        title={busy ? copy.buttonTitle : undefined}
-        disabled={disabled}
-        onClick={() => onSubmit(submitIntent)}
+        transition={{ scale: { duration: 0.11, ease: 'easeOut' } }}
+        whileTap={instant || unavailable ? undefined : { scale: 0.96 }}
+        {...stylex.props(
+          styles.actionSize,
+          styles.send,
+          styles.submit,
+          unavailable && !admitting && styles.sendDisabled,
+          busy && styles.stop,
+          instant && styles.instant,
+        )}
+        aria-label={busy ? 'Stop Pi' : 'Send message'}
+        title={busy ? 'Stop this run' : undefined}
+        disabled={unavailable}
+        onClick={busy ? onStop : () => onSubmit('queue')}
       >
-        <ArrowUp size={16} aria-hidden="true" />
+        <svg width="16" height="16" viewBox="8 8 16 16" fill="currentColor" stroke="currentColor" strokeLinejoin="round" aria-hidden="true">
+          {instant ? <path d={submitPath(target)} /> : <AnimatedSubmitPath target={target} />}
+        </svg>
       </motion.button>
-      <AnimatePresence mode="popLayout" initial={false} anchorX="right">
-        {busy ? (
-          <motion.button
-            key="stop-run"
-            type="button"
-            {...stylex.props(styles.actionSize, styles.send, styles.stop)}
-            aria-label="Stop Pi"
-            title="Stop this run"
-            initial={instant ? false : { opacity: 0, scale: 0.72, x: 6 }}
-            animate={{
-              opacity: 1,
-              scale: 1,
-              x: 0,
-              pointerEvents: 'auto',
-              transition: instant ? { duration: 0 } : { type: 'spring', duration: 0.26, bounce: 0, delay: 0.04 },
-            }}
-            exit={
-              instant
-                ? undefined
-                : {
-                    opacity: 0,
-                    scale: 0.72,
-                    x: 0,
-                    pointerEvents: 'none',
-                    transition: { duration: 0.12, ease: [0.2, 0, 0, 1] },
-                  }
-            }
-            whileTap={instant ? undefined : { scale: 0.96 }}
-            onClick={onStop}
-          >
-            <Square {...stylex.props(styles.stopIcon)} size={10} fill="currentColor" aria-hidden="true" />
-          </motion.button>
-        ) : null}
-      </AnimatePresence>
     </>
   )
 }

@@ -2,9 +2,10 @@ import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { inspectorTabMarker, styles } from 'apex-ui/styles/inspector.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
 import type { InspectorTab } from '@/types/api'
 import { X } from '../icons'
+import { InspectorWindowContext } from '../InspectorWindow'
 import { IconButton } from '../ui'
 import { inspectorTabs } from './tabs'
 
@@ -123,6 +124,7 @@ function TabSlot({ children, instant, ref, onClose }: { children: ReactNode; ins
 }
 
 export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, instant, instantIndicator, onSelect, onClose }: TabStripProps) {
+  const { popup } = useContext(InspectorWindowContext)
   const indicatorId = useId()
   const list = useRef<HTMLDivElement>(null)
   const lastInput = useRef<FocusMode>('keyboard')
@@ -130,8 +132,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
   // Track the active input modality so DropdownMenu's synthetic pointer clicks
   // (which dispatch `click` with `detail: 0`) do not paint a keyboard focus ring.
   useEffect(() => {
-    const doc = list.current?.ownerDocument
-    if (!doc) return
+    const doc = popup?.document ?? document
     const onPointerDown = () => { lastInput.current = 'pointer' }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.altKey || event.ctrlKey || event.key === 'Shift') return
@@ -143,7 +144,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [])
+  }, [popup])
   // Focus the replacement even when the last menu selection removes its own trigger,
   // while keeping pointer selections free of a keyboard focus ring.
   useLayoutEffect(() => {
@@ -217,12 +218,21 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
       </div>
       {unopened.length > 0 ? (
         <DropdownMenu
+          key={popup ? 'detached' : 'docked'}
           presentation="popover"
           placement="below"
           alignment="start"
           menuWidth={160}
           renderTrigger={(props) => (
-            <IconButton {...props} label="Add inspector tab" size="small" xstyle={[addButtonStyles.button, props['aria-expanded'] && addButtonStyles.buttonOpen]}>
+            <IconButton
+              {...props}
+              // Astryx tracks in-flight presses in the opener. In the popup, open on click
+              // so native light dismiss cannot close the popover on the same pointerup.
+              onPointerDown={popup ? undefined : props.onPointerDown}
+              label="Add inspector tab"
+              size="small"
+              xstyle={[addButtonStyles.button, props['aria-expanded'] && addButtonStyles.buttonOpen]}
+            >
               <svg {...stylex.props(addButtonStyles.glyph)} width={20} height={20} viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">
                 <circle cx="10" cy="10" r="9.25" fill="var(--inspector-add-bg, var(--surface-subtle))" stroke="var(--edge)" strokeWidth="1" />
                 <path d="M10 6.25V13.75M6.25 10H13.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />

@@ -1,0 +1,16 @@
+{
+  "name": "submit-motion",
+  "createdAt": 1797370567981,
+  "updatedAt": 1797370632640,
+  "frames": [
+    {
+      "file": "index.html",
+      "kind": "html",
+      "label": "Composer · Submit ↔ Stop",
+      "x": -124,
+      "y": -123,
+      "width": 880,
+      "height": 704
+    }
+  ]
+}

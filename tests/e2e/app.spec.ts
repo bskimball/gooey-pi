@@ -2704,6 +2704,24 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(page.locator('.file-changes')).toContainText('No unstaged changes.')
   })
 
+  test('keeps the detached inspector tab menu open after pointer release', async () => {
+    await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
+    const popup = await detachInspector()
+    const add = popup.getByRole('button', { name: 'Add inspector tab' })
+    const menu = popup.getByRole('menu')
+    await add.click({ delay: 100 })
+    await expect(menu).toBeVisible()
+    await add.click()
+    await expect(menu).toBeHidden()
+    await add.press('ArrowDown')
+    await expect(menu).toBeVisible()
+    await popup.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    await addInspectorTab(popup, 'Files')
+    await popup.getByRole('button', { name: 'Dock inspector' }).click()
+    await addInspectorTab(page, 'Changes')
+  })
+
   test('detaches the live inspector and docks it from either window control', async () => {
     await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
     const detach = page.getByRole('button', { name: 'Detach inspector', exact: true })

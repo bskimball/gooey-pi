@@ -556,6 +556,32 @@ describe('Composer submission lifecycle', () => {
     })
   }
 
+  it('morphs the same submit button into an enabled Stop and restores the draft action on return', async () => {
+    const send = vi.fn(async () => undefined)
+    const onStop = vi.fn()
+    renderComposer(send)
+    const action = container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!
+    const glyph = action.querySelector('path')!
+    const arrow = glyph.getAttribute('d')
+    expect(action.disabled).toBe(true)
+
+    renderComposer(send, true, true, 'queue', { onStop })
+    expect(container.querySelector('[aria-label="Stop Pi"]')).toBe(action)
+    expect(action.querySelector('path')).toBe(glyph)
+    expect(glyph.getAttribute('d')).not.toBe(arrow)
+    await act(async () => action.click())
+    expect(onStop).toHaveBeenCalledOnce()
+    expect(send).not.toHaveBeenCalled()
+
+    await setDraft('Next message')
+    renderComposer(send, true, false, 'queue', { onStop })
+    expect(container.querySelector('[aria-label="Send message"]')).toBe(action)
+    expect(glyph.getAttribute('d')).toBe(arrow)
+    await act(async () => action.click())
+    expect(send).toHaveBeenCalledWith('Next message', [], 'queue')
+    expect(onStop).toHaveBeenCalledOnce()
+  })
+
   it('shows a single primary submit action, Stop control, and readable alternate-shortcut hint while busy', async () => {
     const send = renderComposer(vi.fn(async () => undefined), true, true)
     const steer = container.querySelector<HTMLButtonElement>('[aria-label="Steer this run"]')

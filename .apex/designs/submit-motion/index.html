@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="apex-artboard" content="880x704" data-label="Composer · Submit ↔ Stop">
+  <title>Submit ↔ Stop</title>
+  <style>
+    @font-face {
+      font-family: Figtree;
+      src: url(./figtree.woff2) format("woff2");
+      font-weight: 300 900;
+    }
+  </style>
+  <link rel="stylesheet" href="./motion.css">
+</head>
+<body>
+<div id="board">
+  <header>
+    <svg class="logo" viewBox="0 0 128 128" fill="currentColor" aria-hidden="true">
+      <path d="M3 114C10 77 35 33 78 7C73 63 91 88 125 114H87C71 96 63 76 59 52C44 68 35 89 31 114Z"/>
+      <path fill="#38bdf8" d="M3 110Q29 70 63 82Q96 93 121 74Q102 107 68 101C43 95 30 94 3 110Z"/>
+      <circle cx="100" cy="57" r="7.2" fill="#7dd3fc"/>
+    </svg>
+    <h1>Submit <svg class="icon" viewBox="0 0 24 24" aria-label="to and from"><path d="M3 8H21L16 3M21 16H3L8 21"/></svg> Stop</h1>
+    <span class="speed-label">Speed</span>
+    <div class="speeds" role="group" aria-label="Playback speed">
+      <button data-rate=".25" aria-pressed="false">0.25×</button>
+      <button data-rate=".5" aria-pressed="true">0.5×</button>
+      <button data-rate="1" aria-pressed="false">1×</button>
+    </div>
+    <button id="theme" aria-label="Dark mode" aria-pressed="false" title="Switch theme">
+      <svg class="icon moon" viewBox="0 0 24 24"><path d="M21 14a9.2 9.2 0 0 1-11-11 9.3 9.3 0 1 0 11 11Z"/></svg>
+      <svg class="icon sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg>
+    </button>
+  </header>
+  <div class="columns labels">
+    <span>Transition</span><span>Detail · 2.5×</span><span>Composer · 32 px</span>
+  </div>
+  <main></main>
+  <template id="study">
+    <section class="columns">
+      <div class="study">
+        <div class="name"><span class="number"></span><h2></h2><span class="duration"></span></div>
+        <div class="film" aria-hidden="true"></div>
+      </div>
+      <div class="grid">
+        <button class="detail"></button>
+      </div>
+      <div class="composer">
+        <div class="prompt">Review the latest changes</div>
+        <div class="placeholder">Send a follow-up…</div>
+        <div class="bar">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M3 12h18M12 3v18"/></svg>
+          <svg class="icon" viewBox="0 0 24 24"><path d="m4 6 7 6-7 6m8 0h9"/></svg>
+          <i></i>
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="9" cy="7" r="2.3"/><circle cx="15" cy="17" r="2.3"/><path d="M3 7h3.7m4.6 0H21M3 17h9.7m4.6 0H21"/></svg>
+          <div class="tools">
+            <svg class="icon mic" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="14" rx="4"/><path d="M5 12a7 7 0 0 0 14 0m-7 0v3"/></svg>
+          </div>
+          <button class="actual"></button>
+        </div>
+      </div>
+    </section>
+  </template>
+  <footer>
+    <button id="play" aria-label="Pause loop">
+      <svg class="pause" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg>
+      <svg class="play" viewBox="0 0 16 16" fill="currentColor"><path d="M3 2Q3 .5 4.5 1.5L14 7Q15.5 8 14 9L4.5 14.5Q3 15.5 3 14Z"/></svg>
+    </button>
+    <button data-end="0">Submit</button>
+    <input aria-label="Transition progress" type="range" min="0" max="1000" value="0">
+    <button data-end="1">Stop</button>
+  </footer>
+</div>
+  <script src="./motion.js"></script>
+</body>
+</html>
