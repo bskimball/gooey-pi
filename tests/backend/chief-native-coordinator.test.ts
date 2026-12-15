@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ApexModelCatalog, HarnessId, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
+import type { ApexEventEnvelope, ApexModelCatalog, HarnessId, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
+import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
 import { configureGooeyPiAgentMessageSigning } from 'apex-core/collaboration/message-envelope'
 import type { AgentRpcManager } from '../../apps/desktop/electron/main/agent-rpc'
 import { AgentCollaborationBridge } from '../../apps/desktop/electron/main/collaboration/agent-bridge'
@@ -454,4 +455,30 @@ it('binds a missing Chief review to its harness and preserves supervision when a
   await expect(handoffs.send(piPeer.id, { ...draft, targetSessionId: saved?.sessionId, reviewToken: saved?.reviewToken }, undefined, vi.fn())).resolves.toMatchObject({ target: record.target })
   expect(openCodex).toHaveBeenCalledTimes(2)
   expect(openCodex).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: runtime.sessionId, permissionMode: 'supervised' }))
+})
+
+it('publishes desktop_user_message for Native Chief prompts so live transcripts show sent messages', async () => {
+  const { native, coordinator, codexRuntimes } = await fixture()
+  const sinkEvents: ApexEventEnvelope[] = []
+  const subEvents: ApexEventEnvelope[] = []
+  native.setEventSink((envelope) => sinkEvents.push(envelope))
+  native.subscribe((envelope) => subEvents.push(envelope))
+
+  const chief = await coordinator.open(1, undefined, undefined, { harness: 'native', model: 'codex/gpt-6.3-astra' })
+  await native.command(chief.runtime.runtimeId, { type: 'attached_prompt', message: 'Check the build status' })
+
+  const runtime = codexRuntimes.get(chief.runtime.runtimeId)!
+  runtime.isStreaming = true
+  await native.command(chief.runtime.runtimeId, { type: 'attached_prompt', message: 'Also check tests' })
+  runtime.isStreaming = false
+
+  const liveEvents = sinkEvents.filter((envelope) => envelope.runtimeId === chief.runtime.runtimeId && (envelope.sequence ?? 0) > chief.eventSequence)
+  expect(liveEvents).toEqual(subEvents.filter((envelope) => envelope.runtimeId === chief.runtime.runtimeId && (envelope.sequence ?? 0) > chief.eventSequence))
+  expect(liveEvents.filter((envelope) => envelope.event.type === 'desktop_user_message')).toHaveLength(2)
+
+  const transcript = replayApexEvents(chief.messages, liveEvents.map((envelope) => envelope.event))
+  expect(transcript.filter((message) => message.role === 'user').map((message) => message.parts)).toEqual([
+    [{ type: 'text', text: 'Check the build status' }],
+    [{ type: 'text', text: 'Also check tests' }],
+  ])
 })

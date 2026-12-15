@@ -581,6 +581,7 @@ export class NativeHarnessManager {
       }
       return
     }
+    let normalized: Record<string, unknown> | undefined
     if (live) {
       if (event.type === 'agent_start' || event.type === 'message_update' || event.type === 'message_end' || event.type === 'agent_end') live.admit?.()
       live.turn = trackTurn(live.turn, event)
@@ -594,7 +595,7 @@ export class NativeHarnessManager {
         }
         return
       }
-      live.projection.apply(event)
+      normalized = live.projection.apply(event)
       if (event.type === 'agent_end' || event.type === 'runtime_exit') {
         live.projection.dialogs.clear()
         live.retryOverflow = undefined
@@ -622,6 +623,11 @@ export class NativeHarnessManager {
       event: event.type === 'runtime_exit' && live ? { ...event, sessionFile: live.threadFile } : event }
     this.eventSink(native)
     for (const subscriber of this.subscribers) subscriber(native)
+    if (normalized) {
+      const normalizedEnvelope = { runtimeId, harness: 'native' as const, event: normalized, sequence: ++this.eventSequence }
+      this.eventSink(normalizedEnvelope)
+      for (const subscriber of this.subscribers) subscriber(normalizedEnvelope)
+    }
     // Deliver the exit before a catalog refresh can mistake a detached, failed turn for completion.
     if (event.type === 'runtime_exit' && live && !this.childFiles.has(live.threadFile)) this.sessionsChanged(live.threadFile)
   }
