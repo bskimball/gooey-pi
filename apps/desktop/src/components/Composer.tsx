@@ -81,7 +81,7 @@ import { arrivalMotionProps, useInstantMotion } from "./ContentMotion";
 import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
-import { NativeEngineDockChip, NativePermissionToggle } from "./NativeEngineControl";
+import { NativeEngineDockChip, NativePermissionToggle, SessionHarnessChip } from "./NativeEngineControl";
 import { ExtensionTabPill } from "./ExtensionTabControls";
 import {
 	ArrowUp,
@@ -118,6 +118,8 @@ import { composerMarker, styles } from './composer.stylex';
 import { ComposerBusyIndicator } from './ComposerBusyIndicator';
 
 interface ComposerProps {
+	promptPrediction?: string;
+	onDismissPrediction?(): void;
 	handoffSessionId?: string;
 	busy: boolean;
 	admitting?: boolean; // agent-turn isSubmissionAdmitting
@@ -136,6 +138,8 @@ interface ComposerProps {
 	/** Agent short name for inline copy. */
 	shortName?: string;
 	harness?: HarnessId;
+	activeSession?: SessionRecord;
+	onOpenSessionInHarness?(session: SessionRecord, targetHarness: HarnessId): void;
 	runtimeId?: string;
 	permissionMode?: NativePermissionMode;
 	onChangePermissionMode?(mode: NativePermissionMode): Promise<void> | void;
@@ -230,6 +234,8 @@ function resolveDroppedFilePath(file: File): string {
 
 export const Composer = memo(function Composer({
 	busy,
+	promptPrediction,
+	onDismissPrediction,
 	handoffSessionId,
 	admitting = false,
 	loading = false,
@@ -245,6 +251,8 @@ export const Composer = memo(function Composer({
 	agentName = "Pi",
 	shortName = "Pi",
 	harness = "pi",
+	activeSession,
+	onOpenSessionInHarness,
 	runtimeId,
 	permissionMode,
 	onChangePermissionMode,
@@ -314,7 +322,10 @@ export const Composer = memo(function Composer({
 	const dockRef = useRef<HTMLDivElement>(null);
 	const isNative = harness === "native" || isNativeModelKey(model);
 	const showNativeControls = isNative;
-	const showUtilities = showNativeControls || executingModel?.isFallback;
+	const showHarnessConvert = Boolean(
+		activeSession && activeSession.role !== "coordinator" && onOpenSessionInHarness,
+	);
+	const showUtilities = showNativeControls || executingModel?.isFallback || showHarnessConvert;
 	const [localPermissionMode, setLocalPermissionMode] =
 		useState<NativePermissionMode>(() => permissionMode ?? "full");
 	useEffect(() => {
@@ -1005,14 +1016,15 @@ export const Composer = memo(function Composer({
 			enterAction={messageEnterAction}
 		/>
 	);
+	const emptyContext = images.length === 0 && unsupportedFiles.length === 0 &&
+		visibleSelections.length === 0 && designPins.length === 0 &&
+		!terminalSelection?.text && excerpts.length === 0;
+	const prediction = value === "" && emptyContext && !menu && !queuedMessages.length &&
+		!busy && !admitting && !loading && !disabled && !processingImages && !processingSelection &&
+		dictation.state === "idle" && engineForModelKey(model) === "codex-app-server"
+		? promptPrediction : undefined;
 	const submitDisabled =
-		(!value.trim() &&
-			images.length === 0 &&
-			unsupportedFiles.length === 0 &&
-			visibleSelections.length === 0 &&
-			designPins.length === 0 &&
-			!terminalSelection?.text &&
-			excerpts.length === 0) ||
+		(!value.trim() && emptyContext) ||
 		processingImages ||
 		(!busy && admitting) ||
 		loading ||
@@ -1209,7 +1221,7 @@ export const Composer = memo(function Composer({
 						rows={2}
 						style={{ fieldSizing: "content" }}
 						placeholder={
-							disabled
+							prediction ? `${prediction}  ·  Tab to accept` : disabled
 								? "Add a project to begin"
 								: loading
 									? "Loading session…"
@@ -1222,9 +1234,9 @@ export const Composer = memo(function Composer({
 												: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
 						}
 						aria-label={`Message ${shortName}`}
-						aria-description={busy ? busyShortcutCopy(messageEnterAction).description : undefined}
+						aria-description={prediction ? `Suggestion: ${prediction}. Press Tab to insert or Escape to dismiss.` : busy ? busyShortcutCopy(messageEnterAction).description : undefined}
 						role="combobox"
-						aria-autocomplete="list"
+						aria-autocomplete={prediction ? "both" : "list"}
 						aria-expanded={Boolean(menu && suggestions.length)}
 						aria-controls={menu ? menuId : undefined}
 						aria-activedescendant={
@@ -1307,6 +1319,15 @@ export const Composer = memo(function Composer({
 							) {
 								event.preventDefault();
 								chooseSuggestion(activeSuggestion);
+								return;
+							}
+							if (prediction && event.currentTarget.value === "" &&
+								(event.key === "Tab" || event.key === "Escape") &&
+								!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+								!event.nativeEvent.isComposing && !event.defaultPrevented) {
+								event.preventDefault();
+								onDismissPrediction?.();
+								if (event.key === "Tab") setDraft(prediction);
 								return;
 							}
 							const intent = messageActionForKey(
@@ -1657,23 +1678,29 @@ export const Composer = memo(function Composer({
 						{...arrivalMotionProps(instant, true)}
 						exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
 					>
-						{showNativeControls && (
-							<div role="group" aria-label="Native engine and permissions" {...stylex.props(styles.nativeControls)}>
-								<NativeEngineDockChip
-									model={model}
-									onClick={() => {
-										setMenu(null);
-										setSettingsOpen(true);
-									}}
-								/>
-								<NativePermissionToggle
-									mode={effectivePermissionMode}
-									disabled={Boolean(disabled || loading)}
-									onToggle={handlePermissionModeChange}
-								/>
-							</div>
-						)}
-						<ExecutingModelChip executingModel={executingModel ?? undefined} />
+						<div {...stylex.props(styles.utilitiesStart)}>
+							{showNativeControls && (
+								<div role="group" aria-label="Native engine and permissions" {...stylex.props(styles.nativeControls)}>
+									<NativeEngineDockChip
+										model={model}
+										onClick={() => {
+											setMenu(null);
+											setSettingsOpen(true);
+										}}
+									/>
+									<NativePermissionToggle
+										mode={effectivePermissionMode}
+										disabled={Boolean(disabled || loading)}
+										onToggle={handlePermissionModeChange}
+									/>
+								</div>
+							)}
+							<SessionHarnessChip
+								session={activeSession}
+								onOpenSessionInHarness={onOpenSessionInHarness}
+							/>
+							<ExecutingModelChip executingModel={executingModel ?? undefined} />
+						</div>
 						{shortcutHint}
 					</motion.div>
 				)}

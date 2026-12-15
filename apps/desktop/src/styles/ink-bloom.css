@@ -60,6 +60,13 @@
     mask-image: linear-gradient(140deg, transparent 14%, black 54%);
   }
 
+  /* Keep the header and primary nav aligned with the list backdrop so the
+     scroll container's ink-bloom mask doesn't create a shade seam below the menu links. */
+  .sidebar__titlebar,
+  .sidebar__primary {
+    background-color: color-mix(in srgb, var(--sidebar) calc(var(--ink-bloom-strength, 0) * 100%), transparent);
+  }
+
   /* Fade the pigment behind the actual list, leaving the space below it clear.
      The shadow follows the last row without changing the scroller's measurements. */
   .sidebar__scroll::after {

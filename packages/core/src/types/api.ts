@@ -748,6 +748,7 @@ export interface AppSettings {
   /** Expose the separately installed TryCUA driver to new sessions through its official CLI. */
   computerUseEnabled: boolean
   codexBackgroundCompaction: boolean
+  codexPromptPredictions: boolean
   /** Providers hidden from Apex's model picker; provider config is untouched. */
   piDisabledProviders: string[]
   /** Models hidden from Apex's model picker; provider config is untouched. */

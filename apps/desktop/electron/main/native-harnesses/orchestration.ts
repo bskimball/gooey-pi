@@ -51,9 +51,9 @@ interface Dependencies {
 
 export interface NativeMcpOrchestrator {
   capabilities(): Promise<ReturnType<typeof nativeCapabilities>>
-  delegate(parent: Parent, input: typeof delegationArgs.Type): Promise<unknown>
+  delegate(parent: Parent, input: typeof delegationArgs.Type, signal?: AbortSignal): Promise<unknown>
   status(taskId: string, parent?: Parent): unknown
-  wait(taskIds: string[], timeoutSec?: number, parent?: Parent): Promise<unknown>
+  wait(taskIds: string[], timeoutSec?: number, parent?: Parent, signal?: AbortSignal): Promise<unknown>
   cancel(taskId: string, parent?: Parent): Promise<unknown>
 }
 
@@ -107,13 +107,29 @@ const assistant = S.is(S.Struct({ role: S.Literal('assistant'), content: S.optio
 const text = S.is(S.Struct({ type: S.Literal('text'), text: S.String }))
 const rejected = S.is(S.Struct({ success: S.Literal(false) }))
 
+async function boundedWait(pending: Promise<void>[], seconds = 300, signal?: AbortSignal) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let release!: () => void
+  const deadline = new Promise<void>((resolve) => {
+    release = resolve
+    timer = setTimeout(resolve, Math.min(seconds, 900) * 1000)
+  })
+  signal?.addEventListener('abort', release, { once: true })
+  try {
+    if (signal?.aborted) release()
+    await Promise.race([...pending, deadline])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', release)
+  }
+}
+
 class ChildTask {
   readonly actor = createActor(lifecycle).start()
   readonly startedAt = Date.now()
   readonly done = new Promise<void>((resolve) => this.actor.subscribe({ complete: resolve }))
   readonly parentRuntimeId?: string
   readonly parentThreadFile?: string
-  readonly engine: Engine
   cwd: string
   model?: string
   thinking?: string
@@ -132,8 +148,12 @@ class ChildTask {
     this.thinking = input.thinking
     this.parentRuntimeId = parent.runtimeId
     this.parentThreadFile = parent.threadFile
-    this.engine = input.model?.startsWith('antigravity/') || input.provider === 'antigravity' ? 'antigravity-acp'
-      : input.model?.startsWith('codex/') || input.provider === 'codex' ? 'codex-app-server' : parent.engine
+  }
+
+  get engine(): Engine {
+    const { model, input, parent } = this
+    return model?.startsWith('antigravity/') || input.provider === 'antigravity' ? 'antigravity-acp'
+      : model?.startsWith('codex/') || input.provider === 'codex' ? 'codex-app-server' : parent.engine
   }
 
   get running() { return this.actor.getSnapshot().matches('running') }
@@ -147,7 +167,7 @@ class ChildTask {
   finish(type: 'complete' | 'fail' | 'cancel', error?: string) {
     if (!this.running) return
     this.endedAt = Date.now()
-    this.error = error ?? this.error
+    this.error = error
     this.unsubscribe?.()
     this.actor.send({ type })
   }
@@ -157,17 +177,21 @@ class ChildTask {
     const { type, message, assistantMessageEvent } = event
     const chunk = type === 'message_update' ? assistantMessageEvent : event
     if (delta(chunk)) this.report += chunk.delta
-    if (type === 'message_end' && assistant(message)) {
-      const content = message.content
+    const ended = type === 'message_end' && assistant(message) ? message : undefined
+    if (ended) {
+      const content = ended.content
       const final = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(text).map((part) => part.text).join('') : ''
       if (final) this.report = final
-      if (message.stopReason === 'error' || message.errorMessage) this.error = message.errorMessage || 'Child turn failed.'
     }
-    if (type === 'error' || (type === 'agent_end' && (event.error || event.stopReason === 'error'))) {
-      this.error = (typeof event.error === 'string' && event.error) || this.error || 'Child turn failed.'
+    if (type === 'runtime_exit') return this.finish('fail', 'Child runtime exited before completing the task.')
+    if (!ended && type !== 'agent_end' && type !== 'error' && type !== 'transport_error') return
+    const reason = ended?.stopReason ?? event.stopReason
+    const error = ended?.errorMessage || event.errorMessage || event.error
+    if (reason === 'aborted' || reason === 'cancelled' || reason === 'interrupted') return this.finish('cancel')
+    if (type === 'error' || type === 'transport_error' || error || reason === 'error' || reason === 'failed' || reason === 'max_tokens') {
+      return this.finish('fail', typeof error === 'string' && error ? error : 'Child turn failed.')
     }
-    if (type === 'agent_end') this.finish(this.error ? 'fail' : 'complete')
-    if (type === 'runtime_exit') this.finish('fail', this.error ?? 'Child runtime exited before completing the task.')
+    if (type === 'agent_end') this.finish('complete')
   }
 }
 
@@ -188,6 +212,12 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
   }
 
   private async launch(task: ChildTask, followUp?: string) {
+    if (followUp === undefined) {
+      const resolved = await this.resolveInput(task.input)
+      if (!task.running) return
+      task.model = resolved.model
+      task.thinking = resolved.thinking
+    }
     const { input, engine, parentRuntimeId } = task
     if (!task.childThreadFile && input.isolation === 'worktree') {
       task.cwd = await (this.deps.createWorktree ?? createWorktree)(task.parent.cwd, task.taskId)
@@ -261,12 +291,19 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     )
   }
 
-  async delegate(parent: Parent, rawInput: typeof delegationArgs.Type) {
+  async delegate(parent: Parent, input: typeof delegationArgs.Type, signal?: AbortSignal) {
     if (this.disposed) throw new NativeToolError('Delegation is shutting down.')
-    const input = await this.resolveInput(rawInput)
+    signal?.throwIfAborted()
+    // Register before model lookup so parent abort and the MCP deadline cover startup too.
     const task = new ChildTask(`ntask_${randomUUID().slice(0, 12)}`, parent, input)
-    await this.run(task)
-    if (input.wait !== false) await this.wait([task.taskId], input.timeoutSec)
+    const cancel = () => task.finish('cancel')
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      const started = this.run(task)
+      await boundedWait([input.wait === false ? started : started.then(() => task.done)], input.timeoutSec)
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+    }
     if (!task.running) return task.snapshot()
     const { taskId, engine, childThreadFile, cwd } = task
     return { taskId, engine, childThreadFile, cwd, model: task.model, thinking: task.thinking, role: input.role, status: 'running', next,
@@ -287,14 +324,14 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       }
       await task.startup?.catch(() => undefined)
       if (task.childRuntimeId) await this.deps.stopChild(task.childRuntimeId)
-    }).catch(() => process.emitWarning('Could not stop a native child runtime.'))
-    try {
-      await task.startup
-    } catch (error) {
-      task.finish('fail', 'Could not start child runtime.')
-      if (!task.childThreadFile && !task.childRuntimeId && this.trees.delete(task.cwd)) {
+      else if (!task.childThreadFile && this.trees.delete(task.cwd)) {
         await (this.deps.removeWorktree ?? removeWorktree)(parent.cwd, task.cwd).catch(() => this.trees.set(task.cwd, parent.cwd))
       }
+    }).catch(() => process.emitWarning('Could not stop a native child runtime.'))
+    try {
+      await Promise.race([task.startup, task.done])
+    } catch (error) {
+      task.finish('fail', 'Could not start child runtime.')
       throw error
     }
   }
@@ -325,6 +362,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       const resumed = new ChildTask(taskId, resumedParent, task.input)
       resumed.cwd = task.cwd
       resumed.model = task.model
+      resumed.thinking = task.thinking
       resumed.childThreadFile = task.childThreadFile
       await this.run(resumed, message)
       await resumed.stopping
@@ -337,16 +375,11 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
 
   status(taskId: string, parent?: Parent) { return this.lookup(taskId, parent).snapshot() }
 
-  async wait(taskIds: string[], seconds = 300, parent?: Parent) {
+  async wait(taskIds: string[], seconds = 300, parent?: Parent, signal?: AbortSignal) {
     if (!taskIds.length) throw new NativeToolError('Provide taskId or taskIds.')
     const tasks = [...new Set(taskIds)].map((id) => this.lookup(id, parent))
     if (tasks.every((task) => task.running)) {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      try {
-        await Promise.race([...tasks.map((task) => task.done), new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.min(seconds, 900) * 1000)
-        })])
-      } finally { clearTimeout(timer) }
+      await boundedWait(tasks.map((task) => task.done), seconds, signal)
     }
     return { settled: tasks.filter((task) => !task.running).map((task) => task.snapshot()),
       stillRunning: tasks.filter((task) => task.running).map((task) => task.taskId) }
@@ -355,18 +388,24 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
   async cancel(taskId: string, parent?: Parent) {
     const task = this.lookup(taskId, parent)
     task.finish('cancel')
-    await task.stopping
     return { taskId, status: task.actor.getSnapshot().value }
   }
 
   async cancelChildrenOf(parentRuntimeId: string) {
-    await Promise.all([...this.tasks.values()].filter((task) => task.parentRuntimeId === parentRuntimeId && task.running)
-      .map((task) => this.cancel(task.taskId)))
+    const stopping: Promise<void>[] = []
+    for (const task of this.tasks.values()) {
+      if (task.parentRuntimeId === parentRuntimeId) {
+        task.finish('cancel')
+        if (task.stopping) stopping.push(task.stopping)
+      }
+    }
+    if (stopping.length) await boundedWait([Promise.allSettled(stopping).then(() => undefined)], 5)
   }
 
   async dispose() {
     this.disposed = true
-    await Promise.all([...this.tasks.keys()].map((id) => this.cancel(id)))
+    for (const task of this.tasks.values()) task.finish('cancel')
+    await Promise.all([...this.tasks.values()].map(task => task.stopping))
     await Promise.allSettled([...this.trees].map(([path, repo]) => (this.deps.removeWorktree ?? removeWorktree)(repo, path)))
     this.trees.clear()
     this.tasks.clear()

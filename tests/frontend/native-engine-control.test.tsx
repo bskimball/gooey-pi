@@ -869,4 +869,98 @@ describe('Option A unified model-to-harness routing & native UI', () => {
     })
     expect(container.querySelector('button')?.title).toContain('Ctrl+Shift+A')
   })
+
+  it('renders the convert thread button below the composer for active non-coordinator sessions', async () => {
+    const onOpenSessionInHarness = vi.fn()
+    const piSession: SessionRecord = {
+      id: 'pi-session-1',
+      harness: 'pi',
+      projectPath: '/repo',
+      filePath: '/sessions/pi-session-1.jsonl',
+      title: 'Pi thread',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      status: 'idle',
+      depth: 0,
+    }
+    const nativeSession: SessionRecord = {
+      ...piSession,
+      id: 'native://codex/thr-1',
+      harness: 'native',
+      filePath: 'native://codex/thr-1',
+      title: 'Native thread',
+    }
+    const baseProps = {
+      busy: false,
+      effort: 'high' as const,
+      modelsByProvider: MODELS_BY_PROVIDER,
+      providers: PROVIDERS,
+      reasoningLevels: ['low', 'medium', 'high'] as ('low' | 'medium' | 'high')[],
+      fast: false,
+      fastSupported: false,
+      fastAvailable: true,
+      imageInputSupported: true,
+      skills: [],
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      onFastChange: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onOpenSessionInHarness,
+    }
+
+    await act(async () => {
+      root.render(
+        <Composer
+          {...baseProps}
+          harness="pi"
+          model="anthropic/claude-opus-4-6"
+          activeSession={piSession}
+        />,
+      )
+    })
+
+    const utilitiesPi = container.querySelector('.composer__utilities')!
+    expect(utilitiesPi).not.toBeNull()
+    const toNativeBtn = utilitiesPi.querySelector<HTMLButtonElement>('[aria-label="Open this session in Native mode"]')!
+    expect(toNativeBtn).not.toBeNull()
+    expect(toNativeBtn.textContent).toContain('Open in Native')
+    await act(async () => {
+      toNativeBtn.click()
+    })
+    expect(onOpenSessionInHarness).toHaveBeenCalledWith(piSession, 'native')
+
+    onOpenSessionInHarness.mockClear()
+    await act(async () => {
+      root.render(
+        <Composer
+          {...baseProps}
+          harness="native"
+          model="codex/gpt-6.3-astra"
+          activeSession={nativeSession}
+        />,
+      )
+    })
+
+    const utilitiesNative = container.querySelector('.composer__utilities')!
+    const toPiBtn = utilitiesNative.querySelector<HTMLButtonElement>('[aria-label="Open this session in Pi mode"]')!
+    expect(toPiBtn).not.toBeNull()
+    expect(toPiBtn.textContent).toContain('Open in Pi')
+    await act(async () => {
+      toPiBtn.click()
+    })
+    expect(onOpenSessionInHarness).toHaveBeenCalledWith(nativeSession, 'pi')
+
+    await act(async () => {
+      root.render(
+        <Composer
+          {...baseProps}
+          harness="pi"
+          model="anthropic/claude-opus-4-6"
+          activeSession={{ ...piSession, role: 'coordinator' }}
+        />,
+      )
+    })
+    expect(container.querySelector('.composer__utilities')).toBeNull()
+  })
 })

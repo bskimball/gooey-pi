@@ -5,6 +5,7 @@ import { createReadinessSelector } from '../../apps/desktop/src/components/inspe
 import { editDiffLines, isEditTool } from '../../apps/desktop/src/components/transcript/edit-diff'
 import { isSubagentTool, pairSubagentCalls } from '../../apps/desktop/src/components/transcript/subagent-lane'
 import { toolPreview } from '../../apps/desktop/src/components/transcript/timeline'
+import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
 import { normalizeNativeToolName } from '../../packages/core/src/specialists/records'
 import type { MessagePart, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -588,5 +589,37 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(paired.absorbed.has(waitRes)).toBe(true)
     expect(paired.followUps.get(startA)).toHaveLength(1)
     expect(paired.followUps.get(startB)).toHaveLength(1)
+  })
+
+  it('attaches late tool_execution_end to the original apex_delegate_task call after a user steer instead of creating a phantom Agent entry', () => {
+    const transcript = replayApexEvents([], [
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'call-builder-1',
+        toolName: 'mcp__apex__apex_delegate_task',
+        args: { model: 'codex/gpt-6.3-astra', role: 'Builder', task: 'Fix the sidebar' },
+      },
+      {
+        type: 'desktop_steer_queued',
+        prompt: { id: 'steer-1', text: 'Also check the top of the sidebar', timestamp: 1000 },
+      },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'call-builder-1',
+        toolName: 'mcp__apex__apex_delegate_task',
+        isError: false,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ taskId: 'ntask_1', status: 'cancelled', role: 'Builder' }) }],
+        },
+      },
+    ])
+
+    const specialists = extractPiSpecialistSessions(transcript)
+    expect(specialists).toHaveLength(1)
+    expect(specialists[0]).toMatchObject({
+      agent: 'Builder',
+      taskId: 'ntask_1',
+      status: 'error',
+    })
   })
 })

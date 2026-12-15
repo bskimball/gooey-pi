@@ -236,6 +236,12 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
             checked={settings.codexBackgroundCompaction}
             onChange={(codexBackgroundCompaction) => { void onUpdate({ codexBackgroundCompaction }) }}
           />
+          <SettingsToggle
+            label="Prompt predictions"
+            description="Ask Codex to suggest your next message after each reply. Uses additional tokens. Press Tab to edit the suggestion or Escape to dismiss it."
+            checked={settings.codexPromptPredictions}
+            onChange={(codexPromptPredictions) => { void onUpdate({ codexPromptPredictions }) }}
+          />
         </section>
       ) : null}
       <ProviderSettings {...props} />

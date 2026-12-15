@@ -43,7 +43,7 @@ import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
-import { ApexButton, EmptyState, IconButton, Modal, Segmented, useFocusTrap } from './ui'
+import { ApexButton, EmptyState, IconButton, Modal, useFocusTrap } from './ui'
 import { prefersInstantMotion, useInstantMotion } from './ContentMotion'
 import { ProjectSessionList, SidebarPresenceRow, SidebarRowMenu, SidebarSelectionMark, SIDEBAR_SELECTION_TRANSITION } from './SidebarMotion'
 import { SessionStatusGlyph, SidebarAttentionGroups, WorkingDot } from './SidebarAttention'
@@ -55,13 +55,6 @@ const sidebarLayoutStyles = stylex.create({
   inlineTitleActions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 },
   collapsedTitlebar: { height: 0, flexBasis: 0, overflow: 'hidden' },
   topPrimary: { paddingTop: 8 },
-  harnessSwitcher: { display: 'grid', width: '100%' },
-  harnessFooter: {
-    flexShrink: 0,
-    paddingTop: 6,
-    paddingBottom: 10,
-    paddingInline: 10,
-  },
   searchRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
   searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
@@ -155,10 +148,6 @@ const sidebarLayoutStyles = stylex.create({
 })
 
 const PROJECT_SORT_LABEL_KEYS = { recent: 'projects.sort.recent', alphabetical: 'projects.sort.alphabetical' } as const satisfies Record<ProjectSortMode, MessageKey>
-const HARNESS_SWITCHER_OPTIONS: Array<{ value: HarnessId; label: string }> = [
-  { value: 'pi', label: 'Pi' },
-  { value: 'native', label: 'Native' },
-]
 
 export interface SidebarProps {
   projects: ProjectRecord[]
@@ -168,7 +157,6 @@ export interface SidebarProps {
   activeSessionId?: string
   activeView: WorkspaceView
   activeHarness?: HarnessId
-  onSwitchHarness?(harness: HarnessId): void
   activityAlertCount?: number
   activityAlertUrgent?: boolean
   clearedAttention?: Record<string, string>
@@ -294,7 +282,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', onSwitchHarness, activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -749,19 +737,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
         ) : null}
       </motion.div>
 
-      {onSwitchHarness ? (
-        <div className={`sidebar__footer ${stylex.props(sidebarLayoutStyles.harnessFooter).className ?? ''}`}>
-          <div {...stylex.props(sidebarLayoutStyles.harnessSwitcher)}>
-            <Segmented<HarnessId>
-              label="Workspace harness"
-              value={activeHarness}
-              options={HARNESS_SWITCHER_OPTIONS}
-              onChange={onSwitchHarness}
-            />
-          </div>
-        </div>
-      ) : null}
-
       <AnimatePresence initial={false}>
         {removeTarget ? <Modal key="remove-project" title="Remove project" onClose={() => setRemoveTarget(null)} footer={<><ApexButton variant="quiet" onClick={() => setRemoveTarget(null)}>Cancel</ApexButton><ApexButton variant="danger" onClick={() => { const target = removeTarget; setRemoveTarget(null); onRemoveProject(target) }}>Remove</ApexButton></>}><p>Remove “{removeTarget.name}” from {HARNESS_PRODUCT_NAMES[activeHarness]}? The folder and saved sessions will not be deleted.</p></Modal> : null}
       </AnimatePresence>
@@ -778,7 +753,6 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.activeSessionId === next.activeSessionId
     && previous.activeView === next.activeView
     && previous.activeHarness === next.activeHarness
-    && previous.onSwitchHarness === next.onSwitchHarness
     && previous.activityAlertCount === next.activityAlertCount
     && previous.activityAlertUrgent === next.activityAlertUrgent
     && previous.clearedAttention === next.clearedAttention

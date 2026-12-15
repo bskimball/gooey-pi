@@ -33,9 +33,8 @@ export const styles = stylex.create({
   "dragRegion": { "WebkitAppRegion": "drag" },
   "noDrag": { "WebkitAppRegion": "no-drag" },
   "scrollArea": {
-    "scrollbarWidth": "thin",
-    "scrollbarColor": "var(--border-strong) transparent",
     "::-webkit-scrollbar": { "width": "7px", "height": "7px" },
+    "::-webkit-scrollbar-button": { "display": "none" },
     "::-webkit-scrollbar-track": {
       "backgroundColor": "transparent",
       "backgroundImage": "none",

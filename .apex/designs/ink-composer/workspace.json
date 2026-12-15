@@ -1,0 +1,16 @@
+{
+  "name": "ink-composer",
+  "createdAt": 1797080484895,
+  "updatedAt": 1797080484904,
+  "frames": [
+    {
+      "file": "options.html",
+      "kind": "html",
+      "label": "Ink bloom · Composer studies",
+      "x": 0,
+      "y": 0,
+      "width": 1040,
+      "height": 940
+    }
+  ]
+}

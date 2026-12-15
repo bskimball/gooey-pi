@@ -1,0 +1,25 @@
+{
+  "name": "ink-bloom",
+  "createdAt": 1797079752194,
+  "updatedAt": 1797079752211,
+  "frames": [
+    {
+      "file": "dark.html",
+      "kind": "html",
+      "label": "02 · Ink bloom / Night",
+      "x": 0,
+      "y": 0,
+      "width": 1480,
+      "height": 944
+    },
+    {
+      "file": "light.html",
+      "kind": "html",
+      "label": "01 · Ink bloom / Day",
+      "x": 1544,
+      "y": 0,
+      "width": 1480,
+      "height": 944
+    }
+  ]
+}

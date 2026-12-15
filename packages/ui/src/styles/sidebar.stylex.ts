@@ -41,7 +41,7 @@ export const styles = stylex.create({
   },
   "brandMenuButton": { "width": "32px", "height": "32px", "display": "grid", "placeItems": "center" },
   "sidebarBrand": { "position": "relative", "minWidth": 0, "display": "flex", "alignItems": "center", "rowGap": "7px", "columnGap": "7px" },
-  "sidebarPrimary": { "paddingTop": "2px", "paddingRight": "12px", "paddingBottom": "10px", "paddingLeft": "12px", "display": "flex", "flexDirection": "column", "rowGap": "7px", "columnGap": "7px" },
+  "sidebarPrimary": { "paddingTop": "2px", "paddingRight": "12px", "paddingBottom": "10px", "paddingLeft": "12px", "display": "flex", "flexDirection": "column", "rowGap": "7px", "columnGap": "7px", "borderBottomWidth": "1px", "borderBottomStyle": "solid", "borderBottomColor": "var(--border-subtle)" },
   "sidebarDestinations": {
     "--i": "0",
     "position": "relative",
@@ -181,7 +181,7 @@ export const styles = stylex.create({
     "flexShrink": 1,
     "flexBasis": "0%",
     "minHeight": 0,
-    "overflowX": "auto",
+    "overflowX": "hidden",
     "overflowY": "auto",
     "paddingTop": "5px",
     "paddingRight": "12px",

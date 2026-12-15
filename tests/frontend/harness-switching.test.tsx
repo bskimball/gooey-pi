@@ -1437,15 +1437,37 @@ describe('harness settings surfaces', () => {
     expect(onSetEnabled).toHaveBeenCalledWith('openai-codex', false)
   })
 
-  it('switches between Pi and Native in the Sidebar and hides Pi-only destinations in Native mode', async () => {
+  it('switches the workspace harness in Agent settings and falls back to updating settings', async () => {
     const onSwitchHarness = vi.fn()
+    const onUpdate = vi.fn()
+    const props = { meta: allDetectedMeta, onUpdate, onRefreshHarnesses: vi.fn(async () => undefined) }
+    const harness = () => container.querySelector('[aria-label="Workspace harness"]')!
+    const option = (label: string) => [...harness().querySelectorAll('[role="radio"]')].find((el) => el.textContent?.trim() === label)!
+
+    await act(async () => {
+      root.render(<AgentSettings {...props} settings={{ ...DEFAULT_SETTINGS, activeHarness: 'pi' }} onSwitchHarness={onSwitchHarness} />)
+    })
+    expect(harness().closest('.settings-group')?.querySelector('h2')?.textContent).toBe('Runtime')
+    expect(option('Pi').getAttribute('aria-checked')).toBe('true')
+    await click(option('Native'))
+    expect(onSwitchHarness).toHaveBeenCalledWith('native')
+    expect(onUpdate).not.toHaveBeenCalled()
+
+    await act(async () => {
+      root.render(<AgentSettings {...props} settings={{ ...DEFAULT_SETTINGS, activeHarness: 'native' }} />)
+    })
+    expect(option('Native').getAttribute('aria-checked')).toBe('true')
+    await click(option('Pi'))
+    expect(onUpdate).toHaveBeenCalledWith({ activeHarness: 'pi' })
+  })
+
+  it('omits the sidebar footer and hides Pi-only destinations in Native mode', async () => {
     const baseProps = {
       projects: [piProject],
       sessions: [piSession],
       activeProjectId: piProject.id,
       activeSessionId: piSession.id,
       activeView: 'session' as const,
-      onSwitchHarness,
       onSelectProject: vi.fn(),
       onSelectSession: vi.fn(),
       onNavigate: vi.fn(),
@@ -1463,10 +1485,8 @@ describe('harness settings surfaces', () => {
 
     expect(container.querySelector('[title="Scheduled"]')).not.toBeNull()
     expect(container.querySelector('[title="Capabilities"]')).not.toBeNull()
-    const nativeOption = [...container.querySelectorAll('button, [role="radio"]')].find((el) => el.textContent?.trim() === 'Native')
-    expect(nativeOption).toBeTruthy()
-    await click(nativeOption!)
-    expect(onSwitchHarness).toHaveBeenCalledWith('native')
+    expect(container.querySelector('.sidebar__footer')).toBeNull()
+    expect(container.querySelector('[aria-label="Workspace harness"]')).toBeNull()
 
     await act(async () => {
       root.render(<Sidebar {...baseProps} activeHarness="native" />)

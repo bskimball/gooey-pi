@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import * as S from 'effect/Schema'
 import { contextUsageFromEvent, sessionUsageFromEvent } from '@/app/agent-events'
 import { applySessionLifecycleEvent, sessionLifecycleChange } from '@/app/session-attention'
 import { fallbackModelFromRecord } from '@/lib/events/model-fallback'
@@ -6,6 +7,8 @@ import { parseSessionActionSnapshot } from '@/lib/session-actions'
 import { indexStartedSession } from './started-session-index'
 import type { WorkspaceSnapshot } from '@/app/workspace'
 import type { ApexApi, RuntimeInfo, SessionActionSnapshot, SessionRecord } from '@/types/api'
+
+const isPrediction = S.is(S.Struct({ text: S.NonEmptyString }))
 
 interface UseAgentEventsOptions {
   bridge: ApexApi | null
@@ -50,6 +53,8 @@ export function useAgentEvents({
   refreshGitOnTerminalEvent,
   activeSessionVisible,
 }: UseAgentEventsOptions) {
+  const [prediction, setPrediction] = useState<{ runtimeId: string; text: string }>()
+  const dismissPrediction = useCallback(() => setPrediction(undefined), [])
   useEffect(() => {
     if (!bridge) return
     let gitRefreshTimer: number | null = null
@@ -62,6 +67,15 @@ export function useAgentEvents({
     }
     const unsubscribe = bridge.agent.onEvent(({ runtimeId, event }) => {
       const type = typeof event.type === 'string' ? event.type : ''
+      if (type === 'prompt_prediction') {
+        if (activeSessionVisible && runtimeIdRef.current === runtimeId && isPrediction(event)) {
+          setPrediction({ runtimeId, text: event.text })
+        }
+        return
+      }
+      if (type === 'agent_start' || type === 'agent_end' || type === 'runtime_exit' || type === 'compaction_start') {
+        setPrediction(current => current?.runtimeId === runtimeId ? undefined : current)
+      }
       if (type === 'session_persisted' && typeof event.sessionFile === 'string'
         && (event.harness === 'pi' || event.harness === 'native')) {
         const harness = event.harness
@@ -182,4 +196,5 @@ export function useAgentEvents({
     setSessions,
     showExtensionUi,
   ])
+  return { prediction, dismissPrediction }
 }

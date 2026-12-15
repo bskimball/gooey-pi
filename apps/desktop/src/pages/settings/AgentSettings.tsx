@@ -17,7 +17,7 @@ import { DraftSettingField } from './DraftSettingField'
 import { McpHubSection } from './McpHubSection'
 import { SettingsToggle } from './SettingsToggle'
 
-export function AgentSettings({ settings, meta, projects, activeProjectPath, onUpdate, onRefreshHarnesses }: SettingsMetaSectionProps) {
+export function AgentSettings({ settings, meta, projects, activeProjectPath, onUpdate, onSwitchHarness, onRefreshHarnesses }: SettingsMetaSectionProps) {
   const { t } = useI18n()
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
@@ -45,6 +45,15 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
           <ApexButton compact disabled={refreshing} icon={<ArrowsClockwise className={[refreshing ? 'spin' : '', stylex.props((refreshing) && activityStyles.spin, (refreshing) && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={13} />} onClick={() => { void refreshHarnesses() }}>
             {refreshing ? 'Refreshing…' : 'Refresh harnesses'}
           </ApexButton>
+        </div>
+        <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ""}`}>
+          <span><strong>Workspace harness</strong><small>Choose which agent runs new sessions in this workspace.</small></span>
+          <Segmented<HarnessId>
+            label="Workspace harness"
+            value={settings.activeHarness}
+            options={[{ value: 'pi', label: 'Pi' }, { value: 'native', label: 'Native' }]}
+            onChange={onSwitchHarness ?? ((next) => { void onUpdate({ activeHarness: next }) })}
+          />
         </div>
         {refreshError ? <Banner xstyle={[inspectorStyles.settingsError]} status="error" role="alert" className="settings-error" title={refreshError} /> : null}
         {HARNESS_IDS.map((harness) => {

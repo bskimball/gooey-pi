@@ -17,6 +17,13 @@ function makeService(validateShell: (shell: unknown) => string = () => '/bin/zsh
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 describe('SettingsService.update', () => {
+  it('requires an explicit opt-in to sample extra Codex prompts and remembers it on restart', async () => {
+    const service = makeService()
+    expect(service.get().codexPromptPredictions).toBe(false)
+    await service.update({ codexPromptPredictions: true })
+    expect(new JsonStateStore(join(dirs.at(-1)!, 'state.json')).getSettings().codexPromptPredictions).toBe(true)
+  })
+
   it('applies every field of a full valid patch', async () => {
     const service = makeService()
     const next = await service.update({
@@ -44,6 +51,7 @@ describe('SettingsService.update', () => {
       telemetry: false,
       askUserEnabled: false,
       codexBackgroundCompaction: false,
+      codexPromptPredictions: true,
       piDisabledProviders: ['openai', 'openai', 'google'],
       piDisabledModels: ['openai/gpt-5.6-codex'],
       lastSelectedModels: { pi: '' },
@@ -69,7 +77,7 @@ describe('SettingsService.update', () => {
       browserAskForDownloads: false, terminalShell: '/bin/zsh', reduceMotion: true,
       showReasoningSummaries: false, showToolCalls: false, messageEnterAction: 'steer',
       runtimePaths: { pi: '/opt/pi' }, enabledHarnesses: ['pi'],
-      telemetry: false, askUserEnabled: false, codexBackgroundCompaction: false, piDisabledProviders: ['openai', 'google'],
+      telemetry: false, askUserEnabled: false, codexBackgroundCompaction: false, codexPromptPredictions: true, piDisabledProviders: ['openai', 'google'],
       piDisabledModels: ['openai/gpt-5.6-codex'],
       lastSelectedModels: { pi: '' },
       activeHarness: 'pi', petEnabled: true, petId: 'codex/rocky', petSize: 65,
@@ -131,6 +139,7 @@ describe('SettingsService.update', () => {
     await expect(service.update({ launchAtLogin: 1 })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ askUserEnabled: 'yes' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ codexBackgroundCompaction: 'false' })).rejects.toThrow(/must be a boolean/)
+    await expect(service.update({ codexPromptPredictions: 'true' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ browserHome: 'javascript:alert(1)' })).rejects.toThrow(/scheme/)
     await expect(service.update({ piDisabledModels: ['../evil'] })).rejects.toThrow(/model key/)
     await expect(service.update({ piDisabledModels: Array.from({ length: 5_001 }, () => 'openai/gpt') })).rejects.toThrow(/bounded/)

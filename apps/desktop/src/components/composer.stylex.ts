@@ -242,6 +242,12 @@ export const styles = stylex.create({
     containerType: 'inline-size',
   },
   nativeControls: { display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 },
+  utilitiesStart: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
   actions: {
     position: 'relative',
     display: 'flex',

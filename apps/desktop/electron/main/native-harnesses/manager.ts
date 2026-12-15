@@ -72,6 +72,7 @@ export interface NativeHarnessManagerOptions {
   sessionStorePath?: string
   appVersion?: string
   codexBackgroundCompaction?: () => boolean
+  codexPromptPredictions?: () => boolean
   /** Defaults to Full access, matching the native composer. */
   codexApprovalPolicy?: 'never' | 'on-request'
   /** Optional ceiling on the sandbox selected by the session permission mode. */
@@ -198,6 +199,7 @@ export class NativeHarnessManager {
   ) => Promise<{ release(): void }>
   private readonly appVersion: string
   private readonly codexBackgroundCompaction?: () => boolean
+  private readonly codexPromptPredictions?: () => boolean
   private readonly codexApprovalPolicy: 'never' | 'on-request'
   private readonly codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   private readonly antigravityAutoApprove: boolean
@@ -233,6 +235,7 @@ export class NativeHarnessManager {
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)
     this.appVersion = options.appVersion ?? '0.0.0'
     this.codexBackgroundCompaction = options.codexBackgroundCompaction
+    this.codexPromptPredictions = options.codexPromptPredictions
     this.codexApprovalPolicy = options.codexApprovalPolicy ?? 'never'
     this.codexSandbox = options.codexSandbox
     this.antigravityAutoApprove = options.antigravityAutoApprove ?? true
@@ -568,6 +571,13 @@ export class NativeHarnessManager {
     const { event } = envelope
     const runtimeId = this.aliases.get(envelope.runtimeId) ?? envelope.runtimeId
     const live = this.projections.get(runtimeId)
+    // A prediction is an ephemeral composer hint. Keep it out of transcript replay and worker events.
+    if (event.type === 'prompt_prediction') {
+      if (live?.backendId === envelope.runtimeId && live.turn.matches('complete')) {
+        this.eventSink({ ...envelope, runtimeId, harness: 'native', sequence: ++this.eventSequence })
+      }
+      return
+    }
     if (live) {
       if (event.type === 'agent_start' || event.type === 'message_update' || event.type === 'message_end' || event.type === 'agent_end') live.admit?.()
       live.turn = trackTurn(live.turn, event)
@@ -597,6 +607,7 @@ export class NativeHarnessManager {
       }
     }
     if (event.type === 'runtime_exit') {
+      this.delegation.cancelChildrenOf(runtimeId)
       this.tenantReleases.get(runtimeId)?.()
       this.tenantReleases.delete(runtimeId)
       this.releaseWorkspaceLease(runtimeId)
@@ -765,6 +776,7 @@ export class NativeHarnessManager {
         return client.startThread({
           cwd, model, thinking, permissionMode, fast: options.fast, threadId: sessionId, mcpServers: { apex: tenant.codexMcpConfig },
           developerInstructions: instructions, threadSource: isSubagent ? 'subagent' : 'user',
+          promptPredictions: isSubagent || coordinator ? undefined : this.codexPromptPredictions,
           parentTurnId: options.parentTurnId ?? (parentRuntimeId?.startsWith(CODEX_RUNTIME_PREFIX) ? client.getActiveTurnId(this.projections.get(parentRuntimeId)?.backendId ?? parentRuntimeId) : undefined),
         })
       }
@@ -897,7 +909,7 @@ export class NativeHarnessManager {
       try { return await Promise.race([admitted, this.command(runtimeId, command)]) }
       finally { unsubscribe() }
     }
-    if (commandType === 'abort') await this.delegation.cancelChildrenOf(runtimeId)
+    if (commandType === 'abort') this.delegation.cancelChildrenOf(runtimeId)
     if (commandType === 'set_permission_mode') {
       const mode = S.decodeUnknownSync(S.Literals(['full', 'supervised']))(rawCommand.mode)
       const threadFile = this.projections.get(runtimeId)?.threadFile
@@ -1093,7 +1105,7 @@ export class NativeHarnessManager {
     const backendId = this.projections.get(runtimeId)?.backendId ?? runtimeId
     this.tenantReleases.get(runtimeId)?.()
     this.tenantReleases.delete(runtimeId)
-    await this.delegation.cancelChildrenOf(runtimeId)
+    this.delegation.cancelChildrenOf(runtimeId)
     if (runtimeId.startsWith(CODEX_RUNTIME_PREFIX)) {
       if (!this.codex) return false
       const stopped = await this.codex.stopThread(backendId)

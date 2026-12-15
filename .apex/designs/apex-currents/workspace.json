@@ -1,0 +1,34 @@
+{
+  "name": "apex-currents",
+  "createdAt": 1797077652517,
+  "updatedAt": 1797078084937,
+  "frames": [
+    {
+      "file": "bluewater.html",
+      "kind": "html",
+      "label": "01 · Bluewater · Session + Changes",
+      "x": 0,
+      "y": 0,
+      "width": 1360,
+      "height": 880
+    },
+    {
+      "file": "surface.html",
+      "kind": "html",
+      "label": "02 · High tide · Projects",
+      "x": 1424,
+      "y": 0,
+      "width": 1360,
+      "height": 880
+    },
+    {
+      "file": "tandem.html",
+      "kind": "html",
+      "label": "03 · In tandem · Appearance",
+      "x": 2848,
+      "y": 0,
+      "width": 1360,
+      "height": 880
+    }
+  ]
+}

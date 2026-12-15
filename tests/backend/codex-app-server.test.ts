@@ -124,6 +124,62 @@ function fixture(approvalPolicy: 'never' | 'on-request' = 'on-request', backgrou
 const prompt = { type: 'prompt', message: 'Hello' }
 
 describe('Codex app-server', () => {
+  it('samples a completed user turn without inserting another message or waiting to settle', async () => {
+    const { client, servers, events } = fixture()
+    const runtime = await client.startThread({ cwd, promptPredictions: () => true })
+    const server = servers[0]
+    server.hold.add('thread/sample')
+    await client.sendCommand(runtime.runtimeId, prompt)
+    server.notify('turn/completed', { threadId: 't1', turn: { ...turn, status: 'completed' } })
+    expect(events.at(-1)?.event.type).toBe('agent_end')
+    expect(server.last()).toMatchObject({ method: 'thread/sample', params: { threadId: 't1', expectedTurnId: turn.id, effort: 'low', disableMcp: true } })
+    server.send({ id: server.last()?.id, result: { sourceTurnId: turn.id, text: '  Run the tests  ' } })
+    await vi.waitFor(() => expect(events.at(-1)?.event).toEqual({ type: 'prompt_prediction', text: 'Run the tests' }))
+    expect(server.frames.filter(frame => frame.method === 'turn/start')).toHaveLength(1)
+  })
+
+  it('cancels superseded predictions and ignores late responses', async () => {
+    const { client, servers, events } = fixture()
+    const runtime = await client.startThread({ cwd, promptPredictions: () => true })
+    const server = servers[0]
+    server.hold.add('thread/sample')
+    server.hold.add('thread/sample/cancel')
+    await client.sendCommand(runtime.runtimeId, prompt)
+    server.notify('turn/completed', { threadId: 't1', turn: { ...turn, status: 'completed' } })
+    const requestId = server.last()?.id
+    await client.sendCommand(runtime.runtimeId, prompt)
+    expect(server.frames).toContainEqual(expect.objectContaining({ method: 'thread/sample/cancel', params: { requestId } }))
+    server.send({ id: requestId, result: { sourceTurnId: turn.id, text: 'Stale' } })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(events.some(({ event }) => event.type === 'prompt_prediction')).toBe(false)
+  })
+
+  it.each(['failed', 'interrupted', 'disabled', 'subagent'])('skips predictions for %s turns', async (kind) => {
+    const { client, servers } = fixture()
+    const runtime = await client.startThread({ cwd, threadSource: kind === 'subagent' ? 'subagent' : 'user', promptPredictions: () => kind !== 'disabled' })
+    const server = servers[0]
+    await client.sendCommand(runtime.runtimeId, prompt)
+    server.notify('turn/completed', { threadId: 't1', turn: { ...turn, status: ['failed', 'interrupted'].includes(kind) ? kind : 'completed' } })
+    expect(server.frames.some(frame => frame.method === 'thread/sample')).toBe(false)
+  })
+
+  it.each([
+    { error: { code: -32601, message: 'Unsupported method' } },
+    { result: { sourceTurnId: 'older', text: 'Wrong turn' } },
+    { result: { sourceTurnId: turn.id, text: '/compact' } },
+    { result: { sourceTurnId: turn.id, text: null } },
+  ])('silently drops unavailable or unusable samples %#', async response => {
+    const { client, servers, events } = fixture()
+    const runtime = await client.startThread({ cwd, promptPredictions: () => true })
+    const server = servers[0]
+    server.hold.add('thread/sample')
+    await client.sendCommand(runtime.runtimeId, prompt)
+    server.notify('turn/completed', { threadId: 't1', turn: { ...turn, status: 'completed' } })
+    server.send({ id: server.last()?.id, ...response })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(events.at(-1)?.event.type).toBe('agent_end')
+  })
+
   it('uses thread-scoped feature state and blocks Computer Use fallback on disabled, incomplete or malformed reports', async () => {
     const { client, servers } = fixture()
     const { runtimeId } = await client.startThread({ cwd })

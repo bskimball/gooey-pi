@@ -466,6 +466,35 @@ describe('agent event frame queue', () => {
   })
 })
 
+describe('prompt predictions', () => {
+  it('offers hints only for the active runtime and keeps them out of the transcript', () => {
+    let receive!: (payload: { runtimeId: string; event: Record<string, unknown> }) => void
+    const bridge = { agent: { onEvent: (callback: typeof receive) => { receive = callback; return vi.fn() } } } as unknown as ApexApi
+    const queueAgentEvent = vi.fn()
+    const queueBackgroundEvent = vi.fn()
+    function PredictionProbe() {
+      const { prediction } = useAgentEvents({
+        bridge, runtimeIdRef: { current: 'active' }, runtimeSessionsRef: { current: new Map() },
+        runtimeOwnerRef: { current: null }, workspaceRef: { current: { generation: 0, cwd: '/project' } },
+        setSessions: vi.fn(), setRuntime: vi.fn(), queueAgentEvent, queueBackgroundEvent,
+        reconcileTranscriptForEvent: vi.fn(), showExtensionUi: vi.fn(), clearExtensionUi: vi.fn(),
+        refreshGit: vi.fn(), refreshGitOnTerminalEvent: false, activeSessionVisible: true,
+      })
+      return <Probe>{prediction?.text}</Probe>
+    }
+    act(() => root.render(<PredictionProbe />))
+    const event = { type: 'prompt_prediction', text: 'Run the tests' }
+    act(() => receive({ runtimeId: 'other', event }))
+    expect(container.textContent).toBe('')
+    act(() => receive({ runtimeId: 'active', event }))
+    expect(container.textContent).toBe(event.text)
+    expect(queueAgentEvent).not.toHaveBeenCalled()
+    expect(queueBackgroundEvent).not.toHaveBeenCalled()
+    act(() => receive({ runtimeId: 'active', event: { type: 'agent_start' } }))
+    expect(container.textContent).toBe('')
+  })
+})
+
 describe('agent event git refresh timer', () => {
   it('coalesces terminal-event git refreshes and clears the timer on cleanup', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

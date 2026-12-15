@@ -1,9 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
 import { nativeEngineLabel } from '@/lib/native-engine'
 import { detectRendererPlatform, shortcutLabel } from '@/lib/platform-shortcuts'
-import type { NativePermissionMode } from '@/types/api'
+import type { HarnessId, NativePermissionMode, SessionRecord } from '@/types/api'
 import { NativeEngineLogo } from './NativeEngineAvatar'
-import { LockKey, ShieldCheck } from './icons'
+import { Lightning, LockKey, Robot, ShieldCheck } from './icons'
 import { ApexButton } from './ui'
 
 const styles = stylex.create({
@@ -92,6 +92,43 @@ export function NativePermissionToggle({
       onClick={() => onToggle(nextMode)}
     >
       <span {...stylex.props(styles.truncate)}>{label}</span>
+    </ApexButton>
+  )
+}
+
+export function SessionHarnessChip({
+  session,
+  onOpenSessionInHarness,
+}: {
+  session?: SessionRecord
+  onOpenSessionInHarness?(session: SessionRecord, targetHarness: HarnessId): void
+}) {
+  if (!session || session.role === 'coordinator' || !onOpenSessionInHarness) return null
+  const sourceHarness: HarnessId =
+    session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
+  const targetHarness: HarnessId = sourceHarness === 'native' ? 'pi' : 'native'
+  const label =
+    targetHarness === 'native'
+      ? 'Open this session in Native mode'
+      : 'Open this session in Pi mode'
+  const shortLabel = targetHarness === 'native' ? 'Open in Native' : 'Open in Pi'
+  return (
+    <ApexButton
+      variant="quiet"
+      compact
+      label={label}
+      title={label}
+      icon={
+        targetHarness === 'native' ? (
+          <Lightning size={14} aria-hidden="true" />
+        ) : (
+          <Robot size={14} aria-hidden="true" />
+        )
+      }
+      xstyle={styles.dockChip}
+      onClick={() => onOpenSessionInHarness(session, targetHarness)}
+    >
+      <span {...stylex.props(styles.truncate)}>{shortLabel}</span>
     </ApexButton>
   )
 }

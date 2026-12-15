@@ -208,12 +208,12 @@ function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator
     const maxWaitSec = MAX_BLOCKING_WAIT_SEC[scope.engine]
     const boundedWait = (seconds?: number) => Math.min(seconds ?? DEFAULT_WAIT_SEC, maxWaitSec)
     tools.push(tool('apex_orchestrator_capabilities', 'List live providers and models for delegation.', noArgs, () => orchestrator.capabilities(), READ_ONLY))
-    tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise task role like Reviewer, Scout, Oracle, or Builder (never "Sub-Agent").`, delegationArgs, (input) => {
+    tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise task role like Reviewer, Scout, Oracle, or Builder (never "Sub-Agent").`, delegationArgs, (input, signal) => {
       if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Parent thread is not bound yet.')
-      return orchestrator.delegate(scope, input.wait === false ? input : { ...input, timeoutSec: boundedWait(input.timeoutSec) })
+      return orchestrator.delegate(scope, { ...input, timeoutSec: boundedWait(input.timeoutSec) }, signal)
     }, SAFE_ACTION))
-    tools.push(tool('apex_task_wait', `Wait for any task. Supply taskId or taskIds. Returns after at most ${maxWaitSec}s; call again for tasks in stillRunning.`, waitArgs, (args) =>
-      orchestrator.wait(args.taskId ? [args.taskId] : [...(args.taskIds ?? [])], boundedWait(args.timeoutSec), scope), READ_ONLY))
+    tools.push(tool('apex_task_wait', `Wait for any task. Supply taskId or taskIds. Returns after at most ${maxWaitSec}s; call again for tasks in stillRunning.`, waitArgs, (args, signal) =>
+      orchestrator.wait(args.taskId ? [args.taskId] : [...(args.taskIds ?? [])], boundedWait(args.timeoutSec), scope, signal), READ_ONLY))
     tools.push(tool('apex_task_status', 'Read a delegated task status.', taskArgs, ({ taskId }) => orchestrator.status(taskId, scope), READ_ONLY))
     tools.push(tool('apex_task_cancel', 'Stop a delegated task.', taskArgs, ({ taskId }) => orchestrator.cancel(taskId, scope), SAFE_ACTION))
   }

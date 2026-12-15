@@ -42,6 +42,42 @@ describe('Composer send recovery', () => {
     return event.defaultPrevented
   }
 
+  it('offers Codex predictions as editable drafts only on plain Tab', () => {
+    const onSend = vi.fn()
+    const onDismissPrediction = vi.fn()
+    const promptPrediction = 'Run the focused tests'
+    const textarea = render({ model: 'codex/test', promptPrediction, onSend, onDismissPrediction })
+    expect(textarea.placeholder).toContain(promptPrediction)
+    expect(textarea.value).toBe('')
+    for (const options of [{ shiftKey: true }, { ctrlKey: true }, { isComposing: true }]) {
+      expect(undo({ key: 'Tab', ...options })).toBe(false)
+    }
+    expect(onDismissPrediction).not.toHaveBeenCalled()
+    expect(undo({ key: 'Tab' })).toBe(true)
+    expect(textarea.value).toBe(promptPrediction)
+    expect(onDismissPrediction).toHaveBeenCalledOnce()
+    edit('Run the focused tests first')
+    expect(textarea.value).toBe('Run the focused tests first')
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('keeps predictions out of busy composers and existing drafts, and lets Escape dismiss them', () => {
+    const props = { model: 'codex/test', promptPrediction: 'Explain the changes', onDismissPrediction: vi.fn() }
+    const textarea = render({ ...props, busy: true })
+    expect(textarea.placeholder).not.toContain(props.promptPrediction)
+    expect(undo({ key: 'Tab' })).toBe(false)
+    render(props)
+    edit('My own text')
+    expect(undo({ key: 'Tab' })).toBe(false)
+    expect(textarea.value).toBe('My own text')
+    edit('')
+    expect(undo({ key: 'Escape' })).toBe(true)
+    expect(props.onDismissPrediction).toHaveBeenCalledOnce()
+    expect(textarea.value).toBe('')
+    render({ ...props, promptPrediction: undefined })
+    expect(undo({ key: 'Tab' })).toBe(false)
+  })
+
   it.each(['metaKey', 'ctrlKey'])('recalls the exact text once with %s+Z and expires the quiet status', async (modifier) => {
     vi.useFakeTimers()
     const onSend = vi.fn()

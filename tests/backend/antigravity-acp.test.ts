@@ -835,6 +835,35 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     await client.dispose()
   })
 
+  it.each(['success', 'failure'])('finishes a steered turn on %s even if the original delegation prompt never replies', async (outcome) => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_, id) => server.respond(id, defaultSessionResult('live')))
+    server.onRequest('session/close', (_, id) => server.respond(id, {}))
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({ spawner: server.spawner, onEvent: event => events.push(event) })
+    try {
+      const { runtimeId } = await client.startSession({ cwd: '/repo' })
+      server.onRequest('session/prompt', () => {
+        server.notify('session/update', { sessionId: 'live', update: { sessionUpdate: 'tool_call', toolCallId: 'delegate' } })
+      })
+      const turn = client.sendCommand(runtimeId, { type: 'prompt', message: 'Delegate' })
+      server.onRequest('session/prompt', (_, id) => {
+        if (outcome === 'failure') server.respondError(id, -32000, 'steer failed')
+        else server.respond(id, { stopReason: 'end_turn' })
+      })
+      await client.sendCommand(runtimeId, { type: 'follow_up', message: 'Continue' })
+      if (outcome === 'failure') await expect(turn).rejects.toThrow('steer failed')
+      else await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(client.listRuntimes()[0]?.isStreaming).toBe(false)
+      expect(events.filter(e => e.event.type === 'agent_end')).toHaveLength(1)
+      expect(events.filter(e => e.event.type === 'tool_execution_end')).toHaveLength(1)
+      expect(server.received.some(m => m.method === 'session/cancel')).toBe(false)
+    } finally {
+      await client.dispose()
+    }
+  })
+
   it('supports mid-turn concurrent session/prompt steering and session/cancel abort', async () => {
     const server = new FakeAgyServer()
     server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))

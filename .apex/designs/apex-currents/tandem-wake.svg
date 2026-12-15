@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="304" height="72" viewBox="0 0 304 72" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<defs><linearGradient id="w"><stop stop-color="#49a2ae"/><stop offset=".5" stop-color="#67c4ad"/><stop offset="1" stop-color="#49a2ae"/></linearGradient></defs><path d="M-8 27 C64 -24 91 79 171 38 S245 1 312 42" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 29.22 C64 -19.5 91 75.72 171 37.89 S245 3.94 312 40.56" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 31.44 C64 -15 91 72.44 171 37.78 S245 6.89 312 39.11" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 33.67 C64 -10.5 91 69.17 171 37.67 S245 9.83 312 37.67" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 35.89 C64 -6 91 65.89 171 37.56 S245 12.78 312 36.22" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 38.11 C64 -1.5 91 62.61 171 37.44 S245 15.72 312 34.78" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 40.33 C64 3 91 59.33 171 37.33 S245 18.67 312 33.33" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 42.56 C64 7.5 91 56.06 171 37.22 S245 21.61 312 31.89" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 44.78 C64 12 91 52.78 171 37.11 S245 24.56 312 30.44" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 47 C64 16.5 91 49.5 171 37 S245 27.5 312 29" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 49.22 C64 21 91 46.22 171 36.89 S245 30.44 312 27.56" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 51.44 C64 25.5 91 42.94 171 36.78 S245 33.39 312 26.11" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 53.67 C64 30 91 39.67 171 36.67 S245 36.33 312 24.67" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 55.89 C64 34.5 91 36.39 171 36.56 S245 39.28 312 23.22" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 58.11 C64 39 91 33.11 171 36.44 S245 42.22 312 21.78" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 60.33 C64 43.5 91 29.83 171 36.33 S245 45.17 312 20.33" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 62.56 C64 48 91 26.56 171 36.22 S245 48.11 312 18.89" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 64.78 C64 52.5 91 23.28 171 36.11 S245 51.06 312 17.44" stroke="url(#w)" stroke-width="0.89" opacity="0.72" />
+<path d="M-8 67 C64 57 91 20 171 36 S245 54 312 16" stroke="url(#w)" stroke-width="0.89" opacity="0.72" /><path d="M-4 44 Q88 8 153 43 T319 23" stroke="#ffce7d" stroke-width="1" opacity="0.99" />
+<path d="M-4 53 Q88 42 153 24 T319 49" stroke="#ffce7d" stroke-width="1" opacity="0.99" />
+</svg>

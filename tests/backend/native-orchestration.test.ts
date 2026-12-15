@@ -26,6 +26,10 @@ function rpc(url: string, authorization: string) {
     return response.json()
   }
   return {
+    stream: (name: string, args: object) => fetch(url, {
+      method: 'POST', headers: { authorization, 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }),
+    }),
     list: async () => (await post('tools/list')).result.tools.map(({ name }: { name: string }) => name),
     call: (name: string, args = {}) => post('tools/call', { name, arguments: args }),
   }
@@ -105,6 +109,76 @@ it.each([true, false])('collects Gemini reports for Codex with wait=%s without a
   expect(reply.content[0].text).toContain('"status":"completed"')
 })
 
+it.each([
+  [{ type: 'error', error: 'failed' }, 'failed'],
+  [{ type: 'transport_error', error: 'lost connection' }, 'failed'],
+  [{ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'failed' } }, 'failed'],
+  [{ type: 'agent_end', stopReason: 'aborted' }, 'cancelled'],
+  [{ type: 'agent_end', stopReason: 'cancelled' }, 'cancelled'],
+] as const)('settles blocking delegation on %j without another event', async (event, status) => {
+  const { tenant, sendPrompt, emit, stopChild } = await setup()
+  const api = tenant('antigravity-acp')
+  const delegated = api.call('apex_delegate_task', { model: astra, task: 'Build', wait: true })
+  await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalled())
+  emit(event)
+  const reply = await delegated
+  expect(reply.result.content[0].text).toContain(`"status":"${status}"`)
+  expect(stopChild).toHaveBeenCalledTimes(1)
+})
+
+it('delivers a rejected prompt to an open apex_task_wait stream and ignores late completion', async () => {
+  const { tenant, sendPrompt, emit } = await setup()
+  let rejectPrompt!: (error: Error) => void
+  sendPrompt.mockReturnValueOnce(new Promise((_, reject) => { rejectPrompt = reject }))
+  const api = tenant('antigravity-acp')
+  const task = await api.call('apex_delegate_task', { model: astra, task: 'Build', wait: false })
+  const taskId = /"taskId":"([^"]+)"/.exec(task.result.content[0].text)![1]
+  const waiting = await api.stream('apex_task_wait', { taskId })
+  rejectPrompt(new Error('turn/start timed out'))
+  expect(await waiting.text()).toContain('Child prompt failed.')
+  emit({ type: 'agent_end', stopReason: 'stop' })
+  expect((await api.call('apex_task_status', { taskId })).result.content[0].text).toContain('"status":"failed"')
+})
+
+it('releases disconnected SSE waits but cancels only a delegation whose taskId was never returned', async () => {
+  const { registry, tenant, sendPrompt, stopChild } = await setup()
+  const api = tenant('antigravity-acp')
+  const delegated = await api.stream('apex_delegate_task', { model: astra, task: 'Build' })
+  await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalled())
+  await delegated.body!.cancel()
+  await vi.waitFor(() => expect(stopChild).toHaveBeenCalledTimes(1))
+
+  const task = await api.call('apex_delegate_task', { model: astra, task: 'Build', wait: false })
+  const taskId = /"taskId":"([^"]+)"/.exec(task.result.content[0].text)![1]
+  const wait = vi.spyOn(registry, 'wait')
+  const waiting = await api.stream('apex_task_wait', { taskId })
+  await waiting.body!.cancel()
+  await expect(wait.mock.results[0].value).resolves.toEqual({ settled: [], stillRunning: [taskId] })
+  expect(registry.status(taskId).status).toBe('running')
+})
+
+it('returns a taskId on startup timeout and releases wait and parent abort before child startup finishes', async () => {
+  const { registry, startChild, stopChild, sendPrompt } = await setup()
+  let release!: () => void
+  const starting = new Promise<void>(resolve => { release = resolve })
+  startChild.mockImplementationOnce(async () => {
+    await starting
+    return { runtimeId: 'late', sessionFile: 'late', cwd, isStreaming: false, harness: 'native' }
+  })
+  const parent = { cwd, engine: 'antigravity-acp' as const, runtimeId: 'parent' }
+  try {
+    const task = await registry.delegate(parent, { model: astra, task: 'Build', timeoutSec: 0 })
+    expect(task).toMatchObject({ status: 'running', timedOut: true })
+    const waiting = registry.wait([task.taskId])
+    registry.cancelChildrenOf('parent')
+    await expect(waiting).resolves.toMatchObject({ settled: [{ status: 'cancelled' }] })
+  } finally {
+    release()
+  }
+  await vi.waitFor(() => expect(stopChild).toHaveBeenCalledWith('late'))
+  expect(sendPrompt).not.toHaveBeenCalled()
+})
+
 it('bounds blocking waits below each engine’s MCP tool timeout so the parent keeps the taskId', async () => {
   const { registry, tenant } = await setup()
   const delegate = vi.spyOn(registry, 'delegate').mockResolvedValue({ taskId: 'ntask_x', status: 'running', timedOut: true } as never)
@@ -116,7 +190,7 @@ it('bounds blocking waits below each engine’s MCP tool timeout so the parent k
   await antigravity.call('apex_delegate_task', { model: gemini, task: 'advise', timeoutSec: 900 })
   await antigravity.call('apex_delegate_task', { model: gemini, task: 'advise', wait: false })
   await codex.call('apex_delegate_task', { model: gemini, task: 'advise', timeoutSec: 900 })
-  expect(delegate.mock.calls.map(([, input]) => input.timeoutSec)).toEqual([150, 150, undefined, 840])
+  expect(delegate.mock.calls.map(([, input]) => input.timeoutSec)).toEqual([150, 150, 150, 840])
 
   await antigravity.call('apex_task_wait', { taskId: 'ntask_x' })
   await antigravity.call('apex_task_wait', { taskId: 'ntask_x', timeoutSec: 60 })
@@ -160,7 +234,9 @@ it.each(['abort', 'stop'])('starts a Codex child without nested tools and cascad
   const child = { runtimeId: 'codex:c', sessionId: 'c', cwd, isStreaming: true }
   const startSession = vi.fn(async (_opts: AntigravityStartSessionOptions) => parent)
   const startThread = vi.fn(async (_opts: ThreadOptions) => child)
-  const stopThread = vi.fn(async () => true)
+  let release!: () => void
+  const stopping = new Promise<boolean>(resolve => { release = () => resolve(true) })
+  const stopThread = vi.fn(() => stopping)
   const manager = new NativeHarnessManager({
     authorizeCwd: async (path) => path,
     mcpServices: { design: { listWorkspaces: () => [] } },
@@ -175,15 +251,23 @@ it.each(['abort', 'stop'])('starts a Codex child without nested tools and cascad
   if (config?.type !== 'http' || !config.url || !config.headers?.length) throw new Error('Expected HTTP MCP')
   const api = rpc(config.url, config.headers[0].value)
   expect((await api.list()).slice(0, 5)).toEqual(tools)
-  expect((await api.call('apex_delegate_task', { model: astra, task: 'Review', wait: false })).result.isError).toBe(false)
+  const delegation = api.call('apex_delegate_task', { model: astra, task: 'Review', wait: action === 'abort' })
+  await vi.waitFor(() => expect(startThread).toHaveBeenCalled())
+  if (action === 'stop') expect((await delegation).result.isError).toBe(false)
   const options = startThread.mock.calls[0][0]
   expect(options).toMatchObject({ threadSource: 'subagent', model: 'gpt-6.3-astra', developerInstructions: expect.stringContaining('delegated sub-agent') })
   const apex = options.mcpServers!.apex
   expect(await rpc(apex.url, apex.http_headers!.Authorization).list()).toEqual(['apex_design_list'])
   expect((await manager.listSessions()).map((row) => row.id)).toEqual(['native://antigravity/p'])
-  if (action === 'abort') await manager.command(parent.runtimeId, { type: 'abort' })
-  else await manager.stop(parent.runtimeId)
-  expect(stopThread).toHaveBeenCalledWith(child.runtimeId)
+  try {
+    if (action === 'abort') {
+      await manager.command(parent.runtimeId, { type: 'abort' })
+      expect((await delegation).result.content[0].text).toContain('"status":"cancelled"')
+    } else await manager.stop(parent.runtimeId)
+    await vi.waitFor(() => expect(stopThread).toHaveBeenCalledWith(child.runtimeId))
+  } finally {
+    release()
+  }
 })
 
   it('resolves shorthand model names to the exact catalog key, normalizes thinking, and rejects wrong-provider guesses', async () => {

@@ -930,16 +930,21 @@ class AcpDaemon {
         const capabilities = this.daemon.getSnapshot().context.capabilities
         const promptBlocks = buildPromptBlocks(command.message, command.images)
         if (command.images?.length && !capabilities.image) throw new Error('Antigravity CLI does not advertise image prompt support')
-        if (!session.activeTurn || !capabilities.promptSteer || promptBlocks.length === 0) return { accepted: false }
+        const turn = session.activeTurn
+        if (!turn || turn.controller.signal.aborted || !capabilities.promptSteer || promptBlocks.length === 0) return { accepted: false }
+        const controller = new AbortController()
         const steerRequest = peer.request(
           'session/prompt',
           { sessionId: session.sessionId, prompt: promptBlocks },
-          { decode: decodeAcpPromptResult, signal: session.activeTurn.controller.signal, timeoutMs: this.promptTimeoutMs },
+          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs },
         )
         void steerRequest.catch(() => undefined)
-        session.activeTurn.activeRequest = steerRequest
-        session.activeTurn.steers += 1
-        return { accepted: true, steers: session.activeTurn.steers }
+        // Retire only the superseded local RPC. The daemon may never reply to it.
+        turn.activeRequest = steerRequest
+        turn.controller.abort()
+        turn.controller = controller
+        turn.steers += 1
+        return { accepted: true, steers: turn.steers }
       }
       case 'prompt': {
         if (session.activeTurn) throw new Error('Antigravity session already has an active turn')
@@ -982,7 +987,7 @@ class AcpDaemon {
           if (this.sessions.get(session.sessionId) !== session) throw error
           this.finishTools(session)
           this.cancelPermissions(session.sessionId)
-          if (controller.signal.aborted) {
+          if (turn.controller.signal.aborted) {
             this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'aborted' })
             return { stopReason: 'aborted' }
           }

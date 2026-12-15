@@ -250,6 +250,18 @@ export function replayApexEvents(
     return { id: `user-${id}`, role: 'user', steerState: state, timestamp, parts }
   }
 
+  const findAssistantWithTool = (id: string): number => {
+    for (let i = next.length - 1; i >= 0; i -= 1) {
+      if (next[i].role !== 'assistant') continue
+      const existingDraft = partDrafts.get(i)
+      if (existingDraft) {
+        if (existingDraft.firstToolById.has(id)) return i
+      } else if (next[i].parts.some((part) => part.type === 'toolCall' && part.id === id)) {
+        return i
+      }
+    }
+    return -1
+  }
   const appendSettlementNotice = (source: Record<string, unknown>): boolean => {
     const settlement = asyncTaskSettledParts(source)
     if (!settlement) return false
@@ -488,10 +500,11 @@ export function replayApexEvents(
       continue
     }
     if (type === 'tool_execution_update') {
-      const index = assistantIndex()
       const name = string(raw.toolName) ?? 'Tool'
       const rawCallId = string(raw.toolCallId)
       const id = effectiveToolId(rawCallId, name)
+      const existingIndex = rawCallId ? findAssistantWithTool(id) : -1
+      const index = existingIndex >= 0 ? existingIndex : assistantIndex()
       upsertToolDraft(index, id, name, raw.args)
       const draft = draftParts(index)
       const call = draft.firstToolById.get(id)
@@ -511,10 +524,11 @@ export function replayApexEvents(
       continue
     }
     if (type === 'tool_execution_end') {
-      const index = assistantIndex()
       const name = string(raw.toolName) ?? 'Tool'
       const rawCallId = string(raw.toolCallId)
       const id = effectiveToolId(rawCallId, name)
+      const existingIndex = rawCallId ? findAssistantWithTool(id) : -1
+      const index = existingIndex >= 0 ? existingIndex : assistantIndex()
       const draft = draftParts(index)
       const call = draft.firstToolById.get(id)
       const details = resultDetails(raw.result)

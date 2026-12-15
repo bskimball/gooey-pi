@@ -1,4 +1,4 @@
-import type { AppMeta, AppSettings, ProjectRecord } from '@/types/api'
+import type { AppMeta, AppSettings, HarnessId, ProjectRecord } from '@/types/api'
 
 export type SettingsSection = 'general' | 'appearance' | 'agent' | 'providers' | 'voice' | 'pets' | 'browser' | 'terminal' | 'privacy' | 'about'
 
@@ -13,5 +13,6 @@ export interface SettingsMetaSectionProps extends SettingsSectionProps {
   meta?: AppMeta | null
   projects?: ProjectRecord[]
   activeProjectPath?: string
+  onSwitchHarness?(harness: HarnessId): void
   onRefreshHarnesses(): Promise<void>
 }

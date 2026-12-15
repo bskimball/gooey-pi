@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" fill="none"><defs><clipPath id="island"><circle cx="100" cy="100" r="87"/></clipPath></defs><circle cx="100" cy="100" r="95" fill="#0b1119" opacity="1" stroke="#edf1f8" stroke-width="4.5"/><circle cx="100" cy="100" r="87" fill="none" opacity="0.42" stroke="#edf1f8" stroke-width="1.4"/><g clip-path="url(#island)"><circle cx="62" cy="62" r="14" fill="#38bdf8" opacity="0.21" /><circle cx="62" cy="62" r="10" fill="none" opacity="0.96" stroke="#7dd3fc" stroke-width="1.7"/><path fill="#edf1f8" d="M46 135C50 94 75 52 123 27C110 55 109 82 121 104L112 110L125 124Z" /><path d="M61 118Q70 69 115 34" stroke="#0b1119" stroke-width="3.4" opacity="1" stroke-linecap="round"/><path d="M82 94L101 87 M80 103L99 96" stroke="#0b1119" stroke-width="3" opacity="1" stroke-linecap="round"/><circle cx="133" cy="71" r="3.1" fill="#edf1f8" opacity="1" /><circle cx="143" cy="80" r="2.2" fill="#7dd3fc" opacity="1" /><circle cx="50" cy="91" r="2.5" fill="#38bdf8" opacity="1" /><path fill="#0b1119" d="M0 91 L92 121 L200 90V200H0Z" /><path d="M0 96L200 170" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 108.22L200 172.67" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 120.44L200 175.33" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 132.67L200 178" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 144.89L200 180.67" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 157.11L200 183.33" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 169.33L200 186" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 181.56L200 188.67" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 193.78L200 191.33" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" />
+<path d="M0 206L200 194" stroke="#7dd3fc" stroke-width="2.2" opacity="0.91" /><path d="M0 157L200 93" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 160.8L200 105.8" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 164.6L200 118.6" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 168.4L200 131.4" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 172.2L200 144.2" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 176L200 157" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 179.8L200 169.8" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 183.6L200 182.6" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 187.4L200 195.4" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 191.2L200 208.2" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" />
+<path d="M0 195L200 221" stroke="#38bdf8" stroke-width="2.2" opacity="0.92" /><path d="M0 93L200 166" stroke="#edf1f8" stroke-width="3" opacity="1" /><path d="M0 153L200 90" stroke="#edf1f8" stroke-width="3" opacity="1" /></g></svg>

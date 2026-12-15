@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" fill="none"><defs><clipPath id="island"><circle cx="100" cy="100" r="87"/></clipPath></defs><circle cx="100" cy="100" r="95" fill="#0b1119" opacity="1" stroke="#edf1f8" stroke-width="4.5"/><circle cx="100" cy="100" r="87" fill="none" opacity="0.42" stroke="#edf1f8" stroke-width="1.4"/><g clip-path="url(#island)"><circle cx="62" cy="62" r="14" fill="#38bdf8" opacity="0.21" /><circle cx="62" cy="62" r="10" fill="none" opacity="0.96" stroke="#7dd3fc" stroke-width="1.7"/><path fill="#edf1f8" d="M45 105L79 58L125 27L110 77L119 97L73 111Z" /><path fill="#0b1119" d="M57 112L85 64L120 33L89 67L68 112Z" /><path fill="#b9dbf5" d="M89 67L120 33L107 79L111 93L69 108Z" /><circle cx="133" cy="71" r="3.1" fill="#edf1f8" opacity="1" /><circle cx="143" cy="80" r="2.2" fill="#7dd3fc" opacity="1" /><circle cx="50" cy="91" r="2.5" fill="#38bdf8" opacity="1" /><path fill="#0b1119" d="M0 88L75 117 123 103 200 121V206H0Z" /><path d="M0 94L71 117L124 101L200 119" stroke="#edf1f8" stroke-width="4" opacity="1" />
+<path d="M0 107L71 130L124 114L200 132" stroke="#7dd3fc" stroke-width="3.91" opacity="0.91" />
+<path d="M0 120L71 143L124 127L200 145" stroke="#38bdf8" stroke-width="3.83" opacity="0.81" />
+<path d="M0 133L71 156L124 140L200 158" stroke="#7dd3fc" stroke-width="3.74" opacity="0.72" />
+<path d="M0 146L71 169L124 153L200 171" stroke="#38bdf8" stroke-width="3.66" opacity="0.62" />
+<path d="M0 159L71 182L124 166L200 184" stroke="#7dd3fc" stroke-width="3.57" opacity="0.53" />
+<path d="M0 172L71 195L124 179L200 197" stroke="#38bdf8" stroke-width="3.49" opacity="0.43" />
+<path d="M0 185L71 208L124 192L200 210" stroke="#7dd3fc" stroke-width="3.4" opacity="0.34" /></g></svg>

@@ -9,6 +9,7 @@ import { StrictJsonlDecoder } from 'apex-core/jsonl'
 import { RPC_WRITE_FRAME_LIMIT_BYTES } from 'apex-core/jsonl-limits'
 import type { ApexEventEnvelope, ApexServiceTier, RuntimeInfo, TranscriptMessage } from 'apex-core/types/api'
 import { createCodexDaemon } from './codexDaemonMachine'
+import { startPromptPrediction } from './prompt-prediction'
 import type { NativeComputerUse } from '../mcp-hub/service'
 import {
   codexFailure,
@@ -74,6 +75,7 @@ export interface ThreadOptions {
   permissionMode?: 'full' | 'supervised'
   cwd: string
   threadSource?: 'user' | 'subagent'
+  promptPredictions?: () => boolean
   developerInstructions?: string
   parentTurnId?: string
   model?: string
@@ -85,6 +87,8 @@ export interface ThreadOptions {
 
 interface Thread {
   runtime: RuntimeInfo
+  promptPredictions?: () => boolean
+  prediction?: ReturnType<typeof startPromptPrediction>
   approvalPolicyOverride?: 'never' | 'on-request'
   parentTurnId?: string
   mcpServers?: Record<string, CodexMcpServerConfig>
@@ -297,6 +301,7 @@ export class CodexAppServerClient {
     if (this.snapshot.matches('stopped')) return
     this.daemon.send({ type: 'CRASH', error: error.message })
     for (const thread of this.threads.values()) {
+      thread.prediction?.stop()
       thread.outputs.clear()
       thread.reportedError = undefined
       if (!thread.turnId) continue
@@ -317,8 +322,7 @@ export class CodexAppServerClient {
     })
   }
 
-  private request(method: string, params: RpcObject, timeoutMs = this.options.timeoutMs ?? 60_000): Promise<RpcObject> {
-    const id = ++this.nextId
+  private request(method: string, params: RpcObject, timeoutMs = this.options.timeoutMs ?? 60_000, id = ++this.nextId): Promise<RpcObject> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
@@ -388,6 +392,32 @@ export class CodexAppServerClient {
       if (isPartial(event)) thread.outputs.set(event.toolCallId, event.partialResult.content[0].text.slice(-64_000))
       if (isUsage(event)) thread.runtime.contextUsage = event.contextUsage
       this.emit(thread, event)
+    }
+    if (method === 'turn/completed' && isTurn(params)) {
+      if (params.turn.status === 'completed' && events.some(event => event.type === 'agent_end' && event.stopReason === 'stop')) {
+        thread.prediction?.send({ type: 'completed', turnId: params.turn.id })
+      } else thread.prediction?.stop()
+    }
+  }
+
+  private async samplePrompt(threadId: string, expectedTurnId: string, signal: AbortSignal) {
+    const requestId = ++this.nextId
+    const cancel = () => {
+      const pending = this.pending.get(requestId)
+      if (!pending) return
+      this.pending.delete(requestId)
+      clearTimeout(pending.timer)
+      pending.reject(signal.reason)
+      void this.request('thread/sample/cancel', { requestId }, 3000).catch(() => undefined)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await this.request('thread/sample', {
+        threadId, expectedTurnId, effort: 'low', disableMcp: true,
+        prompt: 'Write the most likely next user message in their language and style, in at most 20 words. Return plain text only. No tools or commands. Return nothing if the next step is unclear.',
+      }, undefined, requestId)
+    } finally {
+      signal.removeEventListener('abort', cancel)
     }
   }
 
@@ -585,7 +615,7 @@ export class CodexAppServerClient {
       thinkingLevel: thinkingLevel(thinking ?? response.reasoningEffort),
       serviceTier: response.serviceTier === 'fast' ? 'priority' : isTier(response.serviceTier) ? response.serviceTier : undefined,
     }
-    this.threads.set(thread.id, { runtime, approvalPolicyOverride: options.permissionMode ? policy : undefined, parentTurnId: options.parentTurnId, mcpServers: hasMcpServers ? mcpServers : undefined, turnId, outputs: new Map(), sequence: 0 })
+    this.threads.set(thread.id, { runtime, promptPredictions: options.threadSource === 'subagent' ? undefined : options.promptPredictions, approvalPolicyOverride: options.permissionMode ? policy : undefined, parentTurnId: options.parentTurnId, mcpServers: hasMcpServers ? mcpServers : undefined, turnId, outputs: new Map(), sequence: 0 })
     this.countThreads()
     return structuredClone(runtime)
   }
@@ -686,6 +716,7 @@ export class CodexAppServerClient {
     const { runtime, turnId } = thread
     switch (command.type) {
       case 'compact':
+        thread.prediction?.stop()
         try {
           await this.request('thread/compact/start', { threadId })
           this.emit(thread, { type: 'extension_ui_request', method: 'notify', message: 'Context compaction started.', notifyType: 'info' })
@@ -725,6 +756,14 @@ export class CodexAppServerClient {
           if (command.type === 'steer') throw new Error('No active Codex turn')
           // The sandbox is fixed as soon as we send turn/start, before Codex returns a turn ID.
           if (runtime.isStreaming) throw new Error('Codex turn is starting')
+          thread.prediction?.stop()
+          thread.prediction = thread.promptPredictions?.() ? startPromptPrediction({
+            enabled: thread.promptPredictions,
+            sample: (id, signal) => this.samplePrompt(threadId, id, signal),
+            offer: text => {
+              if (!runtime.isStreaming && this.threads.get(threadId) === thread) this.emit(thread, { type: 'prompt_prediction', text })
+            },
+          }) : undefined
           const { parentTurnId } = thread
           thread.parentTurnId = undefined
           runtime.isStreaming = true
@@ -738,6 +777,7 @@ export class CodexAppServerClient {
             effort: runtime.thinkingLevel === 'off' ? 'none' : runtime.thinkingLevel,
             serviceTier: wireTier(runtime.serviceTier),
           }).then(decodeTurn).catch(error => {
+            thread.prediction?.stop()
             runtime.isStreaming = !!thread.turnId
             throw error
           })
@@ -759,6 +799,7 @@ export class CodexAppServerClient {
     const threadId = runtimeId.slice('codex:'.length)
     const thread = this.threads.get(threadId)
     if (!thread || thread.runtime.runtimeId !== runtimeId) return false
+    thread.prediction?.stop()
     if (thread.turnId) await this.sendCommand(runtimeId, { type: 'abort' })
     await this.ready()
     for (const [key, dialog] of this.dialogs) if (dialog.thread === thread) this.respondToDialog(key, false)
