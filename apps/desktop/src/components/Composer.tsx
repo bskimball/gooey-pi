@@ -1021,7 +1021,7 @@ export const Composer = memo(function Composer({
 		!terminalSelection?.text && excerpts.length === 0;
 	const prediction = value === "" && emptyContext && !menu && !queuedMessages.length &&
 		!busy && !admitting && !loading && !disabled && !processingImages && !processingSelection &&
-		dictation.state === "idle" && engineForModelKey(model) === "codex-app-server"
+		dictation.state === "idle" && isNativeModelKey(model)
 		? promptPrediction : undefined;
 	const submitDisabled =
 		(!value.trim() && emptyContext) ||

@@ -3,6 +3,14 @@ import { createActor, fromPromise, setup } from 'xstate'
 
 const isSample = S.is(S.Struct({ sourceTurnId: S.String, text: S.NullOr(S.String) }))
 
+export function predictionText(value: string | null) {
+  const text = value?.trim()
+  if (!text || text.length > 180 || !/[\p{L}\p{N}]/u.test(text)) return
+  // Keep the draft plain. Never propose commands, mentions or hidden control characters.
+  if (/^\/|(?:^|\s)[@$]\S|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) return
+  return text
+}
+
 interface PredictionOptions {
   enabled(): boolean
   sample(turnId: string, signal: AbortSignal): Promise<unknown>
@@ -20,11 +28,7 @@ const machine = setup({
       const { turnId, sample } = input
       const result = await sample(turnId, signal)
       if (!isSample(result) || result.sourceTurnId !== turnId) return
-      const text = result.text?.trim()
-      if (!text || text.length > 180 || !/[\p{L}\p{N}]/u.test(text)) return
-      // Keep the draft plain. Never propose commands, mentions or hidden control characters.
-      if (/^\/|(?:^|\s)[@$]\S|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) return
-      return text
+      return predictionText(result.text)
     }),
   },
 }).createMachine({

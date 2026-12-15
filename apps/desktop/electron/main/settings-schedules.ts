@@ -119,6 +119,7 @@ export class SettingsService {
       voiceRealtimeVoice: (value) => this.voiceModel(value, 'voiceRealtimeVoice'),
       codexBackgroundCompaction: (value) => requireBoolean(value, 'codexBackgroundCompaction'),
       codexPromptPredictions: (value) => requireBoolean(value, 'codexPromptPredictions'),
+      antigravityPromptPredictions: (value) => requireBoolean(value, 'antigravityPromptPredictions'),
       piDisabledProviders: (value) => {
         if (!Array.isArray(value) || value.length > 256) throw new TypeError('piDisabledProviders must be a bounded array')
         return [...new Set(value.map((entry, index) => {

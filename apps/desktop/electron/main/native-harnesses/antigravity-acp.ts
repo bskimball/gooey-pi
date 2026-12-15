@@ -1,3 +1,4 @@
+import { AntigravityPrediction, predictionInstruction } from './antigravity-prediction'
 import { isContextOverflowError } from './continuity'
 import { workspaceKey } from './session-store'
 import { spawn } from 'node:child_process'
@@ -56,6 +57,7 @@ export interface AntigravityStartSessionOptions {
   permissionMode?: 'full' | 'supervised'
   cwd: string; sessionId?: string; model?: string; thinkingLevel?: string
   mcpServers?: AcpMcpServerConfig[]; systemPromptAppend?: string
+  promptPredictions?: () => boolean
 }
 export type AntigravityCommand =
   | { type: 'prompt'; message: string; images?: PromptImage[] }
@@ -68,6 +70,7 @@ export type AntigravityCommand =
 export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
 export interface TrackedAcpTool { output?: string; details?: unknown; toolCallId: string; toolName: string; title?: string; args: unknown }
 export interface AcpTranslationState {
+  prediction?: AntigravityPrediction
   tools: Map<string, TrackedAcpTool>; modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
   currentModelId?: string; currentThinkingLevel?: string; contextWindow?: number; contextUsage?: ApexContextUsage
   /** Replaces an Antigravity spill-file reference with the tool output it points to. */
@@ -138,6 +141,7 @@ interface PendingPermission {
 }
 interface ActiveTurn { controller: AbortController; activeRequest: Promise<AcpPromptResult>; steers: number }
 interface ManagedSession {
+  predicts: boolean
   daemonGeneration: number
   options: AntigravityStartSessionOptions
   sessionId: string; runtimeId: string; cwd: string; translation: AcpTranslationState
@@ -300,7 +304,8 @@ export function translateAcpSessionUpdate(
     case 'agent_message_chunk': {
       const block = update.content && !Array.isArray(update.content) && 'type' in update.content ? update.content : undefined
       const text = block?.type === 'text' ? block.text : undefined
-      return text ? [{ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } }] : []
+      const delta = text && state.prediction ? state.prediction.push(text) : text
+      return delta ? [{ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } }] : []
     }
     case 'agent_thought_chunk': {
       const block = update.content && !Array.isArray(update.content) && 'type' in update.content ? update.content : undefined
@@ -762,15 +767,17 @@ class AcpDaemon {
   private async openSessionRpc(
     peer: AcpJsonRpcPeer,
     options: AntigravityStartSessionOptions,
-  ): Promise<{ method: string; result: AcpNewSessionResult }> {
+  ): Promise<{ method: string; result: AcpNewSessionResult; predicts: boolean }> {
     const capabilities = this.daemon.getSnapshot().context.capabilities
     if (options.mcpServers?.some((s) => s.type === 'http') && !capabilities.mcpHttp) {
       throw new Error('Antigravity CLI does not advertise HTTP MCP support')
     }
 
     const method = options.sessionId ? (capabilities.resume ? 'session/resume' : 'session/load') : 'session/new'
-    const appendSystemPrompt =
-      options.systemPromptAppend && capabilities.systemPromptAppend ? options.systemPromptAppend : undefined
+    const predicts = capabilities.systemPromptAppend && options.promptPredictions?.() === true
+    const appendSystemPrompt = capabilities.systemPromptAppend
+      ? [options.systemPromptAppend, predicts && predictionInstruction].filter(Boolean).join('\n\n')
+      : undefined
     const result = await peer.request(
       method,
       {
@@ -781,7 +788,7 @@ class AcpDaemon {
       },
       { timeoutMs: this.requestTimeoutMs, decode: decodeAcpNewSessionResult },
     )
-    return { method, result }
+    return { method, result, predicts }
   }
 
   async sessionCwd(sessionId: string) {
@@ -799,7 +806,7 @@ class AcpDaemon {
 
   async startSession(options: AntigravityStartSessionOptions): Promise<RuntimeInfo> {
     let peer = await this.ensureDaemonReady(options.cwd)
-    let opened: { method: string; result: AcpNewSessionResult }
+    let opened: { method: string; result: AcpNewSessionResult; predicts: boolean }
     try {
       opened = await this.openSessionRpc(peer, options)
     } catch (error) {
@@ -849,6 +856,7 @@ class AcpDaemon {
     const activeModel = catalog.models.find((m) => m.id === translation.currentModelId) ?? catalog.models[0]
 
     const session: ManagedSession = {
+      predicts: opened.predicts,
       sessionId, runtimeId: toAntigravityRuntimeId(sessionId), cwd: options.cwd, translation,
       daemonGeneration: this.daemon.getSnapshot().context.daemonGeneration,
       options,
@@ -933,6 +941,7 @@ class AcpDaemon {
         const turn = session.activeTurn
         if (!turn || turn.controller.signal.aborted || !capabilities.promptSteer || promptBlocks.length === 0) return { accepted: false }
         const controller = new AbortController()
+        if (session.predicts) session.translation.prediction = new AntigravityPrediction()
         const steerRequest = peer.request(
           'session/prompt',
           { sessionId: session.sessionId, prompt: promptBlocks },
@@ -952,6 +961,7 @@ class AcpDaemon {
           throw new Error('Antigravity CLI does not advertise image prompt support')
         }
         const promptBlocks = buildPromptBlocks(command.message, command.images)
+        if (session.predicts) session.translation.prediction = new AntigravityPrediction()
         this.emit(session.runtimeId, { type: 'agent_start' })
         this.emit(session.runtimeId, { type: 'turn_start' })
 
@@ -980,8 +990,16 @@ class AcpDaemon {
           if (this.sessions.get(session.sessionId) !== session) throw new JsonRpcClosedError('Session closed')
           this.finishTools(session)
           this.cancelPermissions(session.sessionId)
+          const prediction = session.translation.prediction?.finish()
+          if (prediction?.remaining) {
+            this.emit(session.runtimeId, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: prediction.remaining } })
+          }
           this.emit(session.runtimeId, { type: 'message_end', message: { role: 'assistant', stopReason: result.stopReason }, usage: result.usage })
           this.emit(session.runtimeId, { type: 'agent_end', stopReason: result.stopReason })
+          if (prediction?.suggestion && result.stopReason === 'end_turn' && !turn.controller.signal.aborted &&
+            !command.message.trimStart().startsWith('/') && session.options.promptPredictions?.()) {
+            this.emit(session.runtimeId, { type: 'prompt_prediction', text: prediction.suggestion })
+          }
           return result
         } catch (error) {
           if (this.sessions.get(session.sessionId) !== session) throw error
@@ -998,7 +1016,10 @@ class AcpDaemon {
           this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'error', errorMessage: message })
           throw error
         } finally {
-          if (session.activeTurn === turn) session.activeTurn = undefined
+          if (session.activeTurn === turn) {
+            session.activeTurn = undefined
+            session.translation.prediction = undefined
+          }
         }
       }
     }

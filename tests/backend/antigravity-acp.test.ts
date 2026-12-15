@@ -746,6 +746,36 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     await client.dispose()
   })
 
+  it.each([
+    { enabled: true, stopReason: 'end_turn', hint: 'Run the tests', expected: true },
+    { enabled: false, stopReason: 'end_turn', hint: 'Run the tests', expected: false },
+    { enabled: true, stopReason: 'cancelled', hint: 'Run the tests', expected: false },
+    { enabled: true, stopReason: 'end_turn', hint: '/compact', expected: false },
+  ])('keeps predictions separate from streamed replies ($enabled, $stopReason, $hint)', async ({ enabled, stopReason, hint, expected }) => {
+    const server = new FakeAgyServer()
+    const events: ApexEventEnvelope[] = []
+    const client = new AntigravityAcpClient({ spawner: server.spawner, onEvent: (env) => events.push(env) })
+    server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_, id) => server.respond(id, defaultSessionResult('predict')))
+    server.onRequest('session/prompt', (_, id) => {
+      for (const text of 'Done.\\n<!--apex-next: ' + hint + ' -->') {
+        server.notify('session/update', { sessionId: 'predict', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+      }
+      server.respond(id, { stopReason })
+    })
+    const runtime = await client.startSession({ cwd: '/repo', systemPromptAppend: 'Keep this.', promptPredictions: () => enabled })
+    const request = JSON.stringify(server.received.find(({ method }) => method === 'session/new'))
+    expect(request).toContain('Keep this.')
+    expect(request.includes('<!--apex-next:')).toBe(enabled)
+    await client.sendCommand(runtime.runtimeId, { type: 'prompt', message: 'Fix it' })
+    const updates = events.flatMap(({ event }) => event.type === 'message_update' ? [event.assistantMessageEvent] : [])
+    expect(updates.map(update => (update as { delta: string }).delta).join('')).toBe(enabled ? 'Done.\\n' : 'Done.\\n<!--apex-next: ' + hint + ' -->')
+    expect(events.filter(({ event }) => event.type === 'prompt_prediction')).toHaveLength(expected ? 1 : 0)
+    if (expected) expect(events.slice(-2).map(({ event }) => event)).toEqual([{ type: 'agent_end', stopReason }, { type: 'prompt_prediction', text: hint }])
+    expect(server.received.filter(({ method }) => method === 'session/prompt')).toHaveLength(1)
+    await client.dispose()
+  })
+
   it('streams chunks, tools, usage, and handles interactive permission dialog roundtrip', async () => {
     const server = new FakeAgyServer()
     server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))

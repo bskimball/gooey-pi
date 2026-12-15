@@ -73,6 +73,7 @@ export interface NativeHarnessManagerOptions {
   appVersion?: string
   codexBackgroundCompaction?: () => boolean
   codexPromptPredictions?: () => boolean
+  antigravityPromptPredictions?: () => boolean
   /** Defaults to Full access, matching the native composer. */
   codexApprovalPolicy?: 'never' | 'on-request'
   /** Optional ceiling on the sandbox selected by the session permission mode. */
@@ -200,6 +201,7 @@ export class NativeHarnessManager {
   private readonly appVersion: string
   private readonly codexBackgroundCompaction?: () => boolean
   private readonly codexPromptPredictions?: () => boolean
+  private readonly antigravityPromptPredictions?: () => boolean
   private readonly codexApprovalPolicy: 'never' | 'on-request'
   private readonly codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   private readonly antigravityAutoApprove: boolean
@@ -236,6 +238,7 @@ export class NativeHarnessManager {
     this.appVersion = options.appVersion ?? '0.0.0'
     this.codexBackgroundCompaction = options.codexBackgroundCompaction
     this.codexPromptPredictions = options.codexPromptPredictions
+    this.antigravityPromptPredictions = options.antigravityPromptPredictions
     this.codexApprovalPolicy = options.codexApprovalPolicy ?? 'never'
     this.codexSandbox = options.codexSandbox
     this.antigravityAutoApprove = options.antigravityAutoApprove ?? true
@@ -782,6 +785,7 @@ export class NativeHarnessManager {
       }
       return this.ensureAntigravity(cwd).startSession({
         cwd, sessionId, model, permissionMode, thinkingLevel: thinking, mcpServers: [tenant.acpServerConfig], systemPromptAppend: instructions,
+        promptPredictions: isSubagent || coordinator ? undefined : this.antigravityPromptPredictions,
       })
     }
     try {

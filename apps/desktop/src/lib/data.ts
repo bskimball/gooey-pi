@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   computerUseEnabled: false,
   codexBackgroundCompaction: true,
   codexPromptPredictions: false,
+  antigravityPromptPredictions: false,
   piDisabledProviders: [],
   piDisabledModels: [],
   lastSelectedModels: { pi: '', native: '' },

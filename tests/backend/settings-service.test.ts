@@ -17,11 +17,15 @@ function makeService(validateShell: (shell: unknown) => string = () => '/bin/zsh
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 describe('SettingsService.update', () => {
-  it('requires an explicit opt-in to sample extra Codex prompts and remembers it on restart', async () => {
+  it('persists independent opt-ins for native prompt predictions', async () => {
     const service = makeService()
     expect(service.get().codexPromptPredictions).toBe(false)
+    expect(service.get().antigravityPromptPredictions).toBe(false)
     await service.update({ codexPromptPredictions: true })
+    expect(service.get().antigravityPromptPredictions).toBe(false)
+    await service.update({ antigravityPromptPredictions: true })
     expect(new JsonStateStore(join(dirs.at(-1)!, 'state.json')).getSettings().codexPromptPredictions).toBe(true)
+    expect(new JsonStateStore(join(dirs.at(-1)!, 'state.json')).getSettings().antigravityPromptPredictions).toBe(true)
   })
 
   it('applies every field of a full valid patch', async () => {
@@ -140,6 +144,7 @@ describe('SettingsService.update', () => {
     await expect(service.update({ askUserEnabled: 'yes' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ codexBackgroundCompaction: 'false' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ codexPromptPredictions: 'true' })).rejects.toThrow(/must be a boolean/)
+    await expect(service.update({ antigravityPromptPredictions: 'true' })).rejects.toThrow(/must be a boolean/)
     await expect(service.update({ browserHome: 'javascript:alert(1)' })).rejects.toThrow(/scheme/)
     await expect(service.update({ piDisabledModels: ['../evil'] })).rejects.toThrow(/model key/)
     await expect(service.update({ piDisabledModels: Array.from({ length: 5_001 }, () => 'openai/gpt') })).rejects.toThrow(/bounded/)

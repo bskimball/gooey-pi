@@ -242,6 +242,13 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
             checked={settings.codexPromptPredictions}
             onChange={(codexPromptPredictions) => { void onUpdate({ codexPromptPredictions }) }}
           />
+          <h2>Antigravity</h2>
+          <SettingsToggle
+            label="Prompt predictions"
+            description="Ask Antigravity to suggest your next message as part of each reply. Applies to new and resumed threads. Press Tab to edit or Escape to dismiss."
+            checked={settings.antigravityPromptPredictions}
+            onChange={(antigravityPromptPredictions) => { void onUpdate({ antigravityPromptPredictions }) }}
+          />
         </section>
       ) : null}
       <ProviderSettings {...props} />

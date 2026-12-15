@@ -749,6 +749,7 @@ export interface AppSettings {
   computerUseEnabled: boolean
   codexBackgroundCompaction: boolean
   codexPromptPredictions: boolean
+  antigravityPromptPredictions: boolean
   /** Providers hidden from Apex's model picker; provider config is untouched. */
   piDisabledProviders: string[]
   /** Models hidden from Apex's model picker; provider config is untouched. */

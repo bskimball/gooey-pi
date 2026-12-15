@@ -42,11 +42,11 @@ describe('Composer send recovery', () => {
     return event.defaultPrevented
   }
 
-  it('offers Codex predictions as editable drafts only on plain Tab', () => {
+  it.each(['codex/test', 'antigravity/test'])('offers %s predictions as editable drafts only on plain Tab', (model) => {
     const onSend = vi.fn()
     const onDismissPrediction = vi.fn()
     const promptPrediction = 'Run the focused tests'
-    const textarea = render({ model: 'codex/test', promptPrediction, onSend, onDismissPrediction })
+    const textarea = render({ model, promptPrediction, onSend, onDismissPrediction })
     expect(textarea.placeholder).toContain(promptPrediction)
     expect(textarea.value).toBe('')
     for (const options of [{ shiftKey: true }, { ctrlKey: true }, { isComposing: true }]) {

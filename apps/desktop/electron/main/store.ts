@@ -215,6 +215,7 @@ export function defaultSettings(): AppSettings {
     computerUseEnabled: false,
     codexBackgroundCompaction: true,
     codexPromptPredictions: false,
+    antigravityPromptPredictions: false,
     piDisabledProviders: [],
     piDisabledModels: [],
     lastSelectedModels: { pi: '', native: '' },
@@ -366,6 +367,7 @@ function parseSettings(value: unknown): AppSettings {
     computerUseEnabled: typeof value.computerUseEnabled === 'boolean' ? value.computerUseEnabled : defaults.computerUseEnabled,
     codexBackgroundCompaction: value.codexBackgroundCompaction !== false,
     codexPromptPredictions: value.codexPromptPredictions === true,
+    antigravityPromptPredictions: value.antigravityPromptPredictions === true,
     piDisabledProviders: Array.isArray(value.piDisabledProviders)
       ? [...new Set(value.piDisabledProviders.filter((item): item is string => typeof item === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(item)))].slice(0, 256)
       : defaults.piDisabledProviders,

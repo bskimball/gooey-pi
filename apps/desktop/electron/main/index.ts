@@ -1354,6 +1354,7 @@ async function bootstrap(): Promise<void> {
 	const nativeHarnessesInstance = new NativeHarnessManager({
 		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
 		codexPromptPredictions: () => stateStore.getSettings().codexPromptPredictions,
+		antigravityPromptPredictions: () => stateStore.getSettings().antigravityPromptPredictions,
 		authorizeCwd,
 		git,
 		mcpServices: {
