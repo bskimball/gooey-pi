@@ -24,7 +24,6 @@ import { LatestOutput } from './transcript/LatestOutput'
 import { TranscriptHeader } from './TranscriptHeader'
 import { TurnNavigator } from './transcript/turn-navigator'
 import { TurnMinimap } from './transcript/TurnMinimap'
-import { formatWorkedDuration } from './transcript/timeline'
 import { WorkspaceImageContext } from './WorkspaceImage'
 import { BrowserReferenceContext } from './transcript/BrowserReferenceCards'
 import type { BrowserReference } from '@/lib/browser-annotations'
@@ -47,12 +46,6 @@ export { classifyTool, formatWorkedDuration } from './transcript/timeline'
 export { tokenizeSyntax } from './transcript/syntax'
 
 export { coalesceAssistantTurns } from './transcript/grouping'
-
-function timestampValue(value?: string | number): number | undefined {
-  if (value === undefined) return undefined
-  const parsed = typeof value === 'number' ? value : Date.parse(value)
-  return Number.isFinite(parsed) ? parsed : undefined
-}
 
 interface TranscriptProps {
   messages: TranscriptMessage[]
@@ -114,6 +107,9 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
       break
     }
   }
+  const rowOptions = useMemo(() => ({
+    harness, workingName, showReasoning, showTools, variant, onOpenChanges, onOpenSessionReference,
+  }), [harness, workingName, showReasoning, showTools, variant, onOpenChanges, onOpenSessionReference])
   const transcriptClasses = [
     'transcript',
     'scroll-area',
@@ -143,40 +139,34 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
         {visibleMessages.map((message, messageIndex) => {
           // The prompt line carries its turn's outcome, borrowed from every assistant segment
           // before the following prompt: steering and compaction can split one turn into several.
-          let turnLabel: string | undefined
           let turnSince: string | number | undefined
           let turnRunning = false
           let turnFailed = false
-          if (message.role === 'user') {
-            const segments: TranscriptMessage[] = []
+          if (message.role === 'user' && message.kind !== 'steer-read-marker') {
+            // The last turn can still be running between segments, e.g. during compaction.
+            turnRunning = active && messageIndex === lastUserMessageIndex
+            let firstSegment: TranscriptMessage | undefined
             for (let index = messageIndex + 1; index < visibleMessages.length; index += 1) {
               const candidate = visibleMessages[index]
               if (candidate.role === 'user' && candidate.kind !== 'steer-read-marker') break
-              if (candidate.role === 'assistant') segments.push(candidate)
+              if (candidate.role !== 'assistant') continue
+              firstSegment ??= candidate
+              if (candidate.streaming || candidate.id === activeAssistantId) turnRunning = true
+              if (candidate.errorMessage) turnFailed = true
             }
-            const isLastPrompt = messageIndex === lastUserMessageIndex
-            // An active session's last turn is still running even between segments (e.g. mid-compaction).
-            turnRunning = segments.some((segment) => segment.streaming || segment.id === activeAssistantId) || (active && isLastPrompt)
-            turnFailed = !turnRunning && segments.some((segment) => Boolean(segment.errorMessage))
-            turnSince = segments[0]?.startedAt ?? segments[0]?.timestamp ?? message.timestamp
-            if (segments.length > 0 && !turnRunning) {
-              const startedAt = timestampValue(segments[0].startedAt ?? segments[0].timestamp)
-              const completedAt = timestampValue(segments.at(-1)?.completedAt)
-              if (startedAt !== undefined && completedAt !== undefined && completedAt >= startedAt) turnLabel = formatWorkedDuration(completedAt - startedAt)
-            }
+            turnSince = firstSegment?.startedAt ?? firstSegment?.timestamp ?? message.timestamp
           }
-          const isSubsequentUserTurn = messageIndex > 0 && message.role === 'user' && message.kind !== 'steer-read-marker'
-          return <div key={message.id} {...stylex.props(isSubsequentUserTurn && (variant === 'chat' ? styles.chatUserTurn : styles.threadUserTurn))}>
-            <ErrorBoundary fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
-          {message.kind === 'steer-read-marker' ? <SteerReadMarker message={message} />
-            : message.role === 'user' ? <UserMessage message={message} turnLabel={turnLabel} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />
-            : message.role === 'assistant' ? <AssistantMessage live={Boolean(message.streaming) || message.id === activeAssistantId} message={message} harness={harness} shortName={workingName} showReasoning={showReasoning} showTools={showTools} git={message.id === latestSettledAssistantId && git.files.length ? git : undefined} onOpenChanges={onOpenChanges} variant={variant} />
-            : message.role === 'agent' ? <AgentMessage message={message} />
-            : message.role === 'goal' ? <GoalMessage message={message} />
-            : message.role === 'tool' || message.role === 'system' ? <ActivityMessage message={message} harness={harness} />
-            : <div className={[`message message--${message.role}`, stylex.props(transcriptStyles.message, ((message.role === "user")) && transcriptStyles.messageUser, ((message.role === "steer-read")) && transcriptStyles.messageSteerRead, ((message.role === "assistant")) && transcriptStyles.messageAssistant, ((message.role === "activity")) && transcriptStyles.messageActivity, ((message.role === "agent")) && transcriptStyles.messageAgent, ((message.role === "goal")) && transcriptStyles.messageGoal, ((message.role === "user")) && [responsiveStyles.messageUser, responsiveLayoutStyles.messageUser]).className].filter(Boolean).join(' ')}>{message.parts.map((part, partIndex) => part.type === 'text' ? <span key={partIndex}>{part.text}</span> : null)}</div>}
-            </ErrorBoundary>
-          </div>
+          return <TranscriptRow
+            key={message.id}
+            message={message}
+            first={messageIndex === 0}
+            options={rowOptions}
+            live={Boolean(message.streaming) || message.id === activeAssistantId}
+            git={message.id === latestSettledAssistantId && git.files.length ? git : undefined}
+            turnSince={turnSince}
+            turnRunning={turnRunning}
+            turnFailed={!turnRunning && turnFailed}
+          />
         })}
         {active && !activeAssistantId ? <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} aria-live="polite">{workingName} is working</div> : null}
         <div />
@@ -189,4 +179,39 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
     {!hidden && !loading && !sessionActions && !externalScrollRef ? <TurnNavigator scrollRef={scrollRef} active={active} /> : null}
     {!hidden && showPinnedChanges && git.files.length ? <div className={`transcript-changes-pin ${stylex.props(workbenchStyles.transcriptChangesPin, transcriptStyles.transcriptChangesPin).className ?? ""}`}><ChangesCard git={git} onOpenChanges={onOpenChanges} /></div> : null}
   </SubagentContext.Provider></WorkspaceImageContext.Provider></BrowserReferenceContext.Provider>
+})
+
+interface TranscriptRowProps {
+  message: TranscriptMessage
+  first: boolean
+  options: {
+    harness: HarnessId
+    workingName: string
+    showReasoning: boolean
+    showTools: boolean
+    variant: 'thread' | 'chat'
+    onOpenChanges: TranscriptProps['onOpenChanges']
+    onOpenSessionReference: TranscriptProps['onOpenSessionReference']
+  }
+  live: boolean
+  git?: GitStatus
+  turnSince?: string | number
+  turnRunning: boolean
+  turnFailed: boolean
+}
+
+const TranscriptRow = memo(function TranscriptRow({ message, first, options, live, git, turnSince, turnRunning, turnFailed }: TranscriptRowProps) {
+  const { harness, workingName, showReasoning, showTools, variant, onOpenChanges, onOpenSessionReference } = options
+  const isSubsequentUserTurn = !first && message.role === 'user' && message.kind !== 'steer-read-marker'
+  return <div {...stylex.props(isSubsequentUserTurn && (variant === 'chat' ? styles.chatUserTurn : styles.threadUserTurn))}>
+    <ErrorBoundary fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
+      {message.kind === 'steer-read-marker' ? <SteerReadMarker message={message} />
+        : message.role === 'user' ? <UserMessage message={message} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />
+        : message.role === 'assistant' ? <AssistantMessage live={live} message={message} harness={harness} shortName={workingName} showReasoning={showReasoning} showTools={showTools} git={git} onOpenChanges={onOpenChanges} variant={variant} />
+        : message.role === 'agent' ? <AgentMessage message={message} />
+        : message.role === 'goal' ? <GoalMessage message={message} />
+        : message.role === 'tool' || message.role === 'system' ? <ActivityMessage message={message} harness={harness} />
+        : <div className={[`message message--${message.role}`, stylex.props(transcriptStyles.message, ((message.role === "user")) && transcriptStyles.messageUser, ((message.role === "steer-read")) && transcriptStyles.messageSteerRead, ((message.role === "assistant")) && transcriptStyles.messageAssistant, ((message.role === "activity")) && transcriptStyles.messageActivity, ((message.role === "agent")) && transcriptStyles.messageAgent, ((message.role === "goal")) && transcriptStyles.messageGoal, ((message.role === "user")) && [responsiveStyles.messageUser, responsiveLayoutStyles.messageUser]).className].filter(Boolean).join(' ')}>{message.parts.map((part, partIndex) => part.type === 'text' ? <span key={partIndex}>{part.text}</span> : null)}</div>}
+    </ErrorBoundary>
+  </div>
 })

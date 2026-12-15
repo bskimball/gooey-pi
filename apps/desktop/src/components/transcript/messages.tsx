@@ -52,11 +52,15 @@ function sanitizeAssistantParts(parts: MessagePart[]): MessagePart[] {
   return changed ? next : parts
 }
 
+const NarrativeText = memo(function NarrativeText({ source, text, streaming }: { source: string; text: string; streaming: boolean }) {
+  return <ContextExcerpt source={source} text={text}><MarkdownText text={text} streaming={streaming} /></ContextExcerpt>
+})
+
 export function renderNarrative(parts: MessagePart[], keyPrefix: string, streaming = false, source = 'Assistant narrative') {
   return parts.map((part, index) => {
     if (part.type === 'text') {
       if (streaming && !part.text.trim()) return null
-      return <ContextExcerpt key={`${keyPrefix}-${index}`} source={source} text={part.text}><MarkdownText text={part.text} streaming={streaming && index === parts.length - 1} /></ContextExcerpt>
+      return <NarrativeText key={`${keyPrefix}-${index}`} source={source} text={part.text} streaming={streaming && index === parts.length - 1} />
     }
     if (part.type === 'image') return imageRunAt(parts, index, part.partId ?? `${keyPrefix}-${index}`)
     if (part.type === 'toolResult') return <ImageParts key={`${keyPrefix}-${index}`} images={part.images} />
@@ -136,11 +140,11 @@ export function renderNarrativeWithActivity(
       return <WorkTimeline key={`${keyPrefix}-activity-${index}`} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} subagents={subagents} />
     }
     if (chatBubbles) {
-      const bubbleText = partsText(group.parts)
+      const bubbleText = !streaming && (chatBubbles.showActions || narrativeGroupCount > 1) ? partsText(group.parts) : ''
       return (
         <div key={`${keyPrefix}-narrative-${index}`} className="message__bubble">
           {renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}
-          {!streaming && (chatBubbles.showActions || narrativeGroupCount > 1) && bubbleText ? <MessageActions message={chatBubbles.message} text={bubbleText} /> : null}
+          {bubbleText ? <MessageActions message={chatBubbles.message} text={bubbleText} /> : null}
         </div>
       )
     }
@@ -232,12 +236,12 @@ function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePa
 export const AssistantMessage = memo(
   function AssistantMessage({ message, live = Boolean(message.streaming), harness = 'pi', shortName = HARNESS_SHORT_NAMES[harness], showReasoning, showTools, git, onOpenChanges, variant = 'thread' }: { message: TranscriptMessage; /** The session's running turn, even before `streaming` is set; the same article settles in place. */ live?: boolean; harness?: HarnessId; shortName?: string; showReasoning: boolean; showTools: boolean; git?: GitStatus; onOpenChanges?(): void; variant?: 'thread' | 'chat' }) {
     const cleanParts = sanitizeAssistantParts(message.parts)
-    const counts = workCounts(cleanParts)
+    const counts = live ? undefined : workCounts(cleanParts)
     const hasVisibleActivity = cleanParts.some(
       (part) => part.type === 'agentMessage' || part.type === 'compaction' || (part.type === 'thinking' && showReasoning) || ((part.type === 'toolCall' || part.type === 'toolResult') && showTools),
     )
-    const showReceipt = !live && (counts.agents + counts.tools > 0 || hasVisibleActivity || Boolean(git?.files.length))
-    const copyableText = stripLegacyImportedToolSummary(messageText(message))
+    const showReceipt = counts !== undefined && (counts.agents + counts.tools > 0 || hasVisibleActivity || Boolean(git?.files.length))
+    const copyableText = live ? '' : stripLegacyImportedToolSummary(messageText(message))
     const running = live && hasVisibleActivity
     const { parts: displayParts, footer: deliveryFooter } = live ? { parts: cleanParts, footer: null } : extractTrailingDeliveryFooter(cleanParts)
     if (!live && !message.errorMessage && !deliveryFooter && !showReceipt && displayParts.length === 0) {
@@ -370,7 +374,7 @@ function UserWorkflowActions({ messageId }: { messageId: string }) {
   )
 }
 
-export const UserMessage = memo(function UserMessage({ message, turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; turnLabel?: string; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
+export const UserMessage = memo(function UserMessage({ message, turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
   const copyableText = message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
   const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
   const images = message.parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')

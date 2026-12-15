@@ -528,7 +528,7 @@ describe('streaming markdown parse throttling', () => {
       ] },
     ]
     expect(extractPiSessionWidgets(settledMessages).specialists).toEqual([
-      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'librarian', mission: 'Inspect pi-gui', status: 'done' },
+      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'librarian', mission: 'Inspect pi-gui', generation: 1, status: 'done' },
       { id: 'sync-1', agent: 'oracle', mission: 'Review diff', status: 'running' },
     ])
     const chainAndSendMessages: TranscriptMessage[] = [
@@ -539,7 +539,7 @@ describe('streaming markdown parse throttling', () => {
       ] },
     ]
     expect(extractPiSessionWidgets(chainAndSendMessages).specialists).toEqual([
-      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'librarian', mission: 'Inspect pi-gui', status: 'done' },
+      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'librarian', mission: 'Inspect pi-gui', generation: 1, status: 'done' },
       { id: 'sync-1', agent: 'oracle', mission: 'Review diff', status: 'running' },
     ])
     const promptMessages: TranscriptMessage[] = [
@@ -550,7 +550,7 @@ describe('streaming markdown parse throttling', () => {
       ] },
     ]
     expect(extractPiSessionWidgets(promptMessages).specialists).toEqual([
-      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'librarian', mission: 'Check repo licenses', status: 'running' },
+      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'librarian', mission: 'Check repo licenses', generation: 2, status: 'running' },
       { id: 'sync-1', agent: 'oracle', mission: 'Review diff', status: 'running' },
     ])
     const promptAndReuseMessages: TranscriptMessage[] = [
@@ -572,9 +572,9 @@ describe('streaming markdown parse throttling', () => {
       ] },
     ]
     expect(extractPiSessionWidgets(promptAndReuseMessages).specialists).toEqual([
-      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'sidekick', mission: 'Reuse context', status: 'running', activity: 'bash: npx vitest run (1s)' },
+      { id: 'task-1', taskId: 'task_1', launchCallId: 'task-1', agent: 'sidekick', mission: 'Reuse context', generation: 3, status: 'running', activity: 'bash: npx vitest run (1s)' },
       { id: 'sync-1', agent: 'oracle', mission: 'Review diff', status: 'running' },
-      { id: 'sidekick-2', taskId: 'task_2', launchCallId: 'sidekick-2', agent: 'sidekick', mission: 'Audit IPC surface', status: 'running' },
+      { id: 'sidekick-2', taskId: 'task_2', launchCallId: 'sidekick-2', agent: 'sidekick', mission: 'Audit IPC surface', generation: 1, status: 'running' },
       { id: 'chain-1-step-1', agent: 'scout', mission: 'Map auth', status: 'done' },
       { id: 'chain-1-step-2', agent: 'machinist', mission: 'Patch auth', status: 'error' },
     ])
@@ -589,6 +589,7 @@ describe('streaming markdown parse throttling', () => {
       id: 'task-1', taskId: 'task_1', launchCallId: 'task-1',
       agent: 'sidekick',
       mission: 'Reuse context',
+      generation: 3,
       status: 'running',
     })
 

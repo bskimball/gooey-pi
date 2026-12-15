@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, motion } from 'motion/react'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useInstantMotion } from '../ContentMotion'
 import { Brain, CaretRight } from '../icons'
 import type { MessagePart } from '@/types/api'
@@ -163,7 +163,7 @@ function activeToolIndex(parts: MessagePart[]): number {
 }
 
 /** A tool-only disclosure between narrative boundaries; replies never enter its scroll region. */
-export function WorkGroup({ parts, showReasoning, showTools, streaming, live, subagents, presentation = 'summary', turnFailed = false }: WorkGroupProps) {
+export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showTools, streaming, live, subagents, presentation = 'summary', turnFailed = false }: WorkGroupProps) {
   const [open, setOpen] = useState(false)
   const instant = useInstantMotion()
   const bodyId = useId()
@@ -284,4 +284,15 @@ export function WorkGroup({ parts, showReasoning, showTools, streaming, live, su
       </motion.div> : null}
     </AnimatePresence>
   </div>
+}, sameWorkGroup)
+
+function sameWorkGroup(prev: WorkGroupProps, next: WorkGroupProps) {
+  if (prev.streaming !== next.streaming || prev.live !== next.live || prev.turnFailed !== next.turnFailed ||
+      prev.presentation !== next.presentation || prev.showTools !== next.showTools || prev.showReasoning !== next.showReasoning) return false
+  // Grouping rebuilds arrays and pairings on each delta. A later wait can update an earlier call.
+  return prev.parts.length === next.parts.length && prev.parts.every((part, index) =>
+    part === next.parts[index] &&
+    prev.subagents.absorbed.has(part) === next.subagents.absorbed.has(part) &&
+    (part.type !== 'toolCall' || prev.subagents.followUps.get(part) === next.subagents.followUps.get(part)),
+  )
 }

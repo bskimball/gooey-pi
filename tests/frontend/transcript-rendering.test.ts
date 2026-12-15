@@ -816,6 +816,33 @@ describe('transcript rendering', () => {
     expect(failed.querySelector('.message__turn-status.is-failed .sr-only')?.textContent).toBe('Turn failed')
   })
 
+  it('updates an unchanged prompt and moves the review action when the active turn settles', () => {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const messages: TranscriptMessage[] = [
+      { id: 'previous', role: 'assistant', parts: [{ type: 'text', text: 'Previous result' }] },
+      { id: 'prompt', role: 'user', parts: [{ type: 'text', text: 'Try again' }] },
+      { id: 'reply', role: 'assistant', parts: [{ type: 'text', text: 'Partial result' }], errorMessage: 'Failed' },
+    ]
+    const changes = { isRepo: true, files: [{ path: 'src/App.tsx', status: 'M', additions: 2, deletions: 1, staged: false }] }
+    const update = (active: boolean) => act(() => root.render(createElement(Transcript, {
+      messages, active, git: changes, showPinnedChanges: false, onOpenChanges: noop, onSuggestion: noop,
+    })))
+    try {
+      update(true)
+      const prompt = container.querySelector('.message--user')!
+      const [previous, reply] = container.querySelectorAll('.message--assistant')
+      expect(prompt.textContent).toContain('Turn running')
+      expect(previous.querySelector('.turn-receipt__review')).not.toBeNull()
+      update(false)
+      expect(prompt.textContent).toContain('Turn failed')
+      expect(previous.querySelector('.turn-receipt__review')).toBeNull()
+      expect(reply.querySelector('.turn-receipt__review')).not.toBeNull()
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
   it('marks a failed turn on its prompt and shows the latest turn diff inline', () => {
     const html = renderToStaticMarkup(createElement(Transcript, {
       messages: [

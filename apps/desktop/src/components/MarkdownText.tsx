@@ -369,20 +369,20 @@ const FrozenMarkdownBlock = memo(function FrozenMarkdownBlock({ block, isFirst }
 
 /** Render model-authored Markdown without enabling raw HTML or remote images. */
 export const MarkdownText = memo(function MarkdownText({ text, streaming = false, variant = 'body' }: MarkdownTextProps) {
-  const scope = useContext(MarkdownScopeContext)
-  const parseStateRef = useRef<StreamingParseState>({ boundary: text.length, lastParseAt: 0 })
+  const parseStateRef = useRef<StreamingParseState | null>(null)
   const [committedBoundary, setCommittedBoundary] = useState(text.length)
   const [wasStreaming, setWasStreaming] = useState(streaming)
 
   useEffect(() => {
     if (streaming) setWasStreaming(true)
-    if (!streaming) {
+    const current = parseStateRef.current
+    // The initial render already parsed the full text. Count it toward the throttle.
+    if (!streaming || !current) {
       parseStateRef.current = { boundary: text.length, lastParseAt: Date.now() }
       setCommittedBoundary(text.length)
       return
     }
     const decide = (): number | undefined => {
-      const current = parseStateRef.current
       const result = advanceStreamingParse(current, text.length, Date.now())
       if (result.state !== current) {
         parseStateRef.current = result.state
@@ -398,7 +398,13 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
 
   const boundary = streaming ? Math.min(committedBoundary, text.length) : text.length
   const committedText = boundary === text.length ? text : text.slice(0, boundary)
-  const parsedText = streaming ? stabilizeStreamingMarkdown(committedText) : committedText
+  return <CommittedMarkdown text={committedText} streaming={streaming} variant={variant} wasStreaming={wasStreaming} />
+})
+
+// Between parses, skip both the Markdown transforms and reconciliation of all frozen blocks.
+const CommittedMarkdown = memo(function CommittedMarkdown({ text, streaming, variant, wasStreaming }: Required<MarkdownTextProps> & { wasStreaming: boolean }) {
+  const scope = useContext(MarkdownScopeContext)
+  const parsedText = streaming ? stabilizeStreamingMarkdown(text) : text
   const splitBlocks = useMemo(
     () => (streaming || wasStreaming ? splitStreamingMarkdownBlocks(parsedText) : null),
     [streaming, wasStreaming, parsedText],

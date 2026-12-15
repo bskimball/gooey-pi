@@ -88,6 +88,25 @@ describe('WorkGroup & AssistantMessage recovered failure rendering', () => {
     container.remove()
   })
 
+  it('reuses earlier work during text deltas and refreshes a corrected tool result', () => {
+    const call: MessagePart = { type: 'toolCall', id: '1', name: 'read', args: { path: 'index.ts' } }
+    const readFailure = vi.fn(() => false)
+    const result: MessagePart = { type: 'toolResult', name: 'read', text: 'ok', get isError() { return readFailure() } }
+    const render = (text: string, output: MessagePart) => {
+      const message: TranscriptMessage = { id: 'reply', role: 'assistant', streaming: true, parts: [call, output, { type: 'text', text }] }
+      act(() => root.render(createElement(AssistantMessage, { message, showReasoning: true, showTools: true })))
+    }
+    render('First answer', result)
+    expect(readFailure).toHaveBeenCalled()
+    readFailure.mockClear()
+    render('First update', result)
+    expect(container.textContent).toContain('First update')
+    expect(readFailure).not.toHaveBeenCalled()
+    expect(container.querySelector('.work-group__summary')?.textContent).not.toContain('failed')
+    render('First update', { type: 'toolResult', name: 'read', text: 'Missing file', isError: true })
+    expect(container.querySelector('.work-group__summary')?.textContent).toContain('1 failed')
+  })
+
   it('hides failed badge when retried successfully while keeping the failed attempt visible when expanded', async () => {
     const parts: MessagePart[] = [
       { type: 'toolCall', id: '1', name: 'edit', args: { path: 'src/app.ts' } },
