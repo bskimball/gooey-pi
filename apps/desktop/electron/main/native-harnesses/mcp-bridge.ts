@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isAllowedTabUrl, MAX_EVALUATE_CHARS, MAX_TYPE_CHARS } from 'apex-core/browser/service-support'
 import { cleanDesignFile, cleanWorkspaceSlug, DESIGN_PRESETS } from 'apex-core/design'
 import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
+import { NETWORK_MCP_AUTH_UNAVAILABLE } from '../../../src/lib/mcp-policy'
 import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
 import * as Schema from 'effect/Schema'
 import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService, type NativeComputerUse } from '../mcp-hub/service'
@@ -367,8 +368,108 @@ const desktopErrorPrefixes = [
   'Navigate this pending tab ', 'The element position could not be determined',
 ]
 
+// These services use fixed messages. Match the entire string so a path or stack
+// appended to an otherwise safe message can't cross the MCP boundary.
+const collaborationErrors = new Set([
+  'Session collaboration is not ready yet.',
+  'Session collaboration is not available yet for this thread; try again in a moment',
+  'Session collaboration is available only to top-level sessions',
+  'Session collaboration rate limit exceeded; slow down and retry shortly',
+  'The current collaboration session was not found',
+  'The collaboration authority changed',
+  'The collaboration project grant changed',
+  'The session does not belong to its runtime working directory',
+  'Capability expired',
+  'Capability expired or request disconnected',
+  'Request disconnected',
+  'This runtime does not have coordinator authority',
+  'Project listing is available only to the Activity coordinator',
+  'The selected session harness is unavailable',
+  'The selected model does not expose any reasoning levels',
+  'The harness accepted the prompt but did not create a visible session. The session was not reported as created.',
+  'The harness created a runtime but its session is not yet readable from Apex',
+  'The target session was not found in this working directory',
+  'The target session id is ambiguous in this catalog',
+  'The target rejected the prompt',
+  'The target rejected the message',
+  'The target rejected the stop request',
+  'Too many session creations are queued for this runtime',
+  'Too many session waits are active for this runtime',
+  'A wait for this target session is already active',
+
+  'Only an authorized Chief of Staff can manage watches',
+  'Session watches are shutting down',
+  'Watch target unavailable',
+  'Watch target outside Space project',
+  'Chief of Staff session changed',
+  'At most 32 active watches per Chief of Staff',
+
+  'The Chief is coordinating a reviewed handoff. Propose each assignment with gooeypi_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.',
+  'Wait for reviewed results or close unresolved child handoffs before completing this assignment.',
+  'Wait for child results or close unresolved child handoffs before completing this assignment.',
+  'Link each route to the incoming handoff with parent_id.',
+  'Only the global Chief may propose linked routes.',
+  'Only the addressed session may report on this handoff.',
+  'Only the receiving Chief can route an active handoff',
+  'Only linked Chief replies can return automatically',
+  'Choose the target in the desktop review.',
+  'Choose an exact target session.',
+  'Handoffs are unavailable in this runtime.',
+  'This handoff session is no longer available. Check the project and its permissions.',
+  'Unknown handoff action.',
+  'Handoff not found',
+  'Handoff is not active',
+  'Handoff is not available for delivery',
+  'Handoff delivery is in progress',
+  'Handoff changed during delivery',
+  'Handoff ledger is full',
+  'Handoff ledger is not a regular file within the size limit',
+  'Handoff ledger is invalid or unsupported. The file was left unchanged.',
+  'Invalid handoff brief or destination',
+  'Invalid handoff source',
+  'Invalid handoff link',
+  'Invalid handoff status',
+  'Invalid handoff status.',
+  'The handoff source must be a real session',
+  'Resolve the Chief session before delivery',
+  'Cannot hand off to the same session',
+  'Only proposals can be revised',
+  'A non-empty handoff reply is required',
+])
+
+const collaborationValidationErrors = new Set([
+  NETWORK_MCP_AUTH_UNAVAILABLE,
+  'Use either target_session_ids or a single target_session_id with after_cursor',
+  'target_session_ids must contain 1 to 16 session IDs',
+  'Duplicate wait targets are not allowed',
+  'Duplicate watch targets',
+  'after_cursor requires a single session',
+  'Specify either target_session_ids or all: true',
+  'Invalid handoff intent',
+  'fast must be a boolean',
+  'offset must be an integer from 0 to 1000',
+  'offset must be an integer from 0 to 1000000',
+  'timeout_ms must be an integer from 0 to 30000',
+  'cwd is required for the Activity coordinator',
+  'cwd must be absolute',
+  'cwd must be a directory',
+  'cwd must belong to the source project',
+  'cwd must belong to exactly one explicitly granted project',
+  'cwd must match the source working directory',
+  'cwd project grant changed',
+  'project is being removed',
+  'project folder identity changed',
+  'project primary folder is not currently granted',
+  'project authorization changed while the request was being checked',
+])
+const collaborationStringError = /^(?:target_session_id|id|destination|spaceId|parentId|prompt|title|model|reasoning|cwd|message|query|after_cursor|Assignment|context|due|deliverable|sourceLabel|reply) (?:must be a string|contains a NUL byte|contains invalid characters|is too short|is too long)$/
+
 function toolErrorMessage(name: string, error: unknown): string {
-  if (error instanceof NativeToolError) return error.message
+  if (/^gooeypi_(session|handoff)_/.test(name) && error instanceof Error) {
+    const message = error.message
+    if (collaborationErrors.has(message)) return message.slice(0, 300)
+    if (error instanceof TypeError && (collaborationValidationErrors.has(message) || collaborationStringError.test(message))) return message.slice(0, 300)
+  } else if (error instanceof NativeToolError) return error.message
   if (/^apex_(browser|design|desktop_ui)_/.test(name) && error instanceof Error) {
     const message = error.message
     if (error instanceof TypeError && /^(?:\w+ must be |Provide either ref|No active design workspace|Invalid (workspace slug|file path)|At least one layout field|x and y must be )/.test(message)) return message.slice(0, 300)

@@ -405,7 +405,12 @@ it('binds Native Chief collaboration tools to the real thread and rejects child,
   expect(watches.list('space')).toMatchObject([{ targetSessionId: piPeer.id }])
   expect(await call(scopedAuth, 'session_projects')).toMatchObject({ result: { isError: true } })
   expect(await call(auth, 'session_list', { globalCoordinator: true })).toMatchObject({ error: { code: -32602 } })
-  expect(await call(scopedAuth, 'session_watch', { target_session_ids: [otherPeer.id] })).toMatchObject({ result: { isError: true } })
+  expect(await call(scopedAuth, 'session_watch', { target_session_ids: [otherPeer.id] })).toMatchObject({
+    result: { isError: true, content: [{ text: 'Watch target outside Space project' }] },
+  })
+  expect(await call(scopedAuth, 'session_send', { target_session_id: otherPeer.id, message: 'Hello' })).toMatchObject({
+    result: { isError: true, content: [{ text: 'The target session was not found in this working directory' }] },
+  })
 
   const forgedBridge = new ApexNativeMcpBridge({ collaboration: bridge })
   await forgedBridge.start()

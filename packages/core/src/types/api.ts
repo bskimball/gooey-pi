@@ -1225,6 +1225,7 @@ export interface HandoffBrief {
 }
 
 export interface HandoffDraft extends HandoffBrief {
+  parentId?: string
   reviewToken?: string
   targetSessionId: string
   intent: PromptDeliveryIntent
@@ -1244,8 +1245,12 @@ export interface HandoffRecord extends HandoffBrief {
   returnedAt?: string
 }
 
+export type HandoffAttentionKind = 'proposed' | 'needs_user' | 'ready'
+export type HandoffOpenAlertPayload = { handoffId: string; kind: HandoffAttentionKind; sessionId?: string }
+
 /** Trusted desktop actions. Session tools may propose a draft but never call send or returnReply. */
 export interface HandoffApi {
+  onOpenAlert?: (listener: (payload: HandoffOpenAlertPayload) => void) => () => void
   destinations(sourceSessionId: string): Promise<HandoffDestination[]>
   send(sourceSessionId: string, draft: HandoffDraft, proposalId?: string): Promise<HandoffRecord>
   list(): Promise<HandoffRecord[]>

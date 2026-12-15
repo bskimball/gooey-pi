@@ -31,12 +31,10 @@ export const styles = stylex.create({
   label: {
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     color: 'var(--text-tertiary)',
     fontSize: 'var(--fs-micro)',
     fontWeight: 550,
-    letterSpacing: '0.01em',
-    marginInlineEnd: 2,
     userSelect: 'none',
     flexShrink: 0,
   },
@@ -130,11 +128,8 @@ export const styles = stylex.create({
   pillClose: {
     width: 20,
     height: 20,
+    flexShrink: 0,
     borderRadius: 999,
-    color: {
-      default: 'var(--text-tertiary)',
-      [HOVER_FINE]: { default: null, ':hover': 'var(--text)' },
-    },
   },
   overflowWrap: {
     position: 'relative',

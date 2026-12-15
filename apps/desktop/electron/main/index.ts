@@ -1624,6 +1624,18 @@ async function bootstrap(): Promise<void> {
 		}));
 		notification.show();
 	});
+	handoffs.onAttention((event) => {
+		if (isShutdownStarted(shutdown) || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !mainWindow.isMinimized()) || !Notification.isSupported()) return;
+		const notification = new Notification({ title: event.title, body: event.body, silent: false });
+		notification.on("click", () => requestWindow("activation", (window) => {
+			const renderer = window.webContents;
+			if (!renderer.isDestroyed() && isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl)
+				&& isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)) {
+				renderer.send("handoffs:open-alert", { handoffId: event.handoffId, kind: event.kind, sessionId: event.sessionId });
+			}
+		}));
+		notification.show();
+	});
 	watches.start();
 	// Runtime and native catalog events share one trusted renderer forwarding path.
 	const trustedRuntimeRenderer = () => {

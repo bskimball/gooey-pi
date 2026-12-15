@@ -63,6 +63,52 @@ describe('ApexNativeMcpBridge', () => {
     expect(listTabs).not.toHaveBeenCalled()
   })
 
+  async function collaborationTenant() {
+    const invokeDirect = vi.fn()
+    bridge = new ApexNativeMcpBridge({ collaboration: { registerNativeClaim: () => 'claim', bindSession: vi.fn(), revokeToken: () => true, invokeDirect } })
+    await bridge.start()
+    const tenant = bridge.registerTenant({ engine: 'codex-app-server', cwd: '/one' })
+    bridge.bindTenantRuntime(tenant.tenantKey, 'runtime', toNativeSessionFile('codex-app-server', 'chief'))
+    return async (name: string, args: Record<string, unknown>, error: unknown) => {
+      invokeDirect.mockRejectedValueOnce(error)
+      return rpc(tenant, 'tools/call', { name: `gooeypi_${name}`, arguments: args })
+    }
+  }
+
+  const send = { target_session_id: 'peer', message: 'Hello' }
+  const update = { handoff_id: 'task', status: 'ready' }
+  it('surfaces actionable collaboration, watch and handoff errors through MCP', async () => {
+    const call = await collaborationTenant()
+    const cases: [string, Record<string, unknown>, Error][] = [
+      ['session_send', send, new Error('The Chief is coordinating a reviewed handoff. Propose each assignment with gooeypi_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.')],
+      ['session_send', send, new Error('The target session was not found in this working directory')],
+      ['session_wait', { target_session_ids: ['peer', 'peer'] }, new TypeError('Duplicate wait targets are not allowed')],
+      ['session_watch', { target_session_ids: ['peer'] }, new Error('Watch target outside Space project')],
+      ['session_create', { prompt: 'Hello', cwd: '/two' }, new TypeError('cwd must belong to the source project')],
+      ['handoff_propose', { assignment: 'Review' }, new Error('Link each route to the incoming handoff with parent_id.')],
+      ['handoff_update', update, new Error('Wait for reviewed results or close unresolved child handoffs before completing this assignment.')],
+      ['handoff_update', update, new Error('Wait for child results or close unresolved child handoffs before completing this assignment.')],
+      ['handoff_update', { ...update, reply: ' ' }, new TypeError('reply is too short')],
+    ]
+    for (const [name, args, error] of cases) {
+      expect(await call(name, args, error), error.message).toMatchObject({ result: { isError: true, content: [{ text: error.message }] } })
+    }
+  })
+
+  it('keeps internal errors private even when they start with collaboration error text', async () => {
+    const call = await collaborationTenant()
+    const filesystem = new Error("ENOENT: no such file or directory, open 'C:\\Users\\private\\ledger.json'")
+    for (const error of [
+      filesystem, new Error('Cannot read properties of undefined'), new Error('Handoff not found\n    at read (/private/ledger.ts:1:2)'),
+      new TypeError('cwd must be a directory: /private/project'), new TypeError('Invalid Electron state'),
+      new Error('reply is too short'), 'Handoff not found',
+    ]) {
+      const failure = { result: { isError: true, content: [{ text: 'Apex could not complete this tool call.' }] } }
+      expect(await call('session_send', send, error)).toMatchObject(failure)
+      expect(await call('handoff_update', update, error)).toMatchObject(failure)
+    }
+  })
+
   it('routes browser actions, translates coordinates and returns screenshot image blocks', async () => {
     const metadata = { url: 'https://example.org', title: 'Page', width: 400, height: 300 }
     const image = { data: 'YWJj', mimeType: 'image/jpeg' }

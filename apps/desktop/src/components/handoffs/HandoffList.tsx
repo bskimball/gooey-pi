@@ -8,6 +8,7 @@ import {
   HANDOFF_STATUS_META,
   type HandoffListFilter,
   type HandoffTone,
+  countActionableHandoffs,
   endpointLabel,
   formatHandoffTimestamp,
   intentLabel,
@@ -24,8 +25,19 @@ export interface HandoffListProps {
   onOpen(endpoint: HandoffEndpoint): void
   onClose(record: HandoffRecord): void
   onReturn(record: HandoffRecord): void
+  onFollowUp?(record: HandoffRecord): void
+  prefiltered?: boolean
   sessionId?: string
   compact?: boolean
+}
+
+function FollowUpButton({ record, sessionId, onFollowUp }: Pick<HandoffListProps, 'sessionId' | 'onFollowUp'> & { record: HandoffRecord }) {
+  if (!onFollowUp || record.target.sessionId === sessionId || (record.status !== 'ready' && record.status !== 'needs_user')) return null
+  return (
+    <ApexButton compact onClick={() => onFollowUp(record)}>
+      Follow up
+    </ApexButton>
+  )
 }
 
 function toneStyles(tone: HandoffTone) {
@@ -63,17 +75,17 @@ function EndpointButton({ endpoint, onOpen, showProject = true }: { endpoint: Ha
   )
 }
 
-function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, sessionId }: Omit<HandoffListProps, 'compact'>) {
+function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFollowUp, sessionId, prefiltered }: Omit<HandoffListProps, 'compact'>) {
   const dockBodyId = useId()
 
   const relevant = useMemo(() => {
     const filtered = records.filter((record) => {
       if (record.status === 'closed') return false
-      if (!sessionId) return true
+      if (prefiltered || !sessionId) return true
       return record.source.sessionId === sessionId || record.target.sessionId === sessionId
     })
     return sortHandoffRecords(filtered)
-  }, [records, sessionId])
+  }, [records, sessionId, prefiltered])
 
   const [collapsed, setCollapsed] = useState(() => relevant.length > 2)
   const [userToggled, setUserToggled] = useState(false)
@@ -86,7 +98,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, sess
 
   if (relevant.length === 0) return null
 
-  const needsActionCount = relevant.filter((record) => HANDOFF_STATUS_META[record.status].needsAction && !(record.status === 'ready' && Boolean(record.returnedAt))).length
+  const needsActionCount = countActionableHandoffs(relevant)
   const incomingCount = sessionId ? relevant.filter((record) => record.target.sessionId === sessionId).length : 0
   const outgoingCount = sessionId ? relevant.filter((record) => record.source.sessionId === sessionId).length : 0
 
@@ -128,7 +140,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, sess
               <article key={record.id} {...stylex.props(dock.compactRow, index > 0 && dock.compactRowDivided)}>
                 <div {...stylex.props(dock.compactRowTop)}>
                   <div {...stylex.props(dock.compactRowLead)}>
-                    {sessionId ? <span {...stylex.props(dock.compactDirection)}>{isIncoming ? 'In' : 'Out'}</span> : null}
+                    {isIncoming || record.source.sessionId === sessionId ? <span {...stylex.props(dock.compactDirection)}>{isIncoming ? 'In' : 'Out'}</span> : null}
                     <EndpointButton endpoint={counterpart} onOpen={onOpen} showProject={false} />
                     <span {...stylex.props(styles.pill, tones.pill)}>
                       <span aria-hidden="true" {...stylex.props(styles.dot, tones.dot)} />
@@ -138,6 +150,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, sess
                   </div>
 
                   <div {...stylex.props(dock.compactRowActions)}>
+                    <FollowUpButton record={record} sessionId={sessionId} onFollowUp={onFollowUp} />
                     {record.status === 'proposed' ? (
                       <>
                         <ApexButton compact variant="primary" onClick={() => onReview(record)}>
@@ -194,7 +207,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, sess
   )
 }
 
-export function HandoffList({ records, onReview, onOpen, onClose, onReturn, sessionId, compact = false }: HandoffListProps) {
+export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFollowUp, sessionId, prefiltered, compact = false }: HandoffListProps) {
   const [filter, setFilter] = useState<HandoffListFilter>('all')
   const [query, setQuery] = useState('')
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -259,7 +272,7 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, sess
   }
 
   if (compact) {
-    return <CompactHandoffDock records={records} onReview={onReview} onOpen={onOpen} onClose={onClose} onReturn={onReturn} sessionId={sessionId} />
+    return <CompactHandoffDock records={records} onReview={onReview} onOpen={onOpen} onClose={onClose} onReturn={onReturn} onFollowUp={onFollowUp} sessionId={sessionId} prefiltered={prefiltered} />
   }
 
   if (records.length === 0) {
@@ -398,6 +411,7 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, sess
                     </button>
 
                     <div {...stylex.props(styles.cardActions)}>
+                      <FollowUpButton record={record} sessionId={sessionId} onFollowUp={onFollowUp} />
                       {record.status === 'proposed' ? (
                         <>
                           <ApexButton compact variant="quiet" onClick={() => onClose(record)}>

@@ -12,7 +12,9 @@ export const dock = stylex.create({
     borderStyle: 'solid',
     borderColor: 'var(--border)',
     borderRadius: 12,
-    backgroundColor: 'var(--surface-subtle)',
+    backgroundColor: 'var(--surface-raised)',
+    fontSize: 'var(--fs-meta)',
+    lineHeight: 1.4,
     overflow: 'hidden',
   },
   compactHeader: {
@@ -20,13 +22,13 @@ export const dock = stylex.create({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     minHeight: 32,
     paddingBlock: 5,
     paddingInline: 10,
     borderWidth: 0,
     backgroundColor: {
-      default: 'transparent',
+      default: 'var(--surface-subtle)',
       [HOVER]: { default: null, ':hover': 'var(--surface-hover)' },
     },
     color: 'var(--text)',
@@ -66,7 +68,6 @@ export const dock = stylex.create({
     borderTopWidth: 1,
     borderTopStyle: 'solid',
     borderTopColor: 'var(--border-subtle)',
-    backgroundColor: 'var(--surface-raised)',
   },
   compactRow: {
     display: 'flex',
@@ -82,6 +83,7 @@ export const dock = stylex.create({
   },
   compactRowTop: {
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
@@ -92,7 +94,7 @@ export const dock = stylex.create({
     alignItems: 'center',
     gap: 6,
     minWidth: 0,
-    flex: 1,
+    flex: '1 1 180px',
   },
   compactDirection: {
     flexShrink: 0,
@@ -113,6 +115,9 @@ export const dock = stylex.create({
   },
   compactRowActions: {
     display: 'inline-flex',
+    flexWrap: 'wrap',
+    maxWidth: '100%',
+    marginInlineStart: 'auto',
     alignItems: 'center',
     gap: 5,
     flexShrink: 0,

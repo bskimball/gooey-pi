@@ -124,6 +124,28 @@ describe('HandoffLedger', () => {
     expect((await ledger.close(id)).status).toBe('closed')
   })
 
+  it('claims only linked Chief replies for automatic delivery and leaves a deferred reply available for manual return', async () => {
+    const parent = await ledger.propose(source, chief, brief, 'queue')
+    await ledger.send(parent.id, delivered)
+    const child = await ledger.propose(chief, worker, brief, 'queue', parent.id)
+    await ledger.send(child.id, delivered)
+    await ledger.update(child.id, worker.sessionId, 'ready', 'Draft')
+    const deliver = vi.fn(async (_row: HandoffRecord) => {
+      throw new Error('Waiting for a decision')
+    })
+    await ledger.tryAutoReturnReply(child.id, deliver)
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ status: 'sending', reply: 'Draft' }))
+    const persisted = await new HandoffLedger(path, changed).get(child.id)
+    expect(persisted).toMatchObject({ status: 'ready', reply: 'Draft' })
+    expect(persisted).not.toHaveProperty('returnedAt')
+    expect(persisted).not.toHaveProperty('error')
+    await expect(ledger.update(parent.id, chief.sessionId, 'ready', 'Done')).rejects.toThrow(/child results/)
+    expect(await ledger.returnReply(child.id, async () => {})).toMatchObject({ returnedAt: expect.any(String) })
+    await ledger.update(parent.id, chief.sessionId, 'ready', 'Done')
+    await expect(ledger.tryAutoReturnReply(parent.id, deliver)).rejects.toThrow(/linked Chief/)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  })
+
   it('records a safe failure in either direction without enabling a retry', async () => {
     const first = await ledger.propose(source, worker, brief, 'queue')
     const second = await ledger.propose(source, worker, brief, 'queue')

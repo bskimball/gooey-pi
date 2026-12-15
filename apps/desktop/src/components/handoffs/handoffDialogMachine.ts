@@ -25,15 +25,17 @@ interface Context extends Fields {
 
 type Event = { type: 'LOAD'; input: Input } | { type: 'CHANGE'; fields: Partial<Fields> } | { type: 'RETRY' | 'EDIT' | 'REVIEW' | 'SEND' | 'SENT' } | { type: 'SEND_FAILED'; error: string }
 
-function fields({ proposal, initialText, initialTargetSessionId, initialSearch }: Input): Fields {
+function fields({ proposal, initialText, initialTargetSessionId, initialSearch, initialContext, initialSourceLabel }: Input): Fields {
+  const context = (proposal ? proposal.context : initialContext) ?? ''
+  const sourceLabel = (proposal ? proposal.sourceLabel : initialSourceLabel) ?? ''
   return {
     assignment: proposal?.assignment ?? initialText,
-    context: proposal?.context ?? '',
+    context,
     deliverable: proposal?.deliverable ?? '',
     due: proposal?.due ?? '',
-    sourceLabel: proposal?.sourceLabel ?? '',
+    sourceLabel,
     intent: proposal?.intent ?? 'queue',
-    showOptional: Boolean(proposal?.context || proposal?.deliverable || proposal?.due || proposal?.sourceLabel),
+    showOptional: Boolean(context || proposal?.deliverable || proposal?.due || sourceLabel),
     selectedTargetId: proposal?.target.sessionId ?? initialTargetSessionId ?? '',
     destinationQuery: proposal ? '' : (initialSearch ?? ''),
   }
@@ -100,6 +102,9 @@ export const handoffDialogMachine = setup({
             input.proposal?.id !== event.input.proposal?.id ||
             input.sourceSessionId !== event.input.sourceSessionId ||
             input.initialTargetSessionId !== event.input.initialTargetSessionId ||
+            input.initialContext !== event.input.initialContext ||
+            input.initialSourceLabel !== event.input.initialSourceLabel ||
+            input.parentId !== event.input.parentId ||
             input.initialSearch !== event.input.initialSearch,
           target: '.compose',
           actions: assign(({ event }) => ({ ...fields(event.input), sendError: '' })),

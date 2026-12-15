@@ -7,29 +7,8 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
-  Archive,
-  Stack,
-  CalendarDots,
-  CaretDown,
-  CaretRight,
-  Check,
-  ChatCircleDots,
-  Code,
-  Copy,
-  DotsThree,
-  Folder,
-  FolderPlus,
-  FunnelSimple,
-  Gauge,
-  Lightning,
-  MagnifyingGlass,
-  NotePencil,
-  Package,
-  PushPin,
-  Robot,
-  SidebarLeft,
-  Trash,
-  X,
+  Archive, Stack, CalendarDots, CaretDown, CaretRight, Check, ChatCircleDots, Code, Copy, DotsThree, Folder, FolderPlus,
+  FunnelSimple, Gauge, Lightning, MagnifyingGlass, NotePencil, Package, PushPin, Robot, SidebarLeft, Trash, X,
 } from './icons'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useIsPresent, type Variants } from 'motion/react'
@@ -37,6 +16,7 @@ import { PROJECT_SORT_MODES, type HarnessId, type ProjectRecord, type ProjectSor
 import { formatRelative } from '@/lib/data'
 import { HARNESS_PRODUCT_NAMES } from '@/lib/harness'
 import { compareByLastUserMessage, sessionGroup, sessionNeedsAttention, sidebarLibrary } from '@/lib/session-discovery'
+import { useHandoffAttentionCount } from './handoffs/HandoffHub'
 import { navigateSidebar } from './sidebar-navigation'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
@@ -83,53 +63,21 @@ const sidebarLayoutStyles = stylex.create({
   },
   expanded: { transform: 'rotate(180deg)' },
   count: { fontVariantNumeric: 'tabular-nums', letterSpacing: 0 },
-  dockedFrame: {
-    height: '100%',
-    flexGrow: 0,
-    flexShrink: 0,
-    minWidth: 0,
-    minHeight: 0,
-  },
-  overlayFrame: {
-    display: 'contents',
-  },
+  dockedFrame: { height: '100%', flexGrow: 0, flexShrink: 0, minWidth: 0, minHeight: 0 },
+  overlayFrame: { display: 'contents' },
   inlineRenameForm: {
-    flex: '1 1 auto',
-    minWidth: 0,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-    paddingTop: 2,
-    paddingBottom: 2,
-    paddingLeft: 8,
-    paddingRight: 4,
+    flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 4,
+    paddingTop: 2, paddingBottom: 2, paddingLeft: 8, paddingRight: 4,
   },
   inlineRenameInput: {
-    flex: '1 1 auto',
-    minWidth: 0,
-    height: 24,
-    paddingTop: 0,
-    paddingBottom: 0,
-    paddingLeft: 6,
-    paddingRight: 6,
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: 'var(--apex)',
-    borderRadius: 'var(--radius-sm)',
-    backgroundColor: 'var(--surface-raised)',
-    color: 'var(--text)',
-    fontSize: 'var(--fs-ui)',
-    fontFamily: 'inherit',
-    outline: 'none',
+    flex: '1 1 auto', minWidth: 0, height: 24,
+    paddingTop: 0, paddingBottom: 0, paddingLeft: 6, paddingRight: 6,
+    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--apex)', borderRadius: 'var(--radius-sm)',
+    backgroundColor: 'var(--surface-raised)', color: 'var(--text)', fontSize: 'var(--fs-ui)', fontFamily: 'inherit', outline: 'none',
   },
   inlineRenameAction: {
-    flexShrink: 0,
-    width: 22,
-    height: 22,
-    display: 'inline-grid',
-    placeItems: 'center',
-    borderRadius: 'var(--radius-sm)',
-    borderWidth: 0,
+    flexShrink: 0, width: 22, height: 22, display: 'inline-grid', placeItems: 'center',
+    borderRadius: 'var(--radius-sm)', borderWidth: 0,
     backgroundColor: {
       default: 'transparent',
       ':hover': 'var(--surface-hover)',
@@ -283,6 +231,14 @@ const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as 
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
 function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+  const handoffAttentionCount = useHandoffAttentionCount()
+  const totalActivityCount = activityAlertCount + handoffAttentionCount
+  const totalActivityUrgent = activityAlertUrgent || handoffAttentionCount > 0
+  const activityLabel = [
+    activityAlertCount > 0 && `${activityAlertCount} unread Chief of Staff ${activityAlertCount === 1 ? 'alert' : 'alerts'}`,
+    handoffAttentionCount > 0 && `${handoffAttentionCount} pending ${handoffAttentionCount === 1 ? 'handoff' : 'handoffs'}`,
+  ].filter(Boolean).join(', ')
+
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -499,12 +455,12 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                 <button type="button" title={t('nav.projects')} aria-current={activeView === 'projects' ? 'page' : undefined} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
                 <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}>
                   <Stack size={16} />
-                  {activityAlertCount > 0 ? (
+                  {totalActivityCount > 0 ? (
                     <span
-                      className={`nav-count ${activityAlertUrgent ? 'nav-count--urgent' : ''} ${stylex.props(sidebarStyles.navCount, activityAlertUrgent && sidebarLayoutStyles.navCountUrgent).className ?? ""}`}
-                      aria-label={`${activityAlertCount} unread Chief of Staff ${activityAlertCount === 1 ? 'alert' : 'alerts'}`}
+                      className={`nav-count ${totalActivityUrgent ? 'nav-count--urgent' : ''} ${stylex.props(sidebarStyles.navCount, totalActivityUrgent && sidebarLayoutStyles.navCountUrgent).className ?? ""}`}
+                      aria-label={activityLabel}
                     >
-                      {activityAlertCount > 99 ? '99+' : activityAlertCount}
+                      {totalActivityCount > 99 ? '99+' : totalActivityCount}
                     </span>
                   ) : null}
                   <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span>

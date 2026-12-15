@@ -153,12 +153,13 @@ function ensureDialogModalMethods(dialog: HTMLDialogElement | null): void {
 
 export const ModalContainerContext = createContext<HTMLElement | null>(null)
 
-export function Modal({ title, children, onClose, footer, anchor }: {
+export function Modal({ title, children, onClose, footer, anchor, xstyle }: {
   title: string
   children: ReactNode
   onClose(): void
   footer?: ReactNode
   anchor?: RefObject<HTMLElement | null>
+  xstyle?: stylex.StyleXStyles
 }) {
   const container = useContext(ModalContainerContext)
   const titleId = useId()
@@ -224,7 +225,7 @@ export function Modal({ title, children, onClose, footer, anchor }: {
       role="dialog"
       aria-labelledby={titleId}
       className="modal"
-      xstyle={[overlaysStyles.modal, styles.modalDialog, anchor && styles.anchored, !isPresent && styles.modalDialogExiting, instant && styles.modalDialogInstant]}
+      xstyle={[overlaysStyles.modal, styles.modalDialog, anchor && styles.anchored, !isPresent && styles.modalDialogExiting, instant && styles.modalDialogInstant, xstyle]}
     >
       <div className={`modal__header ${stylex.props(overlaysStyles.modalHeader, styles.modalHeader).className ?? ""}`} style={headerStylex.style}>
         <h2 id={titleId} className={titleStylex.className} style={titleStylex.style}>{title}</h2>

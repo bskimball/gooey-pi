@@ -1,12 +1,14 @@
 import { Button } from '@astryxdesign/core/Button'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { deleteNode, duplicateNode, patchNodeAttrs, patchNodeStyles, patchNodeText, patchToken, reorderNode, type DesignExportFormat, type DesignPin } from 'apex-core/design'
 import { ApexButton, IconButton } from '@/components/ui'
 import type { DesignWorkspaceApi } from '@/hooks/useDesignWorkspace'
 import { ArrowClockwise, ArrowCounterClockwise, ArrowLineDown, CaretDown, Crosshair, FolderOpen, Minus, Palette, Play, Plus, PushPin, SlidersHorizontal, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
+import { arrivalMotionProps, useInstantMotion } from '../../ContentMotion'
 import { DESIGN_MAX_ZOOM, DESIGN_MIN_ZOOM, DesignCanvas, type DesignCanvasHandle } from './DesignCanvas'
 import { DesignInspectorSidebar, type DesignSidebarTab } from './DesignInspectorSidebar'
 import type { DesignToolMode } from './DesignArtboardFrame'
@@ -17,7 +19,41 @@ const styles = stylex.create({
   zoomIcon: { width: 26, padding: 0 },
   mode: { minHeight: 0 },
   search: { minWidth: 0, '--text-body-size': '12px' },
+  actions: { display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 },
 })
+
+function NewWorkspaceForm({ onClose, onCreate }: { onClose(): void; onCreate(name: string): void }) {
+  const [name, setName] = useState('New Design')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const instant = useInstantMotion()
+  const present = useIsPresent()
+  return (
+    <motion.form
+      {...stylex.props(designStyles.menuPopover)}
+      {...arrivalMotionProps(instant, true)}
+      exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1 } }}
+      aria-label="New workspace"
+      inert={!present}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          onClose()
+        }
+      }}
+      onSubmit={(event) => {
+        event.preventDefault()
+        onClose()
+        onCreate(name.trim() || 'New Design')
+      }}
+    >
+      <TextInput ref={inputRef} label="Workspace name" size="sm" hasAutoFocus onFocus={() => inputRef.current?.select()} value={name} onChange={setName} />
+      <div {...stylex.props(styles.actions)}>
+        <Button variant="ghost" size="sm" label="Cancel" onClick={onClose} />
+        <Button type="submit" size="sm" label="Create" />
+      </div>
+    </motion.form>
+  )
+}
 
 export interface DesignPanelProps {
   design: DesignWorkspaceApi
@@ -41,7 +77,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(252)
   const [sidebarTab, setSidebarTab] = useState<DesignSidebarTab>('style')
-  const [openMenu, setOpenMenu] = useState<'workspaces' | 'add' | 'export' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'workspaces' | 'add' | 'newWorkspace' | 'export' | null>(null)
   const [workspaceQuery, setWorkspaceQuery] = useState('')
   const [blockedExternalScripts, setBlockedExternalScripts] = useState<string[]>([])
 
@@ -280,20 +316,12 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
           >
             <Plus size={13} />
           </IconButton>
+          <AnimatePresence initial={false}>
+            {openMenu === 'newWorkspace' && <NewWorkspaceForm onClose={() => setOpenMenu(null)} onCreate={(name) => void design.createWorkspace({ name })} />}
+          </AnimatePresence>
           {openMenu === 'add' ? (
             <div {...stylex.props(designStyles.menuPopover)} role="menu">
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="New workspace"
-                xstyle={designStyles.menuItem}
-                onClick={() => {
-                  setOpenMenu(null)
-                  const name = ownerWindow.prompt('New design workspace name:', 'New Design')
-                  if (name !== null) void design.createWorkspace({ name: name.trim() || 'New Design' })
-                }}
-              />
+              <Button variant="ghost" size="sm" role="menuitem" label="New workspace" xstyle={designStyles.menuItem} onClick={() => setOpenMenu('newWorkspace')} />
               {design.activeWorkspace ? (
                 <Button
                   variant="ghost"

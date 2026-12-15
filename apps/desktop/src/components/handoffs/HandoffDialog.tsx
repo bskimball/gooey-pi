@@ -36,6 +36,9 @@ export interface HandoffDialogProps {
   proposal?: HandoffRecord
   initialTargetSessionId?: string
   initialSearch?: string
+  initialContext?: string
+  initialSourceLabel?: string
+  parentId?: string
 }
 
 const INTENT_OPTIONS: Array<{ value: PromptDeliveryIntent; label: string }> = [
@@ -49,11 +52,27 @@ function destinationTone(status: HandoffDestination['status']): 'accent' | 'warn
   return 'neutral'
 }
 
-export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSent, proposal, initialTargetSessionId, initialSearch }: HandoffDialogProps) {
+export function HandoffDialog({
+  api,
+  sourceSessionId,
+  initialText,
+  onClose,
+  onSent,
+  proposal,
+  initialTargetSessionId,
+  initialSearch,
+  initialContext,
+  initialSourceLabel,
+  parentId,
+}: HandoffDialogProps) {
   const searchId = useId()
   const optionalPanelId = useId()
 
-  const [snapshot, send, actor] = useMachine(handoffDialogMachine, { input: { api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch } })
+  const input = useMemo(
+    () => ({ api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, initialContext, initialSourceLabel, parentId }),
+    [api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, initialContext, initialSourceLabel, parentId],
+  )
+  const [snapshot, send, actor] = useMachine(handoffDialogMachine, { input })
   const { assignment, context, deliverable, due, sourceLabel, intent, showOptional, destinations, destinationsError, destinationQuery, selectedTargetId, sendError } = snapshot.context
   const loadingDestinations = snapshot.matches({ destinations: 'loading' })
   const sending = snapshot.matches({ flow: 'sending' })
@@ -61,17 +80,8 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
   const retryLoadDestinations = () => send({ type: 'RETRY' })
 
   useEffect(() => {
-    const previous = actor.getSnapshot().context.input
-    if (
-      previous.api === api &&
-      previous.sourceSessionId === sourceSessionId &&
-      previous.proposal === proposal &&
-      previous.initialTargetSessionId === initialTargetSessionId &&
-      previous.initialSearch === initialSearch
-    )
-      return
-    send({ type: 'LOAD', input: { api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch } })
-  }, [actor, api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, send])
+    if (actor.getSnapshot().context.input !== input) send({ type: 'LOAD', input })
+  }, [actor, input, send])
 
   const groupedDestinations = useMemo(() => groupDestinations(destinations, destinationQuery), [destinations, destinationQuery])
 
@@ -87,6 +97,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
     () =>
       buildHandoffDraft({
         targetSessionId: selectedTargetId,
+        parentId: proposal ? undefined : parentId,
         intent,
         assignment,
         context,
@@ -94,7 +105,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
         due,
         sourceLabel,
       }),
-    [selectedTargetId, intent, assignment, context, deliverable, due, sourceLabel],
+    [selectedTargetId, intent, assignment, context, deliverable, due, sourceLabel, proposal, parentId],
   )
 
   const fieldErrors = useMemo(() => validateHandoffBriefLimits(draft), [draft])
@@ -160,7 +171,11 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
           <ApexButton variant="quiet" disabled={sending} onClick={onClose}>
             Cancel
           </ApexButton>
-          <ApexButton variant="primary" disabled={sending || Boolean(sendError) || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors} onClick={() => void handleConfirmSend()}>
+          <ApexButton
+            variant="primary"
+            disabled={sending || Boolean(sendError) || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors}
+            onClick={() => void handleConfirmSend()}
+          >
             {sending ? 'Sending…' : `Send to ${destinationName}`}
           </ApexButton>
         </div>
@@ -169,6 +184,7 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
 
   return (
     <Modal
+      xstyle={styles.dialogSurface}
       title={modalTitle}
       onClose={() => {
         if (!actor.getSnapshot().matches({ flow: 'sending' })) onClose()
@@ -489,6 +505,12 @@ export function HandoffDialog({ api, sourceSessionId, initialText, onClose, onSe
               </div>
 
               <div {...stylex.props(styles.payloadBox)}>
+                {draft.parentId ? (
+                  <div {...stylex.props(styles.payloadBlock)}>
+                    <span {...stylex.props(styles.payloadFieldLabel)}>Linked Chief of Staff assignment</span>
+                    <p {...stylex.props(styles.payloadText)}>{draft.parentId}</p>
+                  </div>
+                ) : null}
                 <div {...stylex.props(styles.payloadBlock)}>
                   <span {...stylex.props(styles.payloadFieldLabel)}>Assignment</span>
                   <p {...stylex.props(styles.payloadText)}>{draft.assignment}</p>

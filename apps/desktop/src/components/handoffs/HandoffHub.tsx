@@ -2,10 +2,13 @@ import { Banner } from '@astryxdesign/core/Banner'
 import * as stylex from '@stylexjs/stylex'
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, type ReactNode } from 'react'
 import { useMachine } from '@xstate/react'
-import { handoffHubMachine, type Draft, type Confirmation } from './handoffHubMachine'
+import { attentionKind, handoffHubMachine, type Draft, type Confirmation } from './handoffHubMachine'
+import { countActionableHandoffs, followUpDraft } from './handoff-meta'
+import { styles as handoffStyles } from './handoffs.stylex'
+import type { ToastInput } from '@/hooks/useToast'
 import { ApexButton, Modal } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
-import type { HandoffApi, HandoffEndpoint, HandoffRecord } from '@/types/api'
+import type { HandoffApi, HandoffAttentionKind, HandoffEndpoint, HandoffRecord } from '@/types/api'
 
 const Dialog = lazy(() => import('./HandoffDialog').then((module) => ({ default: module.HandoffDialog })))
 const List = lazy(() => import('./HandoffList').then((module) => ({ default: module.HandoffList })))
@@ -24,18 +27,26 @@ interface Hub {
 }
 const Context = createContext<Hub | null>(null)
 export const useHandoffs = () => useContext(Context)
+const AttentionCount = createContext(0)
+export const useHandoffAttentionCount = () => useContext(AttentionCount)
+
+function reviewDraft(proposal: HandoffRecord): Draft {
+  return { sourceSessionId: proposal.source.sessionId, initialText: proposal.assignment, proposal }
+}
 
 interface Props {
   api?: HandoffApi
   grantKey: string
   open(endpoint: HandoffEndpoint): void
-  notify(message: string): void
+  notify(message: ToastInput): void
   children: ReactNode
 }
 
 export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
   const [snapshot, send, actor] = useMachine(handoffHubMachine)
-  const { records, failure, draft, action } = snapshot.context
+  const { records, failure, draft, action, pendingAlert, openAlert } = snapshot.context
+  const attentionCount = useMemo(() => countActionableHandoffs(records), [records])
+  const loaded = snapshot.matches({ records: 'ready' })
   const pending = snapshot.matches({ modal: 'submitting' })
   const refresh = useCallback(() => send({ type: 'REFRESH' }), [send])
   const compose = useCallback((draft: Draft) => send({ type: 'COMPOSE', draft }), [send])
@@ -45,6 +56,49 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
   useEffect(() => {
     send({ type: 'RESET', api })
   }, [api, grantKey, send])
+  useEffect(() => api?.onOpenAlert?.((payload) => send({ type: 'OPEN_ALERT', payload })), [api, send])
+
+  const activate = useCallback(
+    (kind: HandoffAttentionKind, record: HandoffRecord) => {
+      if (kind === 'needs_user') open(record.target)
+      else if (kind === 'proposed' && record.status === 'proposed') compose(reviewDraft(record))
+      else if (kind === 'ready' && attentionKind(record) === 'ready') confirm({ type: 'return', record })
+    },
+    [compose, confirm, open],
+  )
+
+  useEffect(() => {
+    if (!loaded || !openAlert || actor.getSnapshot().context.openAlert !== openAlert) return
+    send({ type: 'ACK_OPEN' })
+    const record = records.find((item) => item.id === openAlert.handoffId)
+    if (record) activate(openAlert.kind, record)
+    else if (openAlert.sessionId) {
+      const endpoint = records.flatMap((item) => [item.source, item.target]).find((item) => item.sessionId === openAlert.sessionId)
+      if (endpoint) open(endpoint)
+    }
+  }, [actor, loaded, openAlert, records, send, activate, open])
+
+  useEffect(() => {
+    if (!pendingAlert || actor.getSnapshot().context.pendingAlert !== pendingAlert) return
+    send({ type: 'ACK_ALERT' })
+    const kind = attentionKind(pendingAlert)
+    if (!kind) return
+    const title = pendingAlert.target.title
+    const onAction = () => {
+      const current = actor.getSnapshot().context.records.find((item) => item.id === pendingAlert.id)
+      if (current && attentionKind(current) === kind) activate(kind, current)
+    }
+    switch (kind) {
+      case 'proposed':
+        notify({ message: `Review handoff to ${title}`, action: { label: 'Review', onAction } })
+        break
+      case 'ready':
+        notify({ message: `Handoff reply ready from ${title}`, action: { label: 'Return reply', onAction } })
+        break
+      case 'needs_user':
+        notify({ message: `Handoff needs your input: ${title}`, action: { label: 'Open', onAction } })
+    }
+  }, [actor, activate, notify, pendingAlert, send])
   const context = useMemo(() => (api ? { records, failure, refresh, compose, open, confirm } : null), [api, records, failure, refresh, compose, open, confirm])
   const finish = async () => {
     if (!action || !api || !actor.getSnapshot().matches({ modal: 'confirming' })) return
@@ -60,7 +114,7 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
   }
   return (
     <Context.Provider value={context}>
-      {children}
+      <AttentionCount.Provider value={attentionCount}>{children}</AttentionCount.Provider>
       {api && draft && (
         <Suspense fallback={null}>
           <Dialog
@@ -77,6 +131,7 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
       )}
       {api && action && (
         <Modal
+          xstyle={handoffStyles.dialogSurface}
           title={action.type === 'return' ? 'Return result to source?' : 'Close handoff?'}
           onClose={dismiss}
           footer={
@@ -121,8 +176,10 @@ export function HandoffCards({ sessionId }: { sessionId?: string }) {
       <List
         records={rows}
         compact={Boolean(sessionId)}
-        sessionId={rows.some((r) => r.parentId && parents.has(r.parentId)) ? undefined : sessionId}
-        onReview={(record) => hub.compose({ sourceSessionId: record.source.sessionId, initialText: record.assignment, proposal: record })}
+        sessionId={sessionId}
+        prefiltered
+        onReview={(record) => hub.compose(reviewDraft(record))}
+        onFollowUp={(record) => hub.compose(followUpDraft(record, hub.records))}
         onReturn={(record) => hub.confirm({ type: 'return', record })}
         onClose={(record) => hub.confirm({ type: 'close', record })}
         onOpen={hub.open}

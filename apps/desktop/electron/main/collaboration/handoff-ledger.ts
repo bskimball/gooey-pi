@@ -140,12 +140,12 @@ function find(records: HandoffRecord[], id: string): HandoffRecord {
   return record
 }
 
-function checkRoute(records: HandoffRecord[], source: HandoffEndpoint, parentId?: string): void {
-  if (parentId === undefined) return
-  const parent = records.find((row) => row.id === parentId)
-  if (!parent || !matchesChief(parent, source) || !isActiveHandoff(parent)) {
-    throw new Error('Only the receiving Chief can route an active handoff')
-  }
+function checkRoute(records: HandoffRecord[], source: HandoffEndpoint, link?: string | { ifActive: string }): string | undefined {
+  if (link === undefined) return
+  const id = typeof link === 'string' ? link : link.ifActive
+  const parent = records.find((row) => row.id === id)
+  if (parent && matchesChief(parent, source) && isActiveHandoff(parent)) return id
+  if (typeof link === 'string') throw new Error('Only the receiving Chief can route an active handoff')
 }
 
 // Apex has one main process. Serialize disk transactions per file, never the delivery callbacks.
@@ -215,13 +215,13 @@ export class HandoffLedger {
     return this.access((records) => find(records, id))
   }
 
-  async propose(source: HandoffEndpoint, target: HandoffEndpoint, brief: HandoffBrief, intent: PromptDeliveryIntent, parentId?: string): Promise<HandoffRecord> {
+  async propose(source: HandoffEndpoint, target: HandoffEndpoint, brief: HandoffBrief, intent: PromptDeliveryIntent, link?: string | { ifActive: string }): Promise<HandoffRecord> {
     const fields = parseDraft(target, brief, intent)
     const decoded = decodeEndpoint(source)
     if (decoded._tag === 'None') throw new Error('Invalid handoff source')
     const origin = decoded.value
     return this.change((records) => {
-      checkRoute(records, origin, parentId)
+      const parentId = checkRoute(records, origin, link)
       const now = new Date().toISOString()
       return { ...fields, id: randomUUID(), source: origin, status: 'proposed', parentId, createdAt: now, updatedAt: now }
     })
@@ -238,35 +238,40 @@ export class HandoffLedger {
   }
 
   send(id: string, deliver: (record: HandoffRecord) => Promise<'queued' | 'delivered'>): Promise<HandoffRecord> {
-    return this.dispatch(id, 'proposed', deliver)
+    return this.dispatch(id, 'send', deliver)
   }
 
   returnReply(id: string, deliver: (record: HandoffRecord) => Promise<void>): Promise<HandoffRecord> {
-    return this.dispatch(id, 'ready', deliver)
+    return this.dispatch(id, 'return', deliver)
   }
 
-  private async dispatch(id: string, from: 'proposed' | 'ready', deliver: (record: HandoffRecord) => Promise<'queued' | 'delivered' | void>): Promise<HandoffRecord> {
+  tryAutoReturnReply(id: string, deliver: (record: HandoffRecord) => Promise<void>): Promise<HandoffRecord> {
+    return this.dispatch(id, 'autoReturn', deliver)
+  }
+
+  private async dispatch(id: string, action: 'send' | 'return' | 'autoReturn', deliver: (record: HandoffRecord) => Promise<'queued' | 'delivered' | void>): Promise<HandoffRecord> {
     const claim = await this.change((records) => {
       const row = find(records, id)
-      const status = nextHandoffStatus(row, { type: from === 'proposed' ? 'BEGIN_SEND' : 'BEGIN_RETURN' })
-      if (from === 'proposed') checkRoute(records, row.source, row.parentId)
+      const status = nextHandoffStatus(row, { type: action === 'send' ? 'BEGIN_SEND' : 'BEGIN_RETURN' })
+      if (action === 'send') checkRoute(records, row.source, row.parentId)
+      if (action === 'autoReturn' && (!row.parentId || row.source.kind !== 'chief')) throw new Error('Only linked Chief replies can return automatically')
       return { ...row, status, updatedAt: new Date().toISOString() }
     })
     try {
       let outcome: DeliveryOutcome
       try {
         const result = await deliver(structuredClone(claim))
-        if (from === 'ready') outcome = { type: 'DELIVERY_SUCCEEDED', status: 'ready', returnedAt: new Date().toISOString() }
+        if (action !== 'send') outcome = { type: 'DELIVERY_SUCCEEDED', status: 'ready', returnedAt: new Date().toISOString() }
         else if (result === 'queued' || result === 'delivered') outcome = { type: 'DELIVERY_SUCCEEDED', status: result }
         else throw new Error('Unknown delivery outcome')
       } catch {
-        outcome = { type: 'DELIVERY_FAILED' }
+        outcome = { type: action === 'autoReturn' ? 'DELIVERY_DEFERRED' : 'DELIVERY_FAILED' }
       }
       return await this.change((records) => {
         const row = find(records, id)
         if (!isDeepStrictEqual(row, claim)) throw new Error('Handoff changed during delivery')
         const status = nextHandoffStatus(row, outcome)
-        const details = outcome.type === 'DELIVERY_FAILED' ? { error: failed } : outcome.status === 'ready' ? { returnedAt: outcome.returnedAt } : {}
+        const details = outcome.type === 'DELIVERY_FAILED' ? { error: failed } : 'returnedAt' in outcome ? { returnedAt: outcome.returnedAt } : {}
         return { ...row, status, ...details, updatedAt: new Date().toISOString() }
       })
     } finally {
@@ -280,7 +285,7 @@ export class HandoffLedger {
       if (!row) throw new Error('Handoff not found')
       const next = nextHandoffStatus(row, { type: 'UPDATE_PROGRESS', status })
       if (status === 'ready' && records.some((child) => child.parentId === id && child.status !== 'closed' && !child.returnedAt)) {
-        throw new Error('Wait for reviewed results or close unresolved child handoffs before completing this assignment.')
+        throw new Error('Wait for child results or close unresolved child handoffs before completing this assignment.')
       }
       if ((status !== 'working' || reply !== undefined) && !validReply(reply)) throw new Error('A non-empty handoff reply is required')
       return { ...row, status: next, reply, updatedAt: new Date().toISOString() }

@@ -1,7 +1,11 @@
 import type { HandoffRecord } from 'apex-core/types/api'
 import { setup, transition } from 'xstate'
 
-export type DeliveryOutcome = { type: 'DELIVERY_SUCCEEDED'; status: 'queued' | 'delivered' } | { type: 'DELIVERY_SUCCEEDED'; status: 'ready'; returnedAt: string } | { type: 'DELIVERY_FAILED' }
+export type DeliveryOutcome =
+  | { type: 'DELIVERY_SUCCEEDED'; status: 'queued' | 'delivered' }
+  | { type: 'DELIVERY_SUCCEEDED'; status: 'ready'; returnedAt: string }
+  | { type: 'DELIVERY_FAILED' }
+  | { type: 'DELIVERY_DEFERRED' }
 
 type Event =
   | { type: 'REVISE' }
@@ -44,6 +48,7 @@ const handoffLifecycleMachine = lifecycle.createMachine({
           { guard: ({ event }) => event.status === 'ready', target: 'ready' },
         ],
         DELIVERY_FAILED: 'failed',
+        DELIVERY_DEFERRED: 'ready',
         RECOVER_INTERRUPTED: 'failed',
       },
     },

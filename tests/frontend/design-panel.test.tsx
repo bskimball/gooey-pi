@@ -83,6 +83,31 @@ describe('DesignPanel & DesignPinTray', () => {
     expect(design.createWorkspace).toHaveBeenCalledWith({ name: 'Untitled Design' })
   })
 
+  it('names and creates a workspace from the add menu without a native prompt', () => {
+    const design = makeMockDesign()
+    act(() => root.render(<DesignPanel design={design} />))
+    const open = () => {
+      act(() => container.querySelector<HTMLButtonElement>('button[aria-label="New or import design"]')!.click())
+      act(() => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === 'New workspace')!.click())
+      return container.querySelector<HTMLInputElement>('form input')!
+    }
+
+    const input = open()
+    expect(input.value).toBe('New Design')
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(container.querySelector('form')).toBeNull()
+    expect(design.createWorkspace).not.toHaveBeenCalled()
+
+    const name = open()
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, '  Landing page  ')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click())
+    expect(design.createWorkspace).toHaveBeenCalledExactlyOnceWith({ name: 'Landing page' })
+    expect(container.querySelector('form')).toBeNull()
+  })
+
   it('renders active workspace frames and Tokens/Layers tabs in sidebar', () => {
     const html = `<!doctype html><html><head><style>:root { --accent: #3b5bdb; }</style></head><body><main><h1 id="hero">Title</h1></main></body></html>`
     const design = makeMockDesign({

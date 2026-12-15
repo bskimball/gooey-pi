@@ -293,6 +293,7 @@ export function groupDestinations(destinations: HandoffDestination[], query: str
 }
 
 export function buildHandoffDraft(input: {
+  parentId?: string
   targetSessionId: string
   intent: PromptDeliveryIntent
   assignment: string
@@ -314,6 +315,7 @@ export function buildHandoffDraft(input: {
   if (deliverable) draft.deliverable = deliverable
   if (due) draft.due = due
   if (sourceLabel) draft.sourceLabel = sourceLabel
+  if (input.parentId) draft.parentId = input.parentId
   return draft
 }
 
@@ -350,6 +352,26 @@ export function matchesHandoffFilter(record: HandoffRecord, filter: HandoffListF
       return meta.inFlight
     case 'closed':
       return record.status === 'closed'
+  }
+}
+
+export function countActionableHandoffs(records: readonly HandoffRecord[]): number {
+  return records.filter((record) => matchesHandoffFilter(record, 'action')).length
+}
+
+export function followUpDraft(record: HandoffRecord, records: readonly HandoffRecord[]) {
+  const parent = record.parentId && records.find((item) => item.id === record.parentId)
+  const linked = parent && ['queued', 'delivered', 'working', 'needs_user'].includes(parent.status)
+  const reply = record.reply?.trim()
+  const context = `Prior assignment: ${record.assignment.trim()}` + (reply ? `\n\nPrior reply: ${reply}` : '')
+  const limit = HANDOFF_FIELD_LIMITS.context
+  return {
+    sourceSessionId: record.source.sessionId,
+    initialTargetSessionId: record.target.sessionId,
+    initialText: '',
+    initialContext: context.length <= limit ? context : `${context.slice(0, limit - 1).trimEnd()}…`,
+    initialSourceLabel: record.sourceLabel ? `Follow-up: ${record.sourceLabel}`.slice(0, HANDOFF_FIELD_LIMITS.sourceLabel) : 'Follow-up',
+    ...(linked ? { parentId: parent.id } : {}),
   }
 }
 

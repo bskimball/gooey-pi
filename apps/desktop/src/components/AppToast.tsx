@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { motion, useReducedMotion } from 'motion/react'
 import type { ToastAction } from '@/hooks/useToast'
 import { X } from './icons'
-import { IconButton } from './ui'
+import { ApexButton, IconButton } from './ui'
 
 const styles = stylex.create({
   toastRegion: {
@@ -34,27 +34,25 @@ const styles = stylex.create({
     backgroundColor: 'var(--surface-raised)',
     boxShadow: 'var(--shadow-popover)',
     fontSize: 'var(--fs-ui)',
+    lineHeight: 1.4,
+  },
+  message: {
+    minWidth: 0,
+    overflowWrap: 'anywhere',
   },
   action: {
     flexShrink: 0,
-    paddingTop: 3,
-    paddingRight: 8,
-    paddingBottom: 3,
-    paddingLeft: 8,
-    borderRadius: 'var(--radius-sm)',
-    borderWidth: 1,
-    borderStyle: 'solid',
+    minHeight: 0,
+    paddingBlock: 3,
+    paddingInline: 8,
     borderColor: 'color-mix(in srgb, var(--apex) 32%, var(--border))',
     backgroundColor: {
       default: 'color-mix(in srgb, var(--apex) 10%, transparent)',
       ':hover': 'color-mix(in srgb, var(--apex) 18%, transparent)',
     },
     color: 'var(--apex)',
-    fontSize: 'var(--fs-xs)',
     fontWeight: 600,
     lineHeight: 1.3,
-    cursor: 'pointer',
-    transition: 'background var(--fast), border-color var(--fast)',
   },
   dismiss: {
     width: 22,
@@ -63,13 +61,12 @@ const styles = stylex.create({
 })
 
 export function AppToast({ message, action, onDismiss }: { message: string; action?: ToastAction; onDismiss(): void }) {
-  const instant = Boolean(useReducedMotion())
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+  const instant =
+    Boolean(useReducedMotion()) ||
+    (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) ||
+    Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
   const regionStylex = stylex.props(styles.toastRegion)
   const toastStylex = stylex.props(styles.toast)
-  const actionStylex = stylex.props(styles.action)
-  const dismissStylex = stylex.props(styles.dismiss)
   return (
     <div className={regionStylex.className} style={regionStylex.style}>
       <motion.div
@@ -81,21 +78,21 @@ export function AppToast({ message, action, onDismiss }: { message: string; acti
         exit={instant ? undefined : { opacity: 0, y: '100%', scale: 0.97, transition: { duration: 0.14, ease: [0.2, 0, 0, 1] } }}
         transition={instant ? { duration: 0 } : { duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
       >
-        <span>{message}</span>
+        <span {...stylex.props(styles.message)}>{message}</span>
         {action ? (
-          <button
-            type="button"
-            className={`toast__action ${actionStylex.className ?? ''}`.trim()}
-            style={actionStylex.style}
+          <ApexButton
+            compact
+            className="toast__action"
+            xstyle={styles.action}
             onClick={() => {
               action.onAction()
               onDismiss()
             }}
           >
             {action.label}
-          </button>
+          </ApexButton>
         ) : null}
-        <IconButton size="small" label="Dismiss" className={dismissStylex.className} style={dismissStylex.style} onClick={onDismiss}>
+        <IconButton size="small" label="Dismiss" xstyle={styles.dismiss} onClick={onDismiss}>
           <X size={13} />
         </IconButton>
       </motion.div>

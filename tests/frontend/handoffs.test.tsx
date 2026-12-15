@@ -4,7 +4,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HandoffDialog, HandoffList } from '../../apps/desktop/src/components/handoffs/Handoffs'
-import { HandoffHub, useHandoffs } from '../../apps/desktop/src/components/handoffs/HandoffHub'
+import { Sidebar } from '../../apps/desktop/src/components/Sidebar'
+import { HandoffCards, HandoffHub, useHandoffs } from '../../apps/desktop/src/components/handoffs/HandoffHub'
 import type { HandoffApi, HandoffDestination, HandoffEndpoint, HandoffRecord } from '../../apps/desktop/src/types/api'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -32,49 +33,18 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const workEndpoint: HandoffEndpoint = {
-  sessionId: 'sess-work',
-  projectId: 'proj-work',
-  projectName: 'Work',
-  title: 'Client Escalation',
-  kind: 'session',
-}
+const workEndpoint: HandoffEndpoint = { sessionId: 'sess-work', projectId: 'proj-work', projectName: 'Work', title: 'Client Escalation', kind: 'session' }
 
-const chiefEndpoint: HandoffEndpoint = {
-  sessionId: 'chief',
-  projectId: '',
-  projectName: 'Global',
-  title: 'Chief of Staff',
-  kind: 'chief',
-}
+const chiefEndpoint: HandoffEndpoint = { sessionId: 'chief', projectId: '', projectName: 'Global', title: 'Chief of Staff', kind: 'chief' }
 
-const infraEndpoint: HandoffEndpoint = {
-  sessionId: 'sess-infra',
-  projectId: 'proj-infra',
-  projectName: 'Infra',
-  title: 'API Gateway',
-  kind: 'session',
-}
+const infraEndpoint: HandoffEndpoint = { sessionId: 'sess-infra', projectId: 'proj-infra', projectName: 'Infra', title: 'API Gateway', kind: 'session' }
 
-const mobileEndpoint: HandoffEndpoint = {
-  sessionId: 'sess-mobile',
-  projectId: 'proj-mobile',
-  projectName: 'Mobile',
-  title: 'Release Checklist',
-  kind: 'session',
-}
+const mobileEndpoint: HandoffEndpoint = { sessionId: 'sess-mobile', projectId: 'proj-mobile', projectName: 'Mobile', title: 'Release Checklist', kind: 'session' }
 
 const destinationsFixture: HandoffDestination[] = [
   { ...chiefEndpoint, status: 'saved' },
   { ...infraEndpoint, status: 'running' },
-  {
-    sessionId: 'sess-infra-idle',
-    projectId: 'proj-infra',
-    projectName: 'Infra',
-    title: 'Billing Migrations',
-    kind: 'session',
-    status: 'idle',
-  },
+  { ...infraEndpoint, sessionId: 'sess-infra-idle', title: 'Billing Migrations', status: 'idle' },
   { ...mobileEndpoint, status: 'saved' },
 ]
 
@@ -163,9 +133,10 @@ it('discards in-flight lists and closes confirmation when the handoff grant chan
       </button>
     )
   }
+  const notify = vi.fn()
   const render = (grantKey: string) =>
     root.render(
-      <HandoffHub grantKey={grantKey} api={api} open={vi.fn()} notify={vi.fn()}>
+      <HandoffHub grantKey={grantKey} api={api} open={vi.fn()} notify={notify}>
         <Consumer />
       </HandoffHub>,
     )
@@ -176,6 +147,138 @@ it('discards in-flight lists and closes confirmation when the handoff grant chan
   await act(async () => finishOldList([previous]))
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   expect(container.textContent).toBe('next')
+  expect(notify).not.toHaveBeenCalled()
+})
+
+async function renderHub(records: HandoffRecord[], children: React.ReactNode = null) {
+  const open = vi.fn()
+  const notify = vi.fn()
+  const list = vi.fn().mockResolvedValue(records)
+  const onOpenAlert = vi.fn<NonNullable<HandoffApi['onOpenAlert']>>(() => () => {})
+  const api = createApiMock({ list, onOpenAlert })
+  await act(async () =>
+    root.render(
+      <HandoffHub api={api} grantKey="grant" notify={notify} open={open}>
+        {children}
+      </HandoffHub>,
+    ),
+  )
+  expect(notify).not.toHaveBeenCalled()
+  return { api, list, open, notify, changed: vi.mocked(api.onChanged).mock.calls[0][0], alert: onOpenAlert.mock.calls[0][0] }
+}
+
+describe('Handoff attention', () => {
+  const cases = [
+    ['proposed', 'Review', 'Review handoff to API Gateway', 'Approve handoff proposal'],
+    ['needs_user', 'Open', 'Handoff needs your input: API Gateway', null],
+    ['ready', 'Return reply', 'Handoff reply ready from API Gateway', 'Return result to source?'],
+  ] as const
+
+  it.each(cases)('toasts once when a handoff enters %s and performs its action', async (status, label, message, title) => {
+    const record = makeRecord({ id: 'item', status, reply: 'Reply' })
+    const { list, notify, open, changed } = await renderHub([{ ...record, status: status === 'ready' ? 'needs_user' : 'working' }])
+    list.mockResolvedValue([record])
+    await act(async () => changed())
+    await act(async () => changed())
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ message, action: { label, onAction: expect.any(Function) } })
+    await act(async () => notify.mock.calls[0][0].action.onAction())
+    if (title) expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title)
+    else expect(open).toHaveBeenCalledWith(infraEndpoint)
+    list.mockResolvedValueOnce([{ ...record, status: 'working' }])
+    await act(async () => changed())
+    await act(async () => changed())
+    expect(notify).toHaveBeenCalledTimes(title ? 1 : 2)
+  })
+
+  it.each(cases)('handles a native %s click, refreshing missing records', async (kind, _label, _message, title) => {
+    const record = makeRecord({ id: 'item', status: kind, target: kind === 'needs_user' ? chiefEndpoint : infraEndpoint })
+    const { list, open, notify, alert } = await renderHub(kind === 'ready' ? [] : [record])
+    list.mockResolvedValue([record])
+    await act(async () => alert({ handoffId: record.id, kind }))
+    expect(notify).not.toHaveBeenCalled()
+    if (title) expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title)
+    else expect(open).toHaveBeenCalledWith(chiefEndpoint)
+  })
+
+  it('combines pending handoffs with Chief alerts and ignores auto-returned replies', async () => {
+    const noop = vi.fn()
+    const { list, changed, notify } = await renderHub(
+      [],
+      <Sidebar
+        projects={[]}
+        sessions={[]}
+        activeView="session"
+        activityAlertCount={2}
+        onSelectProject={noop}
+        onSelectSession={noop}
+        onNavigate={noop}
+        onNewSession={noop}
+        onAddProject={noop}
+        onRemoveProject={noop}
+        onClose={noop}
+        onRenameSession={noop}
+        onArchiveSession={noop}
+      />,
+    )
+    const badge = () => container.querySelector('.nav-count')!
+    expect(badge().getAttribute('aria-label')).toBe('2 unread Chief of Staff alerts')
+    const child = makeRecord({ id: 'child', parentId: 'parent', status: 'ready', source: chiefEndpoint, returnedAt: '2026-04-16T15:30:00.000Z' })
+    list.mockResolvedValue([child])
+    await act(async () => changed())
+    expect(notify).not.toHaveBeenCalled()
+    expect(badge().textContent).toBe('2')
+    list.mockResolvedValue([child, makeRecord({ id: 'waiting', status: 'needs_user' }), makeRecord({ id: 'failed', status: 'failed' })])
+    await act(async () => changed())
+    expect(badge().textContent).toBe('4')
+    expect(badge().classList.contains('nav-count--urgent')).toBe(true)
+    expect(badge().getAttribute('aria-label')).toBe('2 unread Chief of Staff alerts, 2 pending handoffs')
+  })
+})
+
+it.each([
+  ['ready', 'working', true],
+  ['needs_user', 'closed', false],
+  ['ready', 'ready', false],
+] as const)('reviews a %s follow-up with a %s parent', async (status, parentStatus, linked) => {
+  const parent = makeRecord({ id: 'parent', status: parentStatus, target: chiefEndpoint })
+  const child = makeRecord({
+    id: 'child',
+    source: chiefEndpoint,
+    parentId: parent.id,
+    status,
+    reply: 'Prior answer',
+    sourceLabel: 'API',
+    returnedAt: status === 'ready' ? parent.updatedAt : undefined,
+  })
+  const { api } = await renderHub([child, parent], <HandoffCards sessionId={linked ? workEndpoint.sessionId : undefined} />)
+  const childCard = findButtonByText(container, /API Gateway/).closest('article')!
+  await click(findButtonByText(childCard, 'Follow up'))
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+  expect(findButtonByText(dialog, /API Gateway/).getAttribute('aria-checked')).toBe('true')
+  const [assignment, context] = dialog.querySelectorAll('textarea')
+  expect(assignment.value).toBe('')
+  expect(context.value).toContain(child.assignment)
+  expect(context.value).toContain(child.reply)
+  setInputValue(context, 'Reviewed context')
+  setInputValue(assignment, 'Clarify')
+  await click(findButtonByText(dialog, 'Review handoff'))
+  expect(dialog.textContent).toContain('Reviewed context')
+  expect(dialog.textContent).toContain('Follow-up: API')
+  expect(dialog.textContent?.includes('Linked Chief of Staff assignment')).toBe(linked)
+  expect(api.send).not.toHaveBeenCalled()
+  await click(findButtonByText(dialog, 'Send to API Gateway'))
+  expect(api.send).toHaveBeenCalledWith(
+    'chief',
+    {
+      targetSessionId: 'sess-infra',
+      intent: 'queue',
+      assignment: 'Clarify',
+      context: 'Reviewed context',
+      sourceLabel: 'Follow-up: API',
+      ...(linked ? { parentId: parent.id } : {}),
+    },
+    undefined,
+  )
 })
 
 describe('HandoffDialog', () => {
@@ -184,9 +287,7 @@ describe('HandoffDialog', () => {
     const onClose = vi.fn()
     const onSent = vi.fn()
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Draft Q3 latency budget for API Gateway" onClose={onClose} onSent={onSent} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Draft Q3 latency budget for API Gateway" onClose={onClose} onSent={onSent} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
     expect(dialog).not.toBeNull()
@@ -285,9 +386,7 @@ describe('HandoffDialog', () => {
       intent: 'queue',
     })
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="chief" initialText="" proposal={proposal} onClose={vi.fn()} onSent={onSent} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="chief" initialText="" proposal={proposal} onClose={vi.fn()} onSent={onSent} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog.textContent).toContain('Proposed by Chief of Staff')
@@ -335,9 +434,7 @@ describe('HandoffDialog', () => {
       },
     })
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="" proposal={proposal} onClose={vi.fn()} onSent={onSent} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="" proposal={proposal} onClose={vi.fn()} onSent={onSent} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog.textContent).toContain('not currently in your authorized destinations')
@@ -356,7 +453,8 @@ describe('HandoffDialog', () => {
   it('shows a changed Chief rejection and reopens the brief for fresh destination review before resending', async () => {
     const error = 'The active Chief of Staff changed. Reopen the handoff to review its destination.'
     const api = createApiMock({
-      destinations: vi.fn()
+      destinations: vi
+        .fn()
         .mockResolvedValueOnce([{ ...chiefEndpoint, status: 'saved', reviewToken: 'old' }])
         .mockResolvedValueOnce([{ ...chiefEndpoint, sessionId: 'native://codex/new', status: 'saved', reviewToken: 'fresh' }]),
     })
@@ -392,9 +490,7 @@ describe('HandoffDialog', () => {
       destinations: vi.fn().mockResolvedValue([...destinationsFixture, waitingDest]),
     })
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check staging canary metrics" onClose={vi.fn()} onSent={vi.fn()} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check staging canary metrics" onClose={vi.fn()} onSent={vi.fn()} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog.textContent).toContain('Waiting for decision')
@@ -410,9 +506,7 @@ describe('HandoffDialog', () => {
   it('enforces field limits (assignment 4000, context 8000, deliverable 2000, due 100, sourceLabel 200)', async () => {
     const api = createApiMock()
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText={'a'.repeat(4001)} initialTargetSessionId="sess-infra" onClose={vi.fn()} onSent={vi.fn()} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText={'a'.repeat(4001)} initialTargetSessionId="sess-infra" onClose={vi.fn()} onSent={vi.fn()} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
@@ -474,9 +568,7 @@ describe('HandoffDialog', () => {
       assignment: 'Coordinate cross-project API contract change.',
     })
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="" proposal={proposal} onClose={vi.fn()} onSent={onSent} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="" proposal={proposal} onClose={vi.fn()} onSent={onSent} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog.textContent).not.toContain('not currently in your authorized destinations')
@@ -490,17 +582,13 @@ describe('HandoffDialog', () => {
     expect(api.send).toHaveBeenCalledWith('sess-work', expect.objectContaining({ targetSessionId: 'sess-chief-live' }), 'prop-virtual-chief')
 
     // initialTargetSessionId='chief' also resolves to live Chief without auto-sending
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Coordinate Q4 launch" initialTargetSessionId="chief" onClose={vi.fn()} onSent={vi.fn()} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Coordinate Q4 launch" initialTargetSessionId="chief" onClose={vi.fn()} onSent={vi.fn()} />))
     const dialog2 = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(findButtonByText(dialog2, /Chief of Staff/).getAttribute('aria-checked')).toBe('true')
     expect(dialog2.textContent).toContain('Review handoff')
 
     // initialSearch seeds the filter when no definite session match was supplied
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check release checklist" initialSearch="Mobile" onClose={vi.fn()} onSent={vi.fn()} />)
-    })
+    await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check release checklist" initialSearch="Mobile" onClose={vi.fn()} onSent={vi.fn()} />))
     const dialog3 = document.querySelector<HTMLElement>('[role="dialog"]')!
     const searchInput = dialog3.querySelector<HTMLInputElement>('input[type="search"]')!
     expect(searchInput.value).toBe('Mobile')
@@ -511,20 +599,15 @@ describe('HandoffDialog', () => {
   })
 
   it('forwards a persisted failed record returned by api.send to onSent so the host closes and reports status', async () => {
-    const failedRecord = makeRecord({
-      id: 'handoff-failed-persisted',
-      status: 'failed',
-      assignment: 'Check deployment freeze window',
-      error: 'Target runtime exited during delivery',
-    })
+    const failedRecord = makeRecord({ id: 'handoff-failed-persisted', status: 'failed', assignment: 'Check deployment freeze window', error: 'Target runtime exited during delivery' })
     const api = createApiMock({
       send: vi.fn().mockResolvedValue(failedRecord),
     })
     const onSent = vi.fn()
 
-    await act(async () => {
-      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check deployment freeze window" initialTargetSessionId="sess-infra" onClose={vi.fn()} onSent={onSent} />)
-    })
+    await act(async () =>
+      root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check deployment freeze window" initialTargetSessionId="sess-infra" onClose={vi.fn()} onSent={onSent} />),
+    )
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     await click(findButtonByText(dialog, /Review handoff/))
@@ -537,9 +620,7 @@ describe('HandoffDialog', () => {
 
 describe('HandoffList', () => {
   it('renders meaningful empty state in full Activity mode', async () => {
-    await act(async () => {
-      root.render(<HandoffList records={[]} onReview={vi.fn()} onOpen={vi.fn()} onClose={vi.fn()} onReturn={vi.fn()} />)
-    })
+    await act(async () => root.render(<HandoffList records={[]} onReview={vi.fn()} onOpen={vi.fn()} onClose={vi.fn()} onReturn={vi.fn()} />))
 
     expect(container.textContent).toContain('No handoffs yet')
     expect(container.textContent).toContain('without sharing the source transcript')
@@ -562,12 +643,7 @@ describe('HandoffList', () => {
         due: 'Fri 10am',
         deliverable: 'TTL checklist',
       }),
-      makeRecord({
-        id: 'h-needs-user',
-        status: 'needs_user',
-        target: mobileEndpoint,
-        assignment: 'Pick iOS signing certificate',
-      }),
+      makeRecord({ id: 'h-needs-user', status: 'needs_user', target: mobileEndpoint, assignment: 'Pick iOS signing certificate' }),
       makeRecord({
         id: 'h-ready',
         status: 'ready',
@@ -575,27 +651,12 @@ describe('HandoffList', () => {
         context: 'Only include aggregate percentages.',
         reply: 'P95 hit rate is 96.4%; eviction spikes occur only on cold deploys.',
       }),
-      makeRecord({
-        id: 'h-queued',
-        status: 'queued',
-        assignment: 'Check build queue backlog',
-      }),
-      makeRecord({
-        id: 'h-failed',
-        status: 'failed',
-        assignment: 'Sync telemetry schema',
-        error: 'Session runtime unavailable',
-      }),
-      makeRecord({
-        id: 'h-closed',
-        status: 'closed',
-        assignment: 'Old completed handoff',
-      }),
+      makeRecord({ id: 'h-queued', status: 'queued', assignment: 'Check build queue backlog' }),
+      makeRecord({ id: 'h-failed', status: 'failed', assignment: 'Sync telemetry schema', error: 'Session runtime unavailable' }),
+      makeRecord({ id: 'h-closed', status: 'closed', assignment: 'Old completed handoff' }),
     ]
 
-    await act(async () => {
-      root.render(<HandoffList records={records} onReview={onReview} onOpen={onOpen} onClose={onClose} onReturn={onReturn} />)
-    })
+    await act(async () => root.render(<HandoffList records={records} onReview={onReview} onOpen={onOpen} onClose={onClose} onReturn={onReturn} />))
 
     expect(container.textContent).toContain('Proposal awaiting review')
     expect(container.textContent).toContain('Routed item')
@@ -642,9 +703,7 @@ describe('HandoffList', () => {
       makeRecord({ id: 'h-other', status: 'working', source: chiefEndpoint, target: mobileEndpoint }),
     ]
 
-    await act(async () => {
-      root.render(<HandoffList compact sessionId="sess-work" records={records} onReview={vi.fn()} onOpen={vi.fn()} onClose={vi.fn()} onReturn={vi.fn()} />)
-    })
+    await act(async () => root.render(<HandoffList compact sessionId="sess-work" records={records} onReview={vi.fn()} onOpen={vi.fn()} onClose={vi.fn()} onReturn={vi.fn()} />))
 
     expect(container.innerHTML).toBe('')
   })
@@ -655,28 +714,16 @@ describe('HandoffList', () => {
     const onOpen = vi.fn()
 
     const twoRecords: HandoffRecord[] = [
-      makeRecord({
-        id: 'h-in',
-        status: 'ready',
-        source: infraEndpoint,
-        target: workEndpoint,
-        assignment: 'Incoming status brief',
-        reply: 'All checks passed.',
-      }),
-      makeRecord({
-        id: 'h-out',
-        status: 'proposed',
-        source: workEndpoint,
-        target: chiefEndpoint,
-        assignment: 'Outgoing escalation brief',
-      }),
+      makeRecord({ id: 'h-in', status: 'ready', source: infraEndpoint, target: workEndpoint, assignment: 'Incoming status brief', reply: 'All checks passed.' }),
+      makeRecord({ id: 'h-out', status: 'proposed', source: workEndpoint, target: chiefEndpoint, assignment: 'Outgoing escalation brief' }),
     ]
 
-    await act(async () => {
-      root.render(<HandoffList compact sessionId="sess-work" records={twoRecords} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />)
-    })
+    await act(async () =>
+      root.render(<HandoffList compact sessionId="sess-work" records={twoRecords} onFollowUp={vi.fn()} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />),
+    )
 
     // 2 items start expanded with incoming/outgoing badges and actions
+    expect(container.textContent).not.toContain('Follow up')
     expect(container.textContent).toContain('2 active handoffs')
     expect(container.textContent).toContain('1 incoming · 1 outgoing')
     expect(container.textContent).toContain('Incoming status brief')
@@ -687,20 +734,9 @@ describe('HandoffList', () => {
     expect(onReturn).toHaveBeenCalledWith(twoRecords[0])
 
     // 3+ items collapse by default so the dock stays compact above the composer
-    const threeRecords: HandoffRecord[] = [
-      ...twoRecords,
-      makeRecord({
-        id: 'h-third',
-        status: 'working',
-        source: workEndpoint,
-        target: mobileEndpoint,
-        assignment: 'Third active handoff',
-      }),
-    ]
+    const threeRecords: HandoffRecord[] = [...twoRecords, makeRecord({ id: 'h-third', status: 'working', source: workEndpoint, target: mobileEndpoint, assignment: 'Third active handoff' })]
 
-    await act(async () => {
-      root.render(<HandoffList compact sessionId="sess-work" records={threeRecords} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />)
-    })
+    await act(async () => root.render(<HandoffList compact sessionId="sess-work" records={threeRecords} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />))
 
     expect(container.textContent).toContain('3 active handoffs')
     expect(container.textContent).not.toContain('Third active handoff')

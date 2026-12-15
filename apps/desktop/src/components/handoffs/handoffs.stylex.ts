@@ -4,6 +4,8 @@ const HOVER = '@media (hover: hover) and (pointer: fine)'
 const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)'
 
 export const styles = stylex.create({
+  dialogSurface: { backgroundImage: 'none' },
+
   /* Shared status & semantic tones */
   dot: {
     flexShrink: 0,

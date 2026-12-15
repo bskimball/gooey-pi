@@ -25,11 +25,15 @@ Choose **Chief of Staff** when you need help finding owners or splitting work. T
 
 The Chief proposes a separate handoff for each destination. Review, edit, or dismiss each proposal. While an incoming Chief handoff is active, Apex requires reviewed routes instead of direct agent session sends, steering, starts, or stops by that Chief. Close the assignment if you no longer need it.
 
-Open **Activity → Handoffs** to see assignments across projects, filter what needs action, or open a source or destination. Delivery means the recipient accepted the message, not that the work is complete. Progress and results come from explicit reports by the receiving session. When a result is ready, review it and choose **Return reply**. For routed work, send the results back to the Chief first, then review its consolidated reply for Work.
+Open **Activity → Handoffs** to track progress. Results from linked assignments and follow-ups return automatically to the Chief. If the Chief cannot receive a result, it stays ready for you to choose **Return reply** later. Review and return the Chief’s consolidated reply and direct project replies yourself. Follow-ups after the parent is ready or closed are independent handoffs.
+
+For email or Teams, the owning session prepares a draft first unless you already approved the exact text to send. The Chief shows the draft and proposes a follow-up in the same thread. Review the destination and text before approving the send, or ask the Chief to stop at the draft.
+
+When Apex is in the background, desktop notifications can show a preview of a proposal, a request for input, or a reply awaiting your review.
 
 ## Privacy and recovery
 
-- The destination receives your reviewed fields and signed routing information. Text you paste into a field is shared, so remove sensitive details before approval. Nothing posts to Teams or sends email.
+- The destination receives your reviewed fields and signed routing information. Text you paste into a field is shared, so remove sensitive details before approval. Sending an external message requires explicit approval of the specific draft.
 - Handoffs don't give ordinary agents a cross-project directory. Existing project permissions, third-party tools, and separate integrations such as pi-intercom are unchanged.
 - Apex stores briefs, endpoints, progress, and replies in `handoffs.json` in its local user-data folder. Closing a card keeps the record but doesn't stop a running session. The ledger is bounded to 1,000 records and 8 MiB. It doesn't automatically delete older work.
 - If delivery is interrupted, check the recipient before sending again. Apex won't automatically replay an uncertain delivery.

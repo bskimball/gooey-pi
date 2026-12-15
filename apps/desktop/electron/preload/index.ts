@@ -12,6 +12,7 @@ import type {
 	ApexApi,
 	CoordinatorAttachment,
 	CoordinatorHistory,
+	HandoffOpenAlertPayload,
 	QuotaOverview,
 	ScheduleChangeEvent,
 	SessionChangeEvent,
@@ -97,6 +98,7 @@ const api: ApexApi = {
 		close: (id) => invoke("handoffs:close", id),
 		returnReply: (id) => invoke("handoffs:return", id),
 		onChanged: (listener) => subscribeSignal("handoffs:changed", listener),
+		onOpenAlert: (listener) => subscribe<HandoffOpenAlertPayload>("handoffs:open-alert", listener),
 	},
 	quota: {
 		getOverview: () => invoke("quota:get-overview"),
