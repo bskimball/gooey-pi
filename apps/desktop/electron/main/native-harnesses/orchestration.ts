@@ -13,7 +13,7 @@ export function buildNativeOrchestrationInstructions(
   engine: Engine,
   options?: { isSubagent?: boolean; mcpServers?: readonly McpHubPromptServer[] },
 ): string {
-  const computerUse = engine === 'codex-app-server' ? 'Use native Computer Use first. Only use the computer-use MCP server if Apex exposes it as a fallback. Never switch tools to bypass a denial.\n' : ''
+  const computerUse = engine === 'codex-app-server' ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
   if (options?.isSubagent) {
     return `${computerUse}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`

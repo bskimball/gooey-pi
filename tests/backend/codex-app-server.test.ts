@@ -38,6 +38,7 @@ class Server extends EventEmitter {
   frames: ReturnType<typeof read>[] = []
   hold = new Set<string>()
   plugins: unknown = { marketplaces: [] }
+  runtimeStatus = new Map<string, unknown>()
   private count = 0
 
   constructor() {
@@ -52,8 +53,14 @@ class Server extends EventEmitter {
         case 'initialize':
           reply({ userAgent: 'codex/0.175.0' })
           break
+        case 'config/read':
+          reply({ config: {} })
+          break
         case 'plugin/installed':
           reply(this.plugins)
+          break
+        case 'mcpServerStatus/list':
+          reply(this.runtimeStatus.get(String(params?.serverName)) ?? { data: [], nextCursor: null })
           break
         case 'thread/start':
         case 'thread/fork':
@@ -215,6 +222,7 @@ describe('Codex app-server', () => {
     const feature = { name: 'computer_use', enabled: true, stage: 'stable' }
     const other = { ...feature, name: 'other' }
     const plugin = { id: 'computer-use@openai-bundled', installed: true, enabled: true }
+    server.runtimeStatus.set('node_repl', { data: [{ name: 'node_repl', runtimeStatus: 'connected', tools: { js: { name: 'js' } } }], nextCursor: null })
     for (const [result, expected, inventory] of [
       [{ data: [feature] }, 'available', { marketplaces: [{ plugins: [plugin] }] }],
       [{ data: [feature] }, 'denied', { marketplaces: [{ plugins: [{ ...plugin, enabled: false }] }] }],
@@ -231,6 +239,43 @@ describe('Codex app-server', () => {
       server.send({ id: server.last()?.id, result })
       expect(await capability).toBe(expected)
     }
+  })
+
+  it('checks live Computer Use tools for delegated threads even when both plugins are installed', async () => {
+    const { client, servers } = fixture()
+    const { runtimeId } = await client.startThread({ cwd, threadSource: 'subagent' })
+    const server = servers[0]
+    server.hold.add('experimentalFeature/list')
+    server.plugins = { marketplaces: [{ plugins: ['computer-use', 'unified-computer-use'].map(name => ({
+      id: `${name}@openai-bundled`, installed: true, enabled: true,
+    })) }] }
+    const check = () => {
+      const result = client.computerUseCapability(runtimeId)
+      server.send({ id: server.last()?.id, result: { data: [{ name: 'computer_use', enabled: true }] } })
+      return result
+    }
+    expect(await check()).toBe('unavailable')
+    const failed = { runtimeStatus: 'failed', tools: {}, toolsError: 'MCP startup failed: The system cannot find the path specified. (os error 3)' }
+    for (const name of ['node_repl', 'cua_repl']) {
+      server.runtimeStatus.set(name, { data: [{ name, ...failed }], nextCursor: null })
+    }
+    expect(await check()).toBe('unavailable')
+    for (const [status, expected] of [
+      [{ runtimeStatus: 'connected', tools: { js: { name: 'js' } } }, 'available'],
+      [{ runtimeStatus: 'connected', tools: { js_reset: { name: 'js_reset' } } }, 'unavailable'],
+      [{ runtimeStatus: 'disabled', tools: {} }, 'denied'],
+      [{ runtimeStatus: 'authenticationRequired', tools: {} }, 'denied'],
+      [{ runtimeStatus: 'starting', tools: {} }, 'unknown'],
+      [{ runtimeStatus: 'connected', tools: {}, toolsError: 'catalog failed' }, 'unknown'],
+      [{ runtimeStatus: 'failed' }, 'unknown'],
+    ] as const) {
+      server.runtimeStatus.set('cua_repl', { data: [{ name: 'cua_repl', ...status }], nextCursor: null })
+      expect(await check()).toBe(expected)
+    }
+    expect(server.frames.filter(frame => frame.method === 'mcpServerStatus/list').slice(0, 2).map(frame => frame.params)).toMatchObject([
+      { threadId: 't1', serverName: 'node_repl' },
+      { threadId: 't1', serverName: 'cua_repl' },
+    ])
   })
 
   it('tags delegated threads and passes the parent turn only on their first turn', async () => {

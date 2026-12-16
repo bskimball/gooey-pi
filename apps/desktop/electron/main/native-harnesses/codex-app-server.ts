@@ -8,6 +8,8 @@ import * as S from 'effect/Schema'
 import { StrictJsonlDecoder } from 'apex-core/jsonl'
 import { RPC_WRITE_FRAME_LIMIT_BYTES } from 'apex-core/jsonl-limits'
 import type { ApexEventEnvelope, ApexServiceTier, RuntimeInfo, TranscriptMessage } from 'apex-core/types/api'
+import { probeComputerUse } from './codex-computer-use'
+import { windowsComputerUseOverrides } from './codex-windows-computer-use'
 import { createCodexDaemon } from './codexDaemonMachine'
 import { startPromptPrediction } from './prompt-prediction'
 import type { NativeComputerUse } from '../mcp-hub/service'
@@ -203,15 +205,6 @@ function historyMessage(threadId: string, item: unknown, index: number): Transcr
   ]
 }
 
-const featurePage = S.decodeUnknownOption(S.Struct({
-  data: S.Array(S.Struct({ name: S.NonEmptyString, enabled: S.Boolean })),
-  nextCursor: S.optional(S.NullOr(S.String)),
-}))
-const installedPlugins = S.decodeUnknownOption(S.Struct({
-  marketplaces: S.Array(S.Struct({ plugins: S.Array(S.Struct({ id: S.NonEmptyString, installed: S.Boolean, enabled: S.Boolean })) })),
-  marketplaceLoadErrors: S.optional(S.Array(S.Unknown)),
-}))
-
 export class CodexAppServerClient {
   private readonly daemon
   private child?: Child
@@ -270,7 +263,7 @@ export class CodexAppServerClient {
                 approvalPolicy: this.threadApprovalPolicy(hasMcpServers, thread.approvalPolicyOverride),
                 sandbox: this.sandbox(thread.approvalPolicyOverride),
                 excludeTurns: true,
-                config: this.threadConfig(thread.mcpServers),
+                config: await this.threadConfig(thread.runtime.cwd, thread.mcpServers),
               }),
             )
             if (normalizeCodexRuntimeCwd(thread.runtime.cwd, result.thread.cwd) !== thread.runtime.cwd) throw new Error('Codex workspace changed')
@@ -441,10 +434,14 @@ export class CodexAppServerClient {
     }
   }
 
-  private threadConfig(mcpServers: ThreadOptions['mcpServers']) {
+  private async threadConfig(cwd: string, mcpServers: ThreadOptions['mcpServers']) {
+    const { servers, notify } = process.platform === 'win32' && mcpServers?.apex
+      ? await windowsComputerUseOverrides(() => this.request('config/read', { cwd }, 2500))
+      : {}
     return {
       'features.async_compaction': this.options.backgroundCompaction?.() ?? true,
-      ...(mcpServers && Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : {}),
+      ...(mcpServers && Object.keys(mcpServers).length ? { mcp_servers: { ...servers, ...mcpServers } } : {}),
+      ...(notify ? { notify } : {}),
     }
   }
 
@@ -591,7 +588,7 @@ export class CodexAppServerClient {
           ...(options.developerInstructions ? { developerInstructions: options.developerInstructions } : {}),
         } : {}),
         serviceTier: fast === undefined ? undefined : fast ? 'priority' : null,
-        config: this.threadConfig(mcpServers),
+        config: await this.threadConfig(cwd, mcpServers),
       }),
     )
     const { thread } = response
@@ -626,21 +623,8 @@ export class CodexAppServerClient {
     const threadId = runtimeId.slice('codex:'.length)
     const thread = this.threads.get(threadId)
     if (!thread || thread.runtime.runtimeId !== runtimeId) return 'unknown'
-    try {
-      const page = featurePage(await this.request('experimentalFeature/list', { threadId, limit: 500 }, 2500))
-      if (page._tag === 'None') return 'unknown'
-      const feature = page.value.data.find(({ name }) => name === 'computer_use')
-      // The feature is a policy gate, not evidence that the desktop provider is installed.
-      if (!feature) return 'unknown'
-      if (!feature.enabled) return 'denied'
-      const inventory = installedPlugins(await this.request('plugin/installed', { cwds: [thread.runtime.cwd] }, 2500))
-      if (inventory._tag === 'None' || inventory.value.marketplaceLoadErrors?.length || this.threads.get(threadId) !== thread) return 'unknown'
-      const provider = inventory.value.marketplaces.flatMap(({ plugins }) => plugins).find(({ id }) => id === 'computer-use@openai-bundled')
-      if (!provider?.installed) return 'unavailable'
-      return provider.enabled ? 'available' : 'denied'
-    } catch {
-      return 'unknown'
-    }
+    const capability = await probeComputerUse(threadId, thread.runtime.cwd, (method, params) => this.request(method, params, 2500))
+    return this.threads.get(threadId) === thread ? capability : 'unknown'
   }
 
   getActiveTurnId(runtimeId: string) {

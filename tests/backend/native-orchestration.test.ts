@@ -325,4 +325,5 @@ it('includes configured MCP Hub server guidance for parent and subagent instruct
   expect(subagent).toContain('Configured MCP Hub servers:')
   expect(subagent).toContain('context7')
   expect(subagent).toContain('Use native Computer Use first.')
+  expect(subagent).toContain('apex_mcp_search({"server":"computer-use"})')
 })
