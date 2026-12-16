@@ -285,7 +285,7 @@ export class EditorBridgeServer {
     const authorized = await this.authorizeCwd(cwd)
     const match = await this.findWindowForPath(authorized)
     if (!match) throw new Error('No connected VS Code window matches this project. Open the project in VS Code with the Apex extension enabled.')
-    return match.window.peer.request(method, { ...params, cwd: authorized })
+    return match.window.peer.request(method, { ...params, cwd: authorized }, method === 'editor.diagnostics' ? 5000 : undefined)
   }
 
   async openFile(filePath: string, options?: Omit<EditorBridgeOpenParams, 'cwd' | 'path' | 'uri'>): Promise<boolean> {

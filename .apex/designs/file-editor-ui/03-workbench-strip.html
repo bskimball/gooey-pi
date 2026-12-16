@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="apex-artboard" content="1080x760" data-label="03 · Workbench Strip (Split Rail + Problems)">
+  <title>File Editor · 03 · Workbench Strip</title>
+  <link rel="stylesheet" href="./editor-studies.css">
+  <style>
+    .wb-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+    .mini-rail {
+      width: 176px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--border-subtle);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      padding: 8px 6px;
+      gap: 2px;
+      overflow-y: auto;
+    }
+    .mini-rail[hidden] { display: none; }
+    .rail-sec {
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-tertiary);
+      padding: 8px 6px 3px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .rail-sec:first-child { padding-top: 2px; }
+    .rail-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 25px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      text-align: left;
+      width: 100%;
+    }
+    .rail-item:hover { background: var(--surface-hover); color: var(--text); }
+    .rail-item.cur { background: var(--surface-selected); color: var(--text); font-weight: 550; }
+    .rail-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .git-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--warning);
+    }
+    .git-tag.add { color: var(--success); }
+    .wb-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .wb-header {
+      height: 36px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .wb-path {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .wb-path b { color: var(--text); font-weight: 600; }
+    .wb-footer {
+      height: 26px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--surface-subtle);
+      font-size: 11px;
+      color: var(--text-tertiary);
+      flex-shrink: 0;
+    }
+    .notes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .note-card {
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+    .note-card strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <span class="badge-num">03 · Power / Expanded</span>
+    <div>
+      <h1 class="board-title">Workbench Strip — Collapsible Context Rail + Actionable Problems</h1>
+      <p class="board-sub">Built for expanded or detached Inspector windows. Groups Open Buffers, live VS Code tabs, and Git changes in one toggleable rail.</p>
+    </div>
+    <div class="spacer"></div>
+    <div class="head-controls">
+      <button class="pill-btn" id="toggle-rail" aria-pressed="true">File rail</button>
+      <button class="pill-btn" id="toggle-theme" aria-pressed="false">Day / Night</button>
+    </div>
+  </header>
+
+  <div class="frames">
+    <div class="frame-col" style="flex: 1; min-width: 0;">
+      <div class="frame-caption">
+        <strong>Expanded / Detached Editor Workbench (1032px)</strong>
+        <span>Zero tab-hopping between Files, Changes, VS Code, and Editor</span>
+      </div>
+      <div class="inspector-shell">
+        <div class="inspector-top">
+          <span class="itab">Overview</span>
+          <span class="itab">Files</span>
+          <span class="itab">Changes</span>
+          <span class="itab active">Editor</span>
+          <span class="itab">Browser</span>
+          <span class="itab">Design</span>
+          <span class="spacer"></span>
+          <span class="icon-btn" title="Pop out window"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/></svg></span>
+        </div>
+
+        <div class="wb-body">
+          <aside class="mini-rail" id="mini-rail">
+            <div class="rail-sec"><span>Open buffers</span><span>3</span></div>
+            <button class="rail-item cur"><span class="rail-name">EditorPanel.tsx</span><span class="dot dot-warn"></span></button>
+            <button class="rail-item"><span class="rail-name">CodeEditor.tsx</span></button>
+            <button class="rail-item"><span class="rail-name">editor-tools.ts</span></button>
+
+            <div class="rail-sec"><span>In VS Code</span><span class="dot dot-apex"></span></div>
+            <button class="rail-item"><span class="rail-name">editor-autocomplete.ts</span></button>
+            <button class="rail-item"><span class="rail-name">ProviderSettings.tsx</span></button>
+
+            <div class="rail-sec"><span>Git changes</span><span>4</span></div>
+            <button class="rail-item"><span class="rail-name">EditorPanel.tsx</span><span class="git-tag">M</span></button>
+            <button class="rail-item"><span class="rail-name">inlineAutocomplete.ts</span><span class="git-tag add">A</span></button>
+            <button class="rail-item"><span class="rail-name">editor-tools.ts</span><span class="git-tag add">A</span></button>
+            <button class="rail-item"><span class="rail-name">ipc.ts</span><span class="git-tag">M</span></button>
+          </aside>
+
+          <div class="wb-main">
+            <div class="wb-header">
+              <button class="icon-btn" id="rail-icon" title="Toggle file rail">
+                <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+              </button>
+              <span class="wb-path">apps/desktop/src/components/inspector/<b>EditorPanel.tsx</b></span>
+              <span class="dot dot-warn" title="Unsaved changes"></span>
+              <span class="spacer"></span>
+              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:11px;">Format</button>
+              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:11px;">Discard</button>
+              <button class="save-btn">Save</button>
+              <button class="icon-btn" title="Open in VS Code"><svg class="ic" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></button>
+            </div>
+
+            <div class="code-viewport">
+              <div class="code-lines">
+                <div class="cline"><span class="ln">241</span><span class="ctext"><span class="kw">const</span> handleSelection = <span class="fn">useStableCallback</span>((next: <span class="ty">EditorSelection</span>) =&gt; {</span></div>
+                <div class="cline"><span class="ln">242</span><span class="ctext">  <span class="fn">setSelection</span>(next)</span></div>
+                <div class="cline"><span class="ln">243</span><span class="ctext">  <span class="kw">if</span> (next.selectedText) {</span></div>
+                <div class="cline"><span class="ln">244</span><span class="ctext">    hasEmittedSelectionRef.current = <span class="num">true</span></span></div>
+                <div class="cline"><span class="ln">245</span><span class="ctext">    <span class="fn">reportSelectionChange</span>({ <span class="pr">path</span>: file.path, <span class="pr">text</span>: next.selectedText })</span></div>
+                <div class="cline active"><span class="ln">246</span><span class="ctext">  } <span class="kw">else if</span> (hasEmittedSelectionRef.current) {<span class="cursor-bar"></span><span class="ghost"> reportSelectionChange(null) }</span><span class="ghost-kbd">Tab</span></span></div>
+                <div class="cline"><span class="ln">247</span><span class="ctext">})</span></div>
+                <div class="cline"><span class="ln">248</span><span class="ctext"></span></div>
+                <div class="cline"><span class="ln"><i class="lmark err"></i>249</span><span class="ctext"><span class="kw">const</span> summary = <span class="squig-err">diagnostics.map</span>(item =&gt; item.message)</span></div>
+                <div class="cline"><span class="ln"><i class="lmark warn"></i>250</span><span class="ctext"><span class="kw">const</span> <span class="squig-warn">legacyAttachLabel</span> = <span class="str">'Attach to chat'</span></span></div>
+                <div class="cline"><span class="ln">251</span><span class="ctext"><span class="kw">const</span> canSave = dirty &amp;&amp; !saving &amp;&amp; !formatting &amp;&amp; !readOnly</span></div>
+              </div>
+
+              <div class="problems-drawer">
+                <div class="prob-head">
+                  <span>Problems (2) · synced from VS Code</span>
+                  <span>oxlint fallback ready</span>
+                </div>
+                <div class="prob-row">
+                  <span class="dot dot-err"></span>
+                  <span>Property 'map' does not exist on type 'EditorDiagnosticsResult'</span>
+                  <span class="prob-loc">L249:17</span>
+                  <button class="prob-fix">Ask Apex to fix</button>
+                </div>
+                <div class="prob-row">
+                  <span class="dot dot-warn"></span>
+                  <span>'legacyAttachLabel' is assigned a value but never used</span>
+                  <span class="prob-loc">L250:7</span>
+                  <button class="prob-fix">Ask Apex to fix</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="wb-footer">
+              <span class="diag-e"><span class="dot dot-err"></span>1 error</span>
+              <span class="diag-w"><span class="dot dot-warn"></span>1 warning</span>
+              <span class="spacer"></span>
+              <span><span class="dot dot-apex" style="margin-right:4px;"></span>Type-ahead: Terra</span>
+              <span>·</span>
+              <span>Format on save (oxfmt)</span>
+              <span>·</span>
+              <span style="font-family:var(--font-mono);">Ln 246, Col 44</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note-card"><strong>No Inspector tab juggling</strong>Open buffers, live VS Code tabs, and Git-modified files live right beside the code (auto-collapses when narrow).</div>
+    <div class="note-card"><strong>One-click "Ask Apex to fix"</strong>Problems drawer attaches the exact diagnostic + line straight to your chat composer.</div>
+    <div class="note-card"><strong>Pairs great with Quiet Chrome</strong>Can be the automatic expanded/detached layout while Quiet Chrome handles the narrow docked width.</div>
+  </div>
+</div>
+<script>
+  const root = document.documentElement;
+  document.getElementById('toggle-theme').addEventListener('click', (e) => {
+    const light = root.dataset.theme === 'light';
+    root.dataset.theme = light ? '' : 'light';
+    e.currentTarget.setAttribute('aria-pressed', String(!light));
+  });
+  const rail = document.getElementById('mini-rail');
+  const railBtn = document.getElementById('toggle-rail');
+  const toggleRail = () => {
+    rail.hidden = !rail.hidden;
+    railBtn.setAttribute('aria-pressed', String(!rail.hidden));
+  };
+  railBtn.addEventListener('click', toggleRail);
+  document.getElementById('rail-icon').addEventListener('click', toggleRail);
+  document.querySelectorAll('.rail-item').forEach(item => item.addEventListener('click', () => {
+    document.querySelectorAll('.rail-item').forEach(i => i.classList.remove('cur'));
+    item.classList.add('cur');
+  }));
+</script>
+</body>
+</html>

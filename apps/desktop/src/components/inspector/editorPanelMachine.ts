@@ -1,6 +1,6 @@
 import { assign, enqueueActions, fromPromise, setup, type ActorRefFrom, type SnapshotFrom } from 'xstate'
 import { errorMessage } from '@/lib/errors'
-import type { HarnessId } from '@/types/api'
+import type { EditorDiagnostic, EditorDiagnosticsResult, HarnessId } from '@/types/api'
 
 export interface EditorTarget {
   root: string
@@ -27,13 +27,18 @@ interface FileContext {
   error: string | null
   staleConflict: boolean
   savedNoticeAt?: number
+  saveCount: number
 }
 
-type FileEvent = { type: 'EDIT'; text: string } | { type: 'SAVE' | 'DISCARD' | 'RELOAD' }
+type FileEvent =
+  | { type: 'EDIT'; text: string }
+  | { type: 'SAVE'; formatOnSave?: boolean }
+  | { type: 'FORMAT' }
+  | { type: 'DISCARD' | 'RELOAD' }
 export const isDirty = (buffer: FileContext) => buffer.draftText !== buffer.diskText
 
 function initialFile(file: FileTab): FileContext {
-  return { file, diskText: '', draftText: '', revision: null, truncated: false, error: null, staleConflict: false }
+  return { file, diskText: '', draftText: '', revision: null, truncated: false, error: null, staleConflict: false, saveCount: 0 }
 }
 
 // Each file owns its pending IPC so switching tabs cannot redirect a completion.
@@ -41,15 +46,39 @@ const fileMachine = setup({
   types: { input: {} as FileTab, context: {} as FileContext, events: {} as FileEvent },
   actors: {
     read: fromPromise(({ input: { root, path, harness } }: { input: FileTab }) => window.apex.projects.readTextFile(root, path, harness)),
-    write: fromPromise(async ({ input }: { input: FileContext }) => {
+    write: fromPromise(async ({ input }: { input: { context: FileContext; formatOnSave: boolean } }) => {
       const {
         file: { root, path, harness },
         draftText,
         revision,
-      } = input
+      } = input.context
       if (!revision) throw new Error('Reload the file to obtain its revision.')
-      const result = await window.apex.projects.writeTextFile(root, path, draftText, revision, harness)
-      return { diskText: draftText, revision: result.revision }
+      let textToWrite = draftText
+      if (input.formatOnSave && window.apex?.editorTools?.format) {
+        try {
+          const formatted = await window.apex.editorTools.format(root, path, draftText, harness)
+          if (formatted?.changed && typeof formatted.text === 'string') {
+            textToWrite = formatted.text
+          }
+        } catch {
+          // Never block saving when the formatter fails.
+        }
+      }
+      const result = await window.apex.projects.writeTextFile(root, path, textToWrite, revision, harness)
+      return { diskText: textToWrite, originalDraftText: draftText, revision: result.revision }
+    }),
+    format: fromPromise(async ({ input }: { input: FileContext }) => {
+      const {
+        file: { root, path, harness },
+        draftText,
+      } = input
+      const formatApi = window.apex?.editorTools?.format
+      if (!formatApi) return { changed: false, text: draftText, originalDraftText: draftText }
+      const result = await formatApi(root, path, draftText, harness)
+      if (result?.changed && typeof result.text === 'string') {
+        return { changed: true, text: result.text, originalDraftText: draftText }
+      }
+      return { changed: false, text: draftText, originalDraftText: draftText }
     }),
   },
   guards: {
@@ -65,7 +94,7 @@ const fileMachine = setup({
   states: {
     loading: {
       entry: assign({ error: null }),
-      on: { EDIT: {}, SAVE: {}, DISCARD: {}, RELOAD: {} },
+      on: { EDIT: {}, SAVE: {}, FORMAT: {}, DISCARD: {}, RELOAD: {} },
       invoke: {
         src: 'read',
         input: ({ context }) => context.file,
@@ -88,10 +117,20 @@ const fileMachine = setup({
       entry: assign({ error: null }),
       invoke: {
         src: 'write',
-        input: ({ context }) => context,
+        input: ({ context, event }) => ({
+          context,
+          formatOnSave: event.type === 'SAVE' ? (event.formatOnSave ?? true) : true,
+        }),
         onDone: {
           target: 'ready',
-          actions: assign(({ event }) => ({ ...event.output, savedNoticeAt: Date.now() })),
+          actions: assign(({ context, event }) => ({
+            diskText: event.output.diskText,
+            draftText: context.draftText === event.output.originalDraftText ? event.output.diskText : context.draftText,
+            revision: event.output.revision,
+            staleConflict: false,
+            savedNoticeAt: Date.now(),
+            saveCount: context.saveCount + 1,
+          })),
         },
         onError: {
           target: 'error',
@@ -101,7 +140,29 @@ const fileMachine = setup({
           }),
         },
       },
-      on: { SAVE: {}, DISCARD: {}, RELOAD: {} },
+      on: { SAVE: {}, FORMAT: {}, DISCARD: {}, RELOAD: {} },
+    },
+    formatting: {
+      invoke: {
+        src: 'format',
+        input: ({ context }) => context,
+        onDone: {
+          target: 'ready',
+          actions: assign(({ context, event }) => {
+            if (!event.output.changed || context.draftText !== event.output.originalDraftText) {
+              return {}
+            }
+            return {
+              draftText: event.output.text,
+              savedNoticeAt: undefined,
+            }
+          }),
+        },
+        onError: {
+          target: 'ready',
+        },
+      },
+      on: { FORMAT: {}, SAVE: {}, DISCARD: {}, RELOAD: {} },
     },
     error: {},
   },
@@ -109,6 +170,7 @@ const fileMachine = setup({
     EDIT: { guard: 'writable', actions: 'edit' },
     RELOAD: { target: '.loading' },
     SAVE: { guard: 'canSave', target: '.saving' },
+    FORMAT: { guard: 'writable', target: '.formatting' },
     DISCARD: [
       { guard: ({ context }) => context.staleConflict, target: '.loading' },
       {
@@ -147,7 +209,7 @@ function emptyPanel(projectKey: string): PanelContext {
 }
 
 function canClose(buffer: BufferState) {
-  return !isDirty(buffer) && buffer.status !== 'saving'
+  return !isDirty(buffer) && buffer.status !== 'saving' && buffer.status !== 'formatting'
 }
 
 function withoutFile(context: PanelContext, id: string) {
@@ -166,7 +228,7 @@ export const editorPanelMachine = setup({
   actors: { file: fileMachine },
   actions: {
     forward: enqueueActions(({ context, event, enqueue }) => {
-      if (event.type === 'EDIT' || event.type === 'SAVE' || event.type === 'DISCARD' || event.type === 'RELOAD') {
+      if (event.type === 'EDIT' || event.type === 'SAVE' || event.type === 'FORMAT' || event.type === 'DISCARD' || event.type === 'RELOAD') {
         const actor = context.actors[event.id]
         if (actor) enqueue.sendTo(actor, event)
       }
@@ -229,9 +291,114 @@ export const editorPanelMachine = setup({
     },
     EDIT: { actions: 'forward' },
     SAVE: { actions: 'forward' },
+    FORMAT: { actions: 'forward' },
     DISCARD: { actions: 'forward' },
     RELOAD: { actions: 'forward' },
   },
 })
 
 export type EditorActor = ActorRefFrom<typeof editorPanelMachine>
+
+export const EDITOR_DIAGNOSTICS_DEBOUNCE_MS = 300
+
+interface DiagnosticsTarget {
+  root: string
+  path: string
+  harness: HarnessId
+}
+
+interface DiagnosticsContext {
+  target: DiagnosticsTarget | null
+  source: EditorDiagnosticsResult['source']
+  diagnostics: readonly EditorDiagnostic[]
+}
+
+type DiagnosticsEvent =
+  | ({ type: 'SCHEDULE' } & DiagnosticsTarget)
+  | { type: 'CLEAR' }
+
+export const editorDiagnosticsMachine = setup({
+  types: {
+    context: {} as DiagnosticsContext,
+    events: {} as DiagnosticsEvent,
+  },
+  actors: {
+    fetchDiagnostics: fromPromise(async ({ input }: { input: DiagnosticsTarget }): Promise<EditorDiagnosticsResult> => {
+      const api = window.apex?.editorTools?.diagnostics
+      if (!api) return { source: 'none', diagnostics: [] }
+      return api(input.root, input.path, input.harness)
+    }),
+  },
+}).createMachine({
+  id: 'editorDiagnostics',
+  initial: 'idle',
+  context: {
+    target: null,
+    source: 'none',
+    diagnostics: [],
+  },
+  states: {
+    idle: {
+      on: {
+        SCHEDULE: {
+          target: 'debouncing',
+          actions: assign({
+            target: ({ event }) => ({ root: event.root, path: event.path, harness: event.harness }),
+          }),
+        },
+        CLEAR: {
+          actions: assign({ target: null, source: 'none', diagnostics: [] }),
+        },
+      },
+    },
+    debouncing: {
+      after: {
+        [EDITOR_DIAGNOSTICS_DEBOUNCE_MS]: {
+          guard: ({ context }) => context.target !== null,
+          target: 'fetching',
+        },
+      },
+      on: {
+        SCHEDULE: {
+          target: 'debouncing',
+          reenter: true,
+          actions: assign({
+            target: ({ event }) => ({ root: event.root, path: event.path, harness: event.harness }),
+          }),
+        },
+        CLEAR: {
+          target: 'idle',
+          actions: assign({ target: null, source: 'none', diagnostics: [] }),
+        },
+      },
+    },
+    fetching: {
+      invoke: {
+        src: 'fetchDiagnostics',
+        input: ({ context }) => context.target!,
+        onDone: {
+          target: 'idle',
+          actions: assign(({ event }) => ({
+            source: event.output?.source ?? 'none',
+            diagnostics: event.output?.diagnostics ?? [],
+          })),
+        },
+        onError: {
+          target: 'idle',
+        },
+      },
+      on: {
+        SCHEDULE: {
+          target: 'debouncing',
+          actions: assign({
+            target: ({ event }) => ({ root: event.root, path: event.path, harness: event.harness }),
+          }),
+        },
+        CLEAR: {
+          target: 'idle',
+          actions: assign({ target: null, source: 'none', diagnostics: [] }),
+        },
+      },
+    },
+  },
+})

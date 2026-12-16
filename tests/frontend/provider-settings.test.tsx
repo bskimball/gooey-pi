@@ -3,7 +3,8 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useProviderCatalog } from '../../apps/desktop/src/hooks/useProviderCatalog'
-import { ProviderSettings } from '../../apps/desktop/src/pages/settings/ProviderSettings'
+import { DEFAULT_SETTINGS } from '../../apps/desktop/src/lib/data'
+import { ProviderSettings, ProvidersSettings } from '../../apps/desktop/src/pages/settings/ProviderSettings'
 import type { HarnessId, ApexModelCatalog, ApexApi, RuntimeInfo } from '../../apps/desktop/src/types/api'
 
 const model = {
@@ -138,6 +139,51 @@ describe('provider settings behavior and accessibility', () => {
     expect(row?.lastElementChild?.classList.contains('provider-model-row__toggle')).toBe(true)
     await click(toggle!)
     expect(onSetModelEnabled).toHaveBeenCalledWith('openai-codex/gpt-5.6', false)
+  })
+
+  it('defaults Format on save to enabled and updates settings.editorFormatOnSave when toggled', async () => {
+    expect(DEFAULT_SETTINGS.editorFormatOnSave).toBe(true)
+    const onUpdate = vi.fn().mockResolvedValue(undefined)
+    await render(
+      <ProvidersSettings
+        harness="pi"
+        settings={DEFAULT_SETTINGS}
+        onUpdate={onUpdate}
+        catalog={catalog}
+        onRefresh={noop}
+        onSetEnabled={noop}
+        onSetAllEnabled={noop}
+        onSetAllDisabled={noop}
+        onSetModelEnabled={noop}
+        onOpenDocs={() => undefined}
+      />,
+    )
+
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Format on save"]')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+
+    await click(toggle!)
+    expect(onUpdate).toHaveBeenCalledWith({ editorFormatOnSave: false })
+
+    await render(
+      <ProvidersSettings
+        harness="pi"
+        settings={{ ...DEFAULT_SETTINGS, editorFormatOnSave: false }}
+        onUpdate={onUpdate}
+        catalog={catalog}
+        onRefresh={noop}
+        onSetEnabled={noop}
+        onSetAllEnabled={noop}
+        onSetAllDisabled={noop}
+        onSetModelEnabled={noop}
+        onOpenDocs={() => undefined}
+      />,
+    )
+    const disabledToggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Format on save"]')
+    expect(disabledToggle?.getAttribute('aria-checked')).toBe('false')
+    await click(disabledToggle!)
+    expect(onUpdate).toHaveBeenLastCalledWith({ editorFormatOnSave: true })
   })
 
 })

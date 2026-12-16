@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { constants as fsConstants, readdirSync } from 'node:fs'
 import { access, readdir } from 'node:fs/promises'
@@ -495,6 +496,7 @@ export function runProcess(
     maxBytes?: number
     env?: NodeJS.ProcessEnv
     input?: string
+    strictUtf8?: boolean
   } = {},
 ): Promise<ProcessResult> {
   if (processAdmissionClosed) return Promise.reject(new Error('Process admission is closed during shutdown'))
@@ -595,12 +597,14 @@ export function runProcess(
         child.stderr?.on('error', failPipe)
         child.once('close', (code, signal) => {
           if (settled) return
+          const output = Buffer.concat(stdout)
+          if (options.strictUtf8 && !isUtf8(output)) return fail(new Error('Invalid UTF-8 process output'))
           settled = true
           finish()
           resolve({
             code: code ?? -1,
             signal,
-            stdout: Buffer.concat(stdout).toString('utf8'),
+            stdout: output.toString('utf8'),
             stderr: Buffer.concat(stderr).toString('utf8'),
             timedOut,
             outputExceeded,

@@ -44,7 +44,13 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   ['projects', 'list', 'projects:list', ['omp']],
   ['projects', 'listFiles', 'projects:list-files', ['/repo', 'omp']],
   ['app', 'openInVsCode', 'app:open-in-vscode', ['/repo/file.ts', 42, 7]],
+  ['editorTools', 'format', 'editor-tools:format', ['/repo', 'file.ts', 'const x=1', 'native']],
+  ['editorTools', 'diagnostics', 'editor-tools:diagnostics', ['/repo', 'file.ts', 'pi']],
   ['editorBridge', 'getState', 'editor-bridge:state', ['/repo']],
+  ['editorAutocomplete', 'complete', 'editor-autocomplete:complete', [{
+    requestId: 'a', cwd: '/repo', path: 'file.ts', language: 'typescript', prefix: 'let ', suffix: '', engine: 'codex-app-server',
+  }]],
+  ['editorAutocomplete', 'cancel', 'editor-autocomplete:cancel', ['a']],
   ['projects', 'writeTextFile', 'projects:write-text-file', ['/repo', 'src/file.ts', 'updated', 'revision', 'omp']],
   ['projects', 'readTextFile', 'projects:read-text-file', ['/repo', 'src/file.ts', 'omp']],
   ['projects', 'listCheckouts', 'projects:list-checkouts', ['project-id', 'omp']],

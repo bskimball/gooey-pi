@@ -750,6 +750,12 @@ export interface AppSettings {
   codexBackgroundCompaction: boolean
   codexPromptPredictions: boolean
   antigravityPromptPredictions: boolean
+  /** Inline ghost-text type-ahead in Apex's built-in Inspector code editor. */
+  editorAutocomplete: boolean
+  /** Per-provider model keys used for Inspector code editor type-ahead. */
+  editorAutocompleteModels: EditorAutocompleteModels
+  /** Automatically format files on save in Apex's built-in Inspector code editor. */
+  editorFormatOnSave: boolean
   /** Providers hidden from Apex's model picker; provider config is untouched. */
   piDisabledProviders: string[]
   /** Models hidden from Apex's model picker; provider config is untouched. */
@@ -1353,6 +1359,53 @@ export interface EditorBridgeState {
   windows: EditorBridgeWindowState[]
 }
 
+export interface EditorAutocompleteModels {
+  codex: string
+  antigravity: string
+}
+
+export const DEFAULT_EDITOR_AUTOCOMPLETE_MODELS: Readonly<EditorAutocompleteModels> = {
+  codex: 'codex/gpt-6.1-terra',
+  antigravity: 'antigravity/gemini-4-hydrogen',
+}
+
+export interface EditorAutocompleteRequest {
+  requestId: string
+  cwd: string
+  path: string
+  language: string
+  prefix: string
+  suffix: string
+  engine: NativeExternalEngineId
+}
+
+export interface EditorAutocompleteResult {
+  text: string
+  model: string
+  engine: NativeExternalEngineId
+}
+
+export interface EditorDiagnostic {
+  line: number
+  column: number
+  endLine: number
+  endColumn: number
+  severity: 'error' | 'warning' | 'info' | 'hint'
+  message: string
+  source?: string
+}
+
+export interface EditorDiagnosticsResult {
+  source: 'vscode' | 'oxlint' | 'eslint' | 'biome' | 'ruff' | 'none'
+  diagnostics: EditorDiagnostic[]
+}
+
+export interface EditorFormatResult {
+  text: string
+  changed: boolean
+  formatter: string | null
+}
+
 export interface EditorBridgeAskEvent {
   path: string
   relativePath: string
@@ -1590,6 +1643,14 @@ export interface ApexApi {
     onChanged(callback: (state: AgentBrowserState) => void): () => void
     onPointer(callback: (event: AgentBrowserPointerEvent) => void): () => void
     onActivity(callback: (event: AgentBrowserActivityEvent) => void): () => void
+  }
+  editorAutocomplete?: {
+    complete(request: EditorAutocompleteRequest): Promise<EditorAutocompleteResult | null>
+    cancel(requestId: string): Promise<void>
+  }
+  editorTools?: {
+    format(root: string, path: string, text: string, harness?: HarnessId): Promise<EditorFormatResult>
+    diagnostics(root: string, path: string, harness?: HarnessId): Promise<EditorDiagnosticsResult>
   }
   schedules: {
     list(harness?: HarnessId): Promise<AutomationScheduleRecord[]>

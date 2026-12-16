@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="apex-artboard" content="1080x760" data-label="02 · Focus Sheet (Floating HUD)">
+  <title>File Editor · 02 · Focus Sheet</title>
+  <link rel="stylesheet" href="./editor-studies.css">
+  <style>
+    .focus-bar {
+      height: 38px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 10px;
+      background: var(--code-bg);
+      border-bottom: 1px solid var(--border-subtle);
+      position: relative;
+      flex-shrink: 0;
+    }
+    .crumb-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      font-size: 12px;
+      color: var(--text-tertiary);
+      min-width: 0;
+      max-width: 280px;
+    }
+    .crumb-btn:hover, .crumb-btn[aria-expanded="true"] {
+      background: var(--surface-hover);
+      border-color: var(--border-subtle);
+      color: var(--text);
+    }
+    .crumb-dir {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .crumb-file {
+      color: var(--text);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tab-count {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 99px;
+      background: var(--surface-selected);
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+    .hud-capsule {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(12px);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
+      font-size: 11px;
+      color: var(--text-secondary);
+      z-index: 10;
+    }
+    .hud-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-size: 11px;
+      padding: 2px 4px;
+      border-radius: 999px;
+    }
+    .hud-btn:hover { background: var(--surface-hover); color: var(--text); }
+    .hud-sep { width: 1px; height: 11px; background: var(--border); }
+    .inline-diag-card {
+      margin: 4px 12px 6px 42px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+      background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface-raised));
+      font-family: var(--font-ui);
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text);
+    }
+    .inline-diag-card small { color: var(--text-tertiary); font-family: var(--font-mono); }
+    .notes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .note-card {
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+    .note-card strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <span class="badge-num">02 · Minimalist</span>
+    <div>
+      <h1 class="board-title">Focus Sheet — Breadcrumb Switcher + Floating HUD Capsule</h1>
+      <p class="board-sub">Maximum code canvas (~94% height). Replaces tab strip &amp; footer with a dropdown file switcher + floating bottom-right pill.</p>
+    </div>
+    <div class="spacer"></div>
+    <div class="head-controls">
+      <button class="pill-btn" id="toggle-switcher" aria-pressed="true">File Switcher open</button>
+      <button class="pill-btn" id="toggle-theme" aria-pressed="false">Day / Night</button>
+    </div>
+  </header>
+
+  <div class="frames">
+    <!-- Left: Clean Focus View with Switcher Popover -->
+    <div class="frame-col" style="flex: 1; min-width: 0;">
+      <div class="frame-caption">
+        <strong>Breadcrumb File Switcher (Open Buffers + VS Code Tabs)</strong>
+        <span>No permanent tab row — ideal for narrow Inspector panes</span>
+      </div>
+      <div class="inspector-shell">
+        <div class="inspector-top">
+          <span class="itab">Overview</span>
+          <span class="itab">Files</span>
+          <span class="itab active">Editor</span>
+          <span class="spacer"></span>
+        </div>
+
+        <div class="focus-bar">
+          <button class="crumb-btn" id="crumb-btn" aria-expanded="true">
+            <span class="crumb-dir">src/inspector/</span>
+            <span class="crumb-file">CodeEditor.tsx</span>
+            <span class="dot dot-warn"></span>
+            <span class="tab-count">3</span>
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <span class="spacer"></span>
+          <button class="save-btn">Save</button>
+          <button class="icon-btn" title="Open in VS Code"><svg class="ic" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></button>
+          <button class="icon-btn" title="More actions"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/><circle cx="5" cy="12" r="1.2"/></svg></button>
+
+          <div class="popover" id="switcher-pop" style="top: 38px; left: 10px; width: 310px;">
+            <div class="pop-sec">Open in Editor</div>
+            <button class="pop-item cur"><span class="dot dot-warn"></span>CodeEditor.tsx<span class="pop-meta">unsaved</span></button>
+            <button class="pop-item">EditorPanel.tsx<span class="pop-meta">saved</span></button>
+            <button class="pop-item">inlineAutocomplete.ts<span class="pop-meta">saved</span></button>
+            <div class="pop-sec">Live in VS Code</div>
+            <button class="pop-item"><span class="dot dot-apex"></span>editor-autocomplete.ts<span class="pop-meta">L48</span></button>
+            <button class="pop-item"><span class="dot dot-apex"></span>provider-settings.test.tsx</button>
+          </div>
+        </div>
+
+        <div class="code-viewport">
+          <div class="code-lines">
+            <div class="cline"><span class="ln">82</span><span class="ctext"><span class="kw">const</span> extensions = [</span></div>
+            <div class="cline"><span class="ln">83</span><span class="ctext">  theme,</span></div>
+            <div class="cline"><span class="ln">84</span><span class="ctext">  <span class="fn">syntaxHighlighting</span>(highlighting),</span></div>
+            <div class="cline"><span class="ln">85</span><span class="ctext">  <span class="fn">lintGutter</span>(),</span></div>
+            <div class="cline"><span class="ln">86</span><span class="ctext">  <span class="fn">lineNumbers</span>(),</span></div>
+            <div class="cline"><span class="ln">87</span><span class="ctext">  <span class="fn">highlightActiveLine</span>(),</span></div>
+            <div class="cline"><span class="ln">88</span><span class="ctext">  <span class="fn">bracketMatching</span>(),</span></div>
+            <div class="cline"><span class="ln">89</span><span class="ctext">  <span class="fn">history</span>(),</span></div>
+            <div class="cline"><span class="ln">90</span><span class="ctext">  <span class="fn">search</span>({ <span class="pr">top</span>: <span class="num">true</span> }),</span></div>
+            <div class="cline active"><span class="ln">91</span><span class="ctext">  <span class="fn">inlineAutocomplete</span>(autocomplete)<span class="cursor-bar"></span><span class="ghost">,</span><span class="ghost-kbd">Tab</span></span></div>
+            <div class="cline"><span class="ln">92</span><span class="ctext">]</span></div>
+            <div class="cline"><span class="ln">93</span><span class="ctext"></span></div>
+            <div class="cline"><span class="ln">94</span><span class="ctext"><span class="kw">const</span> view = <span class="kw">new</span> <span class="ty">EditorView</span>({</span></div>
+            <div class="cline"><span class="ln">95</span><span class="ctext">  <span class="pr">parent</span>: host.current,</span></div>
+            <div class="cline"><span class="ln">96</span><span class="ctext">  <span class="pr">state</span>: <span class="ty">EditorState</span>.<span class="fn">create</span>({ <span class="pr">doc</span>: value, extensions }),</span></div>
+            <div class="cline"><span class="ln">97</span><span class="ctext">})</span></div>
+            <div class="cline"><span class="ln">98</span><span class="ctext"></span></div>
+            <div class="cline"><span class="ln">99</span><span class="ctext"><span class="kw">return</span> () =&gt; view.<span class="fn">destroy</span>()</span></div>
+          </div>
+
+          <div class="hud-capsule">
+            <button class="hud-btn" title="Connected to VS Code"><span class="dot dot-apex"></span>VS Code</button>
+            <span class="hud-sep"></span>
+            <button class="hud-btn" id="hud-ta" title="Toggle type-ahead"><span class="dot dot-apex"></span>Terra</button>
+            <span class="hud-sep"></span>
+            <span style="font-family:var(--font-mono);font-size:10.5px;">91:35</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Inline Diagnostics + Selection State -->
+    <div class="frame-col" style="flex: 1; min-width: 0;">
+      <div class="frame-caption">
+        <strong>Inline Diagnostic Card + Live Composer Sync</strong>
+        <span>Errors surface inline right beneath the offending line</span>
+      </div>
+      <div class="inspector-shell">
+        <div class="inspector-top">
+          <span class="itab">Overview</span>
+          <span class="itab">Files</span>
+          <span class="itab active">Editor</span>
+          <span class="spacer"></span>
+        </div>
+
+        <div class="focus-bar">
+          <button class="crumb-btn">
+            <span class="crumb-dir">electron/main/</span>
+            <span class="crumb-file">editor-bridge.ts</span>
+            <span class="tab-count">3</span>
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <span class="spacer"></span>
+          <button class="icon-btn" title="Format (Shift+Alt+F)"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13"/></svg></button>
+          <button class="icon-btn" title="Open in VS Code"><svg class="ic" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></button>
+        </div>
+
+        <div class="code-viewport">
+          <div class="live-sel-tag"><span class="dot dot-apex"></span>Live in Composer · L67–L69</div>
+          <div class="code-lines">
+            <div class="cline"><span class="ln">64</span><span class="ctext"><span class="kw">function</span> <span class="fn">projectWindow</span>(win: <span class="ty">EditorWindow</span>) {</span></div>
+            <div class="cline"><span class="ln">65</span><span class="ctext">  <span class="kw">const</span> active = win.context?.active</span></div>
+            <div class="cline"><span class="ln">66</span><span class="ctext">  <span class="kw">const</span> sel = active?.selections.<span class="fn">find</span>(s =&gt; s.text.length &gt; <span class="num">0</span>)</span></div>
+            <div class="cline selected-row"><span class="ln">67</span><span class="ctext">  <span class="kw">const</span> openFiles = <span class="fn">dedupeTabs</span>(win.context?.tabs ?? [])</span></div>
+            <div class="cline selected-row"><span class="ln"><i class="lmark err"></i>68</span><span class="ctext">  <span class="kw">const</span> first = <span class="squig-err">openFiles[0].relativePath</span></span></div>
+            <div class="inline-diag-card">
+              <span class="dot dot-err"></span>
+              <span>Object is possibly 'undefined' <small>TS2532 · VS Code</small></span>
+              <span class="spacer"></span>
+              <button class="prob-fix">Ask Apex</button>
+            </div>
+            <div class="cline selected-row"><span class="ln">69</span><span class="ctext">  <span class="kw">return</span> { <span class="pr">activeFile</span>: active, openFiles, first }</span></div>
+            <div class="cline"><span class="ln">70</span><span class="ctext">}</span></div>
+            <div class="cline"><span class="ln">71</span><span class="ctext"></span></div>
+            <div class="cline"><span class="ln">72</span><span class="ctext"><span class="kw">function</span> <span class="fn">dedupeTabs</span>(tabs: <span class="ty">EditorTabInfo</span>[]) {</span></div>
+            <div class="cline"><span class="ln">73</span><span class="ctext">  <span class="kw">const</span> seen = <span class="kw">new</span> <span class="ty">Set</span>&lt;<span class="ty">string</span>&gt;()</span></div>
+            <div class="cline"><span class="ln">74</span><span class="ctext">  <span class="kw">return</span> tabs.<span class="fn">filter</span>(t =&gt; !seen.<span class="fn">has</span>(t.uri) &amp;&amp; seen.<span class="fn">add</span>(t.uri))</span></div>
+            <div class="cline"><span class="ln">75</span><span class="ctext">}</span></div>
+          </div>
+
+          <div class="hud-capsule">
+            <button class="hud-btn"><span class="diag-e"><span class="dot dot-err"></span>1</span></button>
+            <span class="hud-sep"></span>
+            <button class="hud-btn"><span class="dot dot-apex"></span>Hydrogen</button>
+            <span class="hud-sep"></span>
+            <span style="font-family:var(--font-mono);font-size:10.5px;">L67–69</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note-card"><strong>Ultra-clean reading canvas</strong>Eliminates both the tab bar and status footer so almost every pixel belongs to code.</div>
+    <div class="note-card"><strong>Unified switcher popover</strong>One click shows both open Apex buffers and live VS Code tabs together.</div>
+    <div class="note-card"><strong>Floating HUD capsule</strong>Type-ahead model, diagnostics count, and VS Code status hover gently without reserving a full bar.</div>
+  </div>
+</div>
+<script>
+  const root = document.documentElement;
+  document.getElementById('toggle-theme').addEventListener('click', (e) => {
+    const light = root.dataset.theme === 'light';
+    root.dataset.theme = light ? '' : 'light';
+    e.currentTarget.setAttribute('aria-pressed', String(!light));
+  });
+  const pop = document.getElementById('switcher-pop');
+  const crumb = document.getElementById('crumb-btn');
+  const swBtn = document.getElementById('toggle-switcher');
+  const toggleSw = () => {
+    pop.hidden = !pop.hidden;
+    crumb.setAttribute('aria-expanded', String(!pop.hidden));
+    swBtn.setAttribute('aria-pressed', String(!pop.hidden));
+  };
+  crumb.addEventListener('click', toggleSw);
+  swBtn.addEventListener('click', toggleSw);
+  const hudTa = document.getElementById('hud-ta');
+  let on = true;
+  hudTa.addEventListener('click', () => {
+    on = !on;
+    hudTa.innerHTML = on ? '<span class="dot dot-apex"></span>Terra' : 'Type-ahead off';
+  });
+</script>
+</body>
+</html>

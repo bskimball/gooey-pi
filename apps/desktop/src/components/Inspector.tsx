@@ -15,10 +15,12 @@ import type { DesignWorkspaceApi } from "@/hooks/useDesignWorkspace";
 import type {
 	AgentBrowserTabRecord,
 	AutomationScheduleRecord,
+	EditorAutocompleteModels,
 	EditorBridgeState,
 	GitStatus,
 	HarnessId,
 	InspectorTab,
+	NativeExternalEngineId,
 	ProjectRecord,
 	RuntimeInfo,
 	SpecialistRosterEntry,
@@ -31,7 +33,7 @@ import { BrowserPanel } from "./inspector/BrowserPanel";
 import { ChangesPanel } from "./inspector/ChangesPanel";
 import { DesignPanel } from "./inspector/design/DesignPanel";
 import { useMachine } from "@xstate/react";
-import { EditorPanel } from "./inspector/EditorPanel";
+import { EditorPanel, type EditorSelectionContext } from "./inspector/EditorPanel";
 import { editorPanelMachine, type EditorActions, type EditorActor, type EditorRequest } from "./inspector/editorPanelMachine";
 import { FilesPanel } from "./inspector/FilesPanel";
 import { SpecialistsPanel } from "./inspector/SpecialistsPanel";
@@ -49,6 +51,12 @@ export interface InspectorProps extends EditorActions {
 	editorBridge?: EditorBridgeState;
 	editorFileRequest?: EditorRequest | null;
 	onEditorFileRequestHandled?(id: number): void;
+	editorAutocompleteEnabled?: boolean;
+	editorAutocompleteModels?: EditorAutocompleteModels;
+	editorAutocompleteEngine?: NativeExternalEngineId;
+	editorFormatOnSave?: boolean;
+	onToggleEditorAutocomplete?(enabled: boolean): void;
+	onSelectionChange?(selection: EditorSelectionContext | null): void;
 	platform?: NodeJS.Platform;
 	homeDir?: string;
 	activeTab: InspectorTab;
@@ -169,6 +177,12 @@ const InspectorContent = memo(function InspectorContent({
 	activeTab,
 	editorBridge,
 	editor,
+	editorAutocompleteEnabled,
+	editorAutocompleteModels,
+	editorAutocompleteEngine,
+	editorFormatOnSave,
+	onToggleEditorAutocomplete,
+	onSelectionChange,
 	onOpenInEditor,
 	onOpenInVsCode,
 	openTabs: controlledTabs,
@@ -409,6 +423,12 @@ const InspectorContent = memo(function InspectorContent({
 								harness={editorHarness}
 								cwd={cwd}
 								editorBridge={editorBridge}
+								editorAutocompleteEnabled={editorAutocompleteEnabled}
+								editorAutocompleteModels={editorAutocompleteModels}
+								editorAutocompleteEngine={editorAutocompleteEngine}
+								editorFormatOnSave={editorFormatOnSave}
+								onToggleEditorAutocomplete={onToggleEditorAutocomplete}
+								onSelectionChange={onSelectionChange}
 								onOpenInEditor={onOpenInEditor}
 								onOpenInVsCode={onOpenInVsCode}
 								onBrowse={() => onTabChange("files")}

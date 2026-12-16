@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import * as stylex from '@stylexjs/stylex'
+import { splitEditorContextBlock } from '@/lib/editor-context'
 import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import type { QueuedPrompt } from '@/types/api'
 import { ArrowUp, CaretDown, Clock, PencilSimpleLine, Trash } from './icons'
@@ -20,7 +21,7 @@ export function ComposerQueue({ queuedMessages, onSendNow, onEdit, onDelete }: C
   const listId = useId()
   const instant = Boolean(useReducedMotion()) || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
   const rows = useMemo(() => queuedMessages.map(queued => ({
-    queued, visibleText: splitVsCodeContextBlock(queued.text).text,
+    queued, visibleText: splitEditorContextBlock(splitVsCodeContextBlock(queued.text).text).text,
   })), [queuedMessages])
   const collapsible = queuedMessages.length > 1
   const open = !collapsible || expanded

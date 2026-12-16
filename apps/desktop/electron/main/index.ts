@@ -1351,6 +1351,7 @@ async function bootstrap(): Promise<void> {
 	});
 	designBridge = localDesignBridge;
 	const nativeHarnessesInstance = new NativeHarnessManager({
+		editorAutocomplete: { getSettings: () => stateStore.getSettings() },
 		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
 		codexPromptPredictions: () => stateStore.getSettings().codexPromptPredictions,
 		antigravityPromptPredictions: () => stateStore.getSettings().antigravityPromptPredictions,

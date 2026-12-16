@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream'
 import * as S from 'effect/Schema'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApexEventEnvelope } from 'apex-core/types/api'
+import { EditorAutocompleteService } from '../../apps/desktop/electron/main/native-harnesses/editor-autocomplete'
 import {
   CodexAppServerClient,
   normalizeCodexRuntimeCwd,
@@ -124,6 +125,32 @@ function fixture(approvalPolicy: 'never' | 'on-request' = 'on-request', backgrou
 const prompt = { type: 'prompt', message: 'Hello' }
 
 describe('Codex app-server', () => {
+  it('interrupts an autocomplete turn cancelled before its start acknowledgement', async () => {
+    const server = new Server()
+    server.hold.add('turn/start')
+    const service = new EditorAutocompleteService({
+      authorizeCwd: async () => cwd,
+      getSettings: () => ({ editorAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
+      getCodexClient: onEvent => new CodexAppServerClient({ spawn: () => server, onEvent, sandbox: 'read-only' }),
+    })
+    try {
+      const result = service.complete({ requestId: 'a', cwd, engine: 'codex-app-server', path: 'a.ts', language: 'typescript', prefix: 'x.', suffix: '' })
+      await vi.waitFor(() => expect(server.last()?.method).toBe('turn/start'))
+      const start = server.last()
+      expect(server.frames.find(frame => frame.method === 'thread/start')?.params).toMatchObject({
+        model: 'gpt-6.1-terra', threadSource: 'subagent', ephemeral: true, sandbox: 'read-only', serviceTier: 'priority',
+      })
+      expect(start?.params?.effort).toBe('low')
+      service.cancel('a')
+      expect(await result).toBeNull()
+      server.send({ id: start?.id, result: { turn } })
+      await vi.waitFor(() => expect(server.last()?.method).toBe('thread/unsubscribe'))
+      expect(server.frames.at(-2)).toMatchObject({ method: 'turn/interrupt', params: { threadId: 't1', turnId: turn.id } })
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('samples a completed user turn without inserting another message or waiting to settle', async () => {
     const { client, servers, events } = fixture()
     const runtime = await client.startThread({ cwd, promptPredictions: () => true })

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import type { ApexEventEnvelope } from 'apex-core/types/api'
+import { EditorAutocompleteService } from '../../apps/desktop/electron/main/native-harnesses/editor-autocomplete'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   AcpJsonRpcPeer,
@@ -593,6 +594,34 @@ describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', 
 })
 
 describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
+  it('cancels a private autocomplete prompt before closing its session', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_params, id) => server.respond(id, defaultSessionResult('inline')))
+    server.onRequest('session/set_config_option', (_params, id) => server.respond(id, {}))
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+    let started!: () => void
+    const prompting = new Promise<void>(resolve => { started = resolve })
+    server.onRequest('session/prompt', () => started())
+    const service = new EditorAutocompleteService({
+      authorizeCwd: async cwd => cwd,
+      getSettings: () => ({ editorAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
+      getAntigravityClient: (cwd, onEvent) => new AntigravityAcpClient({ cwd, spawner: server.spawner, onEvent }),
+    })
+    try {
+      const result = service.complete({ requestId: 'a', cwd: '/repo', engine: 'antigravity-acp', path: 'a.ts', language: 'typescript', prefix: 'x.', suffix: '' })
+      await prompting
+      service.cancel('a')
+      expect(await result).toBeNull()
+      expect(server.received.slice(-2)).toMatchObject([
+        { method: 'session/cancel', params: { sessionId: 'inline' } },
+        { method: 'session/close', params: { sessionId: 'inline' } },
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('completes initialize handshake, strips env secrets, opens/resumes sessions, and sets model/effort', async () => {
     const server = new FakeAgyServer()
     server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))

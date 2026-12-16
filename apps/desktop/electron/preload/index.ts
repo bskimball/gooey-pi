@@ -73,6 +73,14 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 let nextCoordinatorOpen = 0;
 
 const api: ApexApi = {
+	editorAutocomplete: {
+		complete: (request) => invoke("editor-autocomplete:complete", request),
+		cancel: (requestId) => invoke("editor-autocomplete:cancel", requestId),
+	},
+	editorTools: {
+		format: (...args) => invoke("editor-tools:format", ...args),
+		diagnostics: (...args) => invoke("editor-tools:diagnostics", ...args),
+	},
 	editorBridge: {
 		getState: (cwd) => invoke("editor-bridge:state", cwd),
 		onStateChanged: (callback) => subscribe("editor-bridge:state", callback),

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,48 @@ function makeService(validateShell: (shell: unknown) => string = () => '/bin/zsh
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 describe('SettingsService.update', () => {
+  it('defaults format-on-save on for new and existing profiles and persists an explicit opt-out', async () => {
+    const service = makeService()
+    expect(service.get().editorFormatOnSave).toBe(true)
+    await expect(service.update({ editorFormatOnSave: 'false' })).rejects.toThrow(/boolean/)
+    await service.update({ editorFormatOnSave: false })
+    const path = join(dirs.at(-1)!, 'state.json')
+    expect(new JsonStateStore(path).getSettings().editorFormatOnSave).toBe(false)
+    writeFileSync(path, JSON.stringify({ version: 4, settings: {} }))
+    expect(new JsonStateStore(path).getSettings().editorFormatOnSave).toBe(true)
+  })
+
+  it('enables autocomplete by default and persists trimmed model overrides and opt-out', async () => {
+    const service = makeService()
+    expect(service.get()).toMatchObject({
+      editorAutocomplete: true,
+      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'antigravity/gemini-4-hydrogen' },
+    })
+    await service.update({
+      editorAutocomplete: false,
+      editorAutocompleteModels: { codex: '  codex/custom ', antigravity: 'antigravity/custom ' },
+    })
+    const path = join(dirs.at(-1)!, 'state.json')
+    expect(new JsonStateStore(path).getSettings()).toMatchObject({
+      editorAutocomplete: false,
+      editorAutocompleteModels: { codex: 'codex/custom', antigravity: 'antigravity/custom' },
+    })
+    writeFileSync(path, JSON.stringify({ version: 4, settings: { editorAutocompleteModels: { codex: ' ', antigravity: ' custom ' } } }))
+    expect(new JsonStateStore(path).getSettings()).toMatchObject({
+      editorAutocomplete: true,
+      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'custom' },
+    })
+  })
+
+  it('rejects invalid autocomplete patches', async () => {
+    const service = makeService()
+    await expect(service.update({ editorAutocomplete: 'false' })).rejects.toThrow(/boolean/)
+    for (const models of [null, {}, { codex: 'x' }, { codex: ' ', antigravity: 'a' },
+      { codex: 'x', antigravity: 'b'.repeat(257) }, { codex: 'x', antigravity: 'b', other: 'x' }]) {
+      await expect(service.update({ editorAutocompleteModels: models })).rejects.toThrow()
+    }
+  })
+
   it('persists independent opt-ins for native prompt predictions', async () => {
     const service = makeService()
     expect(service.get().codexPromptPredictions).toBe(false)

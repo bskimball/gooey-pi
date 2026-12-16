@@ -1,4 +1,4 @@
-import { DEFAULT_MESSAGE_ENTER_ACTION } from '@/types/api'
+import { DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, DEFAULT_MESSAGE_ENTER_ACTION } from '@/types/api'
 import type {
   AppSettings,
   GitStatus,
@@ -42,6 +42,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   codexBackgroundCompaction: true,
   codexPromptPredictions: false,
   antigravityPromptPredictions: false,
+  editorAutocomplete: true,
+  editorAutocompleteModels: { ...DEFAULT_EDITOR_AUTOCOMPLETE_MODELS },
+  editorFormatOnSave: true,
   piDisabledProviders: [],
   piDisabledModels: [],
   lastSelectedModels: { pi: '', native: '' },

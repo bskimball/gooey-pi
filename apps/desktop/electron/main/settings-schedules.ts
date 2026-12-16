@@ -120,6 +120,17 @@ export class SettingsService {
       codexBackgroundCompaction: (value) => requireBoolean(value, 'codexBackgroundCompaction'),
       codexPromptPredictions: (value) => requireBoolean(value, 'codexPromptPredictions'),
       antigravityPromptPredictions: (value) => requireBoolean(value, 'antigravityPromptPredictions'),
+      editorAutocomplete: (value) => requireBoolean(value, 'editorAutocomplete'),
+      editorFormatOnSave: (value) => requireBoolean(value, 'editorFormatOnSave'),
+      editorAutocompleteModels: (value) => {
+        if (!isRecord(value)) throw new TypeError('editorAutocompleteModels must be an object')
+        rejectUnknownKeys(value, ['codex', 'antigravity'], 'editorAutocompleteModels')
+        const limits = { min: 1, max: 256, trim: true }
+        return {
+          codex: requireString(value.codex, 'editorAutocompleteModels.codex', limits),
+          antigravity: requireString(value.antigravity, 'editorAutocompleteModels.antigravity', limits),
+        }
+      },
       piDisabledProviders: (value) => {
         if (!Array.isArray(value) || value.length > 256) throw new TypeError('piDisabledProviders must be a bounded array')
         return [...new Set(value.map((entry, index) => {

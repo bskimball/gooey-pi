@@ -13,6 +13,7 @@ import { BrowserReferenceCards } from './BrowserReferenceCards'
 import { splitCapabilityRouting } from '@/lib/capability-mentions'
 import { splitModelRoutingNote } from '@/lib/model-mentions'
 import { routedSessionReferences, splitSessionRouting, type RoutedSessionReference } from '@/lib/session-mentions'
+import { splitEditorContextBlock } from '@/lib/editor-context'
 import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import { splitTerminalContextBlock } from '@/lib/terminal-context'
 import { writeClipboardText } from '@/lib/clipboard'
@@ -322,7 +323,8 @@ function SessionReferenceText({ text, references, onOpen }: { text: string; refe
 }
 
 function visibleUserText(text: string): string {
-  const terminal = splitTerminalContextBlock(splitTaskContext(splitVsCodeContextBlock(text).text).text)
+  const editor = splitEditorContextBlock(splitVsCodeContextBlock(text).text)
+  const terminal = splitTerminalContextBlock(splitTaskContext(editor.text).text)
   const annotations = splitAnnotationBlock(terminal.text)
   const modelRouting = splitModelRoutingNote(annotations.text)
   const capability = splitCapabilityRouting(modelRouting.text)
@@ -334,14 +336,15 @@ function UserText({ text, images, onOpenSessionReference }: { text: string; imag
   // attachments collapsed and capability/model routing hidden while preserving the
   // user's own message.
   const vscode = splitVsCodeContextBlock(text)
-  const task = splitTaskContext(vscode.text)
+  const editor = splitEditorContextBlock(vscode.text)
+  const task = splitTaskContext(editor.text)
   const terminal = splitTerminalContextBlock(task.text)
   const annotations = splitAnnotationBlock(terminal.text)
   const modelRouting = splitModelRoutingNote(annotations.text)
   const capability = splitCapabilityRouting(modelRouting.text)
   const sessions = splitSessionRouting(capability.text)
   const references = routedSessionReferences(sessions.block)
-  if (!vscode.block && !task.block && !sessions.block && !capability.block && !modelRouting.block && !annotations.block && !terminal.block) return <InlineText text={text} />
+  if (!vscode.block && !editor.block && !task.block && !sessions.block && !capability.block && !modelRouting.block && !annotations.block && !terminal.block) return <InlineText text={text} />
   return (
     <>
       {sessions.text && sessions.text !== '[Page annotations]' && sessions.text !== '[Terminal selection]' ? <SessionReferenceText text={sessions.text} references={references} onOpen={onOpenSessionReference} /> : null}
@@ -360,6 +363,13 @@ function UserText({ text, images, onOpenSessionReference }: { text: string; imag
           {vscode.openFiles?.length ? <pre>{vscode.openFiles.join('\n')}</pre> : null}
           {vscode.truncated && <small>Selection truncated</small>}
           {vscode.selection && <pre>{vscode.selection}</pre>}
+        </details>
+      ) : null}
+      {editor.block ? (
+        <details className={`user-annotations ${stylex.props(transcriptStyles.userAnnotations).className ?? ""}`}>
+          <summary>{editor.summaryLabel}</summary>
+          {editor.truncated && <small>Selection truncated</small>}
+          {editor.selection && <pre>{editor.selection}</pre>}
         </details>
       ) : null}
       {terminal.selection ? (
@@ -389,7 +399,7 @@ export const UserMessage = memo(function UserMessage({ message, turnSince, turnR
   const copyableText = message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
   const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
   const images = message.parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
-  const referencedImages = new Set(message.parts.flatMap((part) => part.type === 'text' ? parseAnnotationReferences(splitAnnotationBlock(splitTerminalContextBlock(splitVsCodeContextBlock(part.text).text).text).block ?? '').flatMap((reference) => reference.imageIndex === undefined ? [] : [reference.imageIndex]) : []))
+  const referencedImages = new Set(message.parts.flatMap((part) => part.type === 'text' ? parseAnnotationReferences(splitAnnotationBlock(splitTerminalContextBlock(splitTaskContext(splitEditorContextBlock(splitVsCodeContextBlock(part.text).text).text).text).text).block ?? '').flatMap((reference) => reference.imageIndex === undefined ? [] : [reference.imageIndex]) : []))
   let imageIndex = 0
   const visibleParts = referencedImages.size
     ? message.parts.filter((part) => part.type !== 'image' || !referencedImages.has(imageIndex++))

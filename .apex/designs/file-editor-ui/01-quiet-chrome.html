@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="apex-artboard" content="1080x760" data-label="01 · Quiet Chrome (Recommended)">
+  <title>File Editor · 01 · Quiet Chrome</title>
+  <link rel="stylesheet" href="./editor-studies.css">
+  <style>
+    :root { --study-accent: #7eb0dc; }
+    .tabbar {
+      height: 36px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      position: relative;
+      flex-shrink: 0;
+    }
+    .tab-scroll {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+    }
+    .ftab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-tertiary);
+      font-size: 12px;
+      white-space: nowrap;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .ftab:hover { background: var(--surface-hover); color: var(--text-secondary); }
+    .ftab.active {
+      background: var(--surface-selected);
+      border-color: var(--border-subtle);
+      color: var(--text);
+      font-weight: 550;
+    }
+    .ftab .close-x {
+      opacity: 0;
+      display: inline-flex;
+      color: var(--text-tertiary);
+      font-size: 13px;
+      line-height: 1;
+    }
+    .ftab:hover .close-x, .ftab.active .close-x { opacity: 0.75; }
+    .tabbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      padding-left: 6px;
+      border-left: 1px solid var(--border-subtle);
+    }
+    .statusbar {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--surface);
+      font-size: 11px;
+      color: var(--text-tertiary);
+      flex-shrink: 0;
+    }
+    .st-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 5px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .st-btn:hover { background: var(--surface-hover); color: var(--text); }
+    .st-btn.muted { color: var(--text-tertiary); }
+    .st-sep { width: 1px; height: 12px; background: var(--border-subtle); flex-shrink: 0; }
+    .st-pos {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-tertiary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .bread-sub {
+      height: 24px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px;
+      background: var(--code-bg);
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 11px;
+      color: var(--text-tertiary);
+      font-family: var(--font-mono);
+      flex-shrink: 0;
+    }
+    .bread-sub .seg-cur { color: var(--text-secondary); }
+    .bread-sub .fmt-tag {
+      margin-left: auto;
+      font-family: var(--font-ui);
+      font-size: 10.5px;
+      color: var(--success);
+      opacity: 0.9;
+    }
+    .notes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .note-card {
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+    .note-card strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="board">
+  <header class="board-head">
+    <span class="badge-num">01 · Recommended</span>
+    <div>
+      <h1 class="board-title">Quiet Chrome — Single Top Tab Bar + Hairline Status Footer</h1>
+      <p class="board-sub">Collapses 3 stacked top strips into 1 zero-wrap tab bar + 28px interactive footer. Click tabs, Problems, Terra, or VS Code.</p>
+    </div>
+    <div class="spacer"></div>
+    <div class="head-controls">
+      <button class="pill-btn" id="toggle-dirty" aria-pressed="true">Unsaved state</button>
+      <button class="pill-btn" id="toggle-theme" aria-pressed="false">Day / Night</button>
+    </div>
+  </header>
+
+  <div class="frames">
+    <!-- Left: Narrow Docked Inspector (468px) -->
+    <div class="frame-col" style="width: 468px; flex-shrink: 0;">
+      <div class="frame-caption">
+        <strong>Docked Inspector (468px)</strong>
+        <span>Zero wrapping · 1 top bar + 1 footer</span>
+      </div>
+      <div class="inspector-shell">
+        <div class="inspector-top">
+          <span class="itab">Overview</span>
+          <span class="itab">Files</span>
+          <span class="itab">Changes</span>
+          <span class="itab active">Editor</span>
+          <span class="spacer"></span>
+          <span class="icon-btn" title="Expand"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></span>
+        </div>
+
+        <div class="tabbar">
+          <div class="tab-scroll">
+            <button class="ftab active" data-tab="panel">
+              <span>EditorPanel.tsx</span>
+              <span class="dot dot-warn dirty-dot"></span>
+              <span class="close-x">×</span>
+            </button>
+            <button class="ftab" data-tab="code">
+              <span>CodeEditor.tsx</span>
+              <span class="close-x">×</span>
+            </button>
+            <button class="ftab" data-tab="ipc">
+              <span>ipc.ts</span>
+              <span class="close-x">×</span>
+            </button>
+            <button class="icon-btn" id="open-picker-btn" title="Open file or VS Code tab">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <div class="tabbar-actions">
+            <button class="save-btn" id="save-btn-left">Save</button>
+            <button class="icon-btn" title="Open in VS Code"><svg class="ic" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></button>
+            <button class="icon-btn" id="more-btn-left" title="Format, Discard, Pin to chat"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/><circle cx="5" cy="12" r="1.2"/></svg></button>
+          </div>
+
+          <div class="popover" id="picker-pop" style="top: 34px; left: 10px;" hidden>
+            <div class="pop-sec">Open in VS Code (live bridge)</div>
+            <button class="pop-item"><span class="dot dot-apex"></span>editor-tools.ts<span class="pop-meta">active</span></button>
+            <button class="pop-item"><span class="dot dot-apex"></span>editor-autocomplete.ts<span class="pop-meta">tab</span></button>
+            <div class="pop-sec">Recent project files</div>
+            <button class="pop-item cur">EditorPanel.tsx<span class="pop-meta">unsaved</span></button>
+            <button class="pop-item">CodeEditor.tsx</button>
+          </div>
+
+          <div class="popover" id="more-pop" style="top: 34px; right: 8px; min-width: 196px;" hidden>
+            <button class="pop-item">Format now<span class="pop-meta">Shift+Alt+F</span></button>
+            <button class="pop-item">Discard changes</button>
+            <button class="pop-item">Pin excerpt to chat</button>
+            <div class="pop-sec">Preferences</div>
+            <button class="pop-item cur">Format on save<span class="pop-meta">On</span></button>
+          </div>
+        </div>
+
+        <div class="code-viewport">
+          <div class="code-lines">
+            <div class="cline"><span class="ln">18</span><span class="ctext"><span class="kw">const</span> <span class="fn">save</span> = () =&gt; {</span></div>
+            <div class="cline"><span class="ln">19</span><span class="ctext">  <span class="kw">if</span> (canSave) {</span></div>
+            <div class="cline"><span class="ln">20</span><span class="ctext">    actor.<span class="fn">send</span>({ <span class="pr">type</span>: <span class="str">'SAVE'</span>, id, formatOnSave })</span></div>
+            <div class="cline"><span class="ln">21</span><span class="ctext">  }</span></div>
+            <div class="cline"><span class="ln">22</span><span class="ctext">}</span></div>
+            <div class="cline"><span class="ln">23</span><span class="ctext"></span></div>
+            <div class="cline active"><span class="ln">24</span><span class="ctext"><span class="kw">const</span> <span class="fn">format</span> = () =&gt; {<span class="cursor-bar"></span><span class="ghost"> if (canFormat) actor.send({ type: 'FORMAT', id }) }</span><span class="ghost-kbd">Tab</span></span></div>
+            <div class="cline"><span class="ln">25</span><span class="ctext"></span></div>
+            <div class="cline"><span class="ln"><i class="lmark err"></i>26</span><span class="ctext"><span class="kw">const</span> count = <span class="squig-err">diagnostics.length</span></span></div>
+            <div class="cline"><span class="ln">27</span><span class="ctext"><span class="kw">const</span> label = saving ? <span class="str">'Saving…'</span> : dirty ? <span class="str">'Unsaved'</span> : <span class="str">'Saved'</span></span></div>
+            <div class="cline"><span class="ln"><i class="lmark warn"></i>28</span><span class="ctext"><span class="kw">const</span> <span class="squig-warn">unusedHint</span> = <span class="str">'Shift+Alt+F'</span></span></div>
+            <div class="cline"><span class="ln">29</span><span class="ctext"></span></div>
+            <div class="cline"><span class="ln">30</span><span class="ctext"><span class="kw">return</span> (</span></div>
+            <div class="cline"><span class="ln">31</span><span class="ctext">  &lt;<span class="ty">CodeEditor</span></span></div>
+            <div class="cline"><span class="ln">32</span><span class="ctext">    <span class="pr">path</span>={path}</span></div>
+            <div class="cline"><span class="ln">33</span><span class="ctext">    <span class="pr">value</span>={draftText}</span></div>
+            <div class="cline"><span class="ln">34</span><span class="ctext">    <span class="pr">diagnostics</span>={diagnostics}</span></div>
+            <div class="cline"><span class="ln">35</span><span class="ctext">    <span class="pr">autocomplete</span>={autocomplete}</span></div>
+            <div class="cline"><span class="ln">36</span><span class="ctext">  /&gt;</span></div>
+            <div class="cline"><span class="ln">37</span><span class="ctext">)</span></div>
+          </div>
+
+          <div class="problems-drawer" id="prob-drawer-left">
+            <div class="prob-head">
+              <span>Problems · via VS Code</span>
+              <button class="icon-btn" id="close-prob-left" style="width:18px;height:18px;">×</button>
+            </div>
+            <button class="prob-row">
+              <span class="dot dot-err"></span>
+              <span>'diagnostics' is possibly 'undefined'</span>
+              <span class="prob-loc">L26:15</span>
+            </button>
+            <button class="prob-row">
+              <span class="dot dot-warn"></span>
+              <span>'unusedHint' is declared but never read</span>
+              <span class="prob-loc">L28:7</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="statusbar">
+          <button class="diag-pill open" id="diag-btn-left" title="Toggle Problems">
+            <span class="diag-e"><span class="dot dot-err"></span>1</span>
+            <span class="diag-w"><span class="dot dot-warn"></span>1</span>
+          </button>
+          <span class="st-sep"></span>
+          <button class="st-btn" title="VS Code linked · editor-tools.ts">
+            <span class="dot dot-apex"></span>VS Code
+          </button>
+          <span class="spacer"></span>
+          <button class="st-btn" id="ta-btn-left" aria-pressed="true" title="Toggle inline type-ahead">
+            <span class="dot dot-apex"></span><span>Terra</span>
+          </button>
+          <span class="st-sep"></span>
+          <span class="st-pos">24:22</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Expanded / Detached Inspector (546px) -->
+    <div class="frame-col" style="flex: 1; min-width: 0;">
+      <div class="frame-caption">
+        <strong>Expanded / Detached Inspector (546px)</strong>
+        <span>Shows breadcrumb path + live selection indicator + saved format state</span>
+      </div>
+      <div class="inspector-shell">
+        <div class="inspector-top">
+          <span class="itab">Overview</span>
+          <span class="itab">Files</span>
+          <span class="itab">Changes</span>
+          <span class="itab active">Editor</span>
+          <span class="itab">Design</span>
+          <span class="spacer"></span>
+          <span class="icon-btn" title="Pop out window"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/></svg></span>
+        </div>
+
+        <div class="tabbar">
+          <div class="tab-scroll">
+            <button class="ftab active">
+              <span>editor-tools.ts</span>
+              <span class="close-x">×</span>
+            </button>
+            <button class="ftab">
+              <span>EditorPanel.tsx</span>
+              <span class="dot dot-warn"></span>
+              <span class="close-x">×</span>
+            </button>
+            <button class="ftab">
+              <span>CodeEditor.tsx</span>
+              <span class="close-x">×</span>
+            </button>
+          </div>
+          <div class="tabbar-actions">
+            <button class="save-btn quiet">Saved</button>
+            <button class="icon-btn" title="Format (Shift+Alt+F)"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13"/></svg></button>
+            <button class="icon-btn" title="Open in VS Code"><svg class="ic" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg></button>
+            <button class="icon-btn" title="More"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/><circle cx="5" cy="12" r="1.2"/></svg></button>
+          </div>
+        </div>
+
+        <div class="bread-sub">
+          <span>apps</span><span>/</span><span>desktop</span><span>/</span><span>electron</span><span>/</span><span>main</span><span>/</span><span class="seg-cur">editor-tools.ts</span>
+          <span class="fmt-tag">✓ Formatted via oxfmt</span>
+        </div>
+
+        <div class="code-viewport">
+          <div class="live-sel-tag"><span class="dot dot-apex"></span>Live in Composer · L14–L17</div>
+          <div class="code-lines">
+            <div class="cline"><span class="ln">10</span><span class="ctext"><span class="kw">export async function</span> <span class="fn">formatWorkspaceText</span>(</span></div>
+            <div class="cline"><span class="ln">11</span><span class="ctext">  projects: <span class="ty">ProjectAuth</span>,</span></div>
+            <div class="cline"><span class="ln">12</span><span class="ctext">  rootValue: <span class="ty">unknown</span>,</span></div>
+            <div class="cline"><span class="ln">13</span><span class="ctext">): <span class="ty">Promise</span>&lt;<span class="ty">EditorFormatResult</span>&gt; {</span></div>
+            <div class="cline selected-row"><span class="ln">14</span><span class="ctext">  <span class="kw">const</span> root = <span class="kw">await</span> projects.<span class="fn">authorizeReadOnlyCwd</span>(rootValue)</span></div>
+            <div class="cline selected-row"><span class="ln">15</span><span class="ctext">  <span class="kw">const</span> formatter = <span class="kw">await</span> <span class="fn">detectFormatter</span>(root, targetPath)</span></div>
+            <div class="cline selected-row"><span class="ln">16</span><span class="ctext">  <span class="kw">if</span> (!formatter) <span class="kw">return</span> { text, <span class="pr">changed</span>: <span class="num">false</span>, <span class="pr">formatter</span>: <span class="num">null</span> }</span></div>
+            <div class="cline selected-row"><span class="ln">17</span><span class="ctext">  <span class="kw">return</span> <span class="fn">runFormatterStdin</span>(formatter, targetPath, text)</span></div>
+            <div class="cline"><span class="ln">18</span><span class="ctext">}</span></div>
+            <div class="cline"><span class="ln">19</span><span class="ctext"></span></div>
+            <div class="cline"><span class="ln">20</span><span class="ctext"><span class="com">// Priority 1: connected VS Code bridge, Priority 2: project oxlint</span></span></div>
+            <div class="cline"><span class="ln">21</span><span class="ctext"><span class="kw">export async function</span> <span class="fn">diagnoseWorkspaceFile</span>(</span></div>
+            <div class="cline"><span class="ln">22</span><span class="ctext">  projects: <span class="ty">ProjectAuth</span>,</span></div>
+            <div class="cline"><span class="ln">23</span><span class="ctext">  bridge: <span class="ty">EditorBridgeServer</span>,</span></div>
+            <div class="cline"><span class="ln">24</span><span class="ctext">  rootValue: <span class="ty">unknown</span>,</span></div>
+            <div class="cline"><span class="ln">25</span><span class="ctext">  pathValue: <span class="ty">unknown</span>,</span></div>
+            <div class="cline"><span class="ln">26</span><span class="ctext">): <span class="ty">Promise</span>&lt;<span class="ty">EditorDiagnosticsResult</span>&gt; {</span></div>
+            <div class="cline"><span class="ln">27</span><span class="ctext">  <span class="kw">const</span> target = <span class="kw">await</span> <span class="fn">resolveWorkspaceFile</span>(projects, rootValue, pathValue)</span></div>
+            <div class="cline"><span class="ln">28</span><span class="ctext">  <span class="kw">const</span> live = <span class="kw">await</span> <span class="fn">tryVsCodeDiagnostics</span>(bridge, target)</span></div>
+            <div class="cline"><span class="ln">29</span><span class="ctext">  <span class="kw">if</span> (live) <span class="kw">return</span> live</span></div>
+            <div class="cline"><span class="ln">30</span><span class="ctext">  <span class="kw">return</span> <span class="fn">runLocalLinter</span>(target)</span></div>
+            <div class="cline"><span class="ln">31</span><span class="ctext">}</span></div>
+          </div>
+        </div>
+
+        <div class="statusbar">
+          <button class="diag-pill" title="No problems (oxlint)">
+            <span class="dot dot-ok"></span>0 problems
+          </button>
+          <span class="st-sep"></span>
+          <button class="st-btn"><span class="dot dot-apex"></span>VS Code linked</button>
+          <span class="spacer"></span>
+          <span class="st-btn muted">Format on save</span>
+          <span class="st-sep"></span>
+          <button class="st-btn"><span class="dot dot-apex"></span>Hydrogen</button>
+          <span class="st-sep"></span>
+          <span class="st-pos">Ln 14–17 (4 lines)</span>
+          <span class="st-sep"></span>
+          <span class="st-pos">TS</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note-card"><strong>No more stacked top toolbars</strong>VS Code link, diagnostics, type-ahead toggle, and cursor move into a calm 28px footer.</div>
+    <div class="note-card"><strong>Progressive disclosure</strong>Save highlights only when dirty; Format/Discard/Pin tuck cleanly into ⋯ on narrow widths.</div>
+    <div class="note-card"><strong>Clickable Problems drawer</strong>Click error/warning counts in the footer to inspect and jump directly to lines.</div>
+  </div>
+</div>
+<script>
+  const root = document.documentElement;
+  document.getElementById('toggle-theme').addEventListener('click', (e) => {
+    const light = root.dataset.theme === 'light';
+    root.dataset.theme = light ? '' : 'light';
+    e.currentTarget.setAttribute('aria-pressed', String(!light));
+  });
+  const prob = document.getElementById('prob-drawer-left');
+  const diagBtn = document.getElementById('diag-btn-left');
+  const toggleProb = () => {
+    prob.hidden = !prob.hidden;
+    diagBtn.classList.toggle('open', !prob.hidden);
+  };
+  diagBtn.addEventListener('click', toggleProb);
+  document.getElementById('close-prob-left').addEventListener('click', toggleProb);
+  const ta = document.getElementById('ta-btn-left');
+  ta.addEventListener('click', () => {
+    const on = ta.getAttribute('aria-pressed') === 'true';
+    ta.setAttribute('aria-pressed', String(!on));
+    ta.innerHTML = !on ? '<span class="dot dot-apex"></span><span>Terra</span>' : '<span>Type-ahead off</span>';
+    ta.classList.toggle('muted', on);
+  });
+  const dirtyBtn = document.getElementById('toggle-dirty');
+  const saveLeft = document.getElementById('save-btn-left');
+  const dirtyDot = document.querySelector('.dirty-dot');
+  dirtyBtn.addEventListener('click', () => {
+    const dirty = dirtyBtn.getAttribute('aria-pressed') === 'true';
+    dirtyBtn.setAttribute('aria-pressed', String(!dirty));
+    saveLeft.textContent = dirty ? 'Saved' : 'Save';
+    saveLeft.classList.toggle('quiet', dirty);
+    dirtyDot.style.display = dirty ? 'none' : 'inline-block';
+  });
+  const picker = document.getElementById('picker-pop');
+  const more = document.getElementById('more-pop');
+  document.getElementById('open-picker-btn').addEventListener('click', () => { more.hidden = true; picker.hidden = !picker.hidden; });
+  document.getElementById('more-btn-left').addEventListener('click', () => { picker.hidden = true; more.hidden = !more.hidden; });
+  document.querySelectorAll('.ftab').forEach(btn => btn.addEventListener('click', () => {
+    btn.closest('.tab-scroll').querySelectorAll('.ftab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }));
+</script>
+</body>
+</html>

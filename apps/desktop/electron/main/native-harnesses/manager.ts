@@ -4,6 +4,7 @@ import * as S from 'effect/Schema'
 import type {
   ApexEventEnvelope,
   ApexModelCatalog,
+  EditorAutocompleteRequest,
   NativeEngineDaemonState,
   NativeEngineStatus,
   NativeExternalEngineId,
@@ -25,6 +26,7 @@ import {
   type AntigravityCommand,
 } from './antigravity-acp'
 import { CodexAppServerClient, resolveCodexExecutable } from './codex-app-server'
+import { EditorAutocompleteService, type EditorAutocompleteOptions } from './editor-autocomplete'
 import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, stripNativeRouting, threadHistoryPage, trackTurn } from './continuity'
 import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry } from './orchestration'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
@@ -66,6 +68,7 @@ const NativeStartSchema = S.Struct({
 export type NativeStartOptions = typeof NativeStartSchema.Type
 
 export interface NativeHarnessManagerOptions {
+  editorAutocomplete?: Omit<EditorAutocompleteOptions, 'authorizeCwd' | 'appVersion'>
   authorizeCwd: (cwd: string) => Promise<string>
   git?: RelayGitReader
   mcpServices?: NativeMcpServices
@@ -218,6 +221,7 @@ export class NativeHarnessManager {
   private threads?: { at: number; result: Promise<NativeSessionRecord[]> }
   private readonly discovered = new Map<string, NativeSessionRecord>()
   private disposed = false
+  private readonly autocomplete?: EditorAutocompleteService
 
   constructor(options: NativeHarnessManagerOptions) {
     this.authorizeCwd = options.authorizeCwd
@@ -241,6 +245,11 @@ export class NativeHarnessManager {
     })
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)
     this.appVersion = options.appVersion ?? '0.0.0'
+    if (options.editorAutocomplete) {
+      this.autocomplete = new EditorAutocompleteService({
+        ...options.editorAutocomplete, authorizeCwd: this.authorizeCwd, appVersion: this.appVersion,
+      })
+    }
     this.codexBackgroundCompaction = options.codexBackgroundCompaction
     this.codexPromptPredictions = options.codexPromptPredictions
     this.antigravityPromptPredictions = options.antigravityPromptPredictions
@@ -1233,8 +1242,17 @@ export class NativeHarnessManager {
     }
   }
 
+  async completeEditor(request: EditorAutocompleteRequest) {
+    return this.autocomplete?.complete(request) ?? null
+  }
+
+  cancelEditorCompletion(requestId: string) {
+    this.autocomplete?.cancel(requestId)
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true
+    await this.autocomplete?.dispose()
     await this.delegation.dispose()
     for (const release of this.tenantReleases.values()) release()
     this.tenantReleases.clear()

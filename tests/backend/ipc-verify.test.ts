@@ -89,6 +89,29 @@ describe('registerIpc verify gate', () => {
     registration = registerIpc(stubs as never, EXPECTED_URL)
   })
 
+  it('authorizes and decodes editor completions before invoking native workers', async () => {
+    const completeEditor = vi.fn(async () => null)
+    const cancelEditorCompletion = vi.fn()
+    stubs.nativeHarnesses = { completeEditor, cancelEditorCompletion }
+    const event = fakeEvent()
+    const complete = handlers.get('editor-autocomplete:complete')!
+    const cancel = handlers.get('editor-autocomplete:cancel')!
+    const request = { requestId: 'a', cwd: '/repo', path: 'a.ts', language: 'typescript', prefix: '', suffix: '', engine: 'codex-app-server' }
+    expect(() => complete(event, request)).toThrow('IPC sender is not authorized')
+    registration.authorize(event.sender as never)
+    for (const patch of [{ engine: 'pi' }, { requestId: ' ' }, { cwd: '' }, { path: '\0' }, { language: 2 }, { prefix: null }, { suffix: [] }]) {
+      expect(() => complete(event, { ...request, ...patch })).toThrow()
+    }
+    expect(() => cancel(event, '')).toThrow()
+    expect(completeEditor).not.toHaveBeenCalled()
+    expect(cancelEditorCompletion).not.toHaveBeenCalled()
+    await complete(event, { ...request, model: 'ignored' })
+    cancel(event, 'a')
+    expect(completeEditor).toHaveBeenCalledWith(request)
+    expect(cancelEditorCompletion).toHaveBeenCalledWith('a')
+    await registration.dispose()
+  })
+
   it('validates coordinator harness options without accepting renderer authority', async () => {
     const open = vi.fn(async () => ({ attachmentId: 'attachment' }))
     const reset = vi.fn(async () => true)

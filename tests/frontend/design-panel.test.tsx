@@ -139,6 +139,158 @@ describe('DesignPanel & DesignPinTray', () => {
     expect(container.textContent).toContain('#hero')
   })
 
+  function renderFloatingDesign(popup: Window | null = null) {
+    const activeWorkspace = {
+      slug: 'studio',
+      name: 'Studio',
+      path: '/proj/.apex/designs/studio',
+      scope: 'project' as const,
+      createdAt: 1,
+      updatedAt: 2,
+      frames: [{ file: 'index.html', kind: 'html' as const, label: 'Home', x: 0, y: 0, width: 400, height: 300 }],
+    }
+    const design = makeMockDesign({
+      activeWorkspace,
+      workspaces: [activeWorkspace],
+      activeFile: 'index.html',
+      pins: [{ id: 'note', workspace: 'studio', file: 'index.html', tag: 'h1', selector: 'h1', note: 'More contrast', x: 10, y: 10, at: 1 }],
+    })
+    act(() =>
+      root.render(
+        <InspectorWindowContext value={{ popup, toggle: undefined }}>
+          <DesignPanel design={design} />
+        </InspectorWindowContext>,
+      ),
+    )
+    return design
+  }
+
+  function button(label: string) {
+    return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  }
+
+  it('collapses to a four-tool rail and opens directly to each tab without remounting the canvas', () => {
+    renderFloatingDesign()
+    const viewport = container.querySelector('[data-testid="design-canvas-viewport"]')
+    for (const label of ['Tokens', 'Layers', 'Pins', 'Style']) {
+      act(() => button(label === 'Tokens' ? 'Hide style inspector' : 'Close inspector').click())
+      expect(container.querySelector('[role="tablist"]')).toBeNull()
+      expect(container.querySelectorAll('[aria-label="Inspector tools"] button')).toHaveLength(4)
+      expect(button('Pins').textContent).toContain('1')
+      expect(button('Show style inspector').getAttribute('aria-pressed')).toBe('false')
+      act(() => button(label).click())
+      expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(label)
+      expect(container.querySelector('[data-testid="design-canvas-viewport"]')).toBe(viewport)
+    }
+  })
+
+  it('shades only the inspector body and restores the selected tab', () => {
+    renderFloatingDesign()
+    const layers = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent === 'Layers')!
+    act(() => layers().click())
+    act(() => button('Shade inspector').click())
+    expect(container.querySelector('[role="tablist"]')).toBeNull()
+    expect(button('Hide style inspector').getAttribute('aria-pressed')).toBe('true')
+    act(() => button('Expand inspector').click())
+    expect(layers().getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('drags and resizes inside the detached window, clamps to bounds and resets on double click', () => {
+    const popup = Object.assign(new EventTarget(), { closed: false, document }) as unknown as Window
+    renderFloatingDesign(popup)
+    const palette = container.querySelector<HTMLElement>('[aria-label="Floating inspector"]')!
+    const header = palette.firstElementChild!
+    const edge = palette.querySelector('[role="separator"]')!
+    vi.spyOn(palette.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    Object.defineProperty(palette, 'offsetHeight', { value: 200 })
+    function pointer(target: EventTarget, type: string, clientX: number, clientY = 0) {
+      act(() => {
+        target.dispatchEvent(new MouseEvent(type, { clientX, clientY, bubbles: true }))
+      })
+    }
+    pointer(header, 'pointerdown', 600, 20)
+    pointer(window, 'pointermove', 400, 200)
+    expect(palette.style.right).toBe('12px')
+    pointer(popup, 'pointermove', 540, 100)
+    expect([palette.style.right, palette.style.top]).toEqual(['72px', '92px'])
+    pointer(popup, 'pointermove', -200, 900)
+    expect([palette.style.right, palette.style.top]).toEqual(['524px', '348px'])
+    pointer(popup, 'pointerup', 0)
+    pointer(header, 'dblclick', 0)
+    expect([palette.style.right, palette.style.top]).toEqual(['12px', '12px'])
+    pointer(edge, 'pointerdown', 524)
+    pointer(popup, 'pointermove', 100)
+    expect(palette.style.width).toBe('420px')
+    pointer(popup, 'pointermove', 700)
+    expect(palette.style.width).toBe('220px')
+    act(() => {
+      popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    pointer(popup, 'pointermove', 100)
+    expect(palette.style.width).toBe('264px')
+    act(() => {
+      edge.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+    expect(palette.style.width).toBe('272px')
+  })
+
+  it('places mode and zoom groups over the canvas and fits the frames after zooming', () => {
+    renderFloatingDesign()
+    const workspace = container.querySelector('[data-testid="design-canvas-viewport"]')!.parentElement!
+    const modes = workspace.querySelector('[role="group"][aria-label="Design canvas mode"]')!
+    const zoom = workspace.querySelector('[role="group"][aria-label="Zoom controls"]')!
+    expect(modes.contains(button('Select'))).toBe(true)
+    expect(button('Annotate').textContent).toContain('1')
+    for (const label of ['Annotate', 'Preview', 'Select']) {
+      act(() => button(label).click())
+      expect(modes.querySelector('[aria-pressed="true"]')).toBe(button(label))
+    }
+    expect(zoom.contains(button('Zoom out'))).toBe(true)
+    act(() => button('Zoom out').click())
+    expect(button('Fit all frames').textContent).toBe('80%')
+    act(() => button('Zoom in').click())
+    act(() => button('Zoom in').click())
+    expect(button('Fit all frames').textContent).toBe('125%')
+    act(() => button('Fit all frames').click())
+    expect(button('Fit all frames').textContent).toBe('100%')
+  })
+
+  it('dismisses the searchable switcher via detached Escape and outside pointer events', () => {
+    const popup = Object.assign(new EventTarget(), { closed: false, document }) as unknown as Window
+    const design = renderFloatingDesign(popup)
+    const open = () => act(() => button('Switch design workspace').click())
+    open()
+    expect(container.querySelector('[role="menu"] input')).toBeTruthy()
+    act(() => {
+      popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    expect(container.querySelector('[role="menu"]')).toBeNull()
+    expect(design.setSelection).not.toHaveBeenCalled()
+    open()
+    act(() => {
+      popup.dispatchEvent(new MouseEvent('pointerdown'))
+    })
+    expect(container.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('exports the active artboard in all four header menu formats', () => {
+    const design = renderFloatingDesign()
+    const trigger = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Export')!
+    const options = [
+      ['Standalone HTML…', 'html', 2],
+      ['PNG (2× Retina)…', 'png', 2],
+      ['PNG (1×)…', 'png', 1],
+      ['PDF…', 'pdf', 2],
+    ] as const
+    for (const [label, format, scale] of options) {
+      act(() => trigger.click())
+      const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === label)!
+      act(() => item.click())
+      expect(design.exportFrame).toHaveBeenLastCalledWith('index.html', format, scale, true)
+      expect(container.querySelector('[role="menu"]')).toBeNull()
+    }
+  })
+
   it('renders DesignPinTray chips and fires remove/clear callbacks', () => {
     const pin: DesignPin = {
       id: 'pin-1',
@@ -203,18 +355,26 @@ describe('DesignPanel & DesignPinTray', () => {
     // Non-passive Ctrl+Wheel zoom prevents default and updates zoom even on line-mode deltas
     const viewport = container.querySelector<HTMLDivElement>('[data-testid="design-canvas-viewport"]')!
     const wheelEvent = new WheelEvent('wheel', { deltaY: -3, deltaMode: 1, ctrlKey: true, cancelable: true, bubbles: true })
-    act(() => { viewport.dispatchEvent(wheelEvent) })
+    act(() => {
+      viewport.dispatchEvent(wheelEvent)
+    })
     expect(wheelEvent.defaultPrevented).toBe(true)
     expect(Number.parseInt(fitBtn.textContent ?? '0', 10)).toBeGreaterThan(100)
 
     // Keyboard Ctrl+0 resets zoom back to 100%, Ctrl+- zooms out, Ctrl+= zooms in
-    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true, cancelable: true })) })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', ctrlKey: true, cancelable: true }))
+    })
     expect(fitBtn.textContent).toBe('100%')
 
-    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', ctrlKey: true, cancelable: true })) })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', ctrlKey: true, cancelable: true }))
+    })
     expect(fitBtn.textContent).toBe('80%')
 
-    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, cancelable: true })) })
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, cancelable: true }))
+    })
     expect(fitBtn.textContent).toBe('100%')
   })
 
@@ -227,7 +387,9 @@ describe('DesignPanel & DesignPinTray', () => {
       posted: unknown[] = []
       closed = false
       start() {}
-      close() { this.closed = true }
+      close() {
+        this.closed = true
+      }
       postMessage(data: unknown) {
         this.posted.push(data)
         this.peer.dispatchEvent(new MessageEvent('message', { data }))
@@ -283,20 +445,24 @@ describe('DesignPanel & DesignPinTray', () => {
         }
         Object.defineProperty(iframe, 'contentWindow', { value: fakeContentWindow, configurable: true })
         act(() => {
-          targetWindow.dispatchEvent(new MessageEvent('message', {
-            data: { type: 'apex-design-booted' },
-            source: fakeContentWindow as unknown as MessageEventSource,
-          }))
+          targetWindow.dispatchEvent(
+            new MessageEvent('message', {
+              data: { type: 'apex-design-booted' },
+              source: fakeContentWindow as unknown as MessageEventSource,
+            }),
+          )
         })
         return { fakeContentWindow, hostPort: hostPort as FakePort | null, received }
       }
 
       // 1. Docked initial render
-      act(() => root.render(
-        <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
-          <DesignPanel design={design} />
-        </InspectorWindowContext>,
-      ))
+      act(() =>
+        root.render(
+          <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
+            <DesignPanel design={design} />
+          </InspectorWindowContext>,
+        ),
+      )
       const docked = handshake(window)
       expect(docked.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
       expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
@@ -306,11 +472,13 @@ describe('DesignPanel & DesignPinTray', () => {
       Object.defineProperty(popupTarget, 'closed', { value: false, configurable: true })
       Object.defineProperty(popupTarget, 'document', { value: document, configurable: true })
 
-      act(() => root.render(
-        <InspectorWindowContext value={{ popup: popupTarget, toggle: undefined }}>
-          <DesignPanel design={design} />
-        </InspectorWindowContext>,
-      ))
+      act(() =>
+        root.render(
+          <InspectorWindowContext value={{ popup: popupTarget, toggle: undefined }}>
+            <DesignPanel design={design} />
+          </InspectorWindowContext>,
+        ),
+      )
 
       const detached = handshake(popupTarget)
       expect(detached.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
@@ -325,11 +493,13 @@ describe('DesignPanel & DesignPinTray', () => {
       expect(Number.parseInt(fitBtn.textContent ?? '0', 10)).toBeGreaterThan(beforeZoom)
 
       // 3. Re-attach back to main window
-      act(() => root.render(
-        <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
-          <DesignPanel design={design} />
-        </InspectorWindowContext>,
-      ))
+      act(() =>
+        root.render(
+          <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
+            <DesignPanel design={design} />
+          </InspectorWindowContext>,
+        ),
+      )
       const reattached = handshake(window)
       expect(reattached.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
       expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')

@@ -5,8 +5,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createActor } from 'xstate'
-import { EditorPanel } from '../../apps/desktop/src/components/inspector/EditorPanel'
+import { EditorPanel, type EditorSelectionContext } from '../../apps/desktop/src/components/inspector/EditorPanel'
 import { editorPanelMachine, type EditorTarget } from '../../apps/desktop/src/components/inspector/editorPanelMachine'
+import { InspectorWindowContext } from '../../apps/desktop/src/components/InspectorWindow'
 import { FilesPanel } from '../../apps/desktop/src/components/inspector/FilesPanel'
 import { TaskWorkflowContext } from '../../apps/desktop/src/lib/task-context'
 import type { ApexApi, EditorBridgeState, ProjectRecord } from '../../apps/desktop/src/types/api'
@@ -48,6 +49,13 @@ async function click(name: string) {
   await act(async () => button(name).click())
 }
 
+async function menuAction(label: string) {
+  await click('More actions')
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => entry.textContent?.includes(label))
+  if (!item) throw new Error(`Missing menu item "${label}"`)
+  await act(async () => item.click())
+}
+
 function editor() {
   const content = container.querySelector<HTMLElement>('[role="textbox"]')
   const view = content && EditorView.findFromDOM(content)
@@ -70,12 +78,13 @@ describe('EditorPanel with editorPanelMachine', () => {
     }
   })
 
-  async function renderEditor(editorBridge?: EditorBridgeState) {
+  async function renderEditor(editorBridge?: EditorBridgeState, onSelectionChange?: (selection: EditorSelectionContext | null) => void, popup: Window | null = null) {
     const actor = createActor(editorPanelMachine).start()
     onTestFinished(() => {
       actor.stop()
     })
     const onOpenInEditor = vi.fn((target: EditorTarget) => actor.send({ type: 'OPEN_FILE', file: target }))
+    const onBrowse = vi.fn()
     const onOpenInVsCode = vi.fn()
     const workflow = {
       sessionFile,
@@ -95,14 +104,25 @@ describe('EditorPanel with editorPanelMachine', () => {
     }
     await act(async () => {
       root.render(
-        <TaskWorkflowContext.Provider value={workflow}>
-          <EditorPanel actor={actor} cwd={file.root} harness={file.harness} editorBridge={editorBridge} onOpenInEditor={onOpenInEditor} onOpenInVsCode={onOpenInVsCode} onBrowse={vi.fn()} />
-        </TaskWorkflowContext.Provider>,
+        <InspectorWindowContext.Provider value={{ popup, toggle: undefined }}>
+          <TaskWorkflowContext.Provider value={workflow}>
+            <EditorPanel
+              actor={actor}
+              cwd={file.root}
+              harness={file.harness}
+              editorBridge={editorBridge}
+              onOpenInEditor={onOpenInEditor}
+              onOpenInVsCode={onOpenInVsCode}
+              onSelectionChange={onSelectionChange}
+              onBrowse={onBrowse}
+            />
+          </TaskWorkflowContext.Provider>
+        </InspectorWindowContext.Provider>,
       )
       if (!editorBridge) actor.send({ type: 'OPEN_FILE', file })
     })
     if (!editorBridge) await act(async () => vi.dynamicImportSettled())
-    return { actor, onOpenInEditor, onOpenInVsCode, attach: workflow.attach }
+    return { actor, onBrowse, onOpenInEditor, onOpenInVsCode, attach: workflow.attach }
   }
 
   it('reads the workspace file and displays its relative path and disk contents', async () => {
@@ -111,6 +131,41 @@ describe('EditorPanel with editorPanelMachine', () => {
     expect(container.querySelector(`[title="${file.fullPath}"]`)?.textContent).toBe(file.path)
     expect(editor().state.sliceDoc()).toBe(disk.text)
     expect(button('Save').disabled).toBe(true)
+  })
+
+  it('uses the detached Inspector document to dismiss the file switcher', async () => {
+    const frame = document.createElement('iframe')
+    document.body.append(frame)
+    onTestFinished(() => frame.remove())
+    const popup = frame.contentWindow!
+    popup.document.body.append(container)
+    const { onBrowse } = await renderEditor(undefined, undefined, popup)
+    const trigger = `Switch file: ${file.path}`
+    await click(trigger)
+    expect(button(trigger).getAttribute('aria-expanded')).toBe('true')
+    await act(async () => {
+      popup.document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    expect(button(trigger).getAttribute('aria-expanded')).toBe('false')
+    await click(trigger)
+    await act(async () => popup.document.body.click())
+    expect(button(trigger).getAttribute('aria-expanded')).toBe('false')
+    await click(trigger)
+    await click('Browse project files…')
+    expect(onBrowse).toHaveBeenCalledOnce()
+  })
+
+  it('offers discard, browse and clean close through the overflow menu', async () => {
+    const { onBrowse } = await renderEditor()
+    edit('unsaved')
+    await menuAction('Discard changes')
+    expect(editor().state.sliceDoc()).toBe(disk.text)
+    await menuAction('Browse Files')
+    expect(onBrowse).toHaveBeenCalledOnce()
+    await menuAction('Close file')
+    expect(container.textContent).toContain('No file open')
+    await click('Browse Files')
+    expect(onBrowse).toHaveBeenCalledTimes(2)
   })
 
   it('marks a draft unsaved and uses the returned revision for the next save', async () => {
@@ -177,10 +232,20 @@ describe('EditorPanel with editorPanelMachine', () => {
     readTextFile.mockResolvedValueOnce({ ...disk, path: other.path, text: 'other' })
     await act(async () => onOpenInEditor(other))
     expect(editor().state.sliceDoc()).toBe('other')
+    expect(container.querySelector('[aria-label="Open files"]')).toBeNull()
+    expect(button('Switch file: two.txt').textContent).toContain('2')
+    await click('Switch file: two.txt')
+    expect(button(other.path).getAttribute('aria-pressed')).toBe('true')
     expect(button(`Close ${file.path}`).disabled).toBe(true)
+    await act(async () => {
+      document.body.click()
+    })
+    expect(container.querySelector('[aria-label="File switcher"]')).toBeNull()
     edit('second draft')
+    await click('Switch file: two.txt')
     await click(file.path)
     expect(editor().state.sliceDoc()).toBe('first draft')
+    await click(`Switch file: ${file.path}`)
     await click(other.path)
     expect(editor().state.sliceDoc()).toBe('second draft')
     expect(readTextFile).toHaveBeenCalledTimes(2)
@@ -198,11 +263,82 @@ describe('EditorPanel with editorPanelMachine', () => {
     const { attach } = await renderEditor()
     const excerpt = { source: 'Editor', path: file.path, sessionFile }
     edit('one\ntwo\nthree')
-    await click('Attach to chat')
+    await menuAction('Attach excerpt to chat')
     expect(attach).toHaveBeenCalledWith({ ...excerpt, range: 'L1-L3', text: 'one\ntwo\nthree' })
     act(() => editor().dispatch({ selection: { anchor: 4, head: 11 } }))
-    await click('Attach to chat')
+    await menuAction('Attach excerpt to chat')
     expect(attach).toHaveBeenLastCalledWith({ ...excerpt, range: 'L2-L3', text: 'two\nthr' })
+  })
+
+  it('emits live onSelectionChange automatically and clears on collapse, tab switch, or tab close', async () => {
+    const onSelectionChange = vi.fn<(selection: EditorSelectionContext | null) => void>()
+    const { onOpenInEditor, attach } = await renderEditor(undefined, onSelectionChange)
+    expect(onSelectionChange).not.toHaveBeenCalled()
+
+    // Highlight text without clicking Attach to chat
+    act(() => editor().dispatch({ selection: { anchor: 6, head: 15 } }))
+    expect(container.textContent).toContain('Live in Composer · L2–L3')
+    expect(container.querySelector('[aria-label="Editor status"]')?.textContent).toContain('L2–3')
+    expect(attach).not.toHaveBeenCalled()
+    expect(onSelectionChange).toHaveBeenLastCalledWith({
+      path: file.path,
+      fullPath: file.fullPath,
+      startLine: 2,
+      endLine: 3,
+      text: 'second\nth',
+      truncated: false,
+    })
+
+    // Collapse selection to empty
+    act(() => editor().dispatch({ selection: { anchor: 6, head: 6 } }))
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null)
+
+    expect(container.textContent).not.toContain('Live in Composer')
+
+    // Re-select and switch to another tab
+    act(() => editor().dispatch({ selection: { anchor: 0, head: 5 } }))
+    expect(onSelectionChange).toHaveBeenLastCalledWith({
+      path: file.path,
+      fullPath: file.fullPath,
+      startLine: 1,
+      endLine: 1,
+      text: 'first',
+      truncated: false,
+    })
+    const other = { ...file, path: 'two.txt', fullPath: '/repo/two.txt' }
+    readTextFile.mockResolvedValueOnce({ ...disk, path: other.path, text: 'other' })
+    await act(async () => onOpenInEditor(other))
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null)
+
+    // Select in the new tab and close it
+    act(() => editor().dispatch({ selection: { anchor: 0, head: 5 } }))
+    expect(onSelectionChange).toHaveBeenLastCalledWith({
+      path: other.path,
+      fullPath: other.fullPath,
+      startLine: 1,
+      endLine: 1,
+      text: 'other',
+      truncated: false,
+    })
+    await click('Switch file: two.txt')
+    await click(`Close ${other.path}`)
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null)
+  })
+
+  it('truncates live editor selections over 16,000 characters', async () => {
+    const onSelectionChange = vi.fn<(selection: EditorSelectionContext | null) => void>()
+    const huge = `${'a'.repeat(16_000)}tail`
+    readTextFile.mockResolvedValueOnce({ ...disk, text: huge })
+    await renderEditor(undefined, onSelectionChange)
+    act(() => editor().dispatch({ selection: { anchor: 0, head: huge.length } }))
+    expect(onSelectionChange).toHaveBeenLastCalledWith({
+      path: file.path,
+      fullPath: file.fullPath,
+      startLine: 1,
+      endLine: 1,
+      text: 'a'.repeat(16_000),
+      truncated: true,
+    })
   })
 
   it('shows the linked VS Code file and opens it at the active line', async () => {
@@ -211,18 +347,26 @@ describe('EditorPanel with editorPanelMachine', () => {
       appName: 'VS Code',
       workspaceFolders: [{ name: 'repo', path: file.root }],
       activeFile: { path: file.fullPath, relativePath: file.path, languageId: 'plaintext', dirty: false, line: 2, column: 1 },
-      openFiles: [],
+      openFiles: [
+        { path: file.fullPath, relativePath: file.path, active: true, dirty: false, preview: false },
+        { path: '/repo/two.txt', relativePath: 'two.txt', active: false, dirty: false, preview: false },
+      ],
       tabCount: 1,
       updatedAt: '2026-01-01T00:00:00Z',
     }
     const { onOpenInEditor } = await renderEditor({ connected: true, matchingWindow, windows: [matchingWindow] })
-    expect(container.textContent).toContain('VS Code linked')
+    expect(container.textContent).toContain('No file open')
     expect(container.textContent).toContain('one.txt')
     expect(readTextFile).not.toHaveBeenCalled()
-    await click('Open in Editor')
+    await click('Open VS Code file')
     await act(async () => vi.dynamicImportSettled())
     expect(onOpenInEditor).toHaveBeenCalledWith({ ...file, line: 2 })
     expect(editor().state.selection.main.head).toBe(editor().state.doc.line(2).from)
+    await click('VS Code')
+    expect(container.textContent).toContain('Live in VS Code')
+    expect(container.querySelectorAll('[aria-label="Open src/one.txt from VS Code"]')).toHaveLength(1)
+    await click('Open two.txt from VS Code')
+    expect(onOpenInEditor).toHaveBeenLastCalledWith({ ...file, path: 'two.txt', fullPath: '/repo/two.txt' })
   })
 })
 

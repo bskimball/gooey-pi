@@ -24,6 +24,14 @@ export const DESIGN_MAX_ZOOM = 4
 const ZOOM_STEP = 1.25
 
 const styles = stylex.create({
+  menuLabel: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+  image: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
+  pinTitle: { fontSize: 11, fontWeight: 600, color: 'var(--text)' },
+  pinTag: { fontFamily: 'var(--font-family-code)', color: 'var(--apex)' },
+  pinInfo: { fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-family-code)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  pinActions: { display: 'flex', justifyContent: 'flex-end', gap: 6 },
+  pinPosition: { left: 12, bottom: 52, maxWidth: 'calc(100% - 24px)' },
+  frameMenu: { height: 22, width: 24, padding: 0 },
   // The native textarea inside the control already supplies padding and vertical resize.
   pinControl: { padding: 0, resize: 'none', '--text-body-size': '12px' },
 })
@@ -444,8 +452,7 @@ export function DesignCanvas({
                     <IconButton
                       size="small"
                       label={`Frame actions for ${frame.file}`}
-                      xstyle={designStyles.toolBtn}
-                      style={{ height: 22, width: 24, padding: 0 }}
+                      xstyle={[designStyles.toolBtn, styles.frameMenu]}
                       onClick={() => setImageMenuFile((cur) => (cur === frame.file ? null : frame.file))}
                     >
                       <DotsThree size={14} />
@@ -474,7 +481,7 @@ export function DesignCanvas({
                             onDuplicateFrame(frame.file)
                           }}
                         >
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span {...stylex.props(styles.menuLabel)}>
                             <Copy size={13} /> Duplicate
                           </span>
                         </Button>
@@ -490,7 +497,7 @@ export function DesignCanvas({
                             onDeleteFrame(frame.file)
                           }}
                         >
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span {...stylex.props(styles.menuLabel)}>
                             <Trash size={13} /> Delete frame
                           </span>
                         </Button>
@@ -500,7 +507,7 @@ export function DesignCanvas({
                 </div>
                 <div
                   {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)}
-                  style={{ width: frame.width, height: frame.height, position: 'relative' }}
+                  style={{ width: frame.width, height: frame.height }}
                   onPointerDown={(e) => {
                     e.stopPropagation()
                     onSelectFrame(frame.file)
@@ -519,9 +526,7 @@ export function DesignCanvas({
                     }
                   }}
                 >
-                  {surfaceReady && dataSrc ? (
-                    <img src={dataSrc} alt={frame.label || frame.file} draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
-                  ) : null}
+                  {surfaceReady && dataSrc ? <img src={dataSrc} alt={frame.label || frame.file} draggable={false} {...stylex.props(styles.image)} /> : null}
                   {isActive
                     ? IMAGE_HANDLES.map((h) => (
                         <div key={h.dir} {...stylex.props(designStyles.resizeHandle)} style={{ ...h.style, cursor: h.cursor }} onPointerDown={(e) => startImageResize(frame, h.dir, e)} />
@@ -598,11 +603,11 @@ export function DesignCanvas({
 
       {/* Inline Pin creation popover */}
       {pendingPin ? (
-        <div {...stylex.props(designStyles.pinPopover)} style={{ left: 16, bottom: 16 }} onPointerDown={(e) => e.stopPropagation()}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text)' }}>
-            Pin note on <code style={{ fontFamily: 'var(--font-family-code)', color: 'var(--apex)' }}>{pendingPin.selection.tag}</code>
+        <div {...stylex.props(designStyles.pinPopover, styles.pinPosition)} onPointerDown={(e) => e.stopPropagation()}>
+          <div {...stylex.props(styles.pinTitle)}>
+            Pin note on <code {...stylex.props(styles.pinTag)}>{pendingPin.selection.tag}</code>
           </div>
-          <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-family-code)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div {...stylex.props(styles.pinInfo)}>
             {pendingPin.file}
             {pendingPin.selection.lines ? ` · L${pendingPin.selection.lines.start}` : ''} · {pendingPin.selection.selector}
           </div>
@@ -626,7 +631,7 @@ export function DesignCanvas({
               }
             }}
           />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+          <div {...stylex.props(styles.pinActions)}>
             <ApexButton compact variant="quiet" xstyle={designStyles.toolBtn} onClick={() => setPendingPin(null)}>
               Cancel
             </ApexButton>

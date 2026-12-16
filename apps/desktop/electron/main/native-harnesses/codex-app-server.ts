@@ -75,6 +75,7 @@ export interface ThreadOptions {
   permissionMode?: 'full' | 'supervised'
   cwd: string
   threadSource?: 'user' | 'subagent'
+  ephemeral?: boolean
   promptPredictions?: () => boolean
   developerInstructions?: string
   parentTurnId?: string
@@ -586,6 +587,7 @@ export class CodexAppServerClient {
         sandbox: this.sandbox(policy),
         ...(method === 'thread/start' ? {
           threadSource: options.threadSource ?? 'user',
+          ...(options.ephemeral ? { ephemeral: true } : {}),
           ...(options.developerInstructions ? { developerInstructions: options.developerInstructions } : {}),
         } : {}),
         serviceTier: fast === undefined ? undefined : fast ? 'priority' : null,

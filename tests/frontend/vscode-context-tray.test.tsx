@@ -5,6 +5,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Composer } from '../../apps/desktop/src/components/Composer'
 import { UserMessage } from '../../apps/desktop/src/components/transcript/messages'
+import {
+  appendEditorContextToPrompt,
+  EDITOR_CONTEXT_BEGIN,
+  EDITOR_CONTEXT_END,
+  splitEditorContextBlock,
+  type EditorSelectionContext,
+} from '../../apps/desktop/src/lib/editor-context'
 import { appendTerminalContextToPrompt } from '../../apps/desktop/src/lib/terminal-context'
 import {
   appendVsCodeContextToPrompt, splitVsCodeContextBlock, VSCODE_CONTEXT_BEGIN, VSCODE_CONTEXT_END,
@@ -39,13 +46,13 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-function render(window: EditorBridgeWindowState | null, queued?: string) {
+function render(window: EditorBridgeWindowState | null, queued?: string, editorSelection?: EditorSelectionContext | null) {
   act(() => root.render(
     <Composer busy={false} model="provider/model" effort="medium" modelsByProvider={new Map()} providers={[]}
       reasoningLevels={['medium']} fast={false} fastSupported={false} fastAvailable imageInputSupported skills={[]}
       onModelChange={vi.fn()} onEffortChange={vi.fn()} onFastChange={vi.fn()} onStop={vi.fn()}
       queuedMessages={queued ? [{ id: 'queued', intent: 'queue', text: queued }] : []}
-      vscodeWindow={window} onOpenVsCodeFile={openFile} onSend={send} />,
+      vscodeWindow={window} editorSelection={editorSelection} onOpenVsCodeFile={openFile} onSend={send} />,
   ))
 }
 function button(label: string) {
@@ -90,6 +97,7 @@ describe('live VS Code context', () => {
     expect(send).not.toHaveBeenCalled()
     expect(container.querySelector('pre')).toBeNull()
     expect(container.textContent).toContain('2 lines')
+    expect(button('VS Code · src/App.tsx:L12–L13').title).toContain('one two')
     click('VS Code · src/App.tsx:L12–L13')
     expect(container.querySelector('pre')?.textContent).toBe('one\ntwo')
     render(selected('updated', 12))
@@ -183,5 +191,93 @@ describe('live VS Code context', () => {
     expect(details.open).toBe(false)
     expect(details.querySelector('summary')?.textContent).toBe('VS Code · src/App.tsx:L12–L13')
     expect(details.textContent).toContain('one\ntwo')
+  })
+})
+
+describe('live Inspector Editor selection', () => {
+  const editorSel = (overrides: Partial<EditorSelectionContext> = {}): EditorSelectionContext => ({
+    path: 'src/index.ts',
+    fullPath: '/repo/src/index.ts',
+    startLine: 4,
+    endLine: 6,
+    text: 'const a = 1\nconst b = 2\nreturn a + b',
+    truncated: false,
+    ...overrides,
+  })
+
+  it('displays the live Editor chip automatically, expands its preview, and includes it on submit', async () => {
+    render(null, undefined, null)
+    expect(container.textContent).not.toContain('Editor ·')
+
+    render(null, undefined, editorSel())
+    const chip = button('Editor · src/index.ts:L4–L6')
+    expect(container.textContent).toContain('3 lines')
+    expect(chip.title).toContain('const a = 1 const b = 2 return a + b')
+    expect(container.querySelector('pre')).toBeNull()
+
+    click('Editor · src/index.ts:L4–L6')
+    expect(container.querySelector('pre')?.textContent).toBe('const a = 1\nconst b = 2\nreturn a + b')
+
+    await submit('refactor this')
+    const prompt = send.mock.calls[0][0]
+    expect(prompt).toContain(EDITOR_CONTEXT_BEGIN)
+    expect(prompt).toContain('File: src/index.ts')
+    expect(prompt).toContain('--- Selected text (L4-L6) ---')
+    expect(prompt).toContain('return a + b')
+    const split = splitEditorContextBlock(prompt)
+    expect(split.text).toBe('refactor this')
+    expect(split.summaryLabel).toBe('Selected text from Editor · src/index.ts:L4–L6')
+    expect(split.selection).toBe('const a = 1\nconst b = 2\nreturn a + b')
+
+    // Single-line selection formats as :L<start> and 1 line
+    render(null, undefined, editorSel({ startLine: 9, endLine: 9, text: 'return true' }))
+    expect(button('Editor · src/index.ts:L9')).toBeTruthy()
+    expect(container.textContent).toContain('1 line')
+  })
+
+  it('dismisses the live Editor chip by signature and restores it when new text is selected', async () => {
+    render(null, undefined, editorSel())
+    click('Editor · src/index.ts:L4–L6')
+    click('Dismiss editor selection')
+    expect(container.textContent).not.toContain('Editor ·')
+    expect(container.querySelector('pre')).toBeNull()
+
+    // Identical selection stays dismissed
+    render(null, undefined, editorSel())
+    await submit('without selection')
+    expect(send.mock.calls[0][0]).toBe('without selection')
+
+    // Selecting new text automatically restores the chip and includes it on submit
+    render(null, undefined, editorSel({ startLine: 10, endLine: 11, text: 'new\ncode' }))
+    expect(button('Editor · src/index.ts:L10–L11')).toBeTruthy()
+    await submit('with new selection')
+    expect(splitEditorContextBlock(send.mock.calls[1][0]).selection).toBe('new\ncode')
+  })
+
+  it.each(['/custom arg', '!echo ok'])('skips live Editor selection for %s commands', async (command) => {
+    render(null, undefined, editorSel())
+    await submit(command)
+    expect(send.mock.calls[0][0]).toBe(command)
+  })
+
+  it('strips live Editor selection from queued messages and renders cleanly as collapsible details in UserMessage', async () => {
+    const queued = appendEditorContextToPrompt('review', editorSel({ text: 'old code' }))
+    render(null, queued, editorSel({ text: 'fresh code' }))
+    expect(container.textContent).not.toContain(EDITOR_CONTEXT_BEGIN)
+    click('Edit queued message: review')
+    expect(container.querySelector('textarea')?.value).toBe('review')
+    await act(async () => button('Send message').click())
+    expect(send.mock.calls[0][0]).not.toContain('old code')
+    expect(splitEditorContextBlock(send.mock.calls[0][0]).selection).toBe('fresh code')
+
+    const text = appendEditorContextToPrompt('Explain this', editorSel())
+    act(() => root.render(<UserMessage message={{ id: 'u1', role: 'user', parts: [{ type: 'text', text }] }} />))
+    expect(container.textContent).toContain('Explain this')
+    expect(container.textContent).not.toContain(EDITOR_CONTEXT_BEGIN)
+    expect(container.textContent).not.toContain(EDITOR_CONTEXT_END)
+    const details = container.querySelector('details')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('summary')?.textContent).toBe('Selected text from Editor · src/index.ts:L4–L6')
+    expect(details.querySelector('pre')?.textContent).toBe('const a = 1\nconst b = 2\nreturn a + b')
   })
 })

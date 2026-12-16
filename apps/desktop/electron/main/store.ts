@@ -6,6 +6,7 @@ import {
   type AppSettings,
   type AutomationScheduleRecord,
   DEFAULT_MESSAGE_ENTER_ACTION,
+  DEFAULT_EDITOR_AUTOCOMPLETE_MODELS,
   INTERFACE_FONT_SCALES,
   APEX_THINKING_LEVELS,
   PROJECT_SORT_MODES,
@@ -216,6 +217,9 @@ export function defaultSettings(): AppSettings {
     codexBackgroundCompaction: true,
     codexPromptPredictions: false,
     antigravityPromptPredictions: false,
+    editorAutocomplete: true,
+    editorFormatOnSave: true,
+    editorAutocompleteModels: { ...DEFAULT_EDITOR_AUTOCOMPLETE_MODELS },
     piDisabledProviders: [],
     piDisabledModels: [],
     lastSelectedModels: { pi: '', native: '' },
@@ -308,9 +312,20 @@ function retiredSettings(value: unknown): Record<string, unknown> {
   return retired
 }
 
+const decodeCompletionModel = Schema.decodeUnknownOption(Schema.Trim.check(
+  Schema.isMinLength(1), Schema.isMaxLength(256), Schema.makeFilter(value => !value.includes('\0')),
+))
+
 function parseSettings(value: unknown): AppSettings {
   const defaults = defaultSettings()
   if (!isRecord(value)) return defaults
+  const editorAutocompleteModels = defaults.editorAutocompleteModels
+  if (isRecord(value.editorAutocompleteModels)) {
+    for (const provider of ['codex', 'antigravity'] as const) {
+      const model = decodeCompletionModel(value.editorAutocompleteModels[provider])
+      if (model._tag === 'Some') editorAutocompleteModels[provider] = model.value
+    }
+  }
   const parseRuntimePath = (path: unknown, fallback: string): string => (typeof path === 'string' && path.length <= 4_096 && (!path || isAbsolute(path)) ? path : fallback)
   const runtimePaths = isRecord(value.runtimePaths)
     ? {
@@ -368,6 +383,9 @@ function parseSettings(value: unknown): AppSettings {
     codexBackgroundCompaction: value.codexBackgroundCompaction !== false,
     codexPromptPredictions: value.codexPromptPredictions === true,
     antigravityPromptPredictions: value.antigravityPromptPredictions === true,
+    editorAutocomplete: value.editorAutocomplete !== false,
+    editorFormatOnSave: value.editorFormatOnSave !== false,
+    editorAutocompleteModels,
     piDisabledProviders: Array.isArray(value.piDisabledProviders)
       ? [...new Set(value.piDisabledProviders.filter((item): item is string => typeof item === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(item)))].slice(0, 256)
       : defaults.piDisabledProviders,

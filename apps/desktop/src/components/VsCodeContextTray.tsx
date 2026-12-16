@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { basename } from '@/lib/data'
+import { singleLineExcerpt } from '@/lib/editor-context'
 import { VSCODE_FILE_LIMIT, VSCODE_SELECTION_MAX_CHARS, vsCodeRange } from '@/lib/vscode-context'
 import type { EditorBridgeWindowState } from '@/types/api'
 import { arrivalMotionProps, collapseMotionProps, useInstantMotion } from './ContentMotion'
@@ -55,6 +56,8 @@ export function VsCodeContextTray({ tray }: { tray: Tray }) {
   const label = selection
     ? `VS Code · ${current.relativePath}:${vsCodeRange(selection.startLine, selection.endLine)}`
     : `VS Code · ${basename(current.relativePath.replaceAll('\\', '/'))}${current.dirty ? ' •' : ''}${files.length > 1 ? ` +${files.length - 1}` : ''}`
+  const excerpt = selection ? singleLineExcerpt(selection.text) : ''
+  const title = selection && excerpt ? `${label} — ${excerpt}` : label
   const caret = (open: boolean) => <CaretDown size={11} {...stylex.props(composer.fixedIcon, open && composer.openCaret)} />
   return (
     <AnimatePresence initial={false}>
@@ -67,7 +70,7 @@ export function VsCodeContextTray({ tray }: { tray: Tray }) {
         <motion.div key="included" {...arrivalMotionProps(instant, true)} {...stylex.props(styles.row)}>
           <div {...stylex.props(composer.attachment, composer.terminalAttachment, styles.chip)}>
             <ApexButton variant="quiet" compact xstyle={composer.terminalExpand} icon={<Code size={12} />}
-              title={label} aria-label={label} aria-expanded={preview === panel} onClick={() => toggle(panel)}
+              title={title} aria-label={label} aria-expanded={preview === panel} onClick={() => toggle(panel)}
               endIcon={caret(preview === panel)}>
               <span {...stylex.props(styles.label)}>{label}</span>
               {count ? <small {...stylex.props(composer.terminalSelected)}>{count} {count === 1 ? 'line' : 'lines'}</small> : null}

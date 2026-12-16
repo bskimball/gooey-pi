@@ -11,6 +11,17 @@ import { designStyles } from './design.stylex'
 export type DesignSidebarTab = 'style' | 'tokens' | 'layers' | 'pins'
 
 const styles = stylex.create({
+  row: { flexWrap: 'wrap', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  element: { fontFamily: 'var(--font-family-code)', fontSize: 12, fontWeight: 600, color: 'var(--apex)' },
+  actions: { display: 'flex', gap: 2 },
+  selector: { fontSize: 10, fontFamily: 'var(--font-family-code)', color: 'var(--text-tertiary)', wordBreak: 'break-all' },
+  warning: { fontSize: 11, color: 'var(--warning)' },
+  hint: { fontSize: 12, color: 'var(--text-secondary)', padding: '6px 4px', lineHeight: 1.5 },
+  layers: { display: 'flex', flexDirection: 'column', gap: 1 },
+  accent: { color: 'var(--apex)' },
+  muted: { color: 'var(--text-tertiary)' },
+  pinTitle: { overflowWrap: 'anywhere', fontSize: 11, fontWeight: 600, color: 'var(--apex)' },
+  pinSelector: { fontSize: 10, color: 'var(--text-tertiary)', wordBreak: 'break-all' },
   field: {
     minWidth: 0,
     '--text-label-size': '11px',
@@ -27,7 +38,10 @@ const styles = stylex.create({
     '--text-body-size': '12px',
     padding: 0,
     resize: 'none',
+    minHeight: 46,
   },
+  pinAction: { height: 22, paddingInline: 5, fontSize: 11 },
+  token: { fontFamily: 'var(--font-family-code)', overflowWrap: 'anywhere' },
   tab: { paddingInline: 0, minWidth: 0 },
   layer: { justifyContent: 'flex-start', height: 'auto', fontWeight: 400 },
   layerLabel: { display: 'flex', alignItems: 'center', gap: 6 },
@@ -82,7 +96,6 @@ function isColorLike(val: string): boolean {
 }
 
 export interface DesignInspectorSidebarProps {
-  width: number
   activeTab: DesignSidebarTab
   onTabChange(tab: DesignSidebarTab): void
   activeFile: string | null
@@ -107,7 +120,6 @@ export interface DesignInspectorSidebarProps {
 }
 
 export function DesignInspectorSidebar({
-  width,
   activeTab,
   onTabChange,
   activeFile,
@@ -275,15 +287,15 @@ export function DesignInspectorSidebar({
   }
 
   return (
-    <aside {...stylex.props(designStyles.sidebar)} style={{ width }} aria-label="Design inspector">
+    <aside {...stylex.props(designStyles.sidebar)} aria-label="Design inspector">
       <div {...stylex.props(designStyles.sidebarTabs)} role="tablist">
         {(
           [
             ['style', 'Style'],
-            ['tokens', `Tokens${tokens.length ? ` (${tokens.length})` : ''}`],
+            ['tokens', 'Tokens'],
             ['layers', 'Layers'],
-            ['pins', `Pins${pins.length ? ` (${pins.length})` : ''}`],
-          ] as Array<[DesignSidebarTab, string]>
+            ['pins', 'Pins'],
+          ] as const
         ).map(([id, label]) => (
           <Button
             key={id}
@@ -303,12 +315,12 @@ export function DesignInspectorSidebar({
           selection ? (
             <>
               <div {...stylex.props(designStyles.section)}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <code style={{ fontFamily: 'var(--font-family-code)', fontSize: 12, fontWeight: 600, color: 'var(--apex)' }}>
+                <div {...stylex.props(styles.row)}>
+                  <code {...stylex.props(styles.element)}>
                     &lt;{selection.tag}&gt;{selection.lines ? ` L${selection.lines.start}` : ''}
                   </code>
-                  <div style={{ display: 'flex', gap: 2 }}>
-                    <IconButton size="small" label="Pin note on element" xstyle={[designStyles.toolBtn, styles.nodeAction]} style={{ width: 24 }} onClick={onPinSelected}>
+                  <div {...stylex.props(styles.actions)}>
+                    <IconButton size="small" label="Pin note on element" xstyle={[designStyles.toolBtn, styles.nodeAction]} onClick={onPinSelected}>
                       <PushPin size={12} />
                     </IconButton>
                     {canMutateNode ? (
@@ -329,8 +341,8 @@ export function DesignInspectorSidebar({
                     ) : null}
                   </div>
                 </div>
-                <div style={{ fontSize: 10, fontFamily: 'var(--font-family-code)', color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>{selection.selector}</div>
-                {selection.dynamic ? <div style={{ fontSize: 11, color: 'var(--warning)' }}>JS-rendered element (inspect &amp; pin to ask agent to edit its script).</div> : null}
+                <div {...stylex.props(styles.selector)}>{selection.selector}</div>
+                {selection.dynamic ? <div {...stylex.props(styles.warning)}>JS-rendered element (inspect &amp; pin to ask agent to edit its script).</div> : null}
               </div>
 
               {leafText.editable ? (
@@ -343,7 +355,6 @@ export function DesignInspectorSidebar({
                     value={textDraft}
                     rows={2}
                     controlXstyle={[designStyles.pinTextarea, styles.textarea]}
-                    controlStyle={{ minHeight: 46 }}
                     onChange={(next) => {
                       setTextDraft(next)
                       onLiveText(nodeId, next)
@@ -399,9 +410,7 @@ export function DesignInspectorSidebar({
               </div>
             </>
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '16px 4px', lineHeight: 1.5 }}>
-              Click any element on an HTML artboard to inspect and edit its text, styles, and attributes. Double-click text on the canvas for inline editing.
-            </div>
+            <div {...stylex.props(styles.hint)}>Select an element to inspect its styles. Double-click text to edit it on the canvas.</div>
           )
         ) : null}
 
@@ -411,9 +420,7 @@ export function DesignInspectorSidebar({
               <div {...stylex.props(designStyles.sectionTitle)}>:root CSS Custom Properties</div>
               {tokens.map((tok) => (
                 <div key={tok.name} {...stylex.props(designStyles.fieldRow)}>
-                  <span {...stylex.props(designStyles.fieldLabel)} style={{ fontFamily: 'var(--font-family-code)' }}>
-                    {tok.name}
-                  </span>
+                  <span {...stylex.props(designStyles.fieldLabel, styles.token)}>{tok.name}</span>
                   <div {...stylex.props(designStyles.colorRow)}>
                     {isColorLike(tok.value) ? (
                       <input
@@ -430,7 +437,7 @@ export function DesignInspectorSidebar({
               ))}
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '16px 4px', lineHeight: 1.5 }}>
+            <div {...stylex.props(styles.hint)}>
               No <code>:root</code> CSS variables found in {activeFile || 'this artboard'}. Add <code>:root {'{ --accent: #3b5bdb; }'}</code> to edit theme tokens live here.
             </div>
           )
@@ -438,7 +445,7 @@ export function DesignInspectorSidebar({
 
         {activeTab === 'layers' ? (
           bodyLayers.length ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <div {...stylex.props(styles.layers)}>
               {bodyLayers.map(({ node, depth }) => {
                 const idAttr = node.attrs.find((a) => a.name === 'id')?.value
                 const clsAttr = node.attrs.find((a) => a.name === 'class')?.value
@@ -456,41 +463,41 @@ export function DesignInspectorSidebar({
                   >
                     <span {...stylex.props(styles.layerLabel)}>
                       <span>&lt;{node.tag}&gt;</span>
-                      {idAttr ? <span style={{ color: 'var(--apex)' }}>#{idAttr}</span> : null}
-                      {firstCls ? <span style={{ color: 'var(--text-tertiary)' }}>{firstCls}</span> : null}
+                      {idAttr ? <span {...stylex.props(styles.accent)}>#{idAttr}</span> : null}
+                      {firstCls ? <span {...stylex.props(styles.muted)}>{firstCls}</span> : null}
                     </span>
                   </Button>
                 )
               })}
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '16px 4px' }}>Select an HTML artboard to inspect its DOM layers.</div>
+            <div {...stylex.props(styles.hint)}>Select an HTML artboard to inspect its DOM layers.</div>
           )
         ) : null}
 
         {activeTab === 'pins' ? (
           pins.length ? (
             <div {...stylex.props(designStyles.section)}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div {...stylex.props(styles.row)}>
                 <span {...stylex.props(designStyles.sectionTitle)}>
                   {pins.length} Pinned Note{pins.length === 1 ? '' : 's'}
                 </span>
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <Button variant="ghost" size="sm" label="Clear" xstyle={designStyles.toolBtn} style={{ height: 22 }} onClick={onClearPins} />
-                  <Button variant="ghost" size="sm" label="Send to chat" xstyle={[designStyles.toolBtn, designStyles.toolBtnActive]} style={{ height: 22 }} onClick={onSendPinsToChat} />
+                <div {...stylex.props(styles.actions)}>
+                  <Button variant="ghost" size="sm" label="Clear" xstyle={[designStyles.toolBtn, styles.pinAction]} onClick={onClearPins} />
+                  <Button variant="ghost" size="sm" label="Send to chat" xstyle={[designStyles.toolBtn, designStyles.toolBtnActive, styles.pinAction]} onClick={onSendPinsToChat} />
                 </div>
               </div>
               {pins.map((pin, idx) => (
                 <div key={pin.id} {...stylex.props(designStyles.pinCard)}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--apex)' }}>
+                  <div {...stylex.props(styles.row)}>
+                    <span {...stylex.props(styles.pinTitle)}>
                       #{idx + 1} {pin.tag} · {pin.file}
                     </span>
-                    <IconButton size="small" label={`Remove pin ${idx + 1}`} xstyle={[designStyles.toolBtn, styles.nodeAction]} style={{ height: 20 }} onClick={() => onRemovePin(pin.id)}>
+                    <IconButton size="small" label={`Remove pin ${idx + 1}`} xstyle={[designStyles.toolBtn, styles.nodeAction]} onClick={() => onRemovePin(pin.id)}>
                       <Trash size={12} />
                     </IconButton>
                   </div>
-                  <code style={{ fontSize: 10, color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>{pin.selector}</code>
+                  <code {...stylex.props(styles.pinSelector)}>{pin.selector}</code>
                   <TextArea
                     label={`Pin ${idx + 1} note`}
                     isLabelHidden
@@ -498,15 +505,14 @@ export function DesignInspectorSidebar({
                     value={pin.note}
                     rows={2}
                     controlXstyle={[designStyles.pinTextarea, styles.textarea]}
-                    controlStyle={{ minHeight: 42 }}
                     onChange={(next) => onUpdatePinNote(pin.id, next)}
                   />
                 </div>
               ))}
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '16px 4px', lineHeight: 1.5 }}>
-              Switch to <strong>Annotate</strong> mode in the toolbar and click any element to pin design feedback directly into your next chat message.
+            <div {...stylex.props(styles.hint)}>
+              Choose <strong>Annotate</strong> and click an element to pin feedback for your next message.
             </div>
           )
         ) : null}

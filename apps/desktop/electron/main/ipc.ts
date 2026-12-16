@@ -49,6 +49,7 @@ import { registerDesignIpc } from "./design/ipc";
 import type { DesignStoreService } from "./design/store";
 import type { SessionHandoff } from "./session-handoff";
 import type { EditorBridgeServer } from "./editor-bridge";
+import { diagnoseWorkspaceFile, formatWorkspaceText } from "./editor-tools";
 import type { SessionService } from "./sessions";
 import { SpecialistRegistry, type SpecialistPush } from "./specialists";
 import type { SettingsService } from "./settings-schedules";
@@ -136,6 +137,18 @@ const PermissionModeSchema = S.Literals(["full", "supervised"]);
 const McpHubScopeSchema = S.Literals(["global", "project"]);
 const trimmedNonEmpty = (max: number) =>
 	S.String.check(S.isMaxLength(max), S.makeFilter((value) => Boolean(value.trim()) && !value.includes("\0")));
+
+const completionRequestId = trimmedNonEmpty(256);
+const decodeCompletionId = S.decodeUnknownSync(completionRequestId);
+const decodeCompletion = S.decodeUnknownSync(S.Struct({
+	requestId: completionRequestId,
+	cwd: trimmedNonEmpty(4096),
+	path: trimmedNonEmpty(4096),
+	language: trimmedNonEmpty(256),
+	prefix: S.String,
+	suffix: S.String,
+	engine: NativeEngineIdSchema,
+}));
 
 const MessageNativeTaskArgsSchema = S.Struct({
 	taskId: trimmedNonEmpty(128),
@@ -410,6 +423,14 @@ export function registerIpc(
 	});
 	handle("app:resolve-browser-source", (_event, cwd, hint) => resolveBrowserSource(services.projects, cwd, hint));
 	handle("app:read-workspace-image", (_event, cwd, path) => readWorkspaceImage(services.projects, cwd, path));
+	handle("editor-autocomplete:complete", (_event, request) => nativeManager().completeEditor(decodeCompletion(request)));
+	handle("editor-autocomplete:cancel", (_event, requestId) => nativeManager().cancelEditorCompletion(decodeCompletionId(requestId)));
+	handle("editor-tools:format", (_event, root, path, text, harness) =>
+		formatWorkspaceText(projectsFor(requireHarness(harness)), root, path, text),
+	);
+	handle("editor-tools:diagnostics", (_event, root, path, harness) =>
+		diagnoseWorkspaceFile(projectsFor(requireHarness(harness)), services.editorBridge, root, path),
+	);
 	handle("editor-bridge:state", (_event, cwd) =>
 		services.editorBridge.getState(typeof cwd === "string" ? cwd : undefined),
 	);

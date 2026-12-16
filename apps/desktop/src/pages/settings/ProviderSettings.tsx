@@ -7,10 +7,15 @@ import { Tab, TabList } from '@astryxdesign/core/TabList'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowsClockwise, ArrowSquareOut, CaretRight, Gauge, Lightning, MagnifyingGlass } from '@/components/icons'
-import { ApexButton, ApexToggle, IconButton } from '@/components/ui'
-import { useMemo, useState } from 'react'
+import { ApexButton, ApexToggle, IconButton, SelectControl } from '@/components/ui'
+import { useEffect, useMemo, useState } from 'react'
 import { errorMessage } from '@/lib/errors'
-import type { HarnessId, ApexModelCatalog, ApexModelDescriptor, } from '@/types/api'
+import {
+  DEFAULT_EDITOR_AUTOCOMPLETE_MODELS,
+  type HarnessId,
+  type ApexModelCatalog,
+  type ApexModelDescriptor,
+} from '@/types/api'
 import { HARNESS_AGENT_NAMES } from '@/lib/harness'
 import type { SettingsSectionProps } from './contracts'
 import { SettingsToggle } from './SettingsToggle'
@@ -49,6 +54,15 @@ const searchControlStyles = stylex.create({
     borderRadius: 0,
     backgroundImage: 'none',
     boxShadow: 'none',
+  },
+  autocompleteModelControl: {
+    flexShrink: 0,
+    width: 'min(48%, 260px)',
+    minWidth: 180,
+  },
+  autocompleteModelInput: {
+    fontFamily: 'var(--font-family-code)',
+    fontSize: 'var(--fs-meta)',
   },
 })
 
@@ -222,8 +236,122 @@ const PROVIDERS_PAGE_INTROS: Record<HarnessId, string> = {
   native: 'Choose which Codex and Antigravity providers and models appear in the Native model picker.',
 }
 
+interface AutocompleteModelOption {
+  key: string
+  label: string
+}
+
+function autocompleteModelOptions(
+  catalog: ApexModelCatalog | null,
+  providerId: 'codex' | 'antigravity',
+  currentValue: string,
+  fallback: string,
+): AutocompleteModelOption[] {
+  const matches = (catalog?.models ?? []).filter(
+    (model) => model.provider === providerId || model.key.startsWith(`${providerId}/`),
+  )
+  if (matches.length === 0) return []
+  const byKey = new Map<string, AutocompleteModelOption>()
+  for (const model of matches) {
+    byKey.set(model.key, {
+      key: model.key,
+      label: model.key === fallback ? `${model.name} (default)` : model.name,
+    })
+  }
+  if (!byKey.has(fallback)) {
+    byKey.set(fallback, { key: fallback, label: `${fallback} (default)` })
+  }
+  const trimmedCurrent = currentValue.trim()
+  if (trimmedCurrent && !byKey.has(trimmedCurrent)) {
+    byKey.set(trimmedCurrent, { key: trimmedCurrent, label: trimmedCurrent })
+  }
+  return [...byKey.values()]
+}
+
+function EditorAutocompleteModelRow({
+  id,
+  label,
+  description,
+  value,
+  fallback,
+  disabled,
+  options,
+  onCommit,
+}: {
+  id: string
+  label: string
+  description: string
+  value: string
+  fallback: string
+  disabled: boolean
+  options: AutocompleteModelOption[]
+  onCommit(next: string): void
+}) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  const commit = () => {
+    const next = draft.trim() || fallback
+    setDraft(next)
+    if (next !== value) onCommit(next)
+  }
+  return (
+    <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ''}`}>
+      <span>
+        <label htmlFor={id}><strong>{label}</strong></label>
+        <small>{description}</small>
+      </span>
+      <div {...stylex.props(searchControlStyles.autocompleteModelControl)}>
+        {options.length > 0 ? (
+          <SelectControl
+            fullWidth
+            label={label}
+            value={value.trim() || fallback}
+            disabled={disabled}
+            onChange={(event) => { onCommit(event.target.value) }}
+          >
+            {options.map((option) => (
+              <option key={option.key} value={option.key} title={option.key}>
+                {option.label}
+              </option>
+            ))}
+          </SelectControl>
+        ) : (
+          <TextInput
+            id={id}
+            label={label}
+            isLabelHidden
+            aria-label={label}
+            width="100%"
+            value={draft}
+            placeholder={fallback}
+            isDisabled={disabled}
+            hasSpellCheck={false}
+            controlXstyle={searchControlStyles.autocompleteModelInput}
+            onChange={setDraft}
+            onBlur={commit}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              commit()
+            }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** The Providers settings page: heading plus the provider/model catalog section. */
 export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSettingsProps & SettingsSectionProps) {
+  const models = settings.editorAutocompleteModels ?? DEFAULT_EDITOR_AUTOCOMPLETE_MODELS
+  const codexAutocompleteOptions = useMemo(
+    () => autocompleteModelOptions(props.catalog, 'codex', models.codex, DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.codex),
+    [props.catalog, models.codex],
+  )
+  const antigravityAutocompleteOptions = useMemo(
+    () => autocompleteModelOptions(props.catalog, 'antigravity', models.antigravity, DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity),
+    [props.catalog, models.antigravity],
+  )
   return (
     <>
       <header><h1>Providers</h1><p>{PROVIDERS_PAGE_INTROS[props.harness ?? 'pi']}</p></header>
@@ -251,6 +379,55 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
           />
         </section>
       ) : null}
+      <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ''}`}>
+        <h2>Editor</h2>
+        <SettingsToggle
+          label="Format on save"
+          description="Format files automatically on save in Apex's built-in Editor using your project's formatter (e.g. Oxfmt, Prettier, Biome, Ruff)."
+          checked={settings.editorFormatOnSave}
+          onChange={(editorFormatOnSave) => { void onUpdate({ editorFormatOnSave }) }}
+        />
+        <SettingsToggle
+          label="Editor type-ahead"
+          description="Show inline ghost-text completions in the Inspector code editor. Press Tab to accept, Ctrl/Cmd+Right for a word, or Escape to dismiss."
+          checked={settings.editorAutocomplete}
+          onChange={(editorAutocomplete) => { void onUpdate({ editorAutocomplete }) }}
+        />
+        <EditorAutocompleteModelRow
+          id="editor-autocomplete-codex-model"
+          label="Codex type-ahead model"
+          description="Fast model used for inline editor suggestions when Codex is active."
+          value={models.codex}
+          fallback={DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.codex}
+          disabled={!settings.editorAutocomplete}
+          options={codexAutocompleteOptions}
+          onCommit={(codex) => {
+            void onUpdate({
+              editorAutocompleteModels: {
+                ...models,
+                codex: codex.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.codex,
+              },
+            })
+          }}
+        />
+        <EditorAutocompleteModelRow
+          id="editor-autocomplete-antigravity-model"
+          label="Antigravity type-ahead model"
+          description="Fast model used for inline editor suggestions when Antigravity is active."
+          value={models.antigravity}
+          fallback={DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity}
+          disabled={!settings.editorAutocomplete}
+          options={antigravityAutocompleteOptions}
+          onCommit={(antigravity) => {
+            void onUpdate({
+              editorAutocompleteModels: {
+                ...models,
+                antigravity: antigravity.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity,
+              },
+            })
+          }}
+        />
+      </section>
       <ProviderSettings {...props} />
     </>
   )
