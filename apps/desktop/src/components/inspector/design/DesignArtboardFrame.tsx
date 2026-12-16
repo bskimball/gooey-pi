@@ -13,7 +13,7 @@ import {
   type DesignRect,
   type DesignSelection,
 } from 'apex-core/design'
-import { IconButton } from '@/components/ui'
+import { ApexButton, IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
 import { designStyles } from './design.stylex'
@@ -46,6 +46,42 @@ const HANDLES: Array<{ dir: HandleDir; cursor: string; style: Record<string, str
   { dir: 'w', cursor: 'ew-resize', style: { top: '50%', left: -5, transform: 'translateY(-50%)' } },
 ]
 
+const breakpoints = DESIGN_PRESETS.filter((p) => ['mobile', 'tablet', 'desktop'].includes(p.id)).reverse()
+const frameHandles = ['e', 's', 'se'] as const
+
+// Capture keeps the gesture on the host even across preview iframes.
+export function trackFrameDrag(e: ReactPointerEvent<HTMLDivElement>, zoom: number, change: (dx: number, dy: number, commit: boolean) => void, cancel: () => void) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  const target = e.currentTarget
+  const win = target.ownerDocument.defaultView ?? window
+  target.setPointerCapture?.(e.pointerId)
+  let dx = 0
+  let dy = 0
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== e.pointerId) return
+    dx = Math.round((event.clientX - e.clientX) / zoom)
+    dy = Math.round((event.clientY - e.clientY) / zoom)
+    change(dx, dy, false)
+  }
+  const end = (event: PointerEvent | FocusEvent) => {
+    if ('pointerId' in event && event.pointerId !== e.pointerId) return
+    win.removeEventListener('blur', end)
+    win.removeEventListener('pointermove', move)
+    win.removeEventListener('pointerup', end)
+    win.removeEventListener('pointercancel', end)
+    target.removeEventListener('lostpointercapture', end)
+    if (event.type === 'pointerup' && target.isConnected && (dx || dy)) change(dx, dy, true)
+    else cancel()
+  }
+  win.addEventListener('blur', end)
+  win.addEventListener('pointermove', move)
+  win.addEventListener('pointerup', end)
+  win.addEventListener('pointercancel', end)
+  target.addEventListener('lostpointercapture', end)
+}
+
 export interface DesignArtboardFrameProps {
   ref?: Ref<DesignFrameHandle>
   frame: DesignFrameLayout
@@ -57,6 +93,8 @@ export interface DesignArtboardFrameProps {
   pins: DesignPin[]
   pinIndices: Map<string, number>
   onActivate(): void
+  onResizeFrame(width: number, height: number, commit: boolean): void
+  onCancelDrag(): void
   onMoveFrame(x: number, y: number, commit: boolean): void
   onSelectElement(selection: DesignSelection | null): void
   onPinAt(x: number, y: number, selection: DesignSelection): void
@@ -84,6 +122,8 @@ export function DesignArtboardFrame({
   pinIndices,
   onActivate,
   onMoveFrame,
+  onResizeFrame,
+  onCancelDrag,
   onSelectElement,
   onPinAt,
   onClickPin,
@@ -107,6 +147,7 @@ export function DesignArtboardFrame({
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const portRef = useRef<MessagePort | null>(null)
+  const requestedNode = useRef<string | undefined>(undefined)
   const bootstrappedRef = useRef(false)
   const pendingInlineEditRef = useRef<{ file: string; revision: string } | null>(null)
   const [portReady, setPortReady] = useState(false)
@@ -198,6 +239,9 @@ export function DesignArtboardFrame({
       }
       if (msg.type === 'selected') {
         const sel = msg.selection as DesignSelection | null
+        // Programmatic selections reply silently. Only surface explicit layer or pin jumps.
+        const jump = msg.silent && requestedNode.current && requestedNode.current === sel?.nodeId
+        if (jump || !sel || !msg.silent) requestedNode.current = undefined
         if (!sel) {
           setSelectedRect(null)
           if (!msg.silent) callbacksRef.current.onSelectElement(null)
@@ -212,7 +256,7 @@ export function DesignArtboardFrame({
             dynamic: enriched.dynamic,
           })
         }
-        if (!msg.silent) callbacksRef.current.onSelectElement(enriched)
+        if (!msg.silent || jump) callbacksRef.current.onSelectElement(enriched)
         return
       }
       if (msg.type === 'pin-at') {
@@ -275,6 +319,9 @@ export function DesignArtboardFrame({
   const pinNodeIds = useMemo(() => pins.map((p) => p.nodeId).filter((id): id is string => Boolean(id)), [pins])
   const activeSelectedId = selection?.file === frame.file ? selection.nodeId : undefined
 
+  const renderState = useRef({ mode, selectedId: activeSelectedId, pinNodeIds })
+  renderState.current = { mode, selectedId: activeSelectedId, pinNodeIds }
+
   useEffect(() => {
     if (!portReady || !portRef.current || !instrumented || !bundle) return
     portRef.current.postMessage({
@@ -282,11 +329,9 @@ export function DesignArtboardFrame({
       file: frame.file,
       html: instrumented.html,
       assets: bundle.assets,
-      selectedId: activeSelectedId,
-      mode,
-      pinNodeIds,
+      ...renderState.current,
     })
-  }, [portReady, instrumented, bundle, frame.file, mode, activeSelectedId, pinNodeIds])
+  }, [portReady, instrumented, bundle, frame.file])
 
   useEffect(() => {
     if (!portReady || !portRef.current) return
@@ -297,12 +342,24 @@ export function DesignArtboardFrame({
 
   useEffect(() => {
     if (!activeSelectedId) setSelectedRect(null)
-  }, [activeSelectedId])
+    if (portReady) portRef.current?.postMessage({ type: 'select', nodeId: activeSelectedId })
+  }, [portReady, activeSelectedId])
+
+  // Editing a note replaces the pin objects without changing their targets.
+  const measured = useRef<{ ids: string[]; width: number; height: number } | null>(null)
+  useEffect(() => {
+    if (!portReady) return
+    const last = measured.current
+    if (last && last.width === frame.width && last.height === frame.height && last.ids.length === pinNodeIds.length && last.ids.every((id, i) => id === pinNodeIds[i])) return
+    measured.current = { ids: pinNodeIds, width: frame.width, height: frame.height }
+    if (pinNodeIds.length || last?.ids.length || activeSelectedId) portRef.current?.postMessage({ type: 'measure', pinNodeIds })
+  }, [portReady, pinNodeIds, frame.width, frame.height, activeSelectedId])
 
   useImperativeHandle(
     ref,
     () => ({
       selectNode(nodeId, scroll) {
+        requestedNode.current = nodeId
         portRef.current?.postMessage({ type: 'select', nodeId, scroll: Boolean(scroll) })
       },
       liveText(nodeId, text) {
@@ -326,30 +383,31 @@ export function DesignArtboardFrame({
   // Drag frame header to reposition on canvas
   const handleHeaderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return
-    e.stopPropagation()
     onActivate()
-    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
-    const startX = e.clientX
-    const startY = e.clientY
-    const origX = frame.x
-    const origY = frame.y
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / zoom
-      const dy = (ev.clientY - startY) / zoom
-      onMoveFrame(Math.round(origX + dx), Math.round(origY + dy), false)
-    }
-    const onUp = (ev: PointerEvent) => {
-      win.removeEventListener('pointermove', onMove)
-      win.removeEventListener('pointerup', onUp)
-      const dx = (ev.clientX - startX) / zoom
-      const dy = (ev.clientY - startY) / zoom
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        onMoveFrame(Math.round(origX + dx), Math.round(origY + dy), true)
-      }
-    }
-    win.addEventListener('pointermove', onMove)
-    win.addEventListener('pointerup', onUp)
+    trackFrameDrag(e, zoom, (dx, dy, commit) => onMoveFrame(frame.x + dx, frame.y + dy, commit), onCancelDrag)
   }
+
+  const startFrameResize = (dir: (typeof frameHandles)[number], e: ReactPointerEvent<HTMLDivElement>) => {
+    trackFrameDrag(
+      e,
+      zoom,
+      (dx, dy, commit) => {
+        const width = dir.includes('e') ? Math.max(120, frame.width + dx) : frame.width
+        const height = dir.includes('s') ? Math.max(120, frame.height + dy) : frame.height
+        onResizeFrame(width, height, commit)
+      },
+      onCancelDrag,
+    )
+  }
+
+  const hoverFrame = useRef<number | null>(null)
+  const hoverPoint = useRef<{ currentTarget: HTMLDivElement; clientX: number; clientY: number } | null>(null)
+  const cancelHover = useCallback(() => {
+    if (hoverFrame.current !== null) ownerWindow.cancelAnimationFrame(hoverFrame.current)
+    hoverFrame.current = null
+    hoverPoint.current = null
+  }, [ownerWindow])
+  useEffect(() => cancelHover, [cancelHover, mode, zoom])
 
   // Interactive overlay pointer mapping into iframe coordinates
   const frameCoords = (e: { currentTarget: HTMLDivElement; clientX: number; clientY: number }) => {
@@ -410,8 +468,26 @@ export function DesignArtboardFrame({
         <span {...stylex.props(designStyles.frameDims)}>
           {frame.width}×{frame.height}
         </span>
+        {isActive && (
+          <div {...stylex.props(designStyles.breakpoints)} role="group" aria-label="Responsive breakpoints">
+            {breakpoints.map((p) => (
+              <ApexButton
+                key={p.id}
+                variant="quiet"
+                compact
+                label={`${p.label} ${p.width}`}
+                title={p.label}
+                aria-pressed={frame.width === p.width}
+                xstyle={[designStyles.breakpoint, frame.width === p.width && designStyles.toolBtnActive]}
+                onClick={() => onApplyPreset(p.id)}
+              >
+                {p.width}
+              </ApexButton>
+            ))}
+          </div>
+        )}
         <div {...stylex.props(designStyles.menuAnchor)} onPointerDown={(e) => e.stopPropagation()}>
-          <IconButton size="small" label={`Frame actions for ${frame.file}`} xstyle={designStyles.toolBtn} style={{ height: 22, width: 24, padding: 0 }} onClick={() => setMenuOpen((o) => !o)}>
+          <IconButton size="small" label={`Frame actions for ${frame.file}`} xstyle={[designStyles.toolBtn, designStyles.frameMenu]} onClick={() => setMenuOpen((o) => !o)}>
             <DotsThree size={14} />
           </IconButton>
           {menuOpen ? (
@@ -438,12 +514,12 @@ export function DesignArtboardFrame({
                   onDuplicateFrame()
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span {...stylex.props(designStyles.menuLabel)}>
                   <Copy size={13} /> Duplicate
                 </span>
               </Button>
               <div {...stylex.props(designStyles.menuDivider)} />
-              <div style={{ padding: '2px 8px', fontSize: 10, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>Resize preset</div>
+              <div {...stylex.props(designStyles.presetTitle)}>Resize preset</div>
               {DESIGN_PRESETS.filter((p) => p.width && p.height).map((p) => (
                 <Button
                   key={p.id}
@@ -509,7 +585,7 @@ export function DesignArtboardFrame({
                   onDeleteFrame()
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span {...stylex.props(designStyles.menuLabel)}>
                   <Trash size={13} /> Delete frame
                 </span>
               </Button>
@@ -538,10 +614,15 @@ export function DesignArtboardFrame({
           style={{ cursor: mode === 'annotate' ? 'crosshair' : 'default' }}
           onPointerMove={(e) => {
             if (mode === 'preview') return
-            const pt = frameCoords(e)
-            portRef.current?.postMessage({ type: 'hover', x: pt.x, y: pt.y })
+            hoverPoint.current = { currentTarget: e.currentTarget, clientX: e.clientX, clientY: e.clientY }
+            if (hoverFrame.current !== null) return
+            hoverFrame.current = ownerWindow.requestAnimationFrame(() => {
+              hoverFrame.current = null
+              if (hoverPoint.current) portRef.current?.postMessage({ type: 'hover', ...frameCoords(hoverPoint.current) })
+            })
           }}
           onPointerLeave={() => {
+            cancelHover()
             setHovered(null)
             portRef.current?.postMessage({ type: 'hover-clear' })
           }}
@@ -594,6 +675,15 @@ export function DesignArtboardFrame({
           </div>
         ) : null}
 
+        {isActive &&
+          frameHandles.map((dir) => (
+            <div
+              key={dir}
+              data-frame-resize={dir}
+              {...stylex.props(designStyles.resizeHandle, designStyles.frameHandle, dir === 'e' ? designStyles.east : dir === 's' ? designStyles.south : designStyles.southeast)}
+              onPointerDown={(e) => startFrameResize(dir, e)}
+            />
+          ))}
         {/* Native markers keep their exact canvas hit area and translate transform at every zoom. */}
         {pins.map((pin) => {
           const rect = pin.nodeId ? pinRects[pin.nodeId] : undefined

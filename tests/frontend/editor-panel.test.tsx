@@ -368,6 +368,25 @@ describe('EditorPanel with editorPanelMachine', () => {
     await click('Open two.txt from VS Code')
     expect(onOpenInEditor).toHaveBeenLastCalledWith({ ...file, path: 'two.txt', fullPath: '/repo/two.txt' })
   })
+
+  it('retargets open tabs on PATH_RENAMED preserving unsaved edits and closes them on PATH_DELETED', async () => {
+    const { actor } = await renderEditor()
+    edit('unsaved change')
+
+    await act(async () => {
+      actor.send({ type: 'PATH_RENAMED', root: file.root, oldPath: 'src', newPath: 'lib' })
+    })
+    expect(button('Switch file: lib/one.txt')).toBeTruthy()
+    expect(editor().state.sliceDoc()).toBe('unsaved change')
+
+    await click('Save')
+    expect(writeTextFile).toHaveBeenCalledWith(file.root, 'lib/one.txt', 'unsaved change', disk.revision, file.harness)
+
+    await act(async () => {
+      actor.send({ type: 'PATH_DELETED', root: file.root, path: 'lib' })
+    })
+    expect(container.textContent).toContain('No file open')
+  })
 })
 
 describe('FilesPanel', () => {

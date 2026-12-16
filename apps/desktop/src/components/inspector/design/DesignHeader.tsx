@@ -79,7 +79,11 @@ function NewWorkspaceForm({ onClose, onCreate }: { onClose(): void; onCreate(nam
   )
 }
 
-function WorkspacePicker({ design, onRevealPath, close, ownerWindow }: DesignPanelProps & { close(): void; ownerWindow: Window }) {
+interface WorkspaceActions extends DesignPanelProps {
+  onDeleteWorkspace(slug: string, name: string): void
+}
+
+function WorkspacePicker({ design, onRevealPath, close, onDeleteWorkspace }: WorkspaceActions & { close(): void }) {
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const workspaces = design.workspaces.filter((w) => w.name.toLowerCase().includes(q) || w.slug.toLowerCase().includes(q))
@@ -118,10 +122,8 @@ function WorkspacePicker({ design, onRevealPath, close, ownerWindow }: DesignPan
             label={`Delete workspace ${ws.name}`}
             xstyle={[focus.icon, designStyles.menuItemDanger]}
             onClick={() => {
-              if (ownerWindow.confirm(`Delete design workspace "${ws.name}" and all its files?`)) {
-                close()
-                void design.deleteWorkspace(ws.slug)
-              }
+              close()
+              onDeleteWorkspace(ws.slug, ws.name)
             }}
           >
             <Trash size={12} />
@@ -158,7 +160,7 @@ const formats: [string, DesignExportFormat, number][] = [
   ['PDF…', 'pdf', 2],
 ]
 
-export function DesignHeader({ design, onRevealPath, paletteOpen, onToggle }: DesignPanelProps & { paletteOpen: boolean; onToggle(): void }) {
+export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteOpen, onToggle }: WorkspaceActions & { paletteOpen: boolean; onToggle(): void }) {
   const { popup } = useContext(InspectorWindowContext)
   const ownerWindow = popup && !popup.closed ? popup : window
   const header = useRef<HTMLDivElement>(null)
@@ -209,7 +211,7 @@ export function DesignHeader({ design, onRevealPath, paletteOpen, onToggle }: De
   }
   const popover = menu !== 'closed' && (
     <Popover key={menu} right={menu === 'export'} form={menu === 'create'}>
-      {menu === 'workspaces' && <WorkspacePicker design={design} onRevealPath={onRevealPath} ownerWindow={ownerWindow} close={close} />}
+      {menu === 'workspaces' && <WorkspacePicker design={design} onRevealPath={onRevealPath} onDeleteWorkspace={onDeleteWorkspace} close={close} />}
       {menu === 'create' && <NewWorkspaceForm onClose={close} onCreate={(name) => void design.createWorkspace({ name })} />}
       {menu === 'add' && (
         <>

@@ -39,6 +39,7 @@ import { DotsThree as PhDotsThree } from '@phosphor-icons/react/dist/csr/DotsThr
 import { File as PhFile } from '@phosphor-icons/react/dist/csr/File'
 import { FileCode as PhFileCode } from '@phosphor-icons/react/dist/csr/FileCode'
 import { FileJs as PhFileJs } from '@phosphor-icons/react/dist/csr/FileJs'
+import { FilePlus as PhFilePlus } from '@phosphor-icons/react/dist/csr/FilePlus'
 import { FileText as PhFileText } from '@phosphor-icons/react/dist/csr/FileText'
 import { Folder as PhFolder } from '@phosphor-icons/react/dist/csr/Folder'
 import { FolderOpen as PhFolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen'
@@ -173,6 +174,7 @@ export const DotsThree = /*#__PURE__*/ createPhosphorIcon(PhDotsThree, 'dots-thr
 export const File = /*#__PURE__*/ createPhosphorIcon(PhFile, 'file')
 export const FileCode = /*#__PURE__*/ createPhosphorIcon(PhFileCode, 'file-code')
 export const FileJs = /*#__PURE__*/ createPhosphorIcon(PhFileJs, 'file-js')
+export const FilePlus = /*#__PURE__*/ createPhosphorIcon(PhFilePlus, 'file-plus')
 export const FileText = /*#__PURE__*/ createPhosphorIcon(PhFileText, 'file-text')
 export const Folder = /*#__PURE__*/ createPhosphorIcon(PhFolder, 'folder')
 export const FolderOpen = /*#__PURE__*/ createPhosphorIcon(PhFolderOpen, 'folder-open')

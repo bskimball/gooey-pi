@@ -1,31 +1,96 @@
 import * as stylex from '@stylexjs/stylex'
-import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
-import { styles as filesPanelStyles } from 'apex-ui/styles/files-panel.stylex'
-import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
-import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import {
-  ArrowsClockwise,
-  CaretRight,
-  Code,
-  FileJs,
-  FileText,
-  Folder,
-  FolderOpen,
-  MagnifyingGlass,
-} from '../icons'
+import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
+import { useMachine, useSelector } from '@xstate/react'
+import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
+import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
+import { styles as filesPanelStyles } from 'apex-ui/styles/files-panel.stylex'
+import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
+import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { AnimatePresence, useReducedMotion } from 'motion/react'
-import { useEffect, useMemo } from 'react'
-import { useMachine } from '@xstate/react'
-import { currentFilePreviewMachine, filesPanelMachine } from './filesPanelMachine'
+import { useEffect, useMemo, useState } from 'react'
+import { useStableCallback } from '@/hooks/useStableCallback'
+import { fetchProjectFiles, invalidateProjectFileIndex, isProjectFileIndexFresh } from '@/hooks/useProjectFileIndex'
 import { basename } from '@/lib/data'
 import { errorMessage } from '@/lib/errors'
-import type { GitStatus, HarnessId, ProjectFileEntry, ProjectRecord } from '@/types/api'
-import { Banner } from '@astryxdesign/core/Banner'
-import { ApexButton, EmptyState, IconButton, Modal } from '../ui'
-import type { EditorActions } from './editorPanelMachine'
-import { ContextExcerpt } from '../ContextExcerpt'
+import type { GitStatus, ProjectRecord } from '@/types/api'
+import {
+  ArrowsClockwise,
+  Crosshair,
+  FilePlus,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  MagnifyingGlass,
+  X,
+} from '../icons'
+import { ApexButton, EmptyState, IconButton } from '../ui'
+import type { EditorActions, EditorActor } from './editorPanelMachine'
+import { FileTreeRow, getFileIcon } from './FileTreeRow'
+import {
+  CurrentFilePreview,
+  FileCreateModal,
+  FileDeleteModal,
+  FileRenameModal,
+  ancestorDirectoryIds,
+} from './FilesPanelModals'
+import { filesPanelMachine, type ExpandedRemap, type FileMutationKind, type FilesPanelViewState } from './filesPanelMachine'
+import {
+  initialTree,
+  treeSnapshot,
+  useFileTreeView,
+  useFileTreeDrag,
+  ROOT_DROP_HIGHLIGHT_ID,
+  buildProjectTree,
+  buildTreeFromEntries,
+  collectDirectoryIds,
+  filterFileTree,
+  flattenVisibleTree,
+  resolveDropTarget,
+  type DropTargetInfo,
+  type FileTreeNode,
+} from './fileTree'
+
+export {
+  buildProjectTree,
+  buildTreeFromEntries,
+  collectDirectoryIds,
+  filterFileTree,
+  flattenVisibleTree,
+  getFileIcon,
+  resolveDropTarget,
+  type FileTreeNode,
+}
+
+const localStyles = stylex.create({
+  emptyActions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  moveError: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    paddingBlock: 6,
+    paddingInline: 8,
+    borderBottomWidth: 1,
+    borderBottomStyle: 'solid',
+    borderBottomColor: 'var(--border)',
+  },
+  moveErrorBanner: {
+    flex: 1,
+    minWidth: 0,
+  },
+  dropTarget: {
+    backgroundColor: 'var(--surface-selected)',
+    outlineWidth: 1,
+    outlineStyle: 'solid',
+    outlineColor: 'var(--interaction-accent, var(--apex))',
+    outlineOffset: -1,
+  },
+})
 
 function fileManagerName(platform?: NodeJS.Platform): string {
   if (platform === 'darwin') return 'Finder'
@@ -33,219 +98,43 @@ function fileManagerName(platform?: NodeJS.Platform): string {
   return 'file manager'
 }
 
-export interface FileTreeNode {
-  id: string
-  name: string
-  path: string
-  fullPath: string
-  root: string
-  type: 'directory' | 'file'
-  children: FileTreeNode[]
-  depth: number
+export type { FilesPanelViewState }
+
+type FilesPanelProps = EditorActions & {
+  editorActor?: EditorActor
+  viewStateCache?: Map<string, FilesPanelViewState>
+  onMentionInChat?(path: string): void
+  onNotify?(message: string): void
+  project?: ProjectRecord
+  git: GitStatus
+  platform?: NodeJS.Platform
+  onOpen?(path: string): void
+  onReveal(path: string): void
+  onGrantProject?(): Promise<void> | void
+  onRefreshGit?(): Promise<void> | void
+  onPathRenamed?(event: { root: string; oldPath: string; newPath: string }): void
+  onPathDeleted?(event: { root: string; path: string }): void
 }
 
-export function getFileIcon(filename: string) {
-  if (filename.endsWith('.json')) {
-    return <FileJs size={13} />
-  }
-  if (
-    /\.(tsx?|jsx?|vue|svelte|html|css|scss|py|rs|go|c|cpp|h|java|php|rb|sh|bash|zsh|sql|ya?ml|toml)$/i.test(
-      filename,
+export function FilesPanel(props: FilesPanelProps) {
+  const { project } = props
+  if (!project) {
+    return (
+      <EmptyState icon={<Folder size={24} />} title="No project files">
+        Choose a local project to inspect files.
+      </EmptyState>
     )
-  ) {
-    return <Code size={13} />
   }
-  return <FileText size={13} />
+  const projectKey = JSON.stringify([project.harness, project.id, project.primaryFolder, project.folders])
+  return <ProjectFiles key={projectKey} {...props} project={project} projectKey={projectKey} />
 }
 
-export function buildTreeFromEntries(
-  entries: ProjectFileEntry[],
-  root: string,
-  baseDepth = 0,
-): FileTreeNode[] {
-  const rootNodes: FileTreeNode[] = []
-  const nodeMap = new Map<string, FileTreeNode>()
-
-  const getOrCreateDir = (dirPath: string): FileTreeNode => {
-    const normalized = dirPath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
-    let node = nodeMap.get(normalized)
-    if (node) return node
-
-    const lastSlash = normalized.lastIndexOf('/')
-    const parentPath = lastSlash === -1 ? '' : normalized.slice(0, lastSlash)
-    const name = lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1)
-    const depth = baseDepth + (normalized ? normalized.split('/').length - 1 : 0)
-
-    node = {
-      id: `${root}\0${normalized}`,
-      name,
-      path: normalized,
-      fullPath: `${root}/${normalized}`,
-      root,
-      type: 'directory',
-      children: [],
-      depth,
-    }
-    nodeMap.set(normalized, node)
-
-    if (parentPath) {
-      getOrCreateDir(parentPath).children.push(node)
-    } else {
-      rootNodes.push(node)
-    }
-    return node
-  }
-
-  for (const entry of entries) {
-    if (!entry.path) continue
-    const normalized = entry.path.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
-    if (!normalized) continue
-    const lastSlash = normalized.lastIndexOf('/')
-    const parentPath = lastSlash === -1 ? '' : normalized.slice(0, lastSlash)
-    const name = lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1)
-    const depth = baseDepth + (lastSlash === -1 ? 0 : normalized.split('/').length - 1)
-
-    let node = nodeMap.get(normalized)
-    if (node) {
-      node.type = entry.type
-    } else {
-      node = {
-        id: `${root}\0${normalized}`,
-        name,
-        path: normalized,
-        fullPath: `${root}/${normalized}`,
-        root,
-        type: entry.type,
-        children: [],
-        depth,
-      }
-      nodeMap.set(normalized, node)
-
-      if (parentPath) {
-        getOrCreateDir(parentPath).children.push(node)
-      } else {
-        rootNodes.push(node)
-      }
-    }
-  }
-
-  const sortNodes = (nodes: FileTreeNode[]) => {
-    nodes.sort((a, b) => {
-      if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
-    })
-    for (const node of nodes) {
-      if (node.children.length > 0) {
-        sortNodes(node.children)
-      }
-    }
-  }
-
-  sortNodes(rootNodes)
-  return rootNodes
-}
-
-export function buildProjectTree(
-  groups: Array<{ root: string; listing: { entries: ProjectFileEntry[]; skipped: number } }>,
-  _primaryFolder: string,
-): FileTreeNode[] {
-  if (groups.length === 0) return []
-  if (groups.length === 1) {
-    return buildTreeFromEntries(groups[0].listing.entries, groups[0].root, 0)
-  }
-
-  return groups.map(({ root, listing }) => ({
-    id: root,
-    name: basename(root),
-    path: '',
-    fullPath: root,
-    root,
-    type: 'directory' as const,
-    children: buildTreeFromEntries(listing.entries, root, 1),
-    depth: 0,
-  }))
-}
-
-export function filterFileTree(nodes: FileTreeNode[], query: string): FileTreeNode[] {
-  const normalized = query.trim().toLowerCase()
-  if (!normalized) return nodes
-
-  const filterNode = (node: FileTreeNode): FileTreeNode | null => {
-    const isMatch =
-      node.name.toLowerCase().includes(normalized) || node.path.toLowerCase().includes(normalized)
-    if (node.type === 'file') {
-      return isMatch ? node : null
-    }
-
-    const filteredChildren = node.children
-      .map(filterNode)
-      .filter((child): child is FileTreeNode => child !== null)
-
-    if (isMatch || filteredChildren.length > 0) {
-      return {
-        ...node,
-        children: filteredChildren,
-      }
-    }
-    return null
-  }
-
-  return nodes.map(filterNode).filter((node): node is FileTreeNode => node !== null)
-}
-
-export function flattenVisibleTree(
-  nodes: FileTreeNode[],
-  expandedIds: ReadonlySet<string>,
-  isSearching: boolean,
-): FileTreeNode[] {
-  const result: FileTreeNode[] = []
-  const traverse = (list: FileTreeNode[]) => {
-    for (const node of list) {
-      result.push(node)
-      if (node.type === 'directory' && node.children.length > 0) {
-        const isExpanded = isSearching || expandedIds.has(node.id)
-        if (isExpanded) {
-          traverse(node.children)
-        }
-      }
-    }
-  }
-  traverse(nodes)
-  return result
-}
-
-export function collectDirectoryIds(nodes: FileTreeNode[]): Set<string> {
-  const ids = new Set<string>()
-  const collect = (list: FileTreeNode[]) => {
-    for (const node of list) {
-      if (node.type === 'directory') {
-        ids.add(node.id)
-        collect(node.children)
-      }
-    }
-  }
-  collect(nodes)
-  return ids
-}
-
-// Apply the existing review modal and composer excerpt pattern to current files.
-function CurrentFilePreview({ node, harness, onOpen, onClose }: { node: FileTreeNode; harness: HarnessId; onOpen?(path: string): void; onClose(): void }) {
-  const [state, send] = useMachine(currentFilePreviewMachine, { input: { root: node.root, path: node.path, harness } })
-  const { content, error, revision } = state.context
-  return <Modal title={`Current file: ${node.path}`} onClose={onClose} footer={<>
-    {onOpen ? <ApexButton onClick={() => onOpen(node.fullPath)}>Open external</ApexButton> : null}
-    <ApexButton onClick={onClose}>Close</ApexButton>
-  </>}><div className={`task-review ${stylex.props(taskWorkflowsStyles.taskReview).className ?? ""}`}>
-    <p>Current checkout contents, not a saved run snapshot. Select text to attach it to the composer.</p>
-    <p>Root: <code>{node.root}</code></p>
-    {error ? <><Banner status="error" role="alert" title={`Unable to preview file: ${error}`} /><ApexButton onClick={() => send({ type: 'RETRY' })}>Try again</ApexButton></> : !content ? <p role="status">Loading file…</p> : <>
-      {content.truncated ? <p role="note">Preview truncated at 256 KiB. Only the displayed text can be selected. Open external to inspect the complete file.</p> : null}
-      {content.text.length ? <ContextExcerpt key={revision} source={`Current file in ${node.root}`} path={content.path} text={content.text} plainText><pre className={`task-history-code ${stylex.props(taskWorkflowsStyles.taskHistoryCode).className ?? ""}`}>{content.text}</pre></ContextExcerpt> : <p>This file is empty.</p>}
-    </>}
-  </div></Modal>
-}
-
-export function FilesPanel({
+function ProjectFiles({
+  projectKey,
+  viewStateCache,
+  editorActor,
+  onMentionInChat,
+  onNotify,
   project,
   git,
   platform,
@@ -253,44 +142,102 @@ export function FilesPanel({
   onReveal,
   onOpenInEditor,
   onOpenInVsCode,
-}: EditorActions & {
-  project?: ProjectRecord
-  git: GitStatus
-  platform?: NodeJS.Platform
-  onOpen?(path: string): void
-  onReveal(path: string): void
-}) {
-  const [state, send, actor] = useMachine(filesPanelMachine)
-  const { query, treeRoots, expandedIds, error, skipped, visibleLimit, selectedFile } = state.context
-  const loading = state.matches('loading')
-  const reduceMotion = Boolean(useReducedMotion())
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
+  onGrantProject,
+  onRefreshGit,
+  onPathRenamed,
+  onPathDeleted,
+}: FilesPanelProps & { project: ProjectRecord; projectKey: string }) {
+  const [projectRoots] = useState(() => project.folders.length ? project.folders : [project.primaryFolder])
+  const [input] = useState(() => initialTree(projectRoots, project.primaryFolder, project.harness, viewStateCache?.get(projectKey)))
+  const [state, send, actor] = useMachine(filesPanelMachine, { input })
+  const activeEditorFileId = useSelector(editorActor, snapshot => snapshot?.context.activeId)
+  const activeRoot = projectRoots.find(root => activeEditorFileId?.startsWith(`${root}\0`))
+  const [openMenuNodeId, setOpenMenuNodeId] = useState<string | null>(null)
+  const {
+    query,
+    treeRoots,
+    expandedIds,
+    error,
+    skipped,
+    visibleLimit,
+    selectedFile,
+    createKind,
+    targetRoot,
+    parentPath,
+    targetNode,
+    nameInput,
+    mutationError,
+    dragSource,
+    dropTarget,
+    actionError,
+  } = state.context
+  const loading = state.matches({ tree: 'loading' })
+  const refreshing = state.matches({ tree: 'refreshing' })
+  const spinning = loading || refreshing
+  const createOpen = state.matches({ mutation: 'create' })
+  const renameOpen = state.matches({ mutation: 'rename' })
+  const deleteOpen = state.matches({ mutation: 'delete' })
+  const moving = state.matches({ drag: 'moving' })
+  const submitting =
+    state.matches({ mutation: { create: 'submitting' } }) ||
+    state.matches({ mutation: { rename: 'submitting' } }) ||
+    state.matches({ mutation: { delete: 'submitting' } })
 
-  const load = async () => {
-    if (!project || !window.apex) return send({ type: 'CLEAR' })
-    send({ type: 'LOAD' })
+  const readOnly = Boolean(project.readOnly || project.inferred)
+  const isMultiRoot = projectRoots.length > 1
+
+  const reduceMotion =
+    Boolean(useReducedMotion()) ||
+    (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
+
+  const load = useStableCallback(async (options?: {
+    force?: boolean
+    refresh?: boolean
+    ensureExpandedIds?: readonly string[]
+    remapExpanded?: ExpandedRemap
+  }) => {
+    if (!window.apex) return send({ type: 'CLEAR' })
+    send({ type: options?.refresh || 'treeRoots' in input ? 'REFRESH' : 'LOAD' })
     const token = actor.getSnapshot().context.loadToken
     try {
-      const roots = project.folders.length ? project.folders : [project.primaryFolder]
       const groups = await Promise.all(
-        roots.map(async (root) => ({
+        projectRoots.map(async (root) => ({
           root,
-          listing: await window.apex.projects.listFiles(root, project.harness),
+          listing: await fetchProjectFiles(root, project.harness, options),
         })),
       )
       if (actor.getSnapshot().context.loadToken !== token) return
       send({
-        type: 'LOADED', token, treeRoots: buildProjectTree(groups, project.primaryFolder),
-        skipped: groups.reduce((sum, group) => sum + group.listing.skipped, 0),
+        type: 'LOADED',
+        token,
+        ...treeSnapshot(groups, project.primaryFolder),
+        ensureExpandedIds: options?.ensureExpandedIds,
+        remapExpanded: options?.remapExpanded,
       })
     } catch (reason) {
       send({ type: 'FAILED', token, error: errorMessage(reason) })
     }
-  }
+  })
 
   useEffect(() => {
+    if ('treeRoots' in input && projectRoots.every(root => isProjectFileIndexFresh(root, project.harness))) return
     void load()
-  }, [project?.id, project?.primaryFolder, project?.folders.join('\0'), project?.harness])
+  }, [input, projectRoots, project.harness, load])
+
+  useEffect(() => {
+    const api = window.apex?.projects
+    if (!api?.onFilesChanged || !api.watchFiles) return
+    const unsubscribe = api.onFilesChanged(({ root }) => {
+      if (!projectRoots.includes(root)) return
+      invalidateProjectFileIndex(root, project.harness)
+      void load({ refresh: true, force: true })
+    })
+    void api.watchFiles(projectRoots, project.harness).catch(() => undefined)
+    return () => {
+      unsubscribe()
+      void api.unwatchFiles?.().catch(() => undefined)
+    }
+  }, [projectRoots, project.harness, load])
 
   const changed = useMemo(
     () => new Map(git.files.map((file) => [file.path, file.status])),
@@ -303,31 +250,274 @@ export function FilesPanel({
     () => flattenVisibleTree(filteredTree, expandedIds, isSearching),
     [filteredTree, expandedIds, isSearching],
   )
-  const displayedNodes = visibleNodes.slice(0, visibleLimit)
+  const displayedNodes = useMemo(() => visibleNodes.slice(0, visibleLimit), [visibleNodes, visibleLimit])
 
   const allDirIds = useMemo(() => collectDirectoryIds(treeRoots), [treeRoots])
 
-  const toggleExpand = (id: string) => send({ type: 'TOGGLE', id })
+  const toggleExpand = useStableCallback((id: string) => send({ type: 'TOGGLE', id }))
+  const view = useFileTreeView(projectKey, viewStateCache, expandedIds, query,
+    state.matches({ tree: 'loaded' }) || 'treeRoots' in input, displayedNodes, toggleExpand)
+
+  function revealActive() {
+    if (!activeRoot || !activeEditorFileId) return
+    const ids = ancestorDirectoryIds(activeRoot, activeEditorFileId.slice(activeRoot.length + 1), isMultiRoot)
+    const nodes = flattenVisibleTree(treeRoots, new Set([...expandedIds, ...ids]), false)
+    view.pendingFocus.current = activeEditorFileId
+    send({ type: 'REVEAL', ids, limit: nodes.findIndex(node => node.id === activeEditorFileId) + 1 })
+  }
   const collapseAll = () => send({ type: 'EXPAND', ids: new Set() })
   const expandAll = () => send({ type: 'EXPAND', ids: allDirIds })
 
-  const managerName = fileManagerName(platform)
-
-  if (!project) {
-    return (
-      <EmptyState icon={<Folder size={24} />} title="No project files">
-        Choose a local project to inspect files.
-      </EmptyState>
-    )
+  const openCreate = (kind: FileMutationKind, root: string, parent = '') => {
+    if (readOnly) return
+    send({ type: 'OPEN_CREATE', kind, root, parentPath: parent })
   }
 
+  const completePathRename = async (
+    root: string,
+    renamed: { oldPath: string; path: string; type: 'file' | 'directory' },
+  ) => {
+    invalidateProjectFileIndex(root, project.harness)
+    onPathRenamed?.({ root, oldPath: renamed.oldPath, newPath: renamed.path })
+    if (
+      selectedFile &&
+      selectedFile.root === root &&
+      (selectedFile.path === renamed.oldPath || selectedFile.path.startsWith(`${renamed.oldPath}/`))
+    ) {
+      send({ type: 'SELECT', file: null })
+    }
+    const ensureExpandedIds = ancestorDirectoryIds(root, renamed.path, isMultiRoot, false)
+    await load({
+      refresh: true,
+      ensureExpandedIds,
+      remapExpanded:
+        renamed.type === 'directory'
+          ? { root, oldPath: renamed.oldPath, newPath: renamed.path }
+          : undefined,
+    })
+    void onRefreshGit?.()
+  }
+
+  const submitCreate = async (relativePath: string) => {
+    if (readOnly || !targetRoot) return
+    const projectsApi = window.apex?.projects
+    if (!projectsApi) {
+      send({ type: 'MUTATION_ERROR', error: 'File changes are available in the desktop app.' })
+      return
+    }
+    send({ type: 'SUBMIT_MUTATION' })
+    try {
+      if (createKind === 'file') {
+        const created = await projectsApi.createFile(targetRoot, relativePath, '', project.harness)
+        invalidateProjectFileIndex(targetRoot, project.harness)
+        send({ type: 'MUTATION_SUCCESS' })
+        const ensureExpandedIds = ancestorDirectoryIds(targetRoot, created.path, isMultiRoot, false)
+        await load({ refresh: true, ensureExpandedIds })
+        void onRefreshGit?.()
+        onOpenInEditor?.({
+          root: targetRoot,
+          path: created.path,
+          fullPath: created.fullPath,
+          harness: project.harness,
+        })
+      } else {
+        const created = await projectsApi.createDirectory(targetRoot, relativePath, project.harness)
+        invalidateProjectFileIndex(targetRoot, project.harness)
+        send({ type: 'MUTATION_SUCCESS' })
+        const ensureExpandedIds = ancestorDirectoryIds(targetRoot, created.path, isMultiRoot, true)
+        await load({ refresh: true, ensureExpandedIds })
+        void onRefreshGit?.()
+      }
+    } catch (reason) {
+      send({ type: 'MUTATION_ERROR', error: errorMessage(reason) })
+    }
+  }
+
+  const submitRename = async (nextPath: string) => {
+    if (readOnly || !targetNode) return
+    const projectsApi = window.apex?.projects
+    if (!projectsApi) {
+      send({ type: 'MUTATION_ERROR', error: 'File changes are available in the desktop app.' })
+      return
+    }
+    send({ type: 'SUBMIT_MUTATION' })
+    try {
+      const renamed = await projectsApi.renamePath(targetNode.root, targetNode.path, nextPath, project.harness)
+      send({ type: 'MUTATION_SUCCESS' })
+      await completePathRename(targetNode.root, renamed)
+    } catch (reason) {
+      send({ type: 'MUTATION_ERROR', error: errorMessage(reason) })
+    }
+  }
+
+  const submitMove = async (source: FileTreeNode, target: DropTargetInfo) => {
+    if (readOnly || moving) return
+    const projectsApi = window.apex?.projects
+    if (!projectsApi) {
+      send({ type: 'MOVE_ERROR', error: 'File changes are available in the desktop app.' })
+      return
+    }
+    send({ type: 'DRAG_DROP' })
+    try {
+      const renamed = await projectsApi.renamePath(source.root, source.path, target.nextPath, project.harness)
+      send({ type: 'MOVE_SUCCESS' })
+      await completePathRename(source.root, renamed)
+    } catch (reason) {
+      send({ type: 'MOVE_ERROR', error: errorMessage(reason) })
+    }
+  }
+
+  const submitDelete = async () => {
+    if (readOnly || !targetNode) return
+    const projectsApi = window.apex?.projects
+    if (!projectsApi) {
+      send({ type: 'MUTATION_ERROR', error: 'File changes are available in the desktop app.' })
+      return
+    }
+    send({ type: 'SUBMIT_MUTATION' })
+    try {
+      const deleted = await projectsApi.deletePath(targetNode.root, targetNode.path, project.harness)
+      invalidateProjectFileIndex(targetNode.root, project.harness)
+      onPathDeleted?.({ root: targetNode.root, path: deleted.path })
+      if (
+        selectedFile &&
+        selectedFile.root === targetNode.root &&
+        (selectedFile.path === deleted.path || selectedFile.path.startsWith(`${deleted.path}/`))
+      ) {
+        send({ type: 'SELECT', file: null })
+      }
+      send({ type: 'MUTATION_SUCCESS' })
+      await load({ refresh: true })
+      void onRefreshGit?.()
+    } catch (reason) {
+      send({ type: 'MUTATION_ERROR', error: errorMessage(reason) })
+    }
+  }
+
+  const drag = useFileTreeDrag(state.context, send, project.primaryFolder, readOnly, moving, isMultiRoot, isSearching, setOpenMenuNodeId, submitMove)
+  const menuChange = useStableCallback((id: string, open: boolean) => setOpenMenuNodeId(current => open ? id : current === id ? null : current))
+  const preview = useStableCallback((file: FileTreeNode) => send({ type: 'SELECT', file }))
+  const newFile = useStableCallback((root: string, parent: string) => openCreate('file', root, parent))
+  const newFolder = useStableCallback((root: string, parent: string) => openCreate('directory', root, parent))
+  const rename = useStableCallback((node: FileTreeNode) => send({ type: 'OPEN_RENAME', node }))
+  const remove = useStableCallback((node: FileTreeNode) => send({ type: 'OPEN_DELETE', node }))
+  const duplicate = useStableCallback((node: FileTreeNode) => {
+    if (readOnly || !node.path) return
+    send({
+      type: 'DUPLICATE', node, harness: project.harness,
+      onSuccess(path) {
+        void load({ refresh: true, ensureExpandedIds: ancestorDirectoryIds(node.root, path, isMultiRoot) })
+        void onRefreshGit?.()
+        onNotify?.(`Duplicated as ${path}`)
+      },
+    })
+  })
+  const copyPath = useStableCallback(async (path: string, kind: 'relative' | 'full') => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+      await navigator.clipboard.writeText(path)
+      onNotify?.(`Copied ${kind} path`)
+    } catch (reason) {
+      send({ type: 'COPY_ERROR', error: `Unable to copy path: ${errorMessage(reason)}` })
+    }
+  })
+
+  const managerName = fileManagerName(platform)
+  const isRootDropTarget = dropTarget?.highlightId === ROOT_DROP_HIGHLIGHT_ID
+
   return (
-    <div className={`files-panel ${stylex.props(filesPanelStyles.filesPanel).className ?? ""}`}>
+    <div className={`files-panel ${stylex.props(filesPanelStyles.filesPanel).className ?? ''}`}>
       <AnimatePresence initial={false}>
-        {selectedFile ? <CurrentFilePreview key={`${selectedFile.id}:${project.harness}`} node={selectedFile} harness={project.harness} onOpen={onOpen} onClose={() => send({ type: 'SELECT', file: null })} /> : null}
+        {selectedFile ? (
+          <CurrentFilePreview
+            key={`${selectedFile.id}:${project.harness}`}
+            node={selectedFile}
+            harness={project.harness}
+            onOpen={onOpen}
+            onClose={() => send({ type: 'SELECT', file: null })}
+          />
+        ) : null}
+        {createOpen ? (
+          <FileCreateModal
+            key={`create:${createKind}:${targetRoot}:${parentPath}`}
+            kind={createKind}
+            roots={projectRoots}
+            targetRoot={targetRoot || project.primaryFolder}
+            parentPath={parentPath}
+            value={nameInput}
+            error={mutationError}
+            submitting={submitting}
+            platform={platform}
+            onRootChange={(root) => send({ type: 'SET_TARGET_ROOT', root })}
+            onChange={(value) => send({ type: 'SET_NAME_INPUT', value })}
+            onSubmit={(relativePath) => void submitCreate(relativePath)}
+            onClose={() => send({ type: 'CLOSE_MUTATION' })}
+          />
+        ) : null}
+        {renameOpen && targetNode ? (
+          <FileRenameModal
+            key={`rename:${targetNode.id}`}
+            node={targetNode}
+            value={nameInput}
+            error={mutationError}
+            submitting={submitting}
+            platform={platform}
+            onChange={(value) => send({ type: 'SET_NAME_INPUT', value })}
+            onSubmit={(nextPath) => void submitRename(nextPath)}
+            onClose={() => send({ type: 'CLOSE_MUTATION' })}
+          />
+        ) : null}
+        {deleteOpen && targetNode ? (
+          <FileDeleteModal
+            key={`delete:${targetNode.id}`}
+            node={targetNode}
+            error={mutationError}
+            submitting={submitting}
+            onConfirm={() => void submitDelete()}
+            onClose={() => send({ type: 'CLOSE_MUTATION' })}
+          />
+        ) : null}
       </AnimatePresence>
-      <div className={`files-search ${stylex.props(filesPanelStyles.filesSearch).className ?? ""}`}>
-        <TextInput type="search" size="sm" label="Filter project paths" isLabelHidden value={query} onChange={(query) => send({ type: 'QUERY', query })} placeholder="Filter project paths" startIcon={<MagnifyingGlass size={13} />} hasClear controlClassName="files-search__input" containerStyle={{ flex: 1, minWidth: 0 }} />
+
+      <div className={`files-search ${stylex.props(filesPanelStyles.filesSearch).className ?? ''}`}>
+        <TextInput
+          type="search"
+          size="sm"
+          label="Filter project paths"
+          isLabelHidden
+          value={query}
+          onChange={(nextQuery) => send({ type: 'QUERY', query: nextQuery })}
+          placeholder="Filter project paths"
+          startIcon={<MagnifyingGlass size={13} />}
+          hasClear
+          controlClassName="files-search__input"
+          containerStyle={{ flex: 1, minWidth: 0 }}
+        />
+        {!readOnly ? (
+          <>
+            <IconButton
+              size="small"
+              label="New file"
+              title="New file"
+              onClick={() => openCreate('file', project.primaryFolder, '')}
+            >
+              <FilePlus size={13} />
+            </IconButton>
+            <IconButton
+              size="small"
+              label="New folder"
+              title="New folder"
+              onClick={() => openCreate('directory', project.primaryFolder, '')}
+            >
+              <FolderPlus size={13} />
+            </IconButton>
+          </>
+        ) : null}
+        {activeRoot ? (
+          <IconButton size="small" label="Reveal active editor file" title="Reveal active file" onClick={revealActive}>
+            <Crosshair size={13} />
+          </IconButton>
+        ) : null}
         {!isSearching && allDirIds.size > 0 ? (
           expandedIds.size > 0 ? (
             <IconButton size="small" label="Collapse all folders" onClick={collapseAll}>
@@ -339,127 +529,117 @@ export function FilesPanel({
             </IconButton>
           )
         ) : null}
-        <IconButton size="small" label="Refresh project files" onClick={() => void load()}>
-          <ArrowsClockwise className={[loading ? 'spin' : '', stylex.props((loading) && activityStyles.spin, (loading) && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={13} />
+        <IconButton size="small" label="Refresh project files" onClick={() => void load({ refresh: true, force: true })}>
+          <ArrowsClockwise
+            className={[
+              spinning ? 'spin' : '',
+              stylex.props(spinning && activityStyles.spin, spinning && overlaysStyles.spin).className,
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            size={13}
+          />
         </IconButton>
       </div>
 
-      <div className={`file-tree scroll-area ${stylex.props(baseStyles.scrollArea, filesPanelStyles.fileTree).className ?? ""}`}>
+      {readOnly ? (
+        <div className={`changes-read-only ${stylex.props(inspectorStyles.changesReadOnly).className ?? ''}`} role="note">
+          <span>This project is read-only because it was discovered from session history.</span>
+          {onGrantProject ? (
+            <ApexButton compact onClick={() => void onGrantProject()}>
+              Add project
+            </ApexButton>
+          ) : null}
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div {...stylex.props(localStyles.moveError)}>
+          <div {...stylex.props(localStyles.moveErrorBanner)}>
+            <Banner status="error" role="alert" title={actionError.message} />
+          </div>
+          <IconButton size="small" label={`Dismiss ${actionError.operation} error`} onClick={() => send({ type: 'DISMISS_ACTION_ERROR' })}>
+            <X size={13} />
+          </IconButton>
+        </div>
+      ) : null}
+
+      <div
+        role="tree"
+        aria-label="Project files"
+        ref={view.treeRef}
+        onScroll={view.saveScroll}
+        className={`file-tree scroll-area ${stylex.props(baseStyles.scrollArea, filesPanelStyles.fileTree).className ?? ''}`}
+        onDragOver={drag.handleRootDragOver}
+        onDrop={drag.handleRootDrop}
+        onDragLeave={drag.handleTreeDragLeave}
+      >
         <button
           type="button"
-          className={`tree-root ${stylex.props(filesPanelStyles.treeRoot).className ?? ""}`}
+          className={`tree-root ${stylex.props(filesPanelStyles.treeRoot, isRootDropTarget && localStyles.dropTarget).className ?? ''}`}
+          data-drop-target={isRootDropTarget ? 'true' : undefined}
           onClick={() => onReveal(project.primaryFolder)}
+          onDragOver={drag.handleRootDragOver}
+          onDrop={drag.handleRootDrop}
           title={project.primaryFolder}
         >
           <Folder size={14} />
           <strong>
-            {project.folders.length > 1
-              ? `${project.folders.length} project folders`
-              : basename(project.primaryFolder)}
+            {project.folders.length > 1 ? `${project.folders.length} project folders` : basename(project.primaryFolder)}
           </strong>
         </button>
 
-        {loading ? <div className="compact-state" role="status"><EmptyState title="Loading project files…">{null}</EmptyState></div> : null}
+        {loading ? (
+          <div className="compact-state" role="status">
+            <EmptyState title="Loading project files…">{null}</EmptyState>
+          </div>
+        ) : null}
         {error ? <Banner status="error" role="alert" title={`Unable to list project files: ${error}`} /> : null}
         {!loading && !error && skipped > 0 ? (
-          <p className={`file-tree__skipped ${stylex.props(filesPanelStyles.fileTreeSkipped).className ?? ""}`}>
-            {skipped} {skipped === 1 ? 'folder' : 'folders'} could not be read and{' '}
-            {skipped === 1 ? 'was' : 'were'} skipped.
+          <p className={`file-tree__skipped ${stylex.props(filesPanelStyles.fileTreeSkipped).className ?? ''}`}>
+            {skipped} {skipped === 1 ? 'folder' : 'folders'} could not be read and {skipped === 1 ? 'was' : 'were'}{' '}
+            skipped.
           </p>
         ) : null}
 
         {!loading && !error
-          ? displayedNodes.map((node) => {
-              const isDirectory = node.type === 'directory'
-              const isExpanded = isSearching || expandedIds.has(node.id)
-              const status =
-                node.root === project.primaryFolder ? changed.get(node.path) : undefined
-
-              const statusClassName =
-                status === 'M'
-                  ? 'file-tree__status--modified'
-                  : status === 'A'
-                    ? 'file-tree__status--added'
-                    : status === 'D'
-                      ? 'file-tree__status--deleted'
-                      : ''
-
-              return (
-                <div key={node.id} className={`file-tree__row ${stylex.props(filesPanelStyles.fileTreeRow).className ?? ""}`}>
-                  <button
-                    type="button"
-                    className={[`file-tree__item ${isDirectory ? 'is-directory' : 'is-file'}`, stylex.props(filesPanelStyles.fileTreeItem, (isDirectory) && filesPanelStyles.fileTreeItemIsDirectory).className].filter(Boolean).join(' ')}
-                    style={{ paddingLeft: `${8 + node.depth * 14}px` }}
-                    title={isDirectory ? node.path || node.name : node.path}
-                    aria-expanded={isDirectory ? isExpanded : undefined}
-                    onClick={
-                      isDirectory
-                        ? isSearching
-                          ? undefined
-                          : () => toggleExpand(node.id)
-                        : () => onOpenInEditor
-                          ? onOpenInEditor({ root: node.root, path: node.path, fullPath: node.fullPath, harness: project.harness })
-                          : send({ type: 'SELECT', file: node })
-                    }
-                    onDoubleClick={
-                      isDirectory
-                        ? (e) => {
-                            e.stopPropagation()
-                            onReveal(node.fullPath)
-                          }
-                        : undefined
-                    }
-                  >
-                    {isDirectory ? (
-                      <span className={`file-tree__chevron ${stylex.props(filesPanelStyles.fileTreeChevron).className ?? ""}`}>
-                        {node.children.length > 0 ? (
-                          <CaretRight
-                            size={13}
-                            style={{
-                              transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                              transition: reduceMotion ? 'none' : 'transform 150ms cubic-bezier(0.23, 1, 0.32, 1)',
-                            }}
-                          />
-                        ) : (
-                          <span className={`file-tree__expander-placeholder ${stylex.props(filesPanelStyles.fileTreeExpanderPlaceholder).className ?? ""}`} />
-                        )}
-                      </span>
-                    ) : (
-                      <span className={`file-tree__expander-placeholder ${stylex.props(filesPanelStyles.fileTreeExpanderPlaceholder).className ?? ""}`} />
-                    )}
-                    <span className={`file-tree__icon ${stylex.props(filesPanelStyles.fileTreeIcon).className ?? ""}`}>
-                      {isDirectory ? (
-                        isExpanded ? <FolderOpen size={13} /> : <Folder size={13} />
-                      ) : (
-                        getFileIcon(node.name)
-                      )}
-                    </span>
-                    <span className={`file-tree__name ${stylex.props(filesPanelStyles.fileTreeName).className ?? ""}`}>{node.name}</span>
-                    {status ? (
-                      <small className={[`file-tree__status ${statusClassName}`, stylex.props(filesPanelStyles.fileTreeStatus, (status === 'M') && filesPanelStyles.fileTreeStatusModified, ((status === 'M') ? (false) : ((status === 'A'))) && filesPanelStyles.fileTreeStatusAdded, ((status === 'M') ? (false) : (((status === 'A') ? (false) : ((status === 'D'))))) && filesPanelStyles.fileTreeStatusDeleted).className].filter(Boolean).join(' ')}>{status}</small>
-                    ) : null}
-                  </button>
-                  {!isDirectory && onOpenInVsCode && <IconButton
-                    size="small" className="file-tree__reveal" xstyle={filesPanelStyles.fileTreeReveal}
-                    label={`Open ${node.name} in VS Code`} title="Open in VS Code"
-                    onClick={() => onOpenInVsCode(node.fullPath)}
-                  ><Code size={13} /></IconButton>}
-                  <IconButton
-                    size="small"
-                    className="file-tree__reveal"
-                    xstyle={filesPanelStyles.fileTreeReveal}
-                    label={`Reveal ${node.name} in ${managerName}`}
-                    title={`Reveal in ${managerName}`}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      onReveal(node.fullPath)
-                    }}
-                  >
-                    <FolderOpen size={13} />
-                  </IconButton>
-                </div>
-              )
-            })
+          ? displayedNodes.map((node) => (
+              <FileTreeRow
+                key={node.id}
+                node={node}
+                harness={project.harness}
+                status={node.root === project.primaryFolder ? changed.get(node.path) : undefined}
+                isExpanded={isSearching || expandedIds.has(node.id)}
+                isSearching={isSearching}
+                readOnly={readOnly}
+                reduceMotion={reduceMotion}
+                managerName={managerName}
+                menuOpen={openMenuNodeId === node.id}
+                isDragging={dragSource?.id === node.id}
+                isDropTarget={dropTarget?.highlightId === node.id}
+                isActiveFile={node.id === activeEditorFileId}
+                isFocused={view.focusedId === node.id}
+                onFocusNode={view.setFocused}
+                onNavigate={view.navigate}
+                onMenuOpenChange={menuChange}
+                onDuplicate={duplicate}
+                onCopyPath={copyPath}
+                onMentionInChat={onMentionInChat}
+                onToggleExpand={toggleExpand}
+                onOpenInEditor={onOpenInEditor}
+                onOpenInVsCode={onOpenInVsCode}
+                onSelectPreview={preview}
+                onReveal={onReveal}
+                onNewFile={newFile}
+                onNewFolder={newFolder}
+                onRename={rename}
+                onDelete={remove}
+                onDragStart={drag.handleRowDragStart}
+                onDragOver={drag.handleRowDragOver}
+                onDrop={drag.handleRowDrop}
+                onDragEnd={drag.handleDragEnd}
+              />
+            ))
           : null}
 
         {!loading && !error && visibleNodes.length > displayedNodes.length ? (
@@ -467,19 +647,50 @@ export function FilesPanel({
             compact
             variant="quiet"
             className="file-tree__show-more"
-            onClick={() =>
-              send({ type: 'MORE', count: visibleNodes.length })
-            }
+            onClick={() => send({ type: 'MORE', count: visibleNodes.length })}
           >
             Show {Math.min(1_000, visibleNodes.length - displayedNodes.length)} more paths
           </ApexButton>
         ) : null}
 
         {!loading && !error && treeRoots.length > 0 && visibleNodes.length === 0 ? (
-          <div className="compact-state"><EmptyState title={query.trim() ? `No files match “${query}”.` : 'No project files found.'}>{null}</EmptyState></div>
+          <div className="compact-state">
+            <EmptyState title={query.trim() ? `No files match “${query}”.` : 'No project files found.'}>
+              {null}
+            </EmptyState>
+          </div>
         ) : null}
 
-        {!loading && !error && treeRoots.length === 0 ? <div className="compact-state"><EmptyState title="No project files found.">{null}</EmptyState></div> : null}
+        {!loading && !error && treeRoots.length === 0 ? (
+          <div className="compact-state">
+            <EmptyState
+              title="No project files found."
+              action={
+                !readOnly ? (
+                  <div {...stylex.props(localStyles.emptyActions)}>
+                    <ApexButton
+                      compact
+                      icon={<FilePlus size={13} />}
+                      onClick={() => openCreate('file', project.primaryFolder, '')}
+                    >
+                      New file
+                    </ApexButton>
+                    <ApexButton
+                      compact
+                      variant="quiet"
+                      icon={<FolderPlus size={13} />}
+                      onClick={() => openCreate('directory', project.primaryFolder, '')}
+                    >
+                      New folder
+                    </ApexButton>
+                  </div>
+                ) : undefined
+              }
+            >
+              {null}
+            </EmptyState>
+          </div>
+        ) : null}
       </div>
     </div>
   )

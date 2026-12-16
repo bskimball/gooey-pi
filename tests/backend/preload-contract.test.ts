@@ -42,6 +42,9 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   ['updates', 'check', 'updates:check', []],
   ['updates', 'downloadAndInstall', 'updates:download-and-install', []],
   ['projects', 'list', 'projects:list', ['omp']],
+  ['projects', 'watchFiles', 'projects:watch-files', [['/repo'], 'pi']],
+  ['projects', 'unwatchFiles', 'projects:unwatch-files', []],
+  ['projects', 'duplicatePath', 'projects:duplicate-path', ['/repo', 'file.ts', 'native']],
   ['projects', 'listFiles', 'projects:list-files', ['/repo', 'omp']],
   ['app', 'openInVsCode', 'app:open-in-vscode', ['/repo/file.ts', 42, 7]],
   ['editorTools', 'format', 'editor-tools:format', ['/repo', 'file.ts', 'const x=1', 'native']],
@@ -52,6 +55,10 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   }]],
   ['editorAutocomplete', 'cancel', 'editor-autocomplete:cancel', ['a']],
   ['projects', 'writeTextFile', 'projects:write-text-file', ['/repo', 'src/file.ts', 'updated', 'revision', 'omp']],
+  ['projects', 'createFile', 'projects:create-file', ['/repo', 'src/new.ts', 'content', 'omp']],
+  ['projects', 'createDirectory', 'projects:create-directory', ['/repo', 'src/utils', 'omp']],
+  ['projects', 'renamePath', 'projects:rename-path', ['/repo', 'src/old.ts', 'src/new.ts', 'omp']],
+  ['projects', 'deletePath', 'projects:delete-path', ['/repo', 'src/old.ts', 'omp']],
   ['projects', 'readTextFile', 'projects:read-text-file', ['/repo', 'src/file.ts', 'omp']],
   ['projects', 'listCheckouts', 'projects:list-checkouts', ['project-id', 'omp']],
   ['projects', 'executeCheckout', 'projects:execute-checkout', ['project-id', { strategy: 'branch', operation: 'switch', branch: 'feature' }, 'omp']],
@@ -160,6 +167,7 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
 
 const SUBSCRIPTION_CASES: Array<[domain: string, method: string, channel: string]> = [
   ['updates', 'onChanged', 'updates:changed'],
+  ['projects', 'onFilesChanged', 'projects:files-changed'],
   ['sessions', 'onChanged', 'sessions:changed'],
   ['editorBridge', 'onStateChanged', 'editor-bridge:state'],
   ['editorBridge', 'onAsk', 'editor-bridge:ask'],

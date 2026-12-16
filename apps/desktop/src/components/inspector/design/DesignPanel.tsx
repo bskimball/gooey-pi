@@ -1,8 +1,12 @@
+import { TextInput } from '@astryxdesign/core/TextInput'
+import { AnimatePresence } from 'motion/react'
+import { assign, setup } from 'xstate'
+import type { DesignInspectorSidebarProps } from './DesignInspectorSidebar'
 import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { deleteNode, duplicateNode, patchNodeAttrs, patchNodeStyles, patchNodeText, patchToken, reorderNode, type DesignPin } from 'apex-core/design'
-import { ApexButton, EmptyState } from '@/components/ui'
+import { deleteNode, duplicateNode, patchNodeAttrs, patchNodeStyles, patchNodeText, patchToken, reorderNode, type DesignPin, type DesignSelection } from 'apex-core/design'
+import { ApexButton, EmptyState, Modal } from '@/components/ui'
 import type { DesignWorkspaceApi } from '@/hooks/useDesignWorkspace'
 import { Palette, Plus } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
@@ -14,6 +18,70 @@ import { DesignHeader } from './DesignHeader'
 import { designFloatingUiMachine } from './designFloatingUiMachine'
 import type { DesignToolMode } from './DesignArtboardFrame'
 import { designStyles } from './design.stylex'
+
+const modalMachine = setup({
+  types: {
+    context: {} as { file: string; selection: DesignSelection | null; slug: string; name: string },
+    events: {} as { type: 'RENAME'; file: string } | { type: 'PIN'; selection: DesignSelection } | { type: 'DELETE'; slug: string; name: string } | { type: 'CLOSE' },
+  },
+}).createMachine({
+  initial: 'closed',
+  context: { file: '', selection: null, slug: '', name: '' },
+  on: { CLOSE: { target: '.closed', actions: assign({ selection: null }) } },
+  states: {
+    closed: {
+      on: {
+        RENAME: { target: 'rename', actions: assign({ file: ({ event }) => event.file }) },
+        PIN: { target: 'pin', actions: assign({ selection: ({ event }) => event.selection }) },
+        DELETE: { target: 'delete', actions: assign({ slug: ({ event }) => event.slug, name: ({ event }) => event.name }) },
+      },
+    },
+    rename: {},
+    pin: {},
+    delete: {},
+  },
+})
+
+function DesignInputModal({ file, selection, close, submit }: { file: string; selection: DesignSelection | null; close(): void; submit(value: string): void }) {
+  const [value, setValue] = useState(selection ? '' : file)
+  const trimmed = value.trim()
+  const disabled = !trimmed || (!selection && trimmed === file)
+  const save = () => {
+    if (disabled) return
+    submit(trimmed)
+    close()
+  }
+  return (
+    <Modal
+      title={selection ? 'Add design pin note' : 'Rename frame'}
+      onClose={close}
+      footer={
+        <>
+          <ApexButton variant="quiet" onClick={close}>
+            Cancel
+          </ApexButton>
+          <ApexButton variant="primary" disabled={disabled} onClick={save}>
+            {selection ? 'Add pin' : 'Rename'}
+          </ApexButton>
+        </>
+      }
+    >
+      <TextInput
+        label={selection ? `Pin note for <${selection.tag}>` : 'Frame file name'}
+        width="100%"
+        hasAutoFocus
+        value={value}
+        onChange={setValue}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            save()
+          }
+        }}
+      />
+    </Modal>
+  )
+}
 
 export interface DesignPanelProps {
   design: DesignWorkspaceApi
@@ -38,15 +106,151 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   const paletteOpen = Boolean(design.activeWorkspace) && !palette.matches('rail')
   const [blockedExternalScripts, setBlockedExternalScripts] = useState<string[]>([])
 
+  const [modal, dispatch] = useMachine(modalMachine)
+  const closeModal = () => dispatch({ type: 'CLOSE' })
+  const { activeFile, bundles, applyHtmlEdit, setActiveFile, setSelection } = design
+  const activeFrame = design.activeWorkspace?.frames.find((frame) => frame.file === activeFile)
+  const selection = design.selection?.file === activeFile ? design.selection : null
   const activeBundle = design.activeFile ? design.bundles[design.activeFile] : undefined
+  const mutateActiveHtml = useCallback(
+    (file: string, mutator: (html: string) => string) => {
+      const bundle = bundles[file]
+      if (!bundle) return
+      const next = mutator(bundle.html)
+      if (next !== bundle.html) void applyHtmlEdit(file, next, true)
+    },
+    [bundles, applyHtmlEdit],
+  )
+
+  const onLiveText = useCallback<DesignInspectorSidebarProps['onLiveText']>(
+    (nodeId, text) => {
+      if (activeFile) canvasRef.current?.liveText(activeFile, nodeId, text)
+    },
+    [activeFile],
+  )
+  const onCommitText = useCallback<DesignInspectorSidebarProps['onCommitText']>(
+    (nodeId, text) => {
+      if (activeFile) mutateActiveHtml(activeFile, (h) => patchNodeText(h, nodeId, text))
+    },
+    [activeFile, mutateActiveHtml],
+  )
+  const onLiveStyle = useCallback<DesignInspectorSidebarProps['onLiveStyle']>(
+    (nodeId, styles) => {
+      if (activeFile) canvasRef.current?.liveStyle(activeFile, nodeId, styles)
+    },
+    [activeFile],
+  )
+  const onCommitStyle = useCallback<DesignInspectorSidebarProps['onCommitStyle']>(
+    (nodeId, styles) => {
+      if (activeFile) mutateActiveHtml(activeFile, (h) => patchNodeStyles(h, nodeId, styles))
+    },
+    [activeFile, mutateActiveHtml],
+  )
+  const onCommitAttr = useCallback<DesignInspectorSidebarProps['onCommitAttr']>(
+    (nodeId, attrs) => {
+      if (activeFile) mutateActiveHtml(activeFile, (h) => patchNodeAttrs(h, nodeId, attrs))
+    },
+    [activeFile, mutateActiveHtml],
+  )
+  const onPatchToken = useCallback<DesignInspectorSidebarProps['onPatchToken']>(
+    (name, value) => {
+      if (activeFile) mutateActiveHtml(activeFile, (h) => patchToken(h, name, value))
+    },
+    [activeFile, mutateActiveHtml],
+  )
+  const onSelectLayer = useCallback<DesignInspectorSidebarProps['onSelectLayer']>(
+    (nodeId) => {
+      if (activeFile) canvasRef.current?.selectNodeInFrame(activeFile, nodeId, true)
+    },
+    [activeFile],
+  )
+  const onDuplicateNode = useCallback<DesignInspectorSidebarProps['onDuplicateNode']>(
+    (nodeId) => {
+      if (activeFile) mutateActiveHtml(activeFile, (h) => duplicateNode(h, nodeId))
+    },
+    [activeFile, mutateActiveHtml],
+  )
+  const onDeleteNode = useCallback<DesignInspectorSidebarProps['onDeleteNode']>(
+    (nodeId) => {
+      if (activeFile) {
+        mutateActiveHtml(activeFile, (h) => deleteNode(h, nodeId))
+        setSelection(null)
+      }
+    },
+    [activeFile, mutateActiveHtml, setSelection],
+  )
+  const onReorderNode = useCallback<DesignInspectorSidebarProps['onReorderNode']>(
+    (nodeId, dir) => {
+      if (activeFile) mutateActiveHtml(activeFile, (h) => reorderNode(h, nodeId, dir))
+    },
+    [activeFile, mutateActiveHtml],
+  )
+
+  const handleRenameFrame = useCallback((file: string) => dispatch({ type: 'RENAME', file }), [dispatch])
+  const handlePinSelected = useCallback(() => {
+    if (selection) dispatch({ type: 'PIN', selection })
+  }, [selection, dispatch])
+
+  const submitModal = (note: string) => {
+    const sel = modal.context.selection
+    if (!sel) {
+      void design.renameFrame(modal.context.file, note)
+      return
+    }
+    design.addPin({
+      file: sel.file,
+      nodeId: sel.nodeId,
+      tag: sel.tag,
+      selector: sel.selector,
+      lines: sel.lines,
+      text: sel.text,
+      html: sel.html,
+      styles: sel.styles,
+      note: note.trim(),
+      x: Math.round(sel.rect ? sel.rect.x + sel.rect.width : 20),
+      y: Math.round(sel.rect ? sel.rect.y : 20),
+      rect: sel.rect,
+    })
+    send({ type: 'OPEN', tab: 'pins' })
+  }
+
+  const selectFrame = useCallback(
+    (file: string) => {
+      if (file !== activeFile) setSelection(null)
+      setActiveFile(file)
+    },
+    [activeFile, setActiveFile, setSelection],
+  )
+
+  const handleClickPin = useCallback(
+    (pin: DesignPin) => {
+      selectFrame(pin.file)
+      canvasRef.current?.selectNodeInFrame(pin.file, pin.nodeId, true)
+      send({ type: 'OPEN', tab: 'pins' })
+    },
+    [selectFrame, send],
+  )
+
   // Keyboard shortcuts scoped while Design panel is mounted
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableTarget(e.target)) return
+      if (e.defaultPrevented || e.isComposing || isEditableTarget(e.target) || !modal.matches('closed')) return
+      const target = e.target as Element | null
+      if (target?.closest?.('[role="menu"], [role="separator"], [role="radiogroup"], dialog')) return
+      const inDesign = !target?.nodeType || target === ownerWindow.document.body || rootRef.current?.contains(target)
       const mod = e.metaKey || e.ctrlKey
       const key = e.key
       const lower = key.toLowerCase()
-      if (mod && lower === 'z' && !e.shiftKey) {
+      if (activeFrame && inDesign && !e.altKey && !e.shiftKey && ((mod && lower === 'd') || (!mod && (key === 'Delete' || key === 'Backspace')))) {
+        e.preventDefault()
+        if (e.repeat) return
+        if (selection) {
+          if (!selection.nodeId || selection.dynamic) return
+          if (mod) onDuplicateNode(selection.nodeId)
+          else onDeleteNode(selection.nodeId)
+        } else if (mod) void design.duplicateFrame(activeFrame.file)
+        else void design.deleteFrame(activeFrame.file)
+      } else if (mod && lower === 'z' && !e.shiftKey) {
         if (design.canUndo) {
           e.preventDefault()
           void design.undo()
@@ -67,7 +271,15 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
         canvasRef.current?.resetZoom()
       } else if (!mod && !e.altKey) {
         const focusedInside = Boolean(rootRef.current && ownerWindow.document.activeElement && rootRef.current.contains(ownerWindow.document.activeElement))
-        if (key === 'Escape') {
+        if (inDesign && design.activeWorkspace && !e.shiftKey && (lower === 'v' || lower === 'c' || lower === 'r')) {
+          e.preventDefault()
+          setMode(lower === 'v' ? 'select' : lower === 'c' ? 'annotate' : 'preview')
+        } else if (inDesign && activeFrame && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) {
+          e.preventDefault()
+          const step = e.shiftKey ? 10 : 1
+          const delta = key === 'ArrowLeft' || key === 'ArrowUp' ? -step : step
+          void design.updateFrame(activeFrame.file, key === 'ArrowLeft' || key === 'ArrowRight' ? { x: activeFrame.x + delta } : { y: activeFrame.y + delta })
+        } else if (key === 'Escape') {
           design.setSelection(null)
         } else if (focusedInside && (key === '=' || key === '+')) {
           e.preventDefault()
@@ -83,59 +295,47 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
     }
     ownerWindow.addEventListener('keydown', onKeyDown)
     return () => ownerWindow.removeEventListener('keydown', onKeyDown)
-  }, [design, ownerWindow])
-
-  const mutateActiveHtml = useCallback(
-    (file: string, mutator: (html: string) => string) => {
-      const bundle = design.bundles[file]
-      if (!bundle) return
-      const next = mutator(bundle.html)
-      if (next !== bundle.html) void design.applyHtmlEdit(file, next, true)
-    },
-    [design],
-  )
-
-  const handleRenameFrame = useCallback(
-    (file: string) => {
-      const next = ownerWindow.prompt('Rename frame file:', file)
-      if (next && next.trim() && next.trim() !== file) {
-        void design.renameFrame(file, next.trim())
-      }
-    },
-    [design, ownerWindow],
-  )
-
-  const handlePinSelected = () => {
-    const sel = design.selection
-    if (!sel) return
-    const note = ownerWindow.prompt(`Add design pin note for <${sel.tag}>:`, '')
-    if (!note || !note.trim()) return
-    design.addPin({
-      file: sel.file,
-      nodeId: sel.nodeId,
-      tag: sel.tag,
-      selector: sel.selector,
-      lines: sel.lines,
-      text: sel.text,
-      html: sel.html,
-      styles: sel.styles,
-      note: note.trim(),
-      x: Math.round(sel.rect ? sel.rect.x + sel.rect.width : 20),
-      y: Math.round(sel.rect ? sel.rect.y : 20),
-      rect: sel.rect,
-    })
-    send({ type: 'OPEN', tab: 'pins' })
-  }
-
-  const handleClickPin = (pin: DesignPin) => {
-    design.setActiveFile(pin.file)
-    if (pin.nodeId) canvasRef.current?.selectNodeInFrame(pin.file, pin.nodeId, true)
-    send({ type: 'OPEN', tab: 'pins' })
-  }
+  }, [design, ownerWindow, activeFrame, selection, onDuplicateNode, onDeleteNode, modal])
 
   return (
     <div ref={rootRef} {...stylex.props(focus.panel, designStyles.root)} data-testid="design-panel">
-      <DesignHeader design={design} onRevealPath={onRevealPath} paletteOpen={paletteOpen} onToggle={() => send({ type: paletteOpen ? 'CLOSE' : 'OPEN' })} />
+      <DesignHeader
+        design={design}
+        onDeleteWorkspace={(slug, name) => dispatch({ type: 'DELETE', slug, name })}
+        onRevealPath={onRevealPath}
+        paletteOpen={paletteOpen}
+        onToggle={() => send({ type: paletteOpen ? 'CLOSE' : 'OPEN' })}
+      />
+      <AnimatePresence initial={false}>
+        {modal.matches('delete') && (
+          <Modal
+            key="delete"
+            title="Delete design workspace?"
+            onClose={closeModal}
+            footer={
+              <>
+                <ApexButton variant="quiet" onClick={closeModal}>
+                  Cancel
+                </ApexButton>
+                <ApexButton
+                  variant="danger"
+                  onClick={() => {
+                    closeModal()
+                    void design.deleteWorkspace(modal.context.slug)
+                  }}
+                >
+                  Delete
+                </ApexButton>
+              </>
+            }
+          >
+            Delete “{modal.context.name}” and all its files? This cannot be undone.
+          </Modal>
+        )}
+        {(modal.matches('rename') || modal.matches('pin')) && (
+          <DesignInputModal key={modal.value} file={modal.context.file} selection={modal.context.selection} close={closeModal} submit={submitModal} />
+        )}
+      </AnimatePresence>
       {blockedExternalScripts.length > 0 ? (
         <div {...stylex.props(designStyles.bannerWarning)} role="status">
           Blocked {blockedExternalScripts.length} remote script{blockedExternalScripts.length === 1 ? '' : 's'} for offline sandbox safety ({blockedExternalScripts[0]}).
@@ -151,11 +351,11 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             bundles={design.bundles}
             imageAssets={design.imageAssets}
             mode={mode}
-            selection={design.selection}
+            selection={selection}
             pins={design.pins}
             zoom={zoom}
             onZoomChange={setZoom}
-            onSelectFrame={(file) => design.setActiveFile(file)}
+            onSelectFrame={selectFrame}
             onUpdateFrame={(file, patch) => void design.updateFrame(file, patch)}
             onRenameFrame={handleRenameFrame}
             onDuplicateFrame={(file) => void design.duplicateFrame(file)}
@@ -174,51 +374,29 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             onExternalScripts={setBlockedExternalScripts}
           />
           <div {...stylex.props(designStyles.overlays)}>
-            <DesignFloatingHud mode={mode} onMode={setMode} zoom={zoom} canvas={canvasRef} pinCount={design.pins.length} />
+            <DesignFloatingHud hasActiveFrame={Boolean(activeFrame)} mode={mode} onMode={setMode} zoom={zoom} canvas={canvasRef} pinCount={design.pins.length} />
             <DesignFloatingPalette
               state={palette}
               send={send}
               activeFile={design.activeFile}
               html={activeBundle?.html}
-              selection={design.selection}
+              selection={selection}
               pins={design.pins}
-              onLiveText={(nodeId, text) => {
-                if (design.activeFile) canvasRef.current?.liveText(design.activeFile, nodeId, text)
-              }}
-              onCommitText={(nodeId, text) => {
-                if (design.activeFile) mutateActiveHtml(design.activeFile, (h) => patchNodeText(h, nodeId, text))
-              }}
-              onLiveStyle={(nodeId, styles) => {
-                if (design.activeFile) canvasRef.current?.liveStyle(design.activeFile, nodeId, styles)
-              }}
-              onCommitStyle={(nodeId, styles) => {
-                if (design.activeFile) mutateActiveHtml(design.activeFile, (h) => patchNodeStyles(h, nodeId, styles))
-              }}
-              onCommitAttr={(nodeId, attrs) => {
-                if (design.activeFile) mutateActiveHtml(design.activeFile, (h) => patchNodeAttrs(h, nodeId, attrs))
-              }}
-              onPatchToken={(name, value) => {
-                if (design.activeFile) mutateActiveHtml(design.activeFile, (h) => patchToken(h, name, value))
-              }}
-              onSelectLayer={(nodeId) => {
-                if (design.activeFile) canvasRef.current?.selectNodeInFrame(design.activeFile, nodeId, true)
-              }}
-              onDuplicateNode={(nodeId) => {
-                if (design.activeFile) mutateActiveHtml(design.activeFile, (h) => duplicateNode(h, nodeId))
-              }}
-              onDeleteNode={(nodeId) => {
-                if (design.activeFile) {
-                  mutateActiveHtml(design.activeFile, (h) => deleteNode(h, nodeId))
-                  design.setSelection(null)
-                }
-              }}
-              onReorderNode={(nodeId, dir) => {
-                if (design.activeFile) mutateActiveHtml(design.activeFile, (h) => reorderNode(h, nodeId, dir))
-              }}
+              onLiveText={onLiveText}
+              onCommitText={onCommitText}
+              onLiveStyle={onLiveStyle}
+              onCommitStyle={onCommitStyle}
+              onCommitAttr={onCommitAttr}
+              onPatchToken={onPatchToken}
+              onSelectLayer={onSelectLayer}
+              onDuplicateNode={onDuplicateNode}
+              onDeleteNode={onDeleteNode}
+              onReorderNode={onReorderNode}
+              onClickPin={handleClickPin}
               onPinSelected={handlePinSelected}
               onUpdatePinNote={design.updatePinNote}
               onRemovePin={design.removePin}
-              onClearPins={() => design.clearPins()}
+              onClearPins={design.clearPins}
               onSendPinsToChat={design.requestSend}
             />
           </div>

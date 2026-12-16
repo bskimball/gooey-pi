@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events'
+import type { WatchListener } from 'node:fs'
+import { WorkspaceFileWatcher } from '../../apps/desktop/electron/main/workspace-watch'
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import * as filesystem from 'node:fs/promises'
 import { lstat, realpath } from 'node:fs/promises'
@@ -559,6 +562,161 @@ describe('ProjectService file listing', () => {
     expect(await filesystem.readFile(file, 'utf8')).toBe('private')
   })
 
+  it('creates, renames, and deletes files and folders within an authorized project', async () => {
+    const { root, service, store } = setup()
+    const now = new Date().toISOString()
+    await store.update((state) => {
+      state.projects.push({
+        id: 'crud-project',
+        harness: 'pi',
+        name: 'CRUD Project',
+        path: root,
+        folders: [root],
+        primaryFolder: root,
+        pinned: false,
+        createdAt: now,
+        lastOpenedAt: now,
+        folderIdentities: identities(root),
+      })
+    })
+
+    const createdDir = await service.createDirectory(root, 'src/utils')
+    expect(createdDir.path).toBe('src/utils')
+    expect((await filesystem.stat(join(root, 'src', 'utils'))).isDirectory()).toBe(true)
+
+    const createdFile = await service.createFile(root, 'src/utils/helper.ts', 'export const n = 1\n')
+    expect(createdFile.path).toBe('src/utils/helper.ts')
+    expect(await filesystem.readFile(join(root, 'src', 'utils', 'helper.ts'), 'utf8')).toBe('export const n = 1\n')
+
+    // Returned revision works directly for subsequent edits.
+    const saved = await service.writeTextFile(root, createdFile.path, 'export const n = 2\n', createdFile.revision)
+    expect(saved.path).toBe('src/utils/helper.ts')
+
+    // Duplicate create is rejected.
+    await expect(service.createFile(root, 'src/utils/helper.ts', '')).rejects.toThrow(/already exists/)
+    await expect(service.createDirectory(root, 'src/utils')).rejects.toThrow(/already exists/)
+
+    // Rename file.
+    const renamedFile = await service.renamePath(root, 'src/utils/helper.ts', 'src/utils/math.ts')
+    expect(renamedFile).toMatchObject({ oldPath: 'src/utils/helper.ts', path: 'src/utils/math.ts', type: 'file' })
+    expect(await filesystem.readFile(join(root, 'src', 'utils', 'math.ts'), 'utf8')).toBe('export const n = 2\n')
+
+    // Rename folder (and reject moving folder into itself).
+    await expect(service.renamePath(root, 'src/utils', 'src/utils/nested')).rejects.toThrow(/into itself/)
+    const renamedDir = await service.renamePath(root, 'src/utils', 'src/lib')
+    expect(renamedDir).toMatchObject({ oldPath: 'src/utils', path: 'src/lib', type: 'directory' })
+    expect(await filesystem.readFile(join(root, 'src', 'lib', 'math.ts'), 'utf8')).toBe('export const n = 2\n')
+
+    // Delete file and non-empty directory.
+    expect(await service.deletePath(root, 'src/lib/math.ts')).toEqual({ path: 'src/lib/math.ts', type: 'file' })
+    await expect(filesystem.stat(join(root, 'src', 'lib', 'math.ts'))).rejects.toThrow()
+    expect(await service.deletePath(root, 'src')).toEqual({ path: 'src', type: 'directory' })
+    await expect(filesystem.stat(join(root, 'src'))).rejects.toThrow()
+  })
+
+  it('duplicates files and folders with exclusive numbered names and skips links and Git metadata', async () => {
+    const { root, service } = setup()
+    const canonical = realpathSync(root)
+    const authorize = vi.spyOn(service, 'authorizeCwd').mockResolvedValue(canonical)
+    mkdirSync(join(root, 'src', 'deep', '.git'), { recursive: true })
+    symlinkSync(root, join(root, 'src', 'cycle'), process.platform === 'win32' ? 'junction' : 'dir')
+    for (const [name, copy, second] of [
+      ['foo.tsx', 'foo copy.tsx', 'foo copy 2.tsx'],
+      ['.env', '.env copy', '.env copy 2'],
+      ['Makefile', 'Makefile copy', 'Makefile copy 2'],
+    ]) {
+      writeFileSync(join(root, 'src', 'deep', name), name)
+      const sourcePath = 'src/deep/' + name
+      const first = await service.duplicatePath(root, sourcePath)
+      expect(first).toEqual({ sourcePath, path: 'src/deep/' + copy, fullPath: join(canonical, 'src', 'deep', copy), type: 'file' })
+      writeFileSync(first.fullPath, 'keep')
+      const next = await service.duplicatePath(root, sourcePath)
+      expect(next.path).toBe('src/deep/' + second)
+      expect(await filesystem.readFile(next.fullPath, 'utf8')).toBe(name)
+      expect(await filesystem.readFile(first.fullPath, 'utf8')).toBe('keep')
+    }
+    const folder = await service.duplicatePath(root, 'src')
+    expect(folder).toMatchObject({ sourcePath: 'src', path: 'src copy', type: 'directory' })
+    expect(await filesystem.readdir(folder.fullPath)).toEqual(['deep'])
+    expect(await filesystem.readdir(join(folder.fullPath, 'deep'))).not.toContain('.git')
+    expect(await filesystem.readFile(join(folder.fullPath, 'deep', '.env'), 'utf8')).toBe('.env')
+    expect((await service.duplicatePath(root, 'src')).path).toBe('src copy 2')
+    authorize.mockResolvedValueOnce(canonical).mockRejectedValueOnce(new Error('revoked'))
+    await expect(service.duplicatePath(root, 'src')).rejects.toThrow('revoked')
+    expect(await filesystem.readdir(root)).not.toContain('src copy 3')
+  })
+
+  it('rejects a source replaced with a link during the second authorization', async () => {
+    const { root, service } = setup()
+    const canonical = realpathSync(root)
+    const source = join(root, 'src')
+    const outside = join(root, '..', 'external')
+    mkdirSync(source)
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'secret'), 'private')
+    vi.spyOn(service, 'authorizeCwd').mockResolvedValueOnce(canonical).mockImplementationOnce(async () => {
+      renameSync(source, join(root, 'moved'))
+      symlinkSync(outside, source, process.platform === 'win32' ? 'junction' : 'dir')
+      return canonical
+    })
+    await expect(service.duplicatePath(root, 'src')).rejects.toThrow(/path changed/)
+    expect(await filesystem.readdir(root)).not.toContain('src copy')
+  })
+
+  it('rejects file/folder mutations outside the workspace, through symlinks, on root, or inside .git', async () => {
+    const { root, service, store } = setup()
+    const outside = join(root, '..', 'outside-crud')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'secret.txt'), 'private')
+    symlinkSync(outside, join(root, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    writeFileSync(join(root, 'keep.txt'), 'keep')
+
+    // Unauthorized project fails before touching disk.
+    await expect(service.createFile(root, 'unauth.txt', '')).rejects.toThrow(/not inside/)
+    await expect(service.createDirectory(root, 'unauth-dir')).rejects.toThrow(/not inside/)
+    await expect(service.renamePath(root, 'keep.txt', 'moved.txt')).rejects.toThrow(/not inside/)
+    await expect(service.duplicatePath(root, 'keep.txt')).rejects.toThrow(/not inside/)
+    await expect(service.deletePath(root, 'keep.txt')).rejects.toThrow(/not inside/)
+
+    const now = new Date().toISOString()
+    await store.update((state) => {
+      state.projects.push({
+        id: 'secure-crud',
+        harness: 'pi',
+        name: 'Secure CRUD',
+        path: root,
+        folders: [root],
+        primaryFolder: root,
+        pinned: false,
+        createdAt: now,
+        lastOpenedAt: now,
+        folderIdentities: identities(root),
+      })
+    })
+
+    for (const badPath of ['../outside-crud/pwn.txt', join(outside, 'pwn.txt'), 'escape/pwn.txt', 'escape/sub/pwn.txt']) {
+      await expect(service.createFile(root, badPath, 'x')).rejects.toThrow(/outside/)
+      await expect(service.createDirectory(root, badPath)).rejects.toThrow(/outside/)
+    }
+    await expect(service.renamePath(root, 'keep.txt', '../outside-crud/keep.txt')).rejects.toThrow(/outside/)
+    await expect(service.renamePath(root, 'keep.txt', 'escape/keep.txt')).rejects.toThrow(/outside/)
+    await expect(service.deletePath(root, '../outside-crud/secret.txt')).rejects.toThrow(/outside/)
+    await expect(service.deletePath(root, 'escape/secret.txt')).rejects.toThrow(/outside/)
+    await expect(service.duplicatePath(root, '../outside-crud/secret.txt')).rejects.toThrow(/outside/)
+    await expect(service.duplicatePath(root, 'escape/secret.txt')).rejects.toThrow(/outside/)
+    await expect(service.duplicatePath(root, 'escape')).rejects.toThrow(/Symbolic links/)
+    await expect(service.duplicatePath(root, '.')).rejects.toThrow(/workspace root/)
+    await expect(service.duplicatePath(root, '.git')).rejects.toThrow(/\.git/)
+    await expect(service.deletePath(root, 'escape')).rejects.toThrow(/Symbolic links/)
+    await expect(service.renamePath(root, 'escape', 'escape2')).rejects.toThrow(/Symbolic links/)
+    await expect(service.deletePath(root, '.')).rejects.toThrow(/workspace root/)
+    await expect(service.createFile(root, '.git/hooks/evil', 'x')).rejects.toThrow(/\.git/)
+    await expect(service.deletePath(root, '.git')).rejects.toThrow(/\.git/)
+
+    expect(await filesystem.readFile(join(outside, 'secret.txt'), 'utf8')).toBe('private')
+    expect(await filesystem.readFile(join(root, 'keep.txt'), 'utf8')).toBe('keep')
+  })
+
   it('reads authorized current UTF-8 text with explicit truncation and rejects escaped or binary paths', async () => {
     const { root, service, store } = setup()
     const outside = join(root, '..', 'outside'); mkdirSync(outside)
@@ -606,6 +764,10 @@ describe('ProjectService file listing', () => {
   it('lists project files while excluding generated trees and symlinks', async () => {
     const { root, service, store } = setup()
     mkdirSync(join(root, 'src')); mkdirSync(join(root, '.git')); mkdirSync(join(root, 'node_modules')); mkdirSync(join(root, 'vendor')); mkdirSync(join(root, 'release'))
+    for (const name of ['.turbo', '.cache', '.parcel-cache', '.vite', '.nuxt', '.output', '.svelte-kit',
+      '.pytest_cache', '__pycache__', '.mypy_cache', '.ruff_cache', '.tox', 'target', '.gradle']) {
+      mkdirSync(join(root, 'src', name))
+    }
     writeFileSync(join(root, 'README.md'), 'read me')
     writeFileSync(join(root, 'src', 'index.ts'), 'export {}')
     writeFileSync(join(root, '.git', 'config'), 'private metadata')
@@ -621,11 +783,40 @@ describe('ProjectService file listing', () => {
     expect(await service.listFiles(root)).toEqual({
       entries: [
         { path: 'src', type: 'directory' },
-        { path: 'src/index.ts', type: 'file' },
         { path: 'README.md', type: 'file' },
+        { path: 'src/index.ts', type: 'file' },
       ],
       skipped: 0,
     })
+  })
+
+  it('reads up to eight sibling directories concurrently and merges results in breadth-first order', async () => {
+    const { root, service } = setup()
+    vi.spyOn(service, 'authorizeReadOnlyCwd').mockResolvedValue(root)
+    const names = Array.from('abcdefghi')
+    for (const name of names) {
+      mkdirSync(join(root, name))
+      writeFileSync(join(root, name, 'file'), name)
+    }
+    const read = filesystem.readdir
+    let active = 0
+    let peak = 0
+    const spy = vi.spyOn(filesystem, 'readdir').mockImplementation((async (...args: Parameters<typeof read>) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (args[0] === join(root, 'a')) await new Promise((resolve) => setTimeout(resolve, 10))
+        return await read(...args)
+      } finally {
+        active--
+      }
+    }) as typeof read)
+    try {
+      const listing = await service.listFiles(root)
+      expect(peak).toBe(8)
+      expect(listing.entries.map((entry) => entry.path)).toEqual([...names, ...names.map((name) => name + '/file')])
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('skips unreadable directories and reports how many were skipped', async () => {
@@ -670,8 +861,8 @@ describe('ProjectService file listing', () => {
     expect(listing).toEqual({
       entries: [
         { path: 'src', type: 'directory' },
-        { path: 'src/main.ts', type: 'file' },
         { path: 'README.md', type: 'file' },
+        { path: 'src/main.ts', type: 'file' },
       ],
       skipped: 0,
     })
@@ -1313,5 +1504,80 @@ describe('ProjectService script discovery', () => {
       { name: 'build', command: 'make build' },
       { name: 'test', command: 'make test' },
     ])
+  })
+})
+
+describe('WorkspaceFileWatcher', () => {
+  function setupWatcher() {
+    const handles: Array<{ change: WatchListener<string>; events: EventEmitter; close: () => void }> = []
+    const watchFactory = vi.fn((root: string, _options: unknown, change: WatchListener<string>) => {
+      if (root === 'unsupported') throw new Error('recursive watch unavailable')
+      const events = new EventEmitter()
+      const close = vi.fn()
+      handles.push({ change, events, close })
+      return Object.assign(events, { close })
+    })
+    return { watcher: new WorkspaceFileWatcher({ watchFactory }), handles, watchFactory }
+  }
+
+  it('debounces per owner and canonical root, filters generated paths, and cancels pending notifications', async () => {
+    vi.useFakeTimers()
+    const { watcher, handles, watchFactory } = setupWatcher()
+    const send = vi.fn()
+    const authorize = async (root: string) => {
+      if (root === 'missing') throw new Error('missing')
+      return root === 'alias' ? 'repo' : root
+    }
+    try {
+      await watcher.watch(1, ['missing', 'unsupported', 'alias', 'repo', 'other'], authorize, send)
+      await watcher.watch(2, ['repo'], authorize, send)
+      expect(watchFactory).toHaveBeenCalledWith('repo', { recursive: true, persistent: false }, expect.any(Function))
+      expect(handles).toHaveLength(3)
+      const [first, other, second] = handles
+      first.change('rename', 'src/node_modules/file')
+      first.change('change', 'pkg\\.turbo\\file')
+      vi.advanceTimersByTime(200)
+      expect(send).not.toHaveBeenCalled()
+      first.change('rename', 'src/file')
+      other.change('change', null)
+      vi.advanceTimersByTime(100)
+      first.change('change', 'src/file')
+      vi.advanceTimersByTime(100)
+      expect(send.mock.calls).toEqual([[{ root: 'other' }]])
+      vi.advanceTimersByTime(100)
+      expect(send.mock.calls).toEqual([[{ root: 'other' }], [{ root: 'alias' }]])
+      for (const handle of handles) handle.change('change', 'file')
+      await watcher.watch(1, ['repo'], authorize, send)
+      expect(other.close).toHaveBeenCalledOnce()
+      expect(first.close).not.toHaveBeenCalled()
+      watcher.release(1)
+      expect(first.close).toHaveBeenCalledOnce()
+      expect(second.close).not.toHaveBeenCalled()
+      watcher.dispose()
+      expect(second.close).toHaveBeenCalledOnce()
+      vi.runAllTimers()
+      expect(send).toHaveBeenCalledTimes(2)
+    } finally {
+      watcher.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards stale authorizations and removes failed watchers so a later watch can retry', async () => {
+    const { watcher, handles } = setupWatcher()
+    const pending = deferred<string>()
+    const send = vi.fn()
+    const stale = watcher.watch(1, ['stale'], () => pending.promise, send)
+    const released = watcher.watch(2, ['gone'], () => pending.promise, send)
+    watcher.release(2)
+    await watcher.watch(1, ['current'], async (root) => root, send)
+    pending.resolve('stale')
+    await Promise.all([stale, released])
+    expect(handles).toHaveLength(1)
+    handles[0].events.emit('error', new Error('watch failed'))
+    expect(handles[0].close).toHaveBeenCalledOnce()
+    await watcher.watch(1, ['current'], async (root) => root, send)
+    expect(handles).toHaveLength(2)
+    watcher.dispose()
   })
 })

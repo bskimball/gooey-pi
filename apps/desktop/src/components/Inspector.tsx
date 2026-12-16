@@ -32,10 +32,10 @@ import { ArrowsInSimple, ArrowsOutSimple, SidebarRight } from "./icons";
 import { BrowserPanel } from "./inspector/BrowserPanel";
 import { ChangesPanel } from "./inspector/ChangesPanel";
 import { DesignPanel } from "./inspector/design/DesignPanel";
-import { useMachine } from "@xstate/react";
+import { useActorRef } from "@xstate/react";
 import { EditorPanel, type EditorSelectionContext } from "./inspector/EditorPanel";
 import { editorPanelMachine, type EditorActions, type EditorActor, type EditorRequest } from "./inspector/editorPanelMachine";
-import { FilesPanel } from "./inspector/FilesPanel";
+import { FilesPanel, type FilesPanelViewState } from "./inspector/FilesPanel";
 import { SpecialistsPanel } from "./inspector/SpecialistsPanel";
 import { SummaryPanel } from "./inspector/SummaryPanel";
 import { createReadinessSelector } from "./inspector/readiness";
@@ -104,6 +104,8 @@ export interface InspectorProps extends EditorActions {
 		action: "back" | "forward" | "reload",
 	): void;
 	agentBrowserExtension?: ExtensionTabControls;
+	onMentionInChat?(path: string): void;
+	onNotify?(message: string): void;
 	onRefreshGit(): Promise<void> | void;
 	onOpenExternal(url: string): void;
 	onRevealPath(path: string): void;
@@ -157,22 +159,22 @@ function SlidePane({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivEl
 /** Memoized so streaming transcript updates (which this component no longer consumes outside the Summary tab) do not re-render the inspector shell. */
 export const Inspector = memo(function Inspector(props: InspectorProps) {
 	const { editorFileRequest, onEditorFileRequestHandled, project, harness, cwd } = props;
-	const [, sendEditor, editor] = useMachine(editorPanelMachine);
+	const editor = useActorRef(editorPanelMachine);
 	const editorHarness = project?.harness ?? harness ?? "pi";
 	const projectKey = JSON.stringify([editorHarness, project?.id, cwd ?? project?.primaryFolder]);
 	useLayoutEffect(() => {
-		sendEditor({ type: "SYNC_PROJECT", projectKey });
-	}, [projectKey, sendEditor]);
+		editor.send({ type: "SYNC_PROJECT", projectKey });
+	}, [projectKey, editor]);
 	useLayoutEffect(() => {
 		if (!editorFileRequest) return;
-		sendEditor({ type: "OPEN_FILE", file: editorFileRequest });
+		editor.send({ type: "OPEN_FILE", file: editorFileRequest });
 		onEditorFileRequestHandled?.(editorFileRequest.id);
-	}, [editorFileRequest, onEditorFileRequestHandled, sendEditor]);
+	}, [editorFileRequest, onEditorFileRequestHandled, editor]);
 
 	return <InspectorContent {...props} editor={editor} />;
 });
 
-// Only the editor subscribes to buffer changes inside this memoized shell.
+// Child panels subscribe to the editor state they need.
 const InspectorContent = memo(function InspectorContent({
 	activeTab,
 	editorBridge,
@@ -217,6 +219,8 @@ const InspectorContent = memo(function InspectorContent({
 	previewPointerEvent,
 	onNavigateAgentTab,
 	agentBrowserExtension,
+	onMentionInChat,
+	onNotify,
 	onRefreshGit,
 	onOpenExternal,
 	onRevealPath,
@@ -255,6 +259,7 @@ const InspectorContent = memo(function InspectorContent({
 	const [shellViewport, setShellViewport] = useState<HTMLDivElement | null>(null);
 	const [shellAnimating, setShellAnimating] = useState(false);
 	const [shellSettledVisible, setShellSettledVisible] = useState(visible);
+	const filesViewState = useRef(new Map<string, FilesPanelViewState>());
 	const shellVisibleRef = useRef(visible);
 	shellVisibleRef.current = visible;
 	const shellSliding = !reducedMotion && !instantShell && (shellAnimating || shellSettledVisible !== visible);
@@ -407,6 +412,10 @@ const InspectorContent = memo(function InspectorContent({
 						) : null}
 						{activeTab === "files" ? (
 							<FilesPanel
+								viewStateCache={filesViewState.current}
+								editorActor={editor}
+								onMentionInChat={onMentionInChat}
+								onNotify={onNotify}
 								onOpenInEditor={onOpenInEditor}
 								onOpenInVsCode={onOpenInVsCode}
 								project={project}
@@ -414,6 +423,10 @@ const InspectorContent = memo(function InspectorContent({
 								platform={platform}
 								onOpen={handleOpenFile}
 								onReveal={onRevealPath}
+								onGrantProject={onGrantProject}
+								onRefreshGit={onRefreshGit}
+								onPathRenamed={(event) => editor.send({ type: "PATH_RENAMED", ...event })}
+								onPathDeleted={(event) => editor.send({ type: "PATH_DELETED", ...event })}
 							/>
 						) : null}
 						{activeTab === "editor" ? (

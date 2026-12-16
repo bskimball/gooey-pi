@@ -48,6 +48,7 @@ describe('useDesignWorkspace root watching', () => {
       root.unmount()
     })
     container.remove()
+    vi.useRealTimers()
   })
 
   function setupHarness(initialWorkspaces: DesignWorkspaceInfo[] = []) {
@@ -61,6 +62,11 @@ describe('useDesignWorkspace root watching', () => {
     }))
     const readWorkspace = vi.fn(async (_cwd: string | undefined, slug: string) => workspaces.find((ws) => ws.slug === slug) ?? null)
     const readBundle = vi.fn(async (_cwd: string | undefined, _slug: string, file: string) => makeBundle(file))
+    const readImageAsset = vi.fn(async () => ({ mime: 'image/png', data: 'png' }))
+    const addFrame = vi.fn<NonNullable<ApexApi['design']>['addFrame']>()
+    const deleteFrame = vi.fn<NonNullable<ApexApi['design']>['deleteFrame']>()
+    const duplicateFrame = vi.fn<NonNullable<ApexApi['design']>['duplicateFrame']>()
+    const renameFrame = vi.fn<NonNullable<ApexApi['design']>['renameFrame']>()
     const reportState = vi.fn(async () => undefined)
     const onEvent = vi.fn((cb: (event: DesignBridgeEvent) => void) => {
       listeners.add(cb)
@@ -74,7 +80,11 @@ describe('useDesignWorkspace root watching', () => {
         listWorkspaces,
         readWorkspace,
         readBundle,
-        readImageAsset: vi.fn(),
+        readImageAsset,
+        addFrame,
+        deleteFrame,
+        duplicateFrame,
+        renameFrame,
         watchWorkspace,
         reportState,
         onEvent,
@@ -106,9 +116,133 @@ describe('useDesignWorkspace root watching', () => {
       emit: (event: DesignBridgeEvent) => {
         for (const listener of listeners) listener(event)
       },
-      mocks: { watchWorkspace, listWorkspaces, readWorkspace, readBundle, reportState, onOpenDesignTab, onCloseDesignTab },
+      mocks: {
+        watchWorkspace, listWorkspaces, readWorkspace, readBundle, readImageAsset, reportState, onOpenDesignTab, onCloseDesignTab,
+        addFrame, deleteFrame, duplicateFrame, renameFrame,
+      },
     }
   }
+
+  function mixedWorkspace() {
+    const ws = makeWorkspace('first')
+    ws.frames.push({ ...ws.frames[0], file: 'logo.png', kind: 'image' })
+    return ws
+  }
+
+  it('refreshes metadata alone for frame updates and reloads contents for disk edits without listing workspaces', async () => {
+    const ws = mixedWorkspace()
+    const { Harness, mocks, getApi, setWorkspaces, emit } = setupHarness([ws])
+    act(() => root.render(<Harness isOpen />))
+    await flush()
+    vi.clearAllMocks()
+    const updated = { ...ws, frames: ws.frames.map((frame) => ({ ...frame, x: 25 })) }
+    setWorkspaces([updated])
+    act(() => emit({ type: 'workspace-changed', workspace: ws.slug, reason: 'frame-updated' }))
+    await flush()
+    expect(getApi().activeWorkspace).toEqual(updated)
+    expect(getApi().workspaces).toEqual([updated])
+    expect(mocks.readWorkspace).toHaveBeenCalledTimes(1)
+    expect(mocks.readBundle).not.toHaveBeenCalled()
+    expect(mocks.readImageAsset).not.toHaveBeenCalled()
+
+    act(() => emit({ type: 'workspace-changed', workspace: ws.slug, reason: 'disk-changed' }))
+    await flush()
+    expect(mocks.readWorkspace).toHaveBeenCalledTimes(2)
+    expect(mocks.readBundle).toHaveBeenCalledTimes(1)
+    expect(mocks.readImageAsset).toHaveBeenCalledTimes(1)
+    expect(mocks.listWorkspaces).not.toHaveBeenCalled()
+  })
+
+  it('loads only an added frame and prunes it on delete, including bridge notifications', async () => {
+    const ws = mixedWorkspace()
+    const { Harness, mocks, getApi, setWorkspaces, emit } = setupHarness([ws])
+    act(() => root.render(<Harness isOpen />))
+    await flush()
+    vi.clearAllMocks()
+    const frame = { ...ws.frames[0], file: 'extra.html' }
+    const workspace = { ...ws, frames: [...ws.frames, frame] }
+    mocks.addFrame.mockResolvedValue({ workspace, frame })
+    setWorkspaces([workspace])
+    await act(async () => {
+      await getApi().addFrame()
+      emit({ type: 'workspace-changed', workspace: ws.slug, reason: 'frame-added' })
+    })
+    expect(getApi().bundles[frame.file]).toEqual(makeBundle(frame.file))
+    expect(mocks.readBundle).toHaveBeenCalledWith('C:\\repo', ws.slug, frame.file)
+    mocks.deleteFrame.mockResolvedValue(ws)
+    setWorkspaces([ws])
+    await act(async () => {
+      await getApi().deleteFrame(frame.file)
+      emit({ type: 'workspace-changed', workspace: ws.slug, reason: 'frame-deleted' })
+    })
+    expect(Object.keys(getApi().bundles)).toEqual(['index.html'])
+    expect(mocks.readBundle).toHaveBeenCalledTimes(1)
+    expect(mocks.readImageAsset).not.toHaveBeenCalled()
+    expect(mocks.listWorkspaces).not.toHaveBeenCalled()
+  })
+
+  it('does not restore a deleted frame when an earlier disk refresh finishes', async () => {
+    const ws = mixedWorkspace()
+    const { Harness, mocks, getApi, emit } = setupHarness([ws])
+    act(() => root.render(<Harness isOpen />))
+    await flush()
+    let finishRead!: (bundle: DesignBundle) => void
+    mocks.readBundle.mockImplementationOnce(() => new Promise<DesignBundle>((resolve) => { finishRead = resolve }))
+    act(() => emit({ type: 'workspace-changed', workspace: ws.slug, reason: 'disk-changed' }))
+    await flush()
+    mocks.deleteFrame.mockResolvedValue({ ...ws, frames: [ws.frames[1]] })
+    await act(() => getApi().deleteFrame('index.html'))
+    finishRead(makeBundle())
+    await flush()
+    expect(getApi().bundles).toEqual({})
+    expect(Object.keys(getApi().imageAssets)).toEqual(['logo.png'])
+  })
+
+  it('reads only the duplicated and renamed images', async () => {
+    const ws = mixedWorkspace()
+    const { Harness, mocks, getApi } = setupHarness([ws])
+    act(() => root.render(<Harness isOpen />))
+    await flush()
+    vi.clearAllMocks()
+    const frame = { ...ws.frames[1], file: 'copy.png' }
+    mocks.duplicateFrame.mockResolvedValue({ workspace: { ...ws, frames: [...ws.frames, frame] }, frame })
+    await act(() => getApi().duplicateFrame('logo.png'))
+    const file = 'renamed.png'
+    mocks.renameFrame.mockResolvedValue({ workspace: { ...ws, frames: [...ws.frames, { ...frame, file }] }, file })
+    await act(() => getApi().renameFrame(frame.file, file))
+    expect(Object.keys(getApi().imageAssets)).toEqual(['logo.png', file])
+    expect(getApi().activeFile).toBe(file)
+    expect(mocks.readImageAsset.mock.calls).toEqual([['C:\\repo', ws.slug, frame.file], ['C:\\repo', ws.slug, file]])
+    expect(mocks.readBundle).not.toHaveBeenCalled()
+  })
+
+  it('debounces reports for 150ms and immediately reports open, workspace switches and close', async () => {
+    vi.useFakeTimers()
+    const { Harness, mocks: { reportState }, getApi } = setupHarness([makeWorkspace('first'), makeWorkspace('second')])
+    act(() => root.render(<Harness isOpen={false} />))
+    reportState.mockClear()
+    act(() => root.render(<Harness isOpen />))
+    expect(reportState).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ open: true }))
+    await flush()
+    expect(reportState).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ workspace: 'first' }))
+    reportState.mockClear()
+    act(() => getApi().setActiveFile(null))
+    vi.advanceTimersByTime(100)
+    act(() => getApi().setActiveFile('index.html'))
+    vi.advanceTimersByTime(149)
+    expect(reportState).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(reportState).toHaveBeenCalledTimes(1)
+    expect(reportState).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ activeFile: 'index.html' }))
+    act(() => getApi().setActiveFile(null))
+    await act(async () => { await getApi().openWorkspace('second') })
+    expect(reportState).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ workspace: 'second' }))
+    act(() => getApi().setActiveFile(null))
+    act(() => root.render(<Harness isOpen={false} />))
+    expect(reportState).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ open: false }))
+    vi.advanceTimersByTime(200)
+    expect(reportState).toHaveBeenCalledTimes(3)
+  })
 
   it('watches the designs root with empty slug when opened with 0 workspaces and auto-opens newly created workspace across Windows path casing', async () => {
     const harness = setupHarness([])

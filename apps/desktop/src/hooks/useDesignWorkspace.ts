@@ -88,6 +88,9 @@ export interface UseDesignWorkspaceOptions {
   onToast?(message: string): void
 }
 
+const workspaceReasons = new Set(['root-changed', 'workspace-created', 'workspace-renamed', 'workspace-deleted', 'folder-imported'])
+const frameReasons = new Set(['frame-added', 'frame-duplicated', 'frame-deleted', 'frame-renamed'])
+
 export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWorkspaceApi {
   const { bridge, cwd, sessionFile, isOpen, onOpenDesignTab, onCloseDesignTab, onToast } = options
   const designApi = bridge?.design
@@ -128,9 +131,32 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     send({ type: 'RESET', sessionOnly: !cwdChanged })
   }, [cwd, sessionFile, send])
 
-  const loadFrameContents = useCallback(
-    async (ws: DesignWorkspaceInfo, gen = scopeGenRef.current, requestCwd = cwdRef.current) => {
+  const isCurrentWorkspace = useCallback(
+    (slug: string, gen: number, requestCwd: string | undefined) =>
+      scopeGenRef.current === gen && cwdRef.current === requestCwd && current().activeWorkspace?.slug === slug,
+    [current],
+  )
+
+  const loadSingleFrame = useCallback(
+    async (wsSlug: string, frame: DesignFrameLayout, gen: number, requestCwd: string | undefined) => {
       if (!designApi) return
+      const { file, kind } = frame
+      try {
+        const event = kind === 'html'
+          ? { type: 'BUNDLE_UPDATED' as const, file, bundle: await designApi.readBundle(requestCwd, wsSlug, file) }
+          : { type: 'IMAGE_ASSET_UPDATED' as const, file, asset: await designApi.readImageAsset(requestCwd, wsSlug, file) }
+        if (isCurrentWorkspace(wsSlug, gen, requestCwd) && current().activeWorkspace?.frames.some((f) => f.file === file)) send(event)
+      } catch {
+        // A frame may have moved or disappeared while the read was in flight.
+      }
+    },
+    [current, designApi, isCurrentWorkspace, send],
+  )
+
+  const loadFrameContents = useCallback(
+    async (ws: DesignWorkspaceInfo, gen: number, requestCwd: string | undefined) => {
+      if (!designApi) return
+      const before = current()
       const nextBundles: Record<string, DesignBundle> = {}
       const nextImages: Record<string, DesignAssetPayload> = {}
       await Promise.all(
@@ -146,12 +172,25 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
           }
         }),
       )
-      if (scopeGenRef.current === gen && cwdRef.current === requestCwd && current().activeWorkspace?.slug === ws.slug) {
-        send({ type: 'BUNDLES_LOADED', bundles: nextBundles })
-        send({ type: 'IMAGE_ASSET_UPDATED', imageAssets: nextImages })
+      if (!isCurrentWorkspace(ws.slug, gen, requestCwd)) return
+      const latest = current()
+      // A frame may have been deleted, renamed or edited during a slow disk refresh.
+      if (latest.activeWorkspace !== ws || latest.bundles !== before.bundles || latest.imageAssets !== before.imageAssets) {
+        const files = new Set(latest.activeWorkspace?.frames.map((frame) => frame.file))
+        for (const { file } of ws.frames) {
+          if (!files.has(file)) {
+            delete nextBundles[file]
+            delete nextImages[file]
+          }
+        }
+        for (const file of files) {
+          if (latest.bundles[file] && latest.bundles[file] !== before.bundles[file]) nextBundles[file] = latest.bundles[file]
+          if (latest.imageAssets[file] && latest.imageAssets[file] !== before.imageAssets[file]) nextImages[file] = latest.imageAssets[file]
+        }
       }
+      send({ type: 'FRAME_CONTENTS_LOADED', bundles: nextBundles, imageAssets: nextImages })
     },
-    [current, designApi, send],
+    [current, designApi, isCurrentWorkspace, send],
   )
 
   const refreshWorkspaces = useCallback(async (): Promise<DesignWorkspaceInfo[]> => {
@@ -262,44 +301,70 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         if (event.cwd && !sameSessionPath(event.cwd, cwdRef.current)) return
         const gen = scopeGenRef.current
         const requestCwd = cwdRef.current
-        void refreshWorkspaces().then((list) => {
-          if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd || !isOpenRef.current) return
-          if (!current().activeWorkspace && list.length > 0) {
-            void openWorkspace(list[0].slug)
-          }
-        })
         const cur = current().activeWorkspace
+        if (cur?.slug !== event.workspace || workspaceReasons.has(event.reason)) {
+          void refreshWorkspaces().then((list) => {
+            if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd || !isOpenRef.current) return
+            if (!current().activeWorkspace && list.length > 0) void openWorkspace(list[0].slug)
+          })
+        }
         if (cur && cur.slug === event.workspace) {
           void designApi
             .readWorkspace(requestCwd, cur.slug)
             .then((updated) => {
-              if (scopeGenRef.current !== gen || cwdRef.current !== requestCwd) return
+              if (!isCurrentWorkspace(cur.slug, gen, requestCwd)) return
               if (!updated) {
                 send({ type: 'WORKSPACE_REMOVED' })
+                if (!workspaceReasons.has(event.reason)) void refreshWorkspaces()
+                return
+              }
+              if (frameReasons.has(event.reason)) {
+                // The bridge also broadcasts our own mutations, which may already be applied.
+                const previous = current().activeWorkspace?.frames ?? []
+                const oldFiles = new Set(previous.map((f) => f.file))
+                const newFiles = new Set(updated.frames.map((f) => f.file))
+                const added = updated.frames.filter((f) => !oldFiles.has(f.file))
+                const removed = previous.filter((f) => !newFiles.has(f.file))
+                if (event.reason === 'frame-renamed' && removed.length === 1 && added.length === 1) {
+                  send({ type: 'FRAME_RENAMED', workspace: updated, oldFile: removed[0].file, newFile: added[0].file })
+                } else if (removed.length) {
+                  for (const { file } of removed) send({ type: 'FRAME_DELETED', workspace: updated, file })
+                } else {
+                  send({ type: 'WORKSPACE_UPDATED', workspace: updated })
+                }
+                for (const frame of added) void loadSingleFrame(cur.slug, frame, gen, requestCwd)
                 return
               }
               send({ type: 'WORKSPACE_UPDATED', workspace: updated })
-              void loadFrameContents(updated, gen, requestCwd)
+              if (event.reason !== 'frame-updated' && event.reason !== 'workspace-renamed') void loadFrameContents(updated, gen, requestCwd)
             })
             .catch(() => undefined)
         }
       }
     })
-  }, [clearPins, current, designApi, loadFrameContents, openWorkspace, refreshWorkspaces, send])
+  }, [clearPins, current, designApi, isCurrentWorkspace, loadFrameContents, loadSingleFrame, openWorkspace, refreshWorkspaces, send])
 
-  // Sync live DesignState back to main process so agent `design({ action: "status" })` is always up to date
+  const slug = activeWorkspace?.slug
+  const workspacePath = activeWorkspace?.path
+  const lastReport = useRef<{ open: boolean; slug?: string } | null>(null)
   useEffect(() => {
     if (!designApi) return
-    const state: DesignState = {
-      open: isOpen,
-      ...(activeWorkspace ? { workspace: activeWorkspace.slug, workspacePath: activeWorkspace.path } : {}),
-      ...(activeFile ? { activeFile } : {}),
-      ...(selection ? { selection } : {}),
-      pins,
-      updatedAt: Date.now(),
+    const report = () => {
+      const state: DesignState = {
+        open: isOpen,
+        ...(slug ? { workspace: slug, workspacePath } : {}),
+        ...(activeFile ? { activeFile } : {}),
+        ...(selection ? { selection } : {}),
+        pins,
+        updatedAt: Date.now(),
+      }
+      lastReport.current = { open: isOpen, slug }
+      void designApi.reportState(sessionFile, state).catch(() => undefined)
     }
-    void designApi.reportState(sessionFile, state).catch(() => undefined)
-  }, [designApi, sessionFile, isOpen, activeWorkspace, activeFile, selection, pins])
+    if (lastReport.current?.open !== isOpen || lastReport.current.slug !== slug) return report()
+    const timer = setTimeout(report, 150)
+    return () => clearTimeout(timer)
+  }, [designApi, sessionFile, isOpen, slug, workspacePath, activeFile, selection, pins])
 
   const createWorkspace = useCallback(
     async (input?: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }) => {
@@ -349,14 +414,16 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         ws = await createWorkspace({ name: input?.label || 'Untitled Design', preset: input?.preset })
         return ws?.frames[0] ?? null
       }
-      const res = await designApi.addFrame(cwdRef.current, ws.slug, input ?? {})
+      const gen = scopeGenRef.current
+      const requestCwd = cwdRef.current
+      const res = await designApi.addFrame(requestCwd, ws.slug, input ?? {})
+      if (!isCurrentWorkspace(ws.slug, gen, requestCwd)) return null
       send({ type: 'WORKSPACE_UPDATED', workspace: res.workspace })
       setActiveFile(res.frame.file)
-      await loadFrameContents(res.workspace)
-      await refreshWorkspaces()
+      await loadSingleFrame(ws.slug, res.frame, gen, requestCwd)
       return res.frame
     },
-    [createWorkspace, current, designApi, loadFrameContents, refreshWorkspaces, send, setActiveFile],
+    [createWorkspace, current, designApi, isCurrentWorkspace, loadSingleFrame, send, setActiveFile],
   )
 
   const updateFrame = useCallback(
@@ -366,45 +433,54 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       // Optimistic update for drag/resize
       const frames = ws.frames.map((f) => (f.file === file ? { ...f, ...patch } : f))
       send({ type: 'WORKSPACE_UPDATED', workspace: { ...ws, frames } })
-      const updated = await designApi.updateFrame(cwdRef.current, ws.slug, file, patch)
-      send({ type: 'WORKSPACE_UPDATED', workspace: updated })
+      const gen = scopeGenRef.current
+      const requestCwd = cwdRef.current
+      const updated = await designApi.updateFrame(requestCwd, ws.slug, file, patch)
+      if (isCurrentWorkspace(ws.slug, gen, requestCwd)) send({ type: 'WORKSPACE_UPDATED', workspace: updated })
     },
-    [current, designApi, send],
+    [current, designApi, isCurrentWorkspace, send],
   )
 
   const renameFrame = useCallback(
     async (file: string, to: string) => {
       const ws = current().activeWorkspace
       if (!designApi || !ws) return
-      const res = await designApi.renameFrame(cwdRef.current, ws.slug, file, to)
-      send({ type: 'WORKSPACE_UPDATED', workspace: res.workspace })
-      if (current().activeFile === file) setActiveFile(res.file)
-      await loadFrameContents(res.workspace)
+      const gen = scopeGenRef.current
+      const requestCwd = cwdRef.current
+      const res = await designApi.renameFrame(requestCwd, ws.slug, file, to)
+      if (!isCurrentWorkspace(ws.slug, gen, requestCwd) || res.file === file) return
+      send({ type: 'FRAME_RENAMED', workspace: res.workspace, oldFile: file, newFile: res.file })
+      const frame = res.workspace.frames.find((f) => f.file === res.file)
+      if (frame) await loadSingleFrame(ws.slug, frame, gen, requestCwd)
     },
-    [current, designApi, loadFrameContents, send, setActiveFile],
+    [current, designApi, isCurrentWorkspace, loadSingleFrame, send],
   )
 
   const duplicateFrame = useCallback(
     async (file: string) => {
       const ws = current().activeWorkspace
       if (!designApi || !ws) return
-      const res = await designApi.duplicateFrame(cwdRef.current, ws.slug, file)
+      const gen = scopeGenRef.current
+      const requestCwd = cwdRef.current
+      const res = await designApi.duplicateFrame(requestCwd, ws.slug, file)
+      if (!isCurrentWorkspace(ws.slug, gen, requestCwd)) return
       send({ type: 'WORKSPACE_UPDATED', workspace: res.workspace })
       setActiveFile(res.frame.file)
-      await loadFrameContents(res.workspace)
+      await loadSingleFrame(ws.slug, res.frame, gen, requestCwd)
     },
-    [current, designApi, loadFrameContents, send, setActiveFile],
+    [current, designApi, isCurrentWorkspace, loadSingleFrame, send, setActiveFile],
   )
 
   const deleteFrame = useCallback(
     async (file: string) => {
       const ws = current().activeWorkspace
       if (!designApi || !ws) return
-      const updated = await designApi.deleteFrame(cwdRef.current, ws.slug, file)
-      send({ type: 'FRAME_DELETED', workspace: updated, file })
-      await loadFrameContents(updated)
+      const gen = scopeGenRef.current
+      const requestCwd = cwdRef.current
+      const updated = await designApi.deleteFrame(requestCwd, ws.slug, file)
+      if (isCurrentWorkspace(ws.slug, gen, requestCwd)) send({ type: 'FRAME_DELETED', workspace: updated, file })
     },
-    [current, designApi, loadFrameContents, send],
+    [current, designApi, isCurrentWorkspace, send],
   )
 
   const applyHtmlEdit = useCallback(

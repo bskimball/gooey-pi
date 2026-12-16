@@ -1471,9 +1471,17 @@ export interface ApexApi {
   }
   projects: {
     list(harness?: HarnessId): Promise<ProjectRecord[]>
+    watchFiles(roots: string[], harness?: HarnessId): Promise<boolean>
+    unwatchFiles(): Promise<boolean>
+    onFilesChanged(callback: (event: { root: string }) => void): () => void
+    duplicatePath(root: string, path: string, harness?: HarnessId): Promise<{ sourcePath: string; path: string; fullPath: string; type: 'file' | 'directory' }>
     listFiles(root: string, harness?: HarnessId): Promise<ProjectFileListing>
     readTextFile(root: string, path: string, harness?: HarnessId): Promise<{ path: string; text: string; truncated: boolean; revision: string }>
     writeTextFile(root: string, path: string, text: string, expectedRevision: string, harness?: HarnessId): Promise<{ path: string; revision: string }>
+    createFile(root: string, path: string, text?: string, harness?: HarnessId): Promise<{ path: string; fullPath: string; revision: string }>
+    createDirectory(root: string, path: string, harness?: HarnessId): Promise<{ path: string; fullPath: string }>
+    renamePath(root: string, oldPath: string, newPath: string, harness?: HarnessId): Promise<{ oldPath: string; path: string; fullPath: string; type: 'file' | 'directory' }>
+    deletePath(root: string, path: string, harness?: HarnessId): Promise<{ path: string; type: 'file' | 'directory' }>
     listCheckouts(projectId: string, harness?: HarnessId): Promise<CheckoutCatalog>
     executeCheckout(projectId: string, action: CheckoutAction, harness?: HarnessId): Promise<CheckoutChangeResult>
     add(harness?: HarnessId): Promise<ProjectRecord | null>

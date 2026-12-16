@@ -70,6 +70,7 @@ describe('DesignPanel & DesignPinTray', () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    vi.restoreAllMocks()
   })
 
   it('renders empty state and creates a workspace on New Design click', () => {
@@ -109,7 +110,7 @@ describe('DesignPanel & DesignPinTray', () => {
   })
 
   it('renders active workspace frames and Tokens/Layers tabs in sidebar', () => {
-    const html = `<!doctype html><html><head><style>:root { --accent: #3b5bdb; }</style></head><body><main><h1 id="hero">Title</h1></main></body></html>`
+    const html = `<!doctype html><html><head><style>:root { --accent: #3b5bdb; }</style></head><body><main><h1 id="hero" class="intro">Title</h1></main></body></html>`
     const design = makeMockDesign({
       activeWorkspace: {
         slug: 'hero',
@@ -137,6 +138,14 @@ describe('DesignPanel & DesignPinTray', () => {
     const layersTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.includes('Layers'))!
     act(() => layersTab.click())
     expect(container.textContent).toContain('#hero')
+    const filter = container.querySelector<HTMLInputElement>('input[placeholder="Filter layers"]')!
+    for (const query of ['h1', '#hero', '.intro', 'title']) {
+      typeText(filter, query)
+      expect(container.textContent).toContain('#hero')
+      expect(container.textContent).not.toContain('<main>')
+    }
+    typeText(filter, 'unknown')
+    expect(container.textContent).not.toContain('#hero')
   })
 
   function renderFloatingDesign(popup: Window | null = null) {
@@ -168,6 +177,172 @@ describe('DesignPanel & DesignPinTray', () => {
   function button(label: string) {
     return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
   }
+
+  function clickText(text: string, selector = 'button') {
+    const item = [...document.querySelectorAll<HTMLElement>(selector)].find((el) => el.textContent?.trim() === text)!
+    expect(item, text).toBeTruthy()
+    act(() => item.click())
+  }
+
+  function typeText(input: HTMLInputElement, value: string) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('uses non-blocking dialogs for renaming, pinning and confirming workspace deletion', () => {
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const design = renderFloatingDesign()
+    const selection = { file: 'index.html', nodeId: 'n1', tag: 'h1', selector: 'h1', classes: [] }
+    act(() => root.render(<DesignPanel design={{ ...design, selection }} />))
+    act(() => button('Frame actions for index.html').click())
+    clickText('Rename…')
+    const input = () => document.querySelector<HTMLInputElement>('dialog input')!
+    expect(input().value).toBe('index.html')
+    typeText(input(), 'home.html')
+    clickText('Rename', 'dialog button')
+    expect(design.renameFrame).toHaveBeenCalledExactlyOnceWith('index.html', 'home.html')
+    act(() => button('Pin note on element').click())
+    typeText(input(), '  Enlarge  ')
+    clickText('Add pin', 'dialog button')
+    expect(design.addPin).toHaveBeenCalledWith(expect.objectContaining({ file: 'index.html', nodeId: 'n1', note: 'Enlarge' }))
+    for (const action of ['Cancel', 'Delete']) {
+      act(() => button('Switch design workspace').click())
+      act(() => button('Delete workspace Studio').click())
+      expect(design.deleteWorkspace).not.toHaveBeenCalled()
+      clickText(action, 'dialog button')
+    }
+    expect(design.deleteWorkspace).toHaveBeenCalledExactlyOnceWith('studio')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('retains style field focus across sidebar updates and ignores shortcuts in inputs', () => {
+    const design = renderFloatingDesign()
+    const selection = { file: 'index.html', nodeId: 'n1', tag: 'h1', selector: 'h1', classes: [] }
+    act(() => root.render(<DesignPanel design={{ ...design, selection }} />))
+    const width = container.querySelector<HTMLInputElement>('aside input')!
+    act(() => width.focus())
+    typeText(width, '240px')
+    act(() => root.render(<DesignPanel design={{ ...design, selection, pins: [] }} />))
+    expect(document.activeElement).toBe(width)
+    expect(width.value).toBe('240px')
+    act(() => {
+      width.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+      width.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(design.deleteFrame).not.toHaveBeenCalled()
+    expect(design.setSelection).not.toHaveBeenCalled()
+    expect(design.updateFrame).not.toHaveBeenCalled()
+  })
+
+  it('fits the active frame independently of distant frames and disables fitting without a selection', () => {
+    const design = renderFloatingDesign()
+    const ws = design.activeWorkspace!
+    const activeWorkspace = { ...ws, frames: [...ws.frames, { ...ws.frames[0], file: 'second.html', x: 1600 }] }
+    act(() => root.render(<DesignPanel design={{ ...design, activeWorkspace }} />))
+    act(() => button('Zoom presets').click())
+    clickText('Fit all', '[role="menuitem"]')
+    expect(button('Zoom presets').textContent).toBe('27%')
+    act(() => button('Zoom presets').click())
+    clickText('Fit active frame', '[role="menuitem"]')
+    expect(button('Zoom presets').textContent).toBe('100%')
+    act(() => root.render(<DesignPanel design={{ ...design, activeWorkspace, activeFile: null }} />))
+    act(() => button('Zoom presets').click())
+    const active = [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === 'Fit active frame')
+    expect(active?.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it.each(['html', 'image'] as const)('previews %s movement and resizing and writes once per release', (kind) => {
+    const design = renderFloatingDesign()
+    const ws = design.activeWorkspace!
+    const file = kind === 'html' ? 'index.html' : 'shot.png'
+    const frame = { ...ws.frames[0], file, kind }
+    act(() => root.render(<DesignPanel design={{ ...design, activeWorkspace: { ...ws, frames: [frame] }, activeFile: file }} />))
+    const shell = container.querySelector<HTMLElement>('[data-design-frame]')!
+    function pointer(target: EventTarget, type: string, clientX: number, clientY: number) {
+      act(() => {
+        target.dispatchEvent(new MouseEvent(type, { clientX, clientY, bubbles: true }))
+      })
+    }
+    for (const handle of [shell.firstElementChild!, shell.querySelector('[data-frame-resize="se"]')!]) {
+      vi.mocked(design.updateFrame).mockClear()
+      pointer(handle, 'pointerdown', 10, 10)
+      pointer(window, 'pointermove', 25, 25)
+      pointer(window, 'pointercancel', 25, 25)
+      expect([shell.style.left, shell.style.width]).toEqual(['0px', '400px'])
+      expect(design.updateFrame).not.toHaveBeenCalled()
+      pointer(handle, 'pointerdown', 10, 10)
+      pointer(window, 'pointermove', 15, 15)
+      pointer(window, 'pointermove', 30, 40)
+      const moving = handle === shell.firstElementChild
+      expect(moving ? shell.style.left : shell.style.width).toBe(moving ? '20px' : '420px')
+      expect(design.updateFrame).not.toHaveBeenCalled()
+      pointer(window, 'pointerup', 30, 40)
+      expect(design.updateFrame).toHaveBeenCalledExactlyOnceWith(file, expect.objectContaining(moving ? { x: 20, y: 30 } : { width: 420, height: 330 }))
+    }
+    if (kind === 'html') {
+      act(() => button('Mobile 390').click())
+      expect(design.updateFrame).toHaveBeenLastCalledWith(file, { width: 390, height: 844, preset: 'mobile' })
+    }
+  })
+
+  it('switches modes, nudges, duplicates and deletes with keyboard shortcuts', () => {
+    const design = renderFloatingDesign()
+    function key(key: string, options: KeyboardEventInit = {}) {
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key, ...options }))
+      })
+    }
+    for (const [shortcut, mode] of [
+      ['c', 'Annotate'],
+      ['r', 'Preview'],
+      ['v', 'Select'],
+    ]) {
+      key(shortcut)
+      expect(button(mode).getAttribute('aria-pressed')).toBe('true')
+    }
+    key('ArrowRight')
+    expect(design.updateFrame).toHaveBeenLastCalledWith('index.html', { x: 1 })
+    key('ArrowDown', { shiftKey: true })
+    expect(design.updateFrame).toHaveBeenLastCalledWith('index.html', { y: 10 })
+    key('d', { ctrlKey: true })
+    expect(design.duplicateFrame).toHaveBeenCalledWith('index.html')
+    key('Delete')
+    expect(design.deleteFrame).toHaveBeenCalledWith('index.html')
+  })
+
+  it('applies duplicate and Backspace to the selected element while preserving the frame', () => {
+    const design = renderFloatingDesign()
+    const file = 'index.html'
+    const selection = { file, nodeId: 'n2', tag: 'h1', selector: 'h1', classes: [] }
+    const bundles = { [file]: { file, html: '<main><h1>Title</h1></main>', assets: {}, mtimeMs: 1, revision: 'r1' } }
+    act(() => root.render(<DesignPanel design={{ ...design, selection, bundles }} />))
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace' }))
+    })
+    expect(design.applyHtmlEdit).toHaveBeenNthCalledWith(1, file, '<main><h1>Title</h1>\n<h1>Title</h1></main>', true)
+    expect(design.applyHtmlEdit).toHaveBeenNthCalledWith(2, file, '<main></main>', true)
+    expect(design.setSelection).toHaveBeenCalledWith(null)
+    expect(design.duplicateFrame).not.toHaveBeenCalled()
+    expect(design.deleteFrame).not.toHaveBeenCalled()
+  })
+
+  it('filters pins without renumbering and jumps to another frame', () => {
+    const design = renderFloatingDesign()
+    const pins = [{ ...design.pins[0], id: 'other', file: 'about.html', nodeId: 'n2' }, ...design.pins]
+    act(() => root.render(<DesignPanel design={{ ...design, pins }} />))
+    clickText('Pins', '[role="tab"]')
+    clickText('This frame', '[role="radio"]')
+    expect(button('Jump to pin 1')).toBeNull()
+    expect(button('Jump to pin 2')).toBeTruthy()
+    clickText('All frames', '[role="radio"]')
+    act(() => button('Jump to pin 1').click())
+    expect(design.setActiveFile).toHaveBeenCalledWith('about.html')
+  })
 
   it('collapses to a four-tool rail and opens directly to each tab without remounting the canvas', () => {
     renderFloatingDesign()
@@ -247,12 +422,15 @@ describe('DesignPanel & DesignPinTray', () => {
     }
     expect(zoom.contains(button('Zoom out'))).toBe(true)
     act(() => button('Zoom out').click())
-    expect(button('Fit all frames').textContent).toBe('80%')
+    expect(button('Zoom presets').textContent).toBe('80%')
     act(() => button('Zoom in').click())
     act(() => button('Zoom in').click())
-    expect(button('Fit all frames').textContent).toBe('125%')
-    act(() => button('Fit all frames').click())
-    expect(button('Fit all frames').textContent).toBe('100%')
+    expect(button('Zoom presets').textContent).toBe('125%')
+    for (const item of ['50%', '100%', '200%', 'Fit active frame', 'Fit all']) {
+      act(() => button('Zoom presets').click())
+      clickText(item, '[role="menuitem"]')
+      expect(button('Zoom presets').textContent).toBe(item.endsWith('%') ? item : '100%')
+    }
   })
 
   it('dismisses the searchable switcher via detached Escape and outside pointer events', () => {
@@ -264,13 +442,13 @@ describe('DesignPanel & DesignPinTray', () => {
     act(() => {
       popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
-    expect(container.querySelector('[role="menu"]')).toBeNull()
+    expect(container.querySelector('[data-design-popover][role="menu"]')).toBeNull()
     expect(design.setSelection).not.toHaveBeenCalled()
     open()
     act(() => {
       popup.dispatchEvent(new MouseEvent('pointerdown'))
     })
-    expect(container.querySelector('[role="menu"]')).toBeNull()
+    expect(container.querySelector('[data-design-popover][role="menu"]')).toBeNull()
   })
 
   it('exports the active artboard in all four header menu formats', () => {
@@ -287,7 +465,7 @@ describe('DesignPanel & DesignPinTray', () => {
       const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === label)!
       act(() => item.click())
       expect(design.exportFrame).toHaveBeenLastCalledWith('index.html', format, scale, true)
-      expect(container.querySelector('[role="menu"]')).toBeNull()
+      expect(container.querySelector('[data-design-popover][role="menu"]')).toBeNull()
     }
   })
 
@@ -343,7 +521,7 @@ describe('DesignPanel & DesignPinTray', () => {
 
     const zoomInBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
     const zoomOutBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')!
-    const fitBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Fit all frames"]')!
+    const fitBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom presets"]')!
     expect(fitBtn.textContent).toBe('100%')
 
     act(() => zoomInBtn.click())
@@ -464,8 +642,51 @@ describe('DesignPanel & DesignPinTray', () => {
         ),
       )
       const docked = handshake(window)
+      const overlay = container.querySelector('iframe')!.nextElementSibling!
+      const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1234)
+      const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+      function hover(clientX: number) {
+        act(() => {
+          overlay.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX }))
+        })
+      }
+      hover(10)
+      hover(24)
+      expect(raf).toHaveBeenCalledTimes(1)
+      act(() => raf.mock.calls[0][0](0))
+      expect(docked.received).toContainEqual({ type: 'hover', x: 24, y: 0 })
+      hover(50)
+      act(() => {
+        overlay.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }))
+      })
+      expect(cancel).toHaveBeenCalledWith(1234)
+      raf.mockRestore()
+      cancel.mockRestore()
       expect(docked.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
       expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+
+      act(() => button('Zoom in').click())
+      act(() => button('Annotate').click())
+      const selection = { file: 'index.html', nodeId: 'n1', tag: 'h1', selector: 'h1', classes: [] }
+      const pins = [{ ...selection, id: 'p1', at: 1, workspace: 'detach-ws', note: 'Update', x: 10, y: 10 }]
+      act(() =>
+        root.render(
+          <InspectorWindowContext value={{ popup: null, toggle: undefined }}>
+            <DesignPanel design={{ ...design, selection, pins }} />
+          </InspectorWindowContext>,
+        ),
+      )
+      expect(docked.received).toContainEqual({ type: 'mode', mode: 'annotate' })
+      expect(docked.received).toContainEqual({ type: 'select', nodeId: 'n1' })
+      expect(docked.received).toContainEqual({ type: 'measure', pinNodeIds: ['n1'] })
+      expect(docked.received.filter((m) => (m as { type: string }).type === 'render')).toHaveLength(1)
+      clickText('Pins', '[role="tab"]')
+      act(() => button('Jump to pin 1').click())
+      expect(docked.received).toContainEqual({ type: 'select', nodeId: 'n1', scroll: true })
+      act(() => {
+        docked.hostPort!.postMessage({ type: 'selected', selection, silent: true })
+      })
+      expect(design.setSelection).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'n1' }))
 
       // 2. Detach into popup window
       const popupTarget = new EventTarget() as unknown as Window
@@ -485,7 +706,7 @@ describe('DesignPanel & DesignPinTray', () => {
       expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
 
       // Forwarded wheel-zoom from preview iframe adjusts zoom in detached window
-      const fitBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Fit all frames"]')!
+      const fitBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom presets"]')!
       const beforeZoom = Number.parseInt(fitBtn.textContent ?? '100', 10)
       act(() => {
         detached.hostPort!.postMessage({ type: 'wheel-zoom', deltaY: -120, deltaMode: 0, clientX: 50, clientY: 50 })

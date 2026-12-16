@@ -1,3 +1,4 @@
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import type { RefObject } from 'react'
 import { Crosshair, Minus, Play, Plus, PushPin } from '../../icons'
@@ -25,12 +26,13 @@ const modes = [
 interface Props {
   mode: DesignToolMode
   onMode(mode: DesignToolMode): void
+  hasActiveFrame: boolean
   pinCount: number
   zoom: number
   canvas: RefObject<DesignCanvasHandle | null>
 }
 
-export function DesignFloatingHud({ mode, onMode, pinCount, zoom, canvas }: Props) {
+export function DesignFloatingHud({ mode, onMode, hasActiveFrame, pinCount, zoom, canvas }: Props) {
   return (
     <>
       <div role="group" aria-label="Design canvas mode" {...stylex.props(focus.capsule, focus.hud, styles.dock, styles.left)}>
@@ -55,9 +57,23 @@ export function DesignFloatingHud({ mode, onMode, pinCount, zoom, canvas }: Prop
         <IconButton size="small" label="Zoom out" title="Zoom out (Ctrl/Cmd + -)" disabled={zoom <= DESIGN_MIN_ZOOM} xstyle={styles.zoom} onClick={() => canvas.current?.zoomOut()}>
           <Minus size={12} />
         </IconButton>
-        <ApexButton compact variant="quiet" label="Fit all frames" title="Click to fit all frames" xstyle={[focus.hudButton, styles.percent]} onClick={() => canvas.current?.fitAll()}>
-          {Math.round(zoom * 100)}%
-        </ApexButton>
+        <DropdownMenu
+          presentation="popover"
+          placement="above"
+          alignment="end"
+          menuWidth={174}
+          renderTrigger={(trigger) => (
+            <ApexButton {...trigger} compact variant="quiet" label="Zoom presets" title="Zoom presets" xstyle={[focus.hudButton, styles.percent]}>
+              {Math.round(zoom * 100)}%
+            </ApexButton>
+          )}
+          items={[
+            ...[50, 100, 200].map((percent) => ({ id: String(percent), label: `${percent}%`, onClick: () => canvas.current?.setZoom(percent / 100) })),
+            { type: 'divider' },
+            { id: 'all', label: 'Fit all', onClick: () => canvas.current?.fitAll() },
+            { id: 'active', label: 'Fit active frame', isDisabled: !hasActiveFrame, onClick: () => canvas.current?.fitActiveFrame() },
+          ]}
+        />
         <IconButton size="small" label="Zoom in" title="Zoom in (Ctrl/Cmd + =)" disabled={zoom >= DESIGN_MAX_ZOOM} xstyle={styles.zoom} onClick={() => canvas.current?.zoomIn()}>
           <Plus size={12} />
         </IconButton>

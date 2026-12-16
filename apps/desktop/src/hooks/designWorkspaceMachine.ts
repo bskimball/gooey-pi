@@ -34,13 +34,14 @@ type WorkspaceEvent =
   | { type: 'WORKSPACE_UPDATED'; workspace: DesignWorkspaceInfo }
   | { type: 'WORKSPACE_REMOVED' }
   | { type: 'FRAME_DELETED'; workspace: DesignWorkspaceInfo; file: string }
+  | { type: 'FRAME_RENAMED'; workspace: DesignWorkspaceInfo; oldFile: string; newFile: string }
   | { type: 'LOAD_FAILED'; error: string }
   | { type: 'SELECT_FILE'; file: string | null }
   | { type: 'SET_SELECTION'; selection: DesignSelection | null }
   | { type: 'SET_PINS'; pins: DesignPin[] }
   | { type: 'BUNDLE_UPDATED'; file: string; bundle: DesignBundle }
-  | { type: 'BUNDLES_LOADED'; bundles: WorkspaceContext['bundles'] }
-  | { type: 'IMAGE_ASSET_UPDATED'; imageAssets: WorkspaceContext['imageAssets'] }
+  | { type: 'FRAME_CONTENTS_LOADED'; bundles: WorkspaceContext['bundles']; imageAssets: WorkspaceContext['imageAssets'] }
+  | { type: 'IMAGE_ASSET_UPDATED'; file: string; asset: DesignAssetPayload }
   | { type: 'PUSH_HISTORY'; file: string; html: string; direction: 'past' | 'future' }
   | { type: 'UNDO' | 'REDO' }
   | { type: 'TRIGGER_SEND' | 'TRIGGER_FOCUS' }
@@ -62,6 +63,20 @@ function initialContext(): WorkspaceContext {
     sendSignal: 0,
     focusSignal: 0,
   }
+}
+
+function updateWorkspace(context: WorkspaceContext, workspace: DesignWorkspaceInfo) {
+  return {
+    activeWorkspace: workspace,
+    workspaces: context.workspaces.map((ws) => ws.slug === workspace.slug ? workspace : ws),
+  }
+}
+
+function moveFile<T>(entries: Record<string, T>, file: string, to?: string, transform?: (entry: T) => T) {
+  if (!Object.hasOwn(entries, file)) return entries
+  const { [file]: entry, ...rest } = entries
+  if (to) rest[to] = transform ? transform(entry) : entry
+  return rest
 }
 
 function pushPast(stack: HistoryStack, html: string) {
@@ -110,16 +125,30 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
       actions: assign(({ event: { list } }) => ({ root: list.root, scope: list.scope, workspaces: list.workspaces, error: null })),
     },
     LOAD_FAILED: { target: '.error', actions: assign(({ event }) => ({ error: event.error })) },
-    WORKSPACE_UPDATED: { actions: assign(({ event }) => ({ activeWorkspace: event.workspace })) },
+    WORKSPACE_UPDATED: { actions: assign(({ context, event }) => updateWorkspace(context, event.workspace)) },
     WORKSPACE_REMOVED: {
       actions: assign({ activeWorkspace: null, activeFile: null, bundles: {}, imageAssets: {}, selection: null }),
     },
     FRAME_DELETED: {
       actions: assign(({ context, event }) => ({
-        activeWorkspace: event.workspace,
+        ...updateWorkspace(context, event.workspace),
+        bundles: moveFile(context.bundles, event.file),
+        imageAssets: moveFile(context.imageAssets, event.file),
+        history: moveFile(context.history, event.file),
         activeFile: context.activeFile === event.file ? (event.workspace.frames[0]?.file ?? null) : context.activeFile,
         selection: context.selection?.file === event.file ? null : context.selection,
-        pins: context.pins.filter((pin) => pin.file !== event.file),
+        pins: context.pins.filter((pin) => pin.workspace !== event.workspace.slug || pin.file !== event.file),
+      })),
+    },
+    FRAME_RENAMED: {
+      actions: assign(({ context, event: { workspace, oldFile, newFile } }) => ({
+        ...updateWorkspace(context, workspace),
+        activeFile: context.activeFile === oldFile ? newFile : context.activeFile,
+        selection: context.selection?.file === oldFile ? { ...context.selection, file: newFile } : context.selection,
+        pins: context.pins.map((pin) => pin.workspace === workspace.slug && pin.file === oldFile ? { ...pin, file: newFile } : pin),
+        bundles: moveFile(context.bundles, oldFile, newFile, (bundle) => ({ ...bundle, file: newFile })),
+        imageAssets: moveFile(context.imageAssets, oldFile, newFile),
+        history: moveFile(context.history, oldFile, newFile),
       })),
     },
     SELECT_FILE: { actions: assign(({ event }) => ({ activeFile: event.file })) },
@@ -128,8 +157,10 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
     BUNDLE_UPDATED: {
       actions: assign(({ context, event }) => ({ bundles: { ...context.bundles, [event.file]: event.bundle } })),
     },
-    BUNDLES_LOADED: { actions: assign(({ event }) => ({ bundles: event.bundles })) },
-    IMAGE_ASSET_UPDATED: { actions: assign(({ event }) => ({ imageAssets: event.imageAssets })) },
+    FRAME_CONTENTS_LOADED: { actions: assign(({ event }) => ({ bundles: event.bundles, imageAssets: event.imageAssets })) },
+    IMAGE_ASSET_UPDATED: {
+      actions: assign(({ context, event }) => ({ imageAssets: { ...context.imageAssets, [event.file]: event.asset } })),
+    },
     PUSH_HISTORY: {
       actions: assign(({ context, event }) => {
         const stack = context.history[event.file] ?? { past: [], future: [] }

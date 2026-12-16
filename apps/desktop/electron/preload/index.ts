@@ -128,10 +128,22 @@ const api: ApexApi = {
 	},
 	projects: {
 		list: (harness) => invoke("projects:list", harness),
+		watchFiles: (roots, harness) => invoke("projects:watch-files", roots, harness),
+		unwatchFiles: () => invoke("projects:unwatch-files"),
+		onFilesChanged: (callback) => subscribe("projects:files-changed", callback),
+		duplicatePath: (root, path, harness) => invoke("projects:duplicate-path", root, path, harness),
 		listFiles: (root, harness) => invoke("projects:list-files", root, harness),
 		readTextFile: (root, path, harness) => invoke("projects:read-text-file", root, path, harness),
 		writeTextFile: (root, path, text, expectedRevision, harness) =>
 			invoke("projects:write-text-file", root, path, text, expectedRevision, harness),
+		createFile: (root, path, text, harness) =>
+			invoke("projects:create-file", root, path, text, harness),
+		createDirectory: (root, path, harness) =>
+			invoke("projects:create-directory", root, path, harness),
+		renamePath: (root, oldPath, newPath, harness) =>
+			invoke("projects:rename-path", root, oldPath, newPath, harness),
+		deletePath: (root, path, harness) =>
+			invoke("projects:delete-path", root, path, harness),
 		listCheckouts: (projectId, harness) =>
 			invoke("projects:list-checkouts", projectId, harness),
 		executeCheckout: (projectId, action, harness) =>

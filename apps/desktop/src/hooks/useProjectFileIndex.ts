@@ -1,30 +1,58 @@
-import { useEffect, useState } from 'react'
-import type { HarnessId, ProjectFileEntry } from '@/types/api'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
+import type { HarnessId, ProjectFileListing } from '@/types/api'
+import { createCatalogQueryClient } from './useSidebarCatalog'
 
-const FRESH_FOR_MS = 15_000
-const cache = new Map<string, { entries: ProjectFileEntry[]; loadedAt: number }>()
+const clients = new WeakMap<object, QueryClient>()
+const offline = {}
 
-/**
- * Lists project files for `@` completion. Loads only while `active` is true and
- * reuses a recent listing so typing does not rescan the tree.
- */
-export function useProjectFileIndex(root: string | undefined, harness: HarnessId, active: boolean): ProjectFileEntry[] | undefined {
-  const key = root ? `${harness}:${root}` : undefined
-  const [entries, setEntries] = useState(() => (key ? cache.get(key)?.entries : undefined))
+function fileClient() {
+  const bridge = (typeof window !== 'undefined' && window.apex) || offline
+  let client = clients.get(bridge)
+  if (!client) {
+    client = createCatalogQueryClient()
+    clients.set(bridge, client)
+  }
+  return client
+}
 
-  useEffect(() => {
-    if (!key || !root) { setEntries(undefined); return }
-    const cached = cache.get(key)
-    setEntries(cached?.entries)
-    const listFiles = typeof window === 'undefined' ? undefined : window.apex?.projects.listFiles
-    if (!active || !listFiles || (cached && Date.now() - cached.loadedAt < FRESH_FOR_MS)) return
-    let current = true
-    listFiles(root, harness).then((listing) => {
-      cache.set(key, { entries: listing.entries, loadedAt: Date.now() })
-      if (current) setEntries(listing.entries)
-    }).catch(() => undefined)
-    return () => { current = false }
-  }, [active, harness, key, root])
+function fileQuery(root: string, harness: HarnessId) {
+  return {
+    queryKey: ['projectFiles', harness, root] as const,
+    queryFn: () => window.apex!.projects.listFiles(root, harness),
+    staleTime: 15_000,
+  }
+}
 
-  return entries
+export function fetchProjectFiles(root: string, harness: HarnessId, options?: { force?: boolean }) {
+  const query = fileQuery(root, harness)
+  return fileClient().fetchQuery(options?.force ? { ...query, staleTime: 0 } : query)
+}
+
+export function getCachedProjectFiles(root: string, harness: HarnessId) {
+  return fileClient().getQueryData<ProjectFileListing>(fileQuery(root, harness).queryKey)
+}
+
+export function isProjectFileIndexFresh(root: string, harness: HarnessId) {
+  const { queryKey, staleTime } = fileQuery(root, harness)
+  const query = fileClient().getQueryCache().find({ queryKey })
+  return query !== undefined && !query.isStaleByTime(staleTime)
+}
+
+export function invalidateProjectFileIndex(root?: string, harness?: HarnessId): void {
+  const client = fileClient()
+  const filters = {
+    queryKey: harness ? ['projectFiles', harness] : ['projectFiles'],
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => !root || queryKey[2] === root,
+  }
+  // A scan already in flight may predate the filesystem change.
+  void client.cancelQueries(filters)
+  void client.invalidateQueries(filters)
+}
+
+/** Share the Files tab listing with @ completion, scanning only while active. */
+export function useProjectFileIndex(root: string | undefined, harness: HarnessId, active: boolean) {
+  return useQuery({
+    ...fileQuery(root ?? '', harness),
+    enabled: Boolean(active && root && typeof window !== 'undefined' && window.apex?.projects?.listFiles),
+  }, fileClient()).data?.entries
 }

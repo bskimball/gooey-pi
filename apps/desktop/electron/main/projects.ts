@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join, posix, relative, resolve, win32 } from 'node:path'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
-import type { BigIntStats, Dirent } from 'node:fs'
+import type { BigIntStats } from 'node:fs'
 import { dialog, type BrowserWindow } from 'electron'
 import { homedir } from 'node:os'
 import { sortProjects } from '../../src/lib/project-order'
@@ -9,11 +9,18 @@ import type { GitWorktree, ProjectFileEntry, ProjectFileListing, ProjectRecord, 
 import { listGitWorktrees } from './git'
 import { discoverProjectScripts } from './project-scripts'
 import { readWorkspaceText, writeWorkspaceText } from './workspace-text'
+import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspacePath, duplicateWorkspacePath, renameWorkspacePath } from './workspace-files'
 import { HARNESSES } from './harness'
-import { mapLimit } from 'apex-core/lib/async'
+import { comparePaths, mapLimit } from 'apex-core/lib/async'
 import { isPiProject, type FolderIdentity, type JsonStateStore, type PersistedProject, type StoredProject } from './store'
 import { markRootRemoval, releaseRootRemoval, type RootRemovals } from './projectRootRemovalMachine'
 import { isPathWithin, rejectUnknownKeys, requireBoolean, requireExistingDirectory, requireExistingPath, requireId, requireInteger, requireRecord, requireString } from 'apex-core/validation'
+
+export const IGNORED_PROJECT_DIRECTORIES: ReadonlySet<string> = new Set([
+  '.git', 'node_modules', 'vendor', 'out', 'dist', 'build', 'release', 'coverage', '.next', '.venv',
+  '.turbo', '.cache', '.parcel-cache', '.vite', '.nuxt', '.output', '.svelte-kit', '.pytest_cache',
+  '__pycache__', '.mypy_cache', '.ruff_cache', '.tox', 'target', '.gradle',
+])
 
 const MAX_CONCURRENT_BRANCH_LOOKUPS = 4
 
@@ -886,50 +893,64 @@ export class ProjectService {
     return writeWorkspaceText(this, root, path, text, expectedRevision)
   }
 
+  createFile(root: unknown, path: unknown, text?: unknown) {
+    return createWorkspaceFile(this, root, path, text)
+  }
+
+  createDirectory(root: unknown, path: unknown) {
+    return createWorkspaceDirectory(this, root, path)
+  }
+
+  renamePath(root: unknown, oldPath: unknown, newPath: unknown) {
+    return renameWorkspacePath(this, root, oldPath, newPath)
+  }
+
+  duplicatePath(root: unknown, path: unknown) {
+    return duplicateWorkspacePath(this, root, path)
+  }
+
+  deletePath(root: unknown, path: unknown) {
+    return deleteWorkspacePath(this, root, path)
+  }
+
   async listFiles(rootValue: unknown): Promise<ProjectFileListing> {
     const root = await this.authorizeReadOnlyCwd(rootValue as string)
     const entries: ProjectFileEntry[] = []
     let skipped = 0
-    const ignoredDirectories = new Set([
-      '.git',
-      'node_modules',
-      'vendor',
-      'out',
-      'dist',
-      'build',
-      'release',
-      'coverage',
-      '.next',
-      '.venv',
-    ])
     const maxEntries = 5_000
-
-    const visit = async (directory: string): Promise<void> => {
-      if (entries.length >= maxEntries) return
-      let children: Dirent[]
-      try {
-        children = await readdir(directory, { withFileTypes: true })
-      } catch {
-        // An unreadable directory (permissions, races) must not fail the whole
-        // listing; report it so the UI can note the gap.
-        skipped += 1
-        return
+    const concurrency = 8
+    let level = [root]
+    while (level.length && entries.length < maxEntries) {
+      const next: string[] = []
+      // Bound retained directory contents as well as in-flight reads.
+      for (let start = 0; start < level.length && entries.length < maxEntries; start += concurrency) {
+        const batch = level.slice(start, start + concurrency)
+        const results = await mapLimit(batch, concurrency, async (directory) => {
+          try {
+            return { directory, children: await readdir(directory, { withFileTypes: true }) }
+          } catch {
+            skipped += 1
+            return null
+          }
+        })
+        // mapLimit returns in completion order. Merge in tree order before applying the cap.
+        results.sort((a, b) => batch.indexOf(a.directory) - batch.indexOf(b.directory))
+        for (const { directory, children } of results) {
+          if (entries.length >= maxEntries) break
+          children.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || comparePaths(a.name, b.name))
+          for (const child of children) {
+            if (entries.length >= maxEntries) break
+            const folder = child.isDirectory()
+            if (child.isSymbolicLink() || (folder ? IGNORED_PROJECT_DIRECTORIES.has(child.name) : !child.isFile())) continue
+            const absolute = join(directory, child.name)
+            const path = relative(root, absolute)
+            entries.push({ path: process.platform === 'win32' ? path.replaceAll('\\', '/') : path, type: folder ? 'directory' : 'file' })
+            if (folder) next.push(absolute)
+          }
+        }
       }
-      children.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-      for (const child of children) {
-        if (entries.length >= maxEntries) break
-        if (child.isSymbolicLink()) continue
-        if (child.isDirectory() && ignoredDirectories.has(child.name)) continue
-        if (!child.isDirectory() && !child.isFile()) continue
-        const absolutePath = resolve(directory, child.name)
-        const relativePath = relative(root, absolutePath)
-        const path = process.platform === 'win32' ? relativePath.split('\\').join('/') : relativePath
-        entries.push({ path, type: child.isDirectory() ? 'directory' : 'file' })
-        if (child.isDirectory()) await visit(absolutePath)
-      }
+      level = next
     }
-
-    await visit(root)
     return { entries, skipped }
   }
 

@@ -35,6 +35,7 @@ type FileEvent =
   | { type: 'SAVE'; formatOnSave?: boolean }
   | { type: 'FORMAT' }
   | { type: 'DISCARD' | 'RELOAD' }
+  | { type: 'RETARGET'; file: FileTab }
 export const isDirty = (buffer: FileContext) => buffer.draftText !== buffer.diskText
 
 function initialFile(file: FileTab): FileContext {
@@ -171,6 +172,7 @@ const fileMachine = setup({
     RELOAD: { target: '.loading' },
     SAVE: { guard: 'canSave', target: '.saving' },
     FORMAT: { guard: 'writable', target: '.formatting' },
+    RETARGET: { actions: assign({ file: ({ event }) => event.file }) },
     DISCARD: [
       { guard: ({ context }) => context.staleConflict, target: '.loading' },
       {
@@ -201,6 +203,8 @@ type PanelEvent =
   | { type: 'OPEN_FILE'; file: EditorTarget }
   | { type: 'SELECT_TAB' | 'CLOSE_TAB'; id: string }
   | { type: 'SYNC_PROJECT'; projectKey: string }
+  | { type: 'PATH_RENAMED'; root: string; oldPath: string; newPath: string }
+  | { type: 'PATH_DELETED'; root: string; path: string }
   | { type: `xstate.snapshot.${string}`; snapshot: FileSnapshot }
   | (FileEvent & { id: string })
 
@@ -287,6 +291,64 @@ export const editorPanelMachine = setup({
       actions: enqueueActions(({ context, event, enqueue }) => {
         enqueue.stopChild(context.actors[event.id])
         enqueue.assign(withoutFile(context, event.id))
+      }),
+    },
+    PATH_RENAMED: {
+      actions: enqueueActions(({ context, event, enqueue }) => {
+        const prefix = `${event.oldPath}/`
+        let changed = false
+        const actors = { ...context.actors }
+        const buffers = { ...context.buffers }
+        let activeId = context.activeId
+        const openFiles = context.openFiles.map((tab) => {
+          if (tab.root !== event.root) return tab
+          if (tab.path !== event.oldPath && !tab.path.startsWith(prefix)) return tab
+          const nextPath = tab.path === event.oldPath ? event.newPath : `${event.newPath}${tab.path.slice(event.oldPath.length)}`
+          const nextId = `${tab.root}\0${nextPath}`
+          const nextFullPath = `${tab.root.replace(/[\\/]$/, '')}/${nextPath}`
+          const nextFile: FileTab = { ...tab, id: nextId, path: nextPath, fullPath: nextFullPath }
+          const actor = actors[tab.id]
+          const buffer = buffers[tab.id]
+          delete actors[tab.id]
+          delete buffers[tab.id]
+          if (actor) {
+            actors[nextId] = actor
+            enqueue.sendTo(actor, { type: 'RETARGET', file: nextFile })
+          }
+          if (buffer) {
+            buffers[nextId] = { ...buffer, file: nextFile }
+          }
+          if (activeId === tab.id) activeId = nextId
+          changed = true
+          return nextFile
+        })
+        if (changed) {
+          enqueue.assign({ openFiles, actors, buffers, activeId })
+        }
+      }),
+    },
+    PATH_DELETED: {
+      actions: enqueueActions(({ context, event, enqueue }) => {
+        const prefix = `${event.path}/`
+        const matching = context.openFiles.filter(
+          (tab) => tab.root === event.root && (tab.path === event.path || tab.path.startsWith(prefix)),
+        )
+        if (!matching.length) return
+        const deletedIds = new Set(matching.map((tab) => tab.id))
+        const actors = { ...context.actors }
+        const buffers = { ...context.buffers }
+        for (const tab of matching) {
+          if (actors[tab.id]) enqueue.stopChild(actors[tab.id])
+          delete actors[tab.id]
+          delete buffers[tab.id]
+        }
+        const openFiles = context.openFiles.filter((tab) => !deletedIds.has(tab.id))
+        let activeId = context.activeId
+        if (activeId && deletedIds.has(activeId)) {
+          const oldIndex = context.openFiles.findIndex((tab) => tab.id === activeId)
+          activeId = (openFiles[oldIndex] ?? openFiles[oldIndex - 1])?.id ?? null
+        }
+        enqueue.assign({ openFiles, actors, buffers, activeId, notice: null })
       }),
     },
     EDIT: { actions: 'forward' },

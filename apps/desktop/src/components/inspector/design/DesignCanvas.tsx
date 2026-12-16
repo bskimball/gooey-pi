@@ -16,22 +16,22 @@ import {
 import { ApexButton, IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
-import { DesignArtboardFrame, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
+import { DesignArtboardFrame, trackFrameDrag, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
 import { designStyles } from './design.stylex'
 
 export const DESIGN_MIN_ZOOM = 0.1
 export const DESIGN_MAX_ZOOM = 4
+const EMPTY_PINS: DesignPin[] = []
+type FrameDraft = Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height'>>
 const ZOOM_STEP = 1.25
 
 const styles = stylex.create({
-  menuLabel: { display: 'inline-flex', alignItems: 'center', gap: 6 },
   image: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
   pinTitle: { fontSize: 11, fontWeight: 600, color: 'var(--text)' },
   pinTag: { fontFamily: 'var(--font-family-code)', color: 'var(--apex)' },
   pinInfo: { fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-family-code)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   pinActions: { display: 'flex', justifyContent: 'flex-end', gap: 6 },
   pinPosition: { left: 12, bottom: 52, maxWidth: 'calc(100% - 24px)' },
-  frameMenu: { height: 22, width: 24, padding: 0 },
   // The native textarea inside the control already supplies padding and vertical resize.
   pinControl: { padding: 0, resize: 'none', '--text-body-size': '12px' },
 })
@@ -49,6 +49,8 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export interface DesignCanvasHandle {
   fitAll(): void
+  fitActiveFrame(): void
+  setZoom(zoom: number): void
   zoomIn(): void
   zoomOut(): void
   resetZoom(): void
@@ -150,15 +152,36 @@ export function DesignCanvas({
   const onZoomChangeRef = useRef(onZoomChange)
   onZoomChangeRef.current = onZoomChange
 
+  const [draftFrames, setDraftFrames] = useState(() => new Map<string, FrameDraft>())
+  const previewFrame = (file: string, patch?: FrameDraft, commit = false) => {
+    setDraftFrames((current) => {
+      const next = new Map(current)
+      if (!patch || commit) next.delete(file)
+      else next.set(file, patch)
+      return next
+    })
+    if (commit && patch) onUpdateFrame(file, patch)
+  }
+
+  const pinsByFile = useMemo(() => {
+    const map = new Map<string, DesignPin[]>()
+    for (const pin of pins) {
+      const group = map.get(pin.file)
+      if (group) group.push(pin)
+      else map.set(pin.file, [pin])
+    }
+    return map
+  }, [pins])
+
   const pinIndices = useMemo(() => {
     const map = new Map<string, number>()
     pins.forEach((p, idx) => map.set(p.id, idx))
     return map
   }, [pins])
 
-  const fitAll = useCallback(() => {
+  const fitFrames = useCallback((frames: DesignFrameLayout[]) => {
     const vp = viewportRef.current
-    if (!vp || !workspace.frames.length) {
+    if (!vp || !frames.length) {
       setPan({ x: 32, y: 32 })
       zoomRef.current = 1
       onZoomChangeRef.current(1)
@@ -170,11 +193,11 @@ export function DesignCanvas({
     let minY = Infinity
     let maxX = -Infinity
     let maxY = -Infinity
-    for (const f of workspace.frames) {
+    for (const f of frames) {
       minX = Math.min(minX, f.x)
-      minY = Math.min(minY, f.y - 34)
+      minY = Math.min(minY, f.y)
       maxX = Math.max(maxX, f.x + f.width)
-      maxY = Math.max(maxY, f.y + f.height)
+      maxY = Math.max(maxY, f.y + 34 + f.height)
     }
     const contentW = Math.max(200, maxX - minX)
     const contentH = Math.max(200, maxY - minY)
@@ -186,7 +209,15 @@ export function DesignCanvas({
     zoomRef.current = roundedZoom
     onZoomChangeRef.current(roundedZoom)
     setPan({ x: Math.round(cx), y: Math.round(cy) })
-  }, [workspace.frames])
+  }, [])
+  const fitAll = useCallback(() => fitFrames(workspace.frames), [fitFrames, workspace.frames])
+  const fitFrame = useCallback(
+    (file: string | null) => {
+      const frame = workspace.frames.find((f) => f.file === file)
+      if (frame) fitFrames([frame])
+    },
+    [fitFrames, workspace.frames],
+  )
 
   const zoomAroundPoint = useCallback((nextZoomRaw: number, clientX: number, clientY: number) => {
     const currentZoom = zoomRef.current || 1
@@ -238,6 +269,8 @@ export function DesignCanvas({
     ref,
     () => ({
       fitAll,
+      fitActiveFrame: () => fitFrame(activeFile),
+      setZoom: zoomAroundCenter,
       zoomIn() {
         zoomAroundCenter(zoomRef.current * ZOOM_STEP)
       },
@@ -248,6 +281,7 @@ export function DesignCanvas({
         zoomAroundCenter(1)
       },
       selectNodeInFrame(file, nodeId, scroll) {
+        if (scroll && file !== activeFile) fitFrame(file)
         frameRefs.current.get(file)?.selectNode(nodeId, scroll)
       },
       liveText(file, nodeId, text) {
@@ -257,7 +291,7 @@ export function DesignCanvas({
         frameRefs.current.get(file)?.liveStyle(nodeId, styles)
       },
     }),
-    [fitAll, zoomAroundCenter],
+    [fitAll, fitFrame, activeFile, zoomAroundCenter],
   )
 
   // Native non-passive wheel listener so Ctrl/Cmd+wheel and trackpad pinch can preventDefault cleanly
@@ -331,59 +365,39 @@ export function DesignCanvas({
   }
 
   const startImageResize = (frame: DesignFrameLayout, dir: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w', e: ReactPointerEvent<HTMLDivElement>) => {
-    e.stopPropagation()
-    e.preventDefault()
-    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
-    const startX = e.clientX
-    const startY = e.clientY
     const orig = { x: frame.x, y: frame.y, width: frame.width, height: frame.height }
-    let latest = { ...orig }
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / zoom
-      const dy = (ev.clientY - startY) / zoom
-      const next = { ...orig }
-      if (dir.includes('e')) next.width = Math.max(120, Math.round(orig.width + dx))
-      if (dir.includes('s')) next.height = Math.max(120, Math.round(orig.height + dy))
-      if (dir.includes('w')) {
-        next.width = Math.max(120, Math.round(orig.width - dx))
-        next.x = Math.round(orig.x + (orig.width - next.width))
-      }
-      if (dir.includes('n')) {
-        next.height = Math.max(120, Math.round(orig.height - dy))
-        next.y = Math.round(orig.y + (orig.height - next.height))
-      }
-      latest = next
-      onUpdateFrame(frame.file, next)
-    }
-    const onUp = () => {
-      win.removeEventListener('pointermove', onMove)
-      win.removeEventListener('pointerup', onUp)
-      onUpdateFrame(frame.file, latest)
-    }
-    win.addEventListener('pointermove', onMove)
-    win.addEventListener('pointerup', onUp)
+    trackFrameDrag(
+      e,
+      zoom,
+      (dx, dy, commit) => {
+        const next = { ...orig }
+        if (dir.includes('e')) next.width = Math.max(120, Math.round(orig.width + dx))
+        if (dir.includes('s')) next.height = Math.max(120, Math.round(orig.height + dy))
+        if (dir.includes('w')) {
+          next.width = Math.max(120, Math.round(orig.width - dx))
+          next.x = Math.round(orig.x + (orig.width - next.width))
+        }
+        if (dir.includes('n')) {
+          next.height = Math.max(120, Math.round(orig.height - dy))
+          next.y = Math.round(orig.y + (orig.height - next.height))
+        }
+        previewFrame(frame.file, next, commit)
+      },
+      () => previewFrame(frame.file),
+    )
   }
 
   const startImageMove = (frame: DesignFrameLayout, e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return
-    e.stopPropagation()
     onSelectFrame(frame.file)
-    const win = e.currentTarget.ownerDocument.defaultView ?? ownerWindow
-    const startX = e.clientX
-    const startY = e.clientY
-    const origX = frame.x
-    const origY = frame.y
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / zoom
-      const dy = (ev.clientY - startY) / zoom
-      onUpdateFrame(frame.file, { x: Math.round(origX + dx), y: Math.round(origY + dy) })
-    }
-    const onUp = () => {
-      win.removeEventListener('pointermove', onMove)
-      win.removeEventListener('pointerup', onUp)
-    }
-    win.addEventListener('pointermove', onMove)
-    win.addEventListener('pointerup', onUp)
+    trackFrameDrag(
+      e,
+      zoom,
+      (dx, dy, commit) => {
+        previewFrame(frame.file, { x: frame.x + dx, y: frame.y + dy }, commit)
+      },
+      () => previewFrame(frame.file),
+    )
   }
 
   const submitPin = (sendNow = false) => {
@@ -435,8 +449,10 @@ export function DesignCanvas({
       onDrop={handleDrop}
     >
       <div {...stylex.props(designStyles.canvasStage)} style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
-        {workspace.frames.map((frame) => {
-          const framePins = pins.filter((p) => p.file === frame.file)
+        {workspace.frames.map((saved) => {
+          const draft = draftFrames.get(saved.file)
+          const frame = draft ? { ...saved, ...draft } : saved
+          const framePins = pinsByFile.get(frame.file) ?? EMPTY_PINS
           const isActive = activeFile === frame.file
           if (frame.kind === 'image') {
             const asset = imageAssets[frame.file]
@@ -452,7 +468,7 @@ export function DesignCanvas({
                     <IconButton
                       size="small"
                       label={`Frame actions for ${frame.file}`}
-                      xstyle={[designStyles.toolBtn, styles.frameMenu]}
+                      xstyle={[designStyles.toolBtn, designStyles.frameMenu]}
                       onClick={() => setImageMenuFile((cur) => (cur === frame.file ? null : frame.file))}
                     >
                       <DotsThree size={14} />
@@ -481,7 +497,7 @@ export function DesignCanvas({
                             onDuplicateFrame(frame.file)
                           }}
                         >
-                          <span {...stylex.props(styles.menuLabel)}>
+                          <span {...stylex.props(designStyles.menuLabel)}>
                             <Copy size={13} /> Duplicate
                           </span>
                         </Button>
@@ -497,7 +513,7 @@ export function DesignCanvas({
                             onDeleteFrame(frame.file)
                           }}
                         >
-                          <span {...stylex.props(styles.menuLabel)}>
+                          <span {...stylex.props(designStyles.menuLabel)}>
                             <Trash size={13} /> Delete frame
                           </span>
                         </Button>
@@ -529,7 +545,13 @@ export function DesignCanvas({
                   {surfaceReady && dataSrc ? <img src={dataSrc} alt={frame.label || frame.file} draggable={false} {...stylex.props(styles.image)} /> : null}
                   {isActive
                     ? IMAGE_HANDLES.map((h) => (
-                        <div key={h.dir} {...stylex.props(designStyles.resizeHandle)} style={{ ...h.style, cursor: h.cursor }} onPointerDown={(e) => startImageResize(frame, h.dir, e)} />
+                        <div
+                          key={h.dir}
+                          data-frame-resize={h.dir}
+                          {...stylex.props(designStyles.resizeHandle)}
+                          style={{ ...h.style, cursor: h.cursor }}
+                          onPointerDown={(e) => startImageResize(frame, h.dir, e)}
+                        />
                       ))
                     : null}
                   {/* Native markers keep their exact canvas hit area and translate transform at every zoom. */}
@@ -573,7 +595,9 @@ export function DesignCanvas({
               pins={framePins}
               pinIndices={pinIndices}
               onActivate={() => onSelectFrame(frame.file)}
-              onMoveFrame={(x, y, _commit) => onUpdateFrame(frame.file, { x, y })}
+              onMoveFrame={(x, y, commit) => previewFrame(frame.file, { x, y }, commit)}
+              onResizeFrame={(width, height, commit) => previewFrame(frame.file, { width, height }, commit)}
+              onCancelDrag={() => previewFrame(frame.file)}
               onSelectElement={onSelectElement}
               onPinAt={(x, y, sel) => {
                 onSelectFrame(frame.file)

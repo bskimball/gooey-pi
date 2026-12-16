@@ -27,6 +27,7 @@ import type { ActivityCoordinatorService } from "./collaboration/coordinator";
 import type { HandoffService } from "./collaboration/handoffs";
 import type { AgentBrowserService } from "./browser/agent-service";
 import { resolveBrowserSource } from "./browser/source";
+import { WorkspaceFileWatcher } from "./workspace-watch";
 import { readWorkspaceImage } from "./workspace-image";
 import type { CheckoutService } from "./checkouts";
 import type { RewindService } from "./rewind";
@@ -64,6 +65,10 @@ import {
 import type { McpHubService } from "./mcp-hub/service";
 import type { VoiceService } from "./voice";
 
+const decodeWatchRoots = S.decodeUnknownSync(
+	S.Array(S.NonEmptyString.check(S.isMaxLength(4096), S.makeFilter((root) => !root.includes("\0"))))
+		.check(S.isMaxLength(32)),
+);
 const coordinatorHarness = S.Literals(['pi', 'native']);
 const decodeEditorPosition = S.decodeUnknownSync(S.UndefinedOr(S.Int.check(S.isGreaterThan(0), S.isLessThanOrEqualTo(2_147_483_647))));
 const decodeCoordinatorHarness = S.decodeUnknownSync(S.UndefinedOr(coordinatorHarness));
@@ -491,6 +496,29 @@ export function registerIpc(
 			sessionCount: (project.folders ?? [project.path]).reduce((sum, folder) => sum + (counts.get(workspaceKey(folder)) ?? 0), 0),
 		}));
 	};
+	const workspaceFileWatcher = new WorkspaceFileWatcher();
+	const canSend = (contents: WebContents) =>
+		!contents.isDestroyed() &&
+		authorized.get(contents.id) === contents &&
+		isTrustedRendererUrl(contents.getURL(), expectedRendererUrl) &&
+		isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl);
+	const projectFilesSender = (contents: WebContents) => (event: { root: string }): void => {
+		if (canSend(contents)) contents.send("projects:files-changed", event);
+	};
+	handle("projects:watch-files", async (event, roots, harness) => {
+		const selectedHarness = requireHarness(harness);
+		await workspaceFileWatcher.watch(
+			event.sender.id,
+			decodeWatchRoots(roots),
+			(root) => projectsFor(selectedHarness).authorizeReadOnlyCwd(root),
+			projectFilesSender(event.sender),
+		);
+		return true;
+	});
+	handle("projects:unwatch-files", (event) => {
+		workspaceFileWatcher.release(event.sender.id);
+		return true;
+	});
 	handle("projects:list", (_event, harness) =>
 		requireHarness(harness) === "native" ? nativeProjects() : services.projects.list(),
 	);
@@ -499,6 +527,21 @@ export function registerIpc(
 	);
 	handle("projects:write-text-file", (_event, root, path, text, expectedRevision, harness) =>
 		projectsFor(requireHarness(harness)).writeTextFile(root, path, text, expectedRevision),
+	);
+	handle("projects:create-file", (_event, root, path, text, harness) =>
+		projectsFor(requireHarness(harness)).createFile(root, path, text),
+	);
+	handle("projects:create-directory", (_event, root, path, harness) =>
+		projectsFor(requireHarness(harness)).createDirectory(root, path),
+	);
+	handle("projects:rename-path", (_event, root, oldPath, newPath, harness) =>
+		projectsFor(requireHarness(harness)).renamePath(root, oldPath, newPath),
+	);
+	handle("projects:duplicate-path", (_event, root, path, harness) =>
+		projectsFor(requireHarness(harness)).duplicatePath(root, path),
+	);
+	handle("projects:delete-path", (_event, root, path, harness) =>
+		projectsFor(requireHarness(harness)).deletePath(root, path),
 	);
 	handle("projects:list-files", (_event, root, harness) =>
 		projectsFor(requireHarness(harness)).listFiles(root),
@@ -578,13 +621,7 @@ export function registerIpc(
 		},
 	});
 	const specialistSender = (contents: WebContents) => (push: SpecialistPush): void => {
-		if (
-			!contents.isDestroyed() &&
-			authorized.get(contents.id) === contents &&
-			isTrustedRendererUrl(contents.getURL(), expectedRendererUrl) &&
-			isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)
-		)
-			contents.send(push.channel, push.payload);
+		if (canSend(contents)) contents.send(push.channel, push.payload);
 	};
 	handle("specialists:list", (_event, filePath) => specialists.list(filePath));
 	handle("specialists:track", (event, sessionFiles) =>
@@ -1483,6 +1520,7 @@ export function registerIpc(
 		revoke(webContentsId) {
 			authorized.delete(webContentsId);
 			specialists.release(webContentsId);
+			workspaceFileWatcher.release(webContentsId);
 			services.coordinator?.releaseOwner(webContentsId);
 			void services.terminals.killOwner(webContentsId).catch((error) => {
 				console.warn("Failed to stop revoked renderer terminals:", error);
@@ -1503,6 +1541,7 @@ export function registerIpc(
 			unsubscribeHandoffs?.();
 			unsubscribeQuotaChanges?.();
 			specialists.dispose();
+			workspaceFileWatcher.dispose();
 			if (typeof unsubscribeScheduleChanges === "function")
 				unsubscribeScheduleChanges();
 			if (typeof unsubscribeBrowserChanges === "function")

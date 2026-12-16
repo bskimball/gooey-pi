@@ -15,6 +15,7 @@ import {
   watch,
   writeFileSync,
   type FSWatcher,
+  type Stats,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
@@ -295,6 +296,8 @@ export interface DesignRootResolution {
 export class DesignStoreService {
   private readonly globalRoot: string
   private readonly watchers = new Map<string, { watcher: FSWatcher; timer: NodeJS.Timeout | null }>()
+  private readonly localChanges = new Map<string, Stats | undefined>()
+  private clearLocalChanges?: NodeJS.Timeout
   private readonly listeners = new Set<(event: { cwd?: string; workspace: string; reason: string }) => void>()
 
   constructor(options?: { globalRoot?: string }) {
@@ -705,6 +708,7 @@ export class DesignStoreService {
       ...(cur.indexed ? { indexed: true } : {}),
       frames: [...cur.frames, frame],
     })
+    this.recordFrameChanges(resolved.dir, [file])
     this.emitChanged(cwd, cur.slug, 'frame-added')
     return { workspace, frame }
   }
@@ -790,13 +794,16 @@ export class DesignStoreService {
       return next
     })
 
-    return this.writeManifest(resolved.dir, cur.slug, resolved.scope, {
+    const workspace = this.writeManifest(resolved.dir, cur.slug, resolved.scope, {
       name: cur.name,
       createdAt: cur.createdAt,
       updatedAt: Date.now(),
       ...(cur.indexed ? { indexed: true } : {}),
       frames,
     })
+    this.recordFrameChanges(resolved.dir, [])
+    this.emitChanged(cwd, cur.slug, 'frame-updated')
+    return workspace
   }
 
   renameFrame(cwd: string | undefined, slug: string, file: string, to: string): { workspace: DesignWorkspaceInfo; file: string } {
@@ -830,6 +837,7 @@ export class DesignStoreService {
       ...(cur.indexed ? { indexed: true } : {}),
       frames,
     })
+    this.recordFrameChanges(resolved.dir, [fromClean, toClean])
     this.emitChanged(cwd, cur.slug, 'frame-renamed')
     return { workspace, file: toClean }
   }
@@ -859,6 +867,7 @@ export class DesignStoreService {
       ...(cur.indexed ? { indexed: true } : {}),
       frames: [...cur.frames, frame],
     })
+    this.recordFrameChanges(resolved.dir, [nextFile])
     this.emitChanged(cwd, cur.slug, 'frame-duplicated')
     return { workspace, frame }
   }
@@ -886,6 +895,7 @@ export class DesignStoreService {
       ...(cur.indexed ? { indexed: true } : {}),
       frames,
     })
+    this.recordFrameChanges(resolved.dir, [clean])
     this.emitChanged(cwd, cur.slug, 'frame-deleted')
     return workspace
   }
@@ -1119,12 +1129,56 @@ export class DesignStoreService {
     return realpathSync(target)
   }
 
+  // Store mutations already emit a specific frame event. Ignore their fs.watch echoes
+  // only while the file still matches the write, so concurrent external edits win.
+  private recordFrameChanges(dir: string, files: string[]): void {
+    if (!this.watchers.has(dir)) return
+    for (const file of [MANIFEST_FILE, ...files]) {
+      const path = join(dir, file)
+      try {
+        this.localChanges.set(path, lstatSync(path, { throwIfNoEntry: false }))
+      } catch {
+        this.localChanges.delete(path)
+      }
+    }
+    clearTimeout(this.clearLocalChanges)
+    this.clearLocalChanges = setTimeout(() => this.localChanges.clear(), 1000)
+  }
+
+  private ignoreFileChange(path: string, checkDirectory: boolean): boolean {
+    const local = this.localChanges.has(path)
+    if (!local && !checkDirectory) return false
+    const written = this.localChanges.get(path)
+    try {
+      const actual = lstatSync(path, { throwIfNoEntry: false })
+      if (checkDirectory && actual?.isDirectory()) return true
+      if (!local) return false
+      return written?.ino === actual?.ino && written?.ctimeMs === actual?.ctimeMs && written?.mtimeMs === actual?.mtimeMs && written?.size === actual?.size
+    } catch {
+      return false
+    }
+  }
+
   watchWorkspace(cwd: string | undefined, slug: string | null): void {
     this.dispose()
     if (slug === null) return
     const workspace = slug ? this.resolveWorkspaceDir(cwd, slug) : undefined
     this.watchRoot(cwd)
-    if (workspace) this.watchDirectory(workspace.dir, () => this.emitChanged(cwd, slug, 'disk-changed'))
+    if (!workspace) return
+    const changed = () => this.emitChanged(cwd, slug, 'disk-changed')
+    if (this.watchDirectory(workspace.dir, changed, { recursive: true })) return
+    const assets = join(workspace.dir, 'assets')
+    const watchAssets = () => {
+      if (this.watchers.has(assets)) return
+      try {
+        if (lstatSync(assets, { throwIfNoEntry: false })?.isDirectory()) this.watchDirectory(assets, changed)
+      } catch { /* assets may have disappeared */ }
+    }
+    this.watchDirectory(workspace.dir, () => {
+      watchAssets()
+      changed()
+    })
+    watchAssets()
   }
 
   private watchRoot(cwd?: string): void {
@@ -1147,33 +1201,50 @@ export class DesignStoreService {
         reanchor()
       }
       this.emitChanged(cwd, '', 'root-changed')
-    }, expected, () => {
-      reanchor()
-      this.emitChanged(cwd, '', 'root-changed')
+    }, {
+      root: {
+        expected,
+        onError: () => {
+          reanchor()
+          this.emitChanged(cwd, '', 'root-changed')
+        },
+      },
     })
   }
 
-  private watchDirectory(key: string, changed: () => void, expected?: string, onError?: () => void): void {
+  private watchDirectory(
+    key: string,
+    changed: () => void,
+    { root, recursive = false }: { root?: { expected?: string; onError: () => void }; recursive?: boolean } = {},
+  ): boolean {
     try {
-      const watcher = watch(key, { persistent: false }, (_eventType, filename) => {
-        if (filename && (filename.includes('.apex-') || (expected && filename !== expected))) return
+      const watcher = watch(key, { persistent: false, recursive }, (eventType, filename) => {
+        if (filename?.includes('.apex-')) return
+        if (root) {
+          // Directory timestamp changes on Windows do not change the workspace list.
+          if (eventType === 'change' || (filename && root.expected && filename !== root.expected)) return
+        } else if (filename) {
+          if (/^exports(?:[\\/]|$)/i.test(filename)) return
+          if (this.ignoreFileChange(join(key, filename), process.platform === 'win32' && eventType === 'change')) return
+        }
         const entry = this.watchers.get(key)
         if (entry?.watcher !== watcher) return
         if (entry.timer) clearTimeout(entry.timer)
         entry.timer = setTimeout(() => {
           entry.timer = null
-          if (expected) this.stopWatching(key)
+          if (root?.expected) this.stopWatching(key)
           changed()
         }, 180)
       })
       watcher.on('error', () => {
         if (this.watchers.get(key)?.watcher !== watcher) return
         this.stopWatching(key)
-        onError?.()
+        root?.onError()
       })
       this.watchers.set(key, { watcher, timer: null })
+      return true
     } catch {
-      // Watching is best-effort
+      return false
     }
   }
 
@@ -1186,6 +1257,8 @@ export class DesignStoreService {
   }
 
   dispose(): void {
+    clearTimeout(this.clearLocalChanges)
+    this.localChanges.clear()
     for (const key of this.watchers.keys()) this.stopWatching(key)
   }
 }

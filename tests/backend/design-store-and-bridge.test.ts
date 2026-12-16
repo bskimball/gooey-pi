@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,11 @@ import { DesignBridge } from '../../apps/desktop/electron/main/design/agent-brid
 import { DesignConflictError, DesignStoreService, readImageDimensions } from '../../apps/desktop/electron/main/design/store'
 import { applyDesignGuideline, DESIGN_GUIDELINE_SECTION } from '../../apps/desktop/assets/extensions/apex-design'
 import type { DesignBridgeEvent } from '../../packages/core/src/design'
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, watch: vi.fn(actual.watch) }
+})
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -54,6 +59,69 @@ describe('DesignStoreService & DesignBridge', () => {
       expect(changed).not.toHaveBeenCalled()
     } finally {
       store.dispose()
+    }
+  })
+
+  it('watches asset edits and ignores temp files, exports and local frame mutation echoes', async () => {
+    const cwd = makeTempDir('apex-design-assets-')
+    const store = new DesignStoreService()
+    const ws = store.createWorkspace(cwd, { slug: 'first' })
+    const assets = join(ws.path, 'assets')
+    mkdirSync(assets, { recursive: true })
+    mkdirSync(join(ws.path, 'exports'), { recursive: true })
+    const css = join(assets, 'theme.css')
+    writeFileSync(css, 'body {}')
+    const changed = vi.fn()
+    store.onWorkspaceChanged(changed)
+    try {
+      store.watchWorkspace(cwd, ws.slug)
+      writeFileSync(join(assets, 'theme.css.apex-temp'), 'tmp')
+      writeFileSync(join(ws.path, 'exports', 'frame.html'), 'export')
+      const { frame } = store.addFrame(cwd, ws.slug)
+      store.updateFrame(cwd, ws.slug, frame.file, { x: 20 })
+      expect(changed).toHaveBeenCalledWith({ cwd, workspace: 'first', reason: 'frame-updated' })
+      changed.mockClear()
+      await new Promise(resolve => setTimeout(resolve, 350))
+      expect(changed).not.toHaveBeenCalled()
+
+      const diskEvent = { cwd, workspace: 'first', reason: 'disk-changed' }
+      writeFileSync(css, 'body { color: red }')
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(diskEvent))
+      changed.mockClear()
+      writeFileSync(join(ws.path, frame.file), 'external edit')
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(diskEvent))
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('falls back to watching the workspace and assets when recursive watching is unsupported', async () => {
+    const cwd = makeTempDir('apex-design-fallback-')
+    const store = new DesignStoreService()
+    const ws = store.createWorkspace(cwd, { slug: 'first' })
+    const assets = join(ws.path, 'assets')
+    mkdirSync(assets, { recursive: true })
+    const css = join(assets, 'theme.css')
+    writeFileSync(css, 'body {}')
+    const changed = vi.fn()
+    store.onWorkspaceChanged(changed)
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs')
+    const watcher = vi.mocked(watch).mockClear()
+    watcher.mockImplementationOnce(actual.watch).mockImplementationOnce(() => {
+      throw Object.assign(new Error('Recursive watch unsupported'), { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' })
+    })
+    try {
+      store.watchWorkspace(cwd, ws.slug)
+      expect(watcher).toHaveBeenCalledWith(ws.path, { persistent: false, recursive: true }, expect.any(Function))
+      const diskEvent = { cwd, workspace: 'first', reason: 'disk-changed' }
+      writeFileSync(css, 'body { color: red }')
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(diskEvent))
+      changed.mockClear()
+      writeFileSync(join(ws.path, 'new.html'), 'external')
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(diskEvent))
+    } finally {
+      store.dispose()
+      watcher.mockReset()
     }
   })
 

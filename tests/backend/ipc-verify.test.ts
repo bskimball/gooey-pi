@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { registerIpc, type IpcRegistration } from '../../apps/desktop/electron/main/ipc'
+import { WorkspaceFileWatcher } from '../../apps/desktop/electron/main/workspace-watch'
 import { SessionHandoff } from '../../apps/desktop/electron/main/session-handoff'
 import * as runtimeOwners from 'apex-core/sessions/runtime-owners'
 
@@ -395,11 +396,60 @@ describe('registerIpc verify gate', () => {
     registration.dispose()
   })
 
+  it('validates watch roots and only pushes changes to the current trusted owner', async () => {
+    const event = fakeEvent()
+    const send = vi.fn()
+    Object.assign(event.sender, { send })
+    const watch = handlers.get('projects:watch-files')!
+    const unwatch = handlers.get('projects:unwatch-files')!
+    const authorizeReadOnlyCwd = vi.fn(async (root: string) => root)
+    stubs.projects = { authorizeReadOnlyCwd }
+    const start = vi.spyOn(WorkspaceFileWatcher.prototype, 'watch').mockImplementation(async (_, roots, authorize) => {
+      await authorize(roots[0])
+    })
+    const release = vi.spyOn(WorkspaceFileWatcher.prototype, 'release')
+    const dispose = vi.spyOn(WorkspaceFileWatcher.prototype, 'dispose')
+    try {
+      expect(() => watch(event, ['/repo'])).toThrow(/not authorized/)
+      registration.authorize(event.sender as never)
+      for (const roots of [null, '/repo', [1], [''], ['x\0'], ['x'.repeat(4097)], Array(33).fill('/repo')]) {
+        await expect(watch(event, roots)).rejects.toThrow()
+      }
+      expect(start).not.toHaveBeenCalled()
+      await expect(watch(event, ['/repo'], 'native')).resolves.toBe(true)
+      expect(authorizeReadOnlyCwd).toHaveBeenCalledWith('/repo')
+      const [owner, , , notify] = start.mock.calls[0]
+      expect(owner).toBe(event.sender.id)
+      notify({ root: '/repo' })
+      expect(send).toHaveBeenCalledWith('projects:files-changed', { root: '/repo' })
+      event.sender.mainFrame.url = 'https://untrusted.example'
+      notify({ root: '/repo' })
+      event.sender.mainFrame.url = EXPECTED_URL
+      expect(await unwatch(event)).toBe(true)
+      expect(release).toHaveBeenCalledWith(owner)
+      registration.revoke(owner)
+      expect(release).toHaveBeenCalledTimes(2)
+      notify({ root: '/repo' })
+      expect(send).toHaveBeenCalledTimes(1)
+      await registration.dispose()
+      expect(dispose).toHaveBeenCalledOnce()
+    } finally {
+      start.mockRestore()
+      release.mockRestore()
+      dispose.mockRestore()
+    }
+  })
+
   it('routes project operations to Pi with their arguments intact', async () => {
     const event = fakeEvent()
     registration.authorize(event.sender as never)
     const cases = [
       ['projects:write-text-file', 'writeTextFile', ['/repo', 'file.ts', 'updated', 'revision']],
+      ['projects:create-file', 'createFile', ['/repo', 'src/new.ts', 'export {}\n']],
+      ['projects:create-directory', 'createDirectory', ['/repo', 'src/utils']],
+      ['projects:rename-path', 'renamePath', ['/repo', 'src/old.ts', 'src/new.ts']],
+      ['projects:duplicate-path', 'duplicatePath', ['/repo', 'file.ts']],
+      ['projects:delete-path', 'deletePath', ['/repo', 'src/old.ts']],
       ['projects:list-files', 'listFiles', ['/repo']],
       ['projects:add', 'add', []],
       ['projects:grant-inferred', 'grantInferred', ['/repo']],

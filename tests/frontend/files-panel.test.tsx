@@ -1,16 +1,23 @@
 // @vitest-environment jsdom
 
+import { createActor } from 'xstate'
+import { editorPanelMachine } from '../../apps/desktop/src/components/inspector/editorPanelMachine'
+import { getCachedProjectFiles, useProjectFileIndex } from '../../apps/desktop/src/hooks/useProjectFileIndex'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   FilesPanel,
+  type FilesPanelViewState,
   buildTreeFromEntries,
   buildProjectTree,
   filterFileTree,
   flattenVisibleTree,
   collectDirectoryIds,
+  resolveDropTarget,
 } from '../../apps/desktop/src/components/inspector/FilesPanel'
+import { DRAG_EXPAND_DELAY_MS } from '../../apps/desktop/src/components/inspector/filesPanelMachine'
+import { ROOT_DROP_HIGHLIGHT_ID } from '../../apps/desktop/src/components/inspector/fileTree'
 import type { GitStatus, ProjectFileEntry, ProjectRecord } from '../../apps/desktop/src/types/api'
 import { TaskWorkflowContext, type TaskWorkflowContextValue } from '../../apps/desktop/src/lib/task-context'
 
@@ -218,6 +225,44 @@ describe('FilesPanel tree building logic', () => {
     expect(tree[1].depth).toBe(0)
     expect(tree[1].children[0].name).toBe('index.ts')
     expect(tree[1].children[0].depth).toBe(1)
+  })
+
+  it('validates drag-and-drop move targets and rejects self, descendant, same-parent, and cross-root drops', () => {
+    const file = { root: '/repo', path: 'src/a.ts', name: 'a.ts', type: 'file' as const }
+    const folder = { root: '/repo', path: 'src/components', name: 'components', type: 'directory' as const }
+
+    // Valid moves
+    expect(resolveDropTarget(file, '/repo', 'lib', false)).toEqual({
+      root: '/repo',
+      dirPath: 'lib',
+      nextPath: 'lib/a.ts',
+      highlightId: '/repo\0lib',
+    })
+    expect(resolveDropTarget(file, '/repo', '', false)).toEqual({
+      root: '/repo',
+      dirPath: '',
+      nextPath: 'a.ts',
+      highlightId: ROOT_DROP_HIGHLIGHT_ID,
+    })
+    expect(resolveDropTarget(file, '/repo', '', true)).toEqual({
+      root: '/repo',
+      dirPath: '',
+      nextPath: 'a.ts',
+      highlightId: '/repo',
+    })
+    expect(resolveDropTarget(folder, '/repo', 'lib', false)).toEqual({
+      root: '/repo',
+      dirPath: 'lib',
+      nextPath: 'lib/components',
+      highlightId: '/repo\0lib',
+    })
+
+    // Invalid moves
+    expect(resolveDropTarget(file, '/repo', 'src', false)).toBeNull() // same parent
+    expect(resolveDropTarget(file, '/other', 'lib', true)).toBeNull() // cross-root
+    expect(resolveDropTarget(folder, '/repo', 'src/components', false)).toBeNull() // self
+    expect(resolveDropTarget(folder, '/repo', 'src/components/chat', false)).toBeNull() // descendant
+    expect(resolveDropTarget(folder, '/repo', 'src', false)).toBeNull() // same parent
   })
 })
 
@@ -696,5 +741,581 @@ describe('FilesPanel component', () => {
     expect(container.textContent).toContain('test-project')
     expect(container.textContent).toContain('src')
     expect(container.textContent).toContain('package.json')
+    expect(container.textContent).toContain('This project is read-only')
+    expect(container.querySelector('button[aria-label="New file"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="New folder"]')).toBeNull()
+    expect(container.querySelector('button[aria-label^="Actions for "]')).toBeNull()
+  })
+
+  it('creates files and folders from toolbar and folder menus, refreshes git, and opens new files in editor', async () => {
+    const entries: ProjectFileEntry[] = [...sampleEntries]
+    const listFiles = vi.fn(async () => ({ entries: [...entries], skipped: 0 }))
+    const createFile = vi.fn(async (_root: string, path: string) => {
+      entries.push({ path, type: 'file' })
+      return { path, fullPath: `/workspace/test-project/${path}`, revision: '1:0' }
+    })
+    const createDirectory = vi.fn(async (_root: string, path: string) => {
+      entries.push({ path, type: 'directory' })
+      return { path, fullPath: `/workspace/test-project/${path}` }
+    })
+    Object.defineProperty(window, 'apex', {
+      configurable: true,
+      value: { projects: { listFiles, createFile, createDirectory } },
+    })
+
+    const onOpenInEditor = vi.fn()
+    const onRefreshGit = vi.fn()
+    await act(async () => {
+      root.render(
+        <FilesPanel
+          project={sampleProject}
+          git={emptyGit}
+          onReveal={vi.fn()}
+          onOpenInEditor={onOpenInEditor}
+          onRefreshGit={onRefreshGit}
+        />,
+      )
+      await Promise.resolve()
+    })
+
+    // Create a file from the toolbar.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="New file"]')!.click()
+    })
+    const createInput = document.querySelector<HTMLInputElement>('dialog input')!
+    await enter(createInput, 'src/newFile.ts')
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+        .find((button) => button.textContent === 'Create file')!
+        .click()
+      await Promise.resolve()
+    })
+    expect(createFile).toHaveBeenCalledWith('/workspace/test-project', 'src/newFile.ts', '', 'pi')
+    expect(onOpenInEditor).toHaveBeenCalledWith({
+      root: '/workspace/test-project',
+      path: 'src/newFile.ts',
+      fullPath: '/workspace/test-project/src/newFile.ts',
+      harness: 'pi',
+    })
+    expect(onRefreshGit).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('dialog')).toBeNull()
+    // Parent folder 'src' is expanded automatically so the new file is visible.
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>('.file-tree__item')].map(
+        (el) => el.querySelector('.file-tree__name')?.textContent,
+      ),
+    ).toContain('newFile.ts')
+
+    // Create a folder inside 'src' using the row actions menu.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Actions for src"]')!.click()
+    })
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find((item) => item.textContent?.includes('New folder'))!
+        .click()
+    })
+    const folderInput = document.querySelector<HTMLInputElement>('dialog input')!
+    await enter(folderInput, 'hooks')
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+        .find((button) => button.textContent === 'Create folder')!
+        .click()
+      await Promise.resolve()
+    })
+    expect(createDirectory).toHaveBeenCalledWith('/workspace/test-project', 'src/hooks', 'pi')
+    expect(onRefreshGit).toHaveBeenCalledTimes(2)
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>('.file-tree__item')].map(
+        (el) => el.querySelector('.file-tree__name')?.textContent,
+      ),
+    ).toContain('hooks')
+  })
+
+  it('renames and deletes files and folders, notifies editor callbacks, and preserves expanded folders', async () => {
+    let entries: ProjectFileEntry[] = [...sampleEntries]
+    const listFiles = vi.fn(async () => ({ entries: [...entries], skipped: 0 }))
+    const renamePath = vi.fn(async (_root: string, oldPath: string, newPath: string) => {
+      const isDir = entries.some((entry) => entry.path === oldPath && entry.type === 'directory')
+      entries = entries.map((entry) => {
+        if (entry.path === oldPath) return { ...entry, path: newPath }
+        if (entry.path.startsWith(`${oldPath}/`)) {
+          return { ...entry, path: `${newPath}${entry.path.slice(oldPath.length)}` }
+        }
+        return entry
+      })
+      return {
+        oldPath,
+        path: newPath,
+        fullPath: `/workspace/test-project/${newPath}`,
+        type: (isDir ? 'directory' : 'file') as 'file' | 'directory',
+      }
+    })
+    const deletePath = vi.fn(async (_root: string, path: string) => {
+      const isDir = entries.some((entry) => entry.path === path && entry.type === 'directory')
+      entries = entries.filter((entry) => entry.path !== path && !entry.path.startsWith(`${path}/`))
+      return { path, type: (isDir ? 'directory' : 'file') as 'file' | 'directory' }
+    })
+    Object.defineProperty(window, 'apex', {
+      configurable: true,
+      value: { projects: { listFiles, renamePath, deletePath } },
+    })
+
+    const onPathRenamed = vi.fn()
+    const onPathDeleted = vi.fn()
+    await act(async () => {
+      root.render(
+        <FilesPanel
+          project={sampleProject}
+          git={emptyGit}
+          onReveal={vi.fn()}
+          onPathRenamed={onPathRenamed}
+          onPathDeleted={onPathDeleted}
+        />,
+      )
+      await Promise.resolve()
+    })
+
+    // Expand 'src' first, then rename 'src' -> 'app' via F2 keyboard shortcut.
+    const srcButton = container.querySelector<HTMLButtonElement>('.file-tree__item.is-directory')!
+    await act(async () => srcButton.click())
+    await act(async () => {
+      srcButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    const renameInput = document.querySelector<HTMLInputElement>('dialog input')!
+    expect(renameInput.value).toBe('src')
+    await enter(renameInput, 'app')
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+        .find((button) => button.textContent === 'Rename')!
+        .click()
+      await Promise.resolve()
+    })
+    expect(renamePath).toHaveBeenCalledWith('/workspace/test-project', 'src', 'app', 'pi')
+    expect(onPathRenamed).toHaveBeenCalledWith({
+      root: '/workspace/test-project',
+      oldPath: 'src',
+      newPath: 'app',
+    })
+    // Renamed folder stays expanded so 'components' remains visible.
+    const namesAfterRename = [...container.querySelectorAll<HTMLButtonElement>('.file-tree__item')].map(
+      (el) => el.querySelector('.file-tree__name')?.textContent,
+    )
+    expect(namesAfterRename).toContain('app')
+    expect(namesAfterRename).toContain('components')
+
+    // Delete 'README.md' via row actions menu and confirmation modal.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Actions for README.md"]')!.click()
+    })
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find((item) => item.textContent?.includes('Delete'))!
+        .click()
+    })
+    expect(document.querySelector('dialog')?.textContent).toContain('Permanently delete README.md?')
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+        .find((button) => button.textContent === 'Delete')!
+        .click()
+      await Promise.resolve()
+    })
+    expect(deletePath).toHaveBeenCalledWith('/workspace/test-project', 'README.md', 'pi')
+    expect(onPathDeleted).toHaveBeenCalledWith({
+      root: '/workspace/test-project',
+      path: 'README.md',
+    })
+    const namesAfterDelete = [...container.querySelectorAll<HTMLButtonElement>('.file-tree__item')].map(
+      (el) => el.querySelector('.file-tree__name')?.textContent,
+    )
+    expect(namesAfterDelete).not.toContain('README.md')
+  })
+
+  it('surfaces mutation errors inside the modal without dismissing it', async () => {
+    const listFiles = vi.fn(async () => ({ entries: sampleEntries, skipped: 0 }))
+    const createFile = vi.fn(async () => {
+      throw new Error('A file or folder already exists at that path')
+    })
+    Object.defineProperty(window, 'apex', {
+      configurable: true,
+      value: { projects: { listFiles, createFile } },
+    })
+
+    await act(async () => {
+      root.render(<FilesPanel project={sampleProject} git={emptyGit} onReveal={vi.fn()} />)
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="New file"]')!.click()
+    })
+    const input = document.querySelector<HTMLInputElement>('dialog input')!
+    await enter(input, 'README.md')
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+        .find((button) => button.textContent === 'Create file')!
+        .click()
+      await Promise.resolve()
+    })
+    expect(document.querySelector('dialog [role="alert"]')?.textContent).toContain(
+      'A file or folder already exists at that path',
+    )
+  })
+
+  it('moves files and folders via drag-and-drop onto folders and project root, and rejects invalid drops', async () => {
+    let entries: ProjectFileEntry[] = [...sampleEntries]
+    const listFiles = vi.fn(async () => ({ entries: [...entries], skipped: 0 }))
+    const renamePath = vi.fn(async (_root: string, oldPath: string, newPath: string) => {
+      const isDir = entries.some((entry) => entry.path === oldPath && entry.type === 'directory')
+      entries = entries.map((entry) => {
+        if (entry.path === oldPath) return { ...entry, path: newPath }
+        if (entry.path.startsWith(`${oldPath}/`)) {
+          return { ...entry, path: `${newPath}${entry.path.slice(oldPath.length)}` }
+        }
+        return entry
+      })
+      return {
+        oldPath,
+        path: newPath,
+        fullPath: `/workspace/test-project/${newPath}`,
+        type: (isDir ? 'directory' : 'file') as 'file' | 'directory',
+      }
+    })
+    Object.defineProperty(window, 'apex', {
+      configurable: true,
+      value: { projects: { listFiles, renamePath } },
+    })
+
+    const onPathRenamed = vi.fn()
+    const onRefreshGit = vi.fn()
+    await act(async () => {
+      root.render(
+        <FilesPanel
+          project={sampleProject}
+          git={emptyGit}
+          onReveal={vi.fn()}
+          onPathRenamed={onPathRenamed}
+          onRefreshGit={onRefreshGit}
+        />,
+      )
+      await Promise.resolve()
+    })
+
+    const rowFor = (name: string) =>
+      [...container.querySelectorAll<HTMLDivElement>('.file-tree__row')].find(
+        (row) => row.querySelector('.file-tree__name')?.textContent === name,
+      )!
+
+    const readmeRow = rowFor('README.md')
+    const srcRow = rowFor('src')
+    expect(readmeRow.draggable).toBe(true)
+    expect(srcRow.draggable).toBe(true)
+
+    // Drag README.md onto src folder.
+    await act(async () => {
+      readmeRow.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    })
+    expect(readmeRow.getAttribute('data-dragging')).toBe('true')
+    await act(async () => {
+      srcRow.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }))
+    })
+    expect(srcRow.getAttribute('data-drop-target')).toBe('true')
+    await act(async () => {
+      srcRow.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+
+    expect(renamePath).toHaveBeenCalledWith('/workspace/test-project', 'README.md', 'src/README.md', 'pi')
+    expect(onPathRenamed).toHaveBeenCalledWith({
+      root: '/workspace/test-project',
+      oldPath: 'README.md',
+      newPath: 'src/README.md',
+    })
+    expect(onRefreshGit).toHaveBeenCalledTimes(1)
+    // Target folder 'src' auto-expanded so moved README.md is visible inside it.
+    expect(rowFor('README.md')).toBeTruthy()
+    expect(rowFor('src').querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
+
+    // Reject dropping 'src' onto its descendant 'components'.
+    renamePath.mockClear()
+    const updatedSrcRow = rowFor('src')
+    const componentsRow = rowFor('components')
+    await act(async () => {
+      updatedSrcRow.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    })
+    await act(async () => {
+      componentsRow.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }))
+    })
+    expect(componentsRow.getAttribute('data-drop-target')).toBeNull()
+    await act(async () => {
+      componentsRow.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    expect(renamePath).not.toHaveBeenCalled()
+
+    // Drag 'src/README.md' back to workspace root via .tree-root.
+    const nestedReadmeRow = rowFor('README.md')
+    const treeRoot = container.querySelector<HTMLButtonElement>('.tree-root')!
+    await act(async () => {
+      nestedReadmeRow.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    })
+    await act(async () => {
+      treeRoot.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }))
+    })
+    expect(treeRoot.getAttribute('data-drop-target')).toBe('true')
+    await act(async () => {
+      treeRoot.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    expect(renamePath).toHaveBeenCalledWith('/workspace/test-project', 'src/README.md', 'README.md', 'pi')
+  })
+
+  it('auto-expands a collapsed folder after hovering during drag and surfaces dismissible move errors', async () => {
+    vi.useFakeTimers()
+    try {
+      const listFiles = vi.fn(async () => ({ entries: sampleEntries, skipped: 0 }))
+      const renamePath = vi.fn(async () => {
+        throw new Error('A file or folder already exists at that path')
+      })
+      Object.defineProperty(window, 'apex', {
+        configurable: true,
+        value: { projects: { listFiles, renamePath } },
+      })
+
+      await act(async () => {
+        root.render(<FilesPanel project={sampleProject} git={emptyGit} onReveal={vi.fn()} />)
+        await Promise.resolve()
+      })
+
+      const rowFor = (name: string) =>
+        [...container.querySelectorAll<HTMLDivElement>('.file-tree__row')].find(
+          (row) => row.querySelector('.file-tree__name')?.textContent === name,
+        )!
+
+      const readmeRow = rowFor('README.md')
+      const srcRow = rowFor('src')
+      expect(srcRow.querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
+
+      await act(async () => {
+        readmeRow.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      })
+      await act(async () => {
+        srcRow.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(DRAG_EXPAND_DELAY_MS)
+      })
+      expect(srcRow.querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
+
+      // Drop triggers error banner which can be dismissed.
+      await act(async () => {
+        srcRow.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+        await Promise.resolve()
+      })
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Unable to move item: A file or folder already exists at that path',
+      )
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss move error"]')!.click()
+      })
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('disables drag-and-drop for read-only projects', async () => {
+    const listFiles = vi.fn(async () => ({ entries: sampleEntries, skipped: 0 }))
+    Object.defineProperty(window, 'apex', {
+      configurable: true,
+      value: { projects: { listFiles } },
+    })
+
+    await act(async () => {
+      root.render(<FilesPanel project={{ ...sampleProject, readOnly: true }} git={emptyGit} onReveal={vi.fn()} />)
+      await Promise.resolve()
+    })
+
+    const rows = [...container.querySelectorAll<HTMLDivElement>('.file-tree__row')]
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.every((row) => row.draggable === false)).toBe(true)
+  })
+})
+
+describe('Files tab interactions', () => {
+  const folder = sampleProject.primaryFolder
+  const props = { project: sampleProject, git: emptyGit, onReveal: vi.fn() }
+  const item = (path: string) => container.querySelector<HTMLButtonElement>(`[role="treeitem"][title="${path}"]`)!
+  const tree = () => container.querySelector<HTMLDivElement>('[role="tree"]')!
+  const search = () => container.querySelector<HTMLInputElement>('.files-search input')!
+
+  function install(extra = {}) {
+    const entries = [...sampleEntries]
+    const listFiles = vi.fn(async () => ({ entries: [...entries], skipped: 0 }))
+    Object.defineProperty(window, 'apex', { configurable: true, value: { projects: { listFiles, ...extra } } })
+    return { listFiles, entries }
+  }
+
+  async function action(name: string, label: string) {
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="Actions for ${name}"]`)!.click())
+    await act(async () => {
+      const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      items.find(option => option.textContent?.includes(label))!.click()
+    })
+  }
+
+  it('restores the filter, scroll and expanded folders immediately and shares listings with completion', async () => {
+    const { listFiles } = install()
+    const cache = new Map<string, FilesPanelViewState>()
+    const panel = <FilesPanel {...props} viewStateCache={cache} />
+    await act(async () => root.render(panel))
+    await act(async () => item('src').click())
+    await enter(search(), 'Progress')
+    tree().scrollTop = 73
+    act(() => { tree().dispatchEvent(new Event('scroll')) })
+    function Completion() {
+      return <span>{useProjectFileIndex(folder, 'pi', true)?.length}</span>
+    }
+    await act(async () => root.render(<Completion />))
+    expect(container.textContent).toBe(String(sampleEntries.length))
+    act(() => root.render(panel))
+    expect(container.textContent).not.toContain('Loading project files')
+    expect(item('src/components/chat/AgentProgress.tsx')).toBeTruthy()
+    expect(search().value).toBe('Progress')
+    expect(tree().scrollTop).toBe(73)
+    await enter(search(), '')
+    expect(item('src/components')).toBeTruthy()
+    expect(item('src/components/chat')).toBeNull()
+    expect(listFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a stale tree visible until the background refresh completes', async () => {
+    const { listFiles, entries } = install()
+    const panel = <FilesPanel {...props} viewStateCache={new Map()} />
+    await act(async () => root.render(panel))
+    await act(async () => root.render(null))
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 15_001)
+    let finish!: () => void
+    listFiles.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ entries: [...entries, { path: 'added.ts', type: 'file' }], skipped: 0 })
+    }))
+    await act(async () => root.render(panel))
+    expect(listFiles).toHaveBeenCalledTimes(2)
+    expect(item('README.md')).toBeTruthy()
+    expect(item('added.ts')).toBeNull()
+    await act(async () => finish())
+    expect(item('added.ts')).toBeTruthy()
+  })
+
+  it('watches project roots, refreshes in place and releases the watcher on unmount', async () => {
+    const unsubscribe = vi.fn()
+    const watchFiles = vi.fn(async () => true)
+    const unwatchFiles = vi.fn(async () => true)
+    const onFilesChanged = vi.fn((_listener: (event: { root: string }) => void) => unsubscribe)
+    const { listFiles, entries } = install({ watchFiles, unwatchFiles, onFilesChanged })
+    await act(async () => root.render(<FilesPanel {...props} />))
+    expect(watchFiles).toHaveBeenCalledExactlyOnceWith([folder], 'pi')
+    await act(async () => item('src').click())
+    tree().scrollTop = 41
+    const changed = onFilesChanged.mock.calls[0][0]
+    await act(async () => changed({ root: '/unrelated' }))
+    expect(listFiles).toHaveBeenCalledTimes(1)
+    entries.push({ path: 'src/live.ts', type: 'file' })
+    await act(async () => changed({ root: folder }))
+    expect(item('src/live.ts')).toBeTruthy()
+    expect(tree().scrollTop).toBe(41)
+    expect(listFiles).toHaveBeenCalledTimes(2)
+    expect(getCachedProjectFiles(folder, 'pi')?.entries).toEqual(entries)
+    await act(async () => root.render(null))
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(unwatchFiles).toHaveBeenCalledOnce()
+  })
+
+  it('mentions, copies both paths, duplicates and reports duplicate errors', async () => {
+    const onNotify = vi.fn()
+    const onMentionInChat = vi.fn()
+    const onRefreshGit = vi.fn()
+    const writeText = vi.fn(async () => undefined)
+    const duplicatePath = vi.fn(async () => {
+      entries.push({ path: 'README copy.md', type: 'file' })
+      return { path: 'README copy.md' }
+    })
+    const { entries } = install({ duplicatePath })
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      await act(async () => root.render(<FilesPanel {...props} onNotify={onNotify} onMentionInChat={onMentionInChat} onRefreshGit={onRefreshGit} />))
+      await action('src', 'Mention in chat')
+      expect(onMentionInChat).toHaveBeenCalledWith('src')
+      await action('README.md', 'Copy relative path')
+      expect(writeText).toHaveBeenCalledWith('README.md')
+      expect(onNotify).toHaveBeenCalledWith('Copied relative path')
+      await action('README.md', 'Copy full path')
+      expect(writeText).toHaveBeenCalledWith(`${folder}/README.md`)
+      expect(onNotify).toHaveBeenCalledWith('Copied full path')
+      await action('README.md', 'Duplicate')
+      expect(duplicatePath).toHaveBeenCalledExactlyOnceWith(folder, 'README.md', 'pi')
+      expect(item('README copy.md')).toBeTruthy()
+      expect(onRefreshGit).toHaveBeenCalledOnce()
+      expect(onNotify).toHaveBeenLastCalledWith(expect.stringContaining('README copy.md'))
+      duplicatePath.mockRejectedValueOnce(new Error('Permission denied'))
+      await action('src', 'Duplicate')
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Permission denied')
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss duplicate error"]')!.click())
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('tracks the editor selection and reveals nested files through a filter', async () => {
+    install({ readTextFile: vi.fn(async () => ({ text: '', truncated: false })) })
+    const editor = createActor(editorPanelMachine).start()
+    const path = 'src/components/chat/AgentProgress.tsx'
+    const reveal = () => container.querySelector<HTMLButtonElement>('[aria-label="Reveal active editor file"]')
+    try {
+      await act(async () => root.render(<FilesPanel {...props} editorActor={editor} />))
+      expect(reveal()).toBeNull()
+      await act(async () => editor.send({ type: 'OPEN_FILE', file: { root: folder, path, fullPath: `${folder}/${path}`, harness: 'pi' } }))
+      await enter(search(), 'README')
+      expect(item(path)).toBeNull()
+      await act(async () => reveal()!.click())
+      expect(search().value).toBe('')
+      expect(item('src/components/chat').getAttribute('aria-expanded')).toBe('true')
+      expect(item(path).getAttribute('aria-current')).toBe('true')
+      expect(document.activeElement).toBe(item(path))
+      await act(async () => editor.send({ type: 'SYNC_PROJECT', projectKey: 'another' }))
+      expect(reveal()).toBeNull()
+      expect(item(path).hasAttribute('aria-current')).toBe(false)
+    } finally {
+      editor.stop()
+    }
+  })
+
+  it('moves keyboard focus through visible tree items and expands and collapses directories', async () => {
+    install()
+    await act(async () => root.render(<FilesPanel {...props} />))
+    const key = (key: string) => act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    act(() => item('src').focus())
+    expect(item('src').getAttribute('aria-level')).toBe('1')
+    key('ArrowRight')
+    expect(item('src/components').getAttribute('aria-level')).toBe('2')
+    key('ArrowRight')
+    expect(document.activeElement).toBe(item('src/components'))
+    key('ArrowDown')
+    expect(document.activeElement).toBe(item('package.json'))
+    key('ArrowUp')
+    key('ArrowLeft')
+    expect(document.activeElement).toBe(item('src'))
+    key('ArrowLeft')
+    expect(item('src/components')).toBeNull()
+    key('End')
+    expect(document.activeElement).toBe(item('README.md'))
+    key('Home')
+    expect(document.activeElement).toBe(item('src'))
   })
 })
