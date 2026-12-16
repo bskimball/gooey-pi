@@ -530,7 +530,7 @@ export class NativeHarnessManager {
       verified = await this.authorizeCwd(reported)
       if (workspaceKey(verified) !== workspaceKey(reported) || (requestedCwd && workspaceKey(verified) !== workspaceKey(requestedCwd))) throw new Error('Native session belongs to another workspace')
     }
-    const local = hydrateAntigravitySpilledOutputs(this.sessionStore.readTranscript(engine, nativeSessionId))
+    const local = hydrateAntigravitySpilledOutputs(await this.sessionStore.readTranscriptAsync(engine, nativeSessionId))
     if (local.length || engine !== 'codex-app-server') return local
     return this.ensureCodex().readThread(nativeSessionId, verified)
   }
@@ -587,7 +587,11 @@ export class NativeHarnessManager {
   }
 
   private forwardEvent = (envelope: ApexEventEnvelope): void => {
-    const { event } = envelope
+    const raw = envelope.event
+    const event = (raw.type === 'tool_execution_start' || raw.type === 'tool_execution_end') &&
+      (typeof raw.timestamp !== 'number' || !Number.isFinite(raw.timestamp))
+      ? { ...raw, timestamp: Date.now() }
+      : raw
     const runtimeId = this.aliases.get(envelope.runtimeId) ?? envelope.runtimeId
     const live = this.projections.get(runtimeId)
     // A prediction is an ephemeral composer hint. Keep it out of transcript replay and worker events.

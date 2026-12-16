@@ -1,10 +1,11 @@
 import * as stylex from '@stylexjs/stylex'
+import { acceptCompletion, autocompletion, completeAnyWord, type CompletionSource } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab, invertedEffects, isolateHistory } from '@codemirror/commands'
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import { gotoLine, openSearchPanel, search, searchKeymap } from '@codemirror/search'
-import { Annotation, Compartment, EditorState, Text, Transaction, type Extension } from '@codemirror/state'
-import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
+import { Annotation, Compartment, EditorState, Prec, Text, Transaction, type Extension } from '@codemirror/state'
+import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
@@ -55,10 +56,18 @@ interface CodeEditorProps {
 async function language(path: string): Promise<Extension> {
   const ext = path.split('.').pop()?.toLowerCase() ?? ''
   if (/^[cm]?[jt]sx?$/.test(ext)) {
-    return (await import('@codemirror/lang-javascript')).javascript({
+    const { javascript, completionPath, scopeCompletionSource } = await import('@codemirror/lang-javascript')
+    const support = javascript({
       typescript: ext.includes('ts'),
       jsx: ext.endsWith('x'),
     })
+    // Offer common built-ins without exposing the renderer's window or preload bridge.
+    const builtins = scopeCompletionSource({ __proto__: null, Array, Date, JSON, Map, Math, Number, Object, Promise, Set, String, console })
+    const autocomplete: CompletionSource = context => {
+      const target = completionPath(context)
+      return target && target.path.length <= 1 ? builtins(context) : null
+    }
+    return [support, support.language.data.of({ autocomplete })]
   }
   switch (ext) {
     case 'json':
@@ -88,7 +97,7 @@ async function language(path: string): Promise<Extension> {
 
 // CodeMirror installs its internal selectors into the view's current document.
 const theme = EditorView.theme({
-  '&': { height: '100%', color: 'var(--text)', backgroundColor: 'transparent' },
+  '&.cm-editor': { height: '100%', color: 'var(--text)', backgroundColor: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--font-family-code)', fontSize: '12px', lineHeight: '1.62' },
   '.cm-content': { caretColor: 'var(--apex)', paddingTop: '8px', paddingBottom: '48px' },
@@ -109,6 +118,8 @@ const theme = EditorView.theme({
   '.cm-diagnostic-warning': { borderLeft: '3px solid var(--warning)' },
   '.cm-diagnostic-info': { borderLeft: '3px solid var(--apex)' },
   '.cm-tooltip-lint': { backgroundColor: 'var(--surface-raised)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', color: 'var(--text)' },
+  '.cm-tooltip.cm-tooltip-autocomplete': { zIndex: 100, backgroundColor: 'var(--surface-raised)', borderColor: 'var(--border)', color: 'var(--text)', fontFamily: 'var(--font-family-code)', fontSize: '12px' },
+  '.cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--surface-selected)', color: 'var(--text)' },
 })
 const highlighting = HighlightStyle.define([
   { tag: [tags.keyword, tags.heading, tags.tagName], color: 'light-dark(#6d28d9, #c4b5fd)' },
@@ -167,7 +178,20 @@ const preserveLineEndings = invertedEffects.of((transaction) => {
 const wrapping = new Compartment()
 const access = new Compartment()
 const autocompleteCompartment = new Compartment()
-const permissions = (readOnly: boolean) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]
+// An untyped fallback lets CodeMirror merge identical labels with typed locals.
+const documentWords: CompletionSource = async context => {
+  const result = await completeAnyWord(context)
+  return result && { ...result, options: result.options.map(({ label }) => ({ label })) }
+}
+const localCompletions = [
+  autocompletion({ selectOnOpen: false, interactionDelay: 0 }),
+  // An explicit list selection wins. Otherwise Tab accepts ghost text or indents.
+  Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }])),
+  EditorState.languageData.of(() => [{ autocomplete: documentWords }]),
+]
+const permissions = (readOnly: boolean, parent: HTMLElement) => [
+  EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly), tooltips({ parent }), readOnly ? [] : localCompletions,
+]
 
 interface CachedTab {
   state: EditorState
@@ -260,7 +284,7 @@ export function CodeEditor({
           theme,
           syntaxHighlighting(highlighting),
           syntax.of([]),
-          access.of(permissions(readOnly)),
+          access.of([]),
           autocompleteCompartment.of([]),
           attributes.of([]),
           separator.of(value.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : []),
@@ -319,7 +343,7 @@ export function CodeEditor({
     report(selection(active), Boolean(cached))
     return () => {
       // Detach callbacks and transient suggestions before caching an inactive document.
-      const inactive = view.state.update({ effects: [handlers.reconfigure([]), autocompleteCompartment.reconfigure([])] }).state
+      const inactive = view.state.update({ effects: [handlers.reconfigure([]), access.reconfigure([]), autocompleteCompartment.reconfigure([])] }).state
       tabs.set(tabKey, { state: inactive, scrollTop: view.scrollDOM.scrollTop, text: lastText.current, ...revisions.current, ...lastJump.current })
     }
   }, [tabKey, change, report, save, format])
@@ -346,8 +370,12 @@ export function CodeEditor({
   }, [lineWrapping, tabKey])
 
   useLayoutEffect(() => {
-    viewRef.current?.setRoot(popup && !popup.closed ? popup.document : document)
-  }, [popup, path])
+    const view = viewRef.current
+    if (!view) return
+    const root = popup && !popup.closed ? popup.document : document
+    view.setRoot(root)
+    view.dispatch({ effects: access.reconfigure(permissions(readOnly, root.body)) })
+  }, [popup, tabKey, readOnly])
 
   useEffect(() => {
     const view = viewRef.current
@@ -364,11 +392,6 @@ export function CodeEditor({
       current = false
     }
   }, [path, tabKey])
-
-  useLayoutEffect(() => {
-    const view = viewRef.current
-    if (view && view.state.readOnly !== readOnly) view.dispatch({ effects: access.reconfigure(permissions(readOnly)) })
-  }, [readOnly, tabKey])
 
   useLayoutEffect(() => {
     const view = viewRef.current

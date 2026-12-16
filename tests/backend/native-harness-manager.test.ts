@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApexEventEnvelope, ApexModelCatalog, GitDiff, GitStatus } from 'apex-core/types/api'
+import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
 import { AgentEventCoalescer } from '../../apps/desktop/electron/main/agent-event-coalescer'
 import { NativeHarnessManager, resolveEngineModel } from '../../apps/desktop/electron/main/native-harnesses/manager'
 import { createPiSessionFileFromTranscript, readPiTranscript } from '../../packages/core/src/sessions/pi'
@@ -256,6 +257,56 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
     await manager.dispose()
   })
 
+  it('timestamps live tool events without changing their source and preserves explicit times', async () => {
+    const runtime = { runtimeId: 'codex:t', sessionId: 't', cwd: '/repo', isStreaming: false }
+    const manager = new NativeHarnessManager({
+      authorizeCwd: async cwd => cwd,
+      codexClient: { startThread: async () => runtime, dispose: vi.fn() } as unknown as CodexAppServerClient,
+    })
+    const events: ApexEventEnvelope[] = []
+    manager.subscribe(event => events.push(event))
+    try {
+      await manager.start({ cwd: runtime.cwd, engine: 'codex-app-server' })
+      const start = Object.freeze({ type: 'tool_execution_start', toolName: 'read', toolCallId: 'a' })
+      const end = Object.freeze({ ...start, type: 'tool_execution_end', result: 'ok' })
+      for (const event of [start, end, { ...start, toolCallId: 'b', timestamp: 100 },
+        { ...start, type: 'tool_execution_update', toolCallId: 'b', partialResult: 'part' },
+        { ...end, toolCallId: 'b', timestamp: 125 }]) {
+        manager['forwardEvent']({ runtimeId: runtime.runtimeId, event })
+      }
+      const [first, second] = events.filter(({ event }) => event.toolCallId === 'a').map(({ event }) => event.timestamp)
+      expect(first).toEqual(expect.any(Number))
+      expect(second).toEqual(expect.any(Number))
+      const rows = await manager.readSession('native://codex/t')
+      expect(rows.at(-1)?.parts).toMatchObject([
+        { type: 'toolCall', startedAt: first },
+        { type: 'toolResult', completedAt: second, durationMs: Math.max(0, Number(second) - Number(first)) },
+        { type: 'toolCall', startedAt: 100 },
+        { type: 'toolResult', completedAt: 125, durationMs: 25 },
+      ])
+    } finally {
+      await manager.dispose()
+    }
+  })
+
+  it('replays tool times deterministically, clamps clock skew and leaves unknown durations absent', () => {
+    const events = [
+      { type: 'tool_execution_start', toolCallId: 'a', timestamp: 5 },
+      { type: 'tool_execution_end', toolCallId: 'a', timestamp: 3 },
+      { type: 'tool_execution_end', toolCallId: 'b', timestamp: 10 },
+      { type: 'tool_execution_start', toolCallId: 'c' },
+      { type: 'tool_execution_end', toolCallId: 'c' },
+    ]
+    const rows = replayApexEvents([], events)
+    expect(replayApexEvents([], events)).toEqual(rows)
+    const parts = rows[0].parts
+    expect(parts[1]).toMatchObject({ completedAt: 3, durationMs: 0 })
+    expect(parts[3]).toMatchObject({ completedAt: 10 })
+    expect(parts[3]).not.toHaveProperty('durationMs')
+    expect(parts[4]).not.toHaveProperty('startedAt')
+    expect(parts[5]).not.toHaveProperty('completedAt')
+  })
+
   it('projects live deltas, persists user and assistant messages, and keeps sidebar edits across resume', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'apex-native-history-'))
     const runtime = { runtimeId: 'codex:t', sessionId: 't', cwd: '/repo', isStreaming: false }
@@ -298,7 +349,9 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       const reopened = new NativeHarnessManager(options)
       expect(await reopened.listSessions()).toEqual([])
       expect(await reopened.listSessions(undefined, true)).toMatchObject([{ archived: true, title: 'New title', messageCount: 2 }])
+      const read = vi.spyOn(reopened['sessionStore'], 'readTranscriptAsync')
       expect(await reopened.readSession(file)).toMatchObject(transcript)
+      expect(read).toHaveBeenCalledWith('codex-app-server', 't')
       expect(await reopened.archiveSession(file, false)).toBe(true)
       await reopened.start({ cwd: '/repo', engine: 'codex-app-server', sessionId: 't' })
       reopened.subscribe((event) => events.push(event))

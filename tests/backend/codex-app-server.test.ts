@@ -572,6 +572,31 @@ describe('Codex app-server', () => {
     expect(normalizeCodexRuntimeCwd('/Users/Dev/Repo', '/users/dev/repo', 'linux')).toBe('/users/dev/repo')
   })
 
+  it('auto-approves only recognized read-only Apex tools in supervised mode', async () => {
+    const { client, events, servers } = fixture()
+    const { runtimeId } = await client.startThread({ cwd, permissionMode: 'supervised' })
+    await client.sendCommand(runtimeId, prompt)
+    const server = servers[0]
+    const request = (serverName: string, toolName: string) => server.send({
+      id: toolName, method: 'mcpServer/elicitation/request', params: { ...ref, serverName, toolName, mode: 'form' },
+    })
+    for (const tool of [
+      'apex_read_thread', 'apex_mcp_list_servers', 'apex_mcp_search', 'apex_mcp_describe', 'apex_task_status', 'apex_task_wait',
+      'apex_orchestrator_capabilities', 'apex_editor_context', 'apex_editor_read', 'apex_editor_diagnostics', 'apex_git_status',
+      'apex_git_diff', 'apex_browser_tabs', 'apex_browser_read_page', 'apex_browser_screenshot', 'apex_design_list',
+      'apex_design_status', 'apex_terminal_read', 'apex_desktop_ui_get',
+    ]) {
+      request('apex', tool)
+      expect(server.last()).toMatchObject({ id: tool, result: { action: 'accept' } })
+    }
+    for (const [serverName, tool] of [['apex', 'apex_mcp_list'], ['apex', 'apex_desktop_ui_set'], ['third-party', 'apex_git_diff']]) {
+      request(serverName, tool)
+      expect(events.at(-1)?.event).toMatchObject({ type: 'extension_ui_request', method: 'confirm', title: `Allow ${serverName}/${tool}?` })
+      client.respondToDialog(String(events.at(-1)?.event.id), false)
+      expect(server.last()).toMatchObject({ id: tool, result: { action: 'cancel' } })
+    }
+  })
+
   it('auto-approves Apex MCP elicitations and tool approval user-input prompts under never policy without approving third-party servers', async () => {
     const { client, servers } = fixture('never')
     const mcpServers = { apex: { url: 'http://127.0.0.1:4321/mcp', default_tools_approval_mode: 'approve' } }

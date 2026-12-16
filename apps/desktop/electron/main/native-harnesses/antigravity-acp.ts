@@ -64,7 +64,7 @@ export type AntigravityCommand =
   | { type: 'compact' }
   | { type: 'set_permission_mode'; mode: 'full' | 'supervised' }
   | { type: 'steer' | 'follow_up'; message: string; images?: PromptImage[] }
-  | { type: 'abort' }
+  | { type: 'abort'; waitForEnd?: boolean }
   | { type: 'set_model'; modelId: string; provider?: string }
   | { type: 'set_thinking_level'; level: string }
 export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
@@ -931,7 +931,8 @@ class AcpDaemon {
         peer.notify('session/cancel', { sessionId: session.sessionId })
         this.finishTools(session)
         this.cancelPermissions(session.sessionId)
-        session.activeTurn?.controller.abort()
+        // Reusable sessions need the daemon's terminal reply before accepting another prompt.
+        if (!command.waitForEnd) session.activeTurn?.controller.abort()
         return { cancelled: true }
       case 'follow_up':
         if (!session.activeTurn) return this.sendCommand(runtimeId, { ...command, type: 'prompt' })

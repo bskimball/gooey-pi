@@ -168,7 +168,13 @@ function isSubagentThreadSummary(row: typeof threadSummary.Type): boolean {
   return false
 }
 const decodeSummary = S.decodeUnknownOption(threadSummary)
-const readOnlyApex = new Set(['apex_read_thread', 'apex_mcp_list', 'apex_mcp_list_servers', 'apex_mcp_search', 'apex_mcp_describe', 'apex_task_status', 'apex_task_wait'])
+const readOnlyApex = new Set([
+  'apex_read_thread', 'apex_mcp_list_servers', 'apex_mcp_search', 'apex_mcp_describe',
+  'apex_task_status', 'apex_task_wait', 'apex_orchestrator_capabilities',
+  'apex_editor_context', 'apex_editor_read', 'apex_editor_diagnostics', 'apex_git_status', 'apex_git_diff',
+  'apex_browser_tabs', 'apex_browser_read_page', 'apex_browser_screenshot',
+  'apex_design_list', 'apex_design_status', 'apex_terminal_read', 'apex_desktop_ui_get',
+])
 const decodeMetadata = S.decodeUnknownSync(S.Struct({ thread: threadSummary }))
 const decodeThreadPage = S.decodeUnknownSync(S.Struct({ data: S.Array(S.Unknown), nextCursor: S.optional(S.NullOr(S.String)) }))
 const decodeHistory = S.decodeUnknownSync(S.Struct({ thread: S.Struct({

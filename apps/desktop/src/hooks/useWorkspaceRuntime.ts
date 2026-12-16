@@ -60,11 +60,17 @@ interface ParkedTranscript {
   needsRead: boolean
 }
 
+function liveReplay(events: Record<string, unknown>[]) {
+  const receivedAt = Date.now()
+  return (messages: TranscriptMessage[]) => replayApexEvents(messages, events, undefined, receivedAt)
+}
+
 function flushParkedEvents(parked: ParkedTranscript) {
   const events = parked.events
   if (!events.length) return
-  parked.messages = replayApexEvents(parked.messages, events)
-  if (parked.history) parked.history = parked.history.then((rows) => replayApexEvents(rows, events))
+  const replay = liveReplay(events)
+  parked.messages = replay(parked.messages)
+  if (parked.history) parked.history = parked.history.then(replay)
   parked.events = []
 }
 
@@ -135,7 +141,7 @@ export function useWorkspaceRuntime({
     pendingAgentEventsRef.current = []
     const admitted = eventsForWorkspace(pending, generation)
     if (admitted.length) {
-      setMessages((current) => replayApexEvents(current, admitted))
+      setMessages(liveReplay(admitted))
     }
   }, [])
 
@@ -154,7 +160,7 @@ export function useWorkspaceRuntime({
       const generation = workspaceRef.current.generation
       const chunk = pendingAgentEventsRef.current.splice(0, AGENT_EVENT_FLUSH_CHUNK)
       const admitted = eventsForWorkspace(chunk, generation)
-      if (admitted.length) setMessages((current) => replayApexEvents(current, admitted))
+      if (admitted.length) setMessages(liveReplay(admitted))
       if (pendingAgentEventsRef.current.length) chunkedFlushTimerRef.current = window.setTimeout(flushChunk, 0)
     }
     flushChunk()
@@ -228,7 +234,7 @@ export function useWorkspaceRuntime({
       eventBuffer: previousLoad?.generation === selected.generation
         && previousLoad.sessionFile === selected.sessionFile
         ? previousLoad.eventBuffer
-        : createApexEventBuffer(),
+        : createApexEventBuffer(Date.now),
       runtimeId,
       reconciliation,
       admissionRevision: loadActor.getSnapshot().context.promptRevision,
@@ -306,7 +312,7 @@ export function useWorkspaceRuntime({
     const previous = workspaceRef.current
     if (bridge && outgoing && (outgoing.isStreaming || outgoing.isCompacting)) {
       const load = loadActor.getSnapshot().context.load
-      const rows = replayApexEvents(messagesRef.current, eventsForWorkspace(pendingAgentEventsRef.current, previous.generation))
+      const rows = replayApexEvents(messagesRef.current, eventsForWorkspace(pendingAgentEventsRef.current, previous.generation), undefined, Date.now())
       const messages = load ? load.eventBuffer.replay(rows) : rows
       // A switch can interrupt the very first history read. Carry its disk base
       // and ordered events together instead of merging two partial assistant rows.
@@ -350,7 +356,7 @@ export function useWorkspaceRuntime({
     loadActor.send({
       type: 'ACTIVATE',
       load: bridge && session?.filePath && (!restored || restored.needsRead)
-        ? { generation, sessionFile: session.filePath, eventBuffer: createApexEventBuffer(), reconciliation: false, admissionRevision: 0 }
+        ? { generation, sessionFile: session.filePath, eventBuffer: createApexEventBuffer(Date.now), reconciliation: false, admissionRevision: 0 }
         : null,
     })
     const queueOwner = queuedPromptOwner(project, session, nextRuntime, generation)

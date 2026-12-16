@@ -278,7 +278,7 @@ export type ApexCompactionOutcome = 'failed' | 'cancelled' | 'skipped'
 export type MessagePart =
   | { type: 'text'; partId?: string; text: string }
   | { type: 'thinking'; partId?: string; text: string }
-  | { type: 'toolCall'; partId?: string; id?: string; name: string; args?: unknown; title?: string }
+  | { type: 'toolCall'; partId?: string; id?: string; name: string; args?: unknown; title?: string; startedAt?: number }
   | {
       type: 'toolResult'
       partId?: string
@@ -290,6 +290,8 @@ export type MessagePart =
       streaming?: boolean
       interrupted?: boolean
       details?: unknown
+      completedAt?: number
+      durationMs?: number
     }
   | { type: 'agentMessage'; partId?: string; text: string; agentName?: string }
   | { type: 'image'; partId?: string; mimeType?: string; data?: string; dataTruncated?: boolean }

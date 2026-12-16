@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { TranscriptMessage } from 'apex-core/types/api'
+import type { MessagePart, TranscriptMessage } from 'apex-core/types/api'
 import { readFileSync, renameSync } from 'node:fs'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import * as Schema from 'effect/Schema'
 
@@ -80,11 +80,11 @@ const image = Schema.Struct({ type: Schema.Literal('image'), partId: text, mimeT
 const part = Schema.Union([
   image,
   Schema.Struct({ type: Schema.Literals(['text', 'thinking', 'agentMessage']), partId: text, text: Schema.String, agentName: text }),
-  Schema.Struct({ type: Schema.Literal('toolCall'), partId: text, id: text, name: Schema.String, args: Schema.optional(Schema.Unknown), title: text }),
+  Schema.Struct({ type: Schema.Literal('toolCall'), partId: text, id: text, name: Schema.String, args: Schema.optional(Schema.Unknown), title: text, startedAt: Schema.optional(Schema.Finite) }),
   Schema.Struct({
     type: Schema.Literal('toolResult'), partId: text, toolCallId: text, name: text, text: Schema.String,
     images: Schema.optional(Schema.mutable(Schema.Array(image))), isError: flag, streaming: flag, interrupted: flag,
-    details: Schema.optional(Schema.Unknown),
+    details: Schema.optional(Schema.Unknown), completedAt: Schema.optional(Schema.Finite), durationMs: Schema.optional(Schema.Finite),
   }),
   Schema.Struct({
     type: Schema.Literal('compaction'), partId: text, status: Schema.Literals(['running', 'done', 'failed', 'cancelled']),
@@ -98,6 +98,49 @@ const decodeTranscript = Schema.decodeUnknownOption(Schema.fromJsonString(Schema
   timestamp: time, agentName: text, startedAt: time, completedAt: time, errorMessage: text, streaming: flag,
   parts: Schema.mutable(Schema.Array(part)),
 }))))
+
+const headChars = 24_576
+const tailChars = 8_192
+const storageLimit = headChars + tailChars
+
+function compactPayload(value: unknown) {
+  if (value === undefined) return value
+  try {
+    const originalChars = JSON.stringify(value)?.length
+    return originalChars > storageLimit ? { truncated: true, originalChars } : value
+  } catch {
+    // Circular objects and BigInts cannot be persisted as JSON.
+    return { truncated: true }
+  }
+}
+
+function compactPart(part: MessagePart): MessagePart {
+  if (part.type === 'toolCall') {
+    const args = compactPayload(part.args)
+    return args === part.args ? part : { ...part, args }
+  }
+  if (part.type !== 'toolResult') return part
+  const details = compactPayload(part.details)
+  const omitted = part.text.length - storageLimit
+  if (omitted <= 0 && details === part.details) return part
+  const text = omitted > 0
+    ? `${part.text.slice(0, headChars)}\n…[truncated ${omitted} chars for transcript storage]…\n${part.text.slice(-tailChars)}`
+    : part.text
+  return details === part.details ? { ...part, text } : { ...part, text, details }
+}
+
+export function compactTranscriptForStorage(messages: readonly TranscriptMessage[]): TranscriptMessage[] {
+  return messages.slice(-500).map(message => {
+    let parts: MessagePart[] | undefined
+    message.parts.forEach((part, index) => {
+      const compact = compactPart(part)
+      if (compact === part) return
+      parts ??= message.parts.slice()
+      parts[index] = compact
+    })
+    return parts ? { ...message, parts } : message
+  })
+}
 
 function quarantine(file: string) {
   const backup = `${file}.corrupt.${Date.now()}`
@@ -226,7 +269,7 @@ export class NativeSessionStore {
 
   saveTranscript(engine: Engine, nativeSessionId: string, messages: readonly TranscriptMessage[]): void {
     const file = this.transcriptPath(engine, nativeSessionId)
-    if (file) this.queue(file, messages.slice(-500))
+    if (file) this.queue(file, compactTranscriptForStorage(messages))
   }
 
   readTranscript(engine: Engine, nativeSessionId: string): TranscriptMessage[] {
@@ -244,6 +287,30 @@ export class NativeSessionStore {
     const decoded = decodeTranscript(json)
     if (decoded._tag === 'Some') return decoded.value.slice(-500)
     quarantine(file)
+    throw new Error('Corrupt native transcript quarantined')
+  }
+
+  async readTranscriptAsync(engine: Engine, nativeSessionId: string): Promise<TranscriptMessage[]> {
+    const file = this.transcriptPath(engine, nativeSessionId)
+    if (!file) return []
+    const queued = this.pending.get(file)
+    if (queued) return queued.filter((row): row is TranscriptMessage => 'parts' in row)
+    let json: string
+    try {
+      json = await readFile(file, 'utf8')
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+      throw error
+    }
+    const decoded = decodeTranscript(json)
+    if (decoded._tag === 'Some') return decoded.value.slice(-500)
+    const backup = `${file}.corrupt.${Date.now()}`
+    try {
+      await rename(file, backup)
+      process.emitWarning(`Invalid native session data moved to ${backup}`)
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+    }
     throw new Error('Corrupt native transcript quarantined')
   }
 

@@ -1,7 +1,7 @@
 import { ANTIGRAVITY_TURN_TOOL, antigravityNativeTools, antigravityTurnNotice } from 'apex-core/sessions/antigravity-activity'
 import type { MessagePart, QueuedPrompt, TranscriptMessage } from 'apex-core/types/api'
 import { applyCompactionEvent, isCompactionEvent } from './compaction'
-import { nextTranscriptId, withPartId } from './ids'
+import { createTranscriptIds } from './ids'
 import { fallbackModelFromRecord, fallbackNoticeText } from './model-fallback'
 import { agentMessagePart, asyncTaskSettledParts, record, resultDetails, resultImages, resultText, string } from './parse'
 
@@ -19,6 +19,7 @@ interface PartNode {
 }
 
 interface PartDraft {
+  ids: ReturnType<typeof createTranscriptIds>
   head?: PartNode
   tail?: PartNode
   length: number
@@ -69,8 +70,11 @@ export function replayApexEvents(
   messages: TranscriptMessage[],
   events: Record<string, unknown>[],
   stats?: ApexEventReplayStats,
+  receivedAt = 0,
 ): TranscriptMessage[] {
   if (!events.length) return messages
+  let now = receivedAt
+  let messageIds = createTranscriptIds()
   let base = messages
   let next = base
   let copiedMessages = false
@@ -83,6 +87,7 @@ export function replayApexEvents(
     for (let index = 0; index < base.length; index += 1) {
       if (stats) stats.messageScans += 1
       const message = base[index]
+      messageIds.reserve(message.id)
       if (!message.streaming) continue
       streaming.add(index)
       if (message.role === 'assistant') lastStreamingAssistant = index
@@ -118,9 +123,10 @@ export function replayApexEvents(
     const existing = partDrafts.get(index)
     if (existing) return existing
     const message = draftMessage(index)
-    const draft: PartDraft = { length: 0, firstToolById: new Map() }
+    const draft: PartDraft = { ids: createTranscriptIds(message.id), length: 0, firstToolById: new Map() }
     for (const part of message.parts) {
       if (stats) stats.partScans += 1
+      if (part.partId) draft.ids.reserve(part.partId)
       appendNode(draft, part)
     }
     partDrafts.set(index, draft)
@@ -136,9 +142,8 @@ export function replayApexEvents(
   }
   const appendAssistant = (prefix: 'assistant' | 'stream'): number => {
     copyTranscript()
-    const now = Date.now()
     const index = next.length
-    next.push({ id: nextTranscriptId(prefix), role: 'assistant', timestamp: now, startedAt: now, streaming: true, parts: [] })
+    next.push({ id: messageIds.next(prefix), role: 'assistant', timestamp: now, startedAt: now, streaming: true, parts: [] })
     draftedMessages.add(index)
     streaming.add(index)
     lastStreamingAssistant = index
@@ -158,10 +163,12 @@ export function replayApexEvents(
   const assistantIndex = () => lastStreamingAssistant >= 0
     ? lastStreamingAssistant
     : resumeTailAssistant() ?? appendAssistant('stream')
-  const upsertToolDraft = (index: number, id: string, name: string, args: unknown): PartNode => {
+  const upsertToolDraft = (index: number, id: string, name: string, args: unknown, startedAt?: number): PartNode => {
     const draft = draftParts(index)
     const existing = id ? draft.firstToolById.get(id) : undefined
     const tool: MessagePart = { type: 'toolCall', id, name, args }
+    const start = existing?.part.type === 'toolCall' ? existing.part.startedAt ?? startedAt : startedAt
+    if (start !== undefined) tool.startedAt = start
     if (existing) {
       // Execution updates may omit args; keep the args captured at start
       // rather than blanking the tool preview mid-execution.
@@ -169,7 +176,7 @@ export function replayApexEvents(
       existing.part = { ...tool, partId: existing.part.partId }
       return existing
     }
-    return appendNode(draft, withPartId(tool))
+    return appendNode(draft, draft.ids.withPartId(tool))
   }
   const clearReplyPreview = (draft: PartDraft) => {
     const node = draft.replyPreview
@@ -183,7 +190,7 @@ export function replayApexEvents(
   }
   const setToolResult = (draft: PartDraft, call: PartNode, result: MessagePart) => {
     if (call.next?.part.type === 'toolResult') call.next.part = { ...result, partId: call.next.part.partId }
-    else insertAfter(draft, call, withPartId(result))
+    else insertAfter(draft, call, draft.ids.withPartId(result))
   }
   // A tool whose end event never arrived would otherwise read as running forever.
   const closeOrphanedResults = (index: number, message: TranscriptMessage) => {
@@ -207,7 +214,8 @@ export function replayApexEvents(
       closeOrphanedResults(index, message)
       const parts = partDrafts.get(index)
       if (addFallback && !message.errorMessage && (parts?.length ?? message.parts.length) === 0) {
-        appendNode(draftParts(index), withPartId({ type: 'text', text: EMPTY_TURN_FALLBACK }))
+        const draft = draftParts(index)
+        appendNode(draft, draft.ids.withPartId({ type: 'text', text: EMPTY_TURN_FALLBACK }))
       }
     }
     streaming.clear()
@@ -231,6 +239,7 @@ export function replayApexEvents(
     partDrafts.clear()
   }
   const rebase = (transcript: TranscriptMessage[]) => {
+    messageIds = createTranscriptIds()
     base = transcript
     next = transcript
     copiedMessages = false
@@ -245,7 +254,7 @@ export function replayApexEvents(
     const id = string(prompt?.id)
     const text = string(prompt?.text)
     if (!id || !text) return undefined
-    const timestamp = typeof prompt?.timestamp === 'number' && Number.isFinite(prompt.timestamp) ? prompt.timestamp : Date.now()
+    const timestamp = typeof prompt?.timestamp === 'number' && Number.isFinite(prompt.timestamp) ? prompt.timestamp : now
     const parts = Array.isArray(prompt?.parts) ? prompt.parts as MessagePart[] : [{ type: 'text' as const, text }]
     return { id: `user-${id}`, role: 'user', steerState: state, timestamp, parts }
   }
@@ -270,7 +279,7 @@ export function replayApexEvents(
       const draft = draftParts(lastStreamingAssistant)
       const existing = draft.firstToolById.get(call.id)
       if (existing) setToolResult(draft, existing, resultPart)
-      else setToolResult(draft, appendNode(draft, withPartId(call)), resultPart)
+      else setToolResult(draft, appendNode(draft, draft.ids.withPartId(call)), resultPart)
       return true
     }
     const alreadyPresent = next.some((message) =>
@@ -278,11 +287,13 @@ export function replayApexEvents(
     )
     if (alreadyPresent) return true
     copyTranscript()
+    const id = messageIds.next('tool')
+    const parts = createTranscriptIds(id)
     next.push({
-      id: nextTranscriptId('tool'),
+      id,
       role: 'tool',
-      timestamp: typeof source.timestamp === 'number' && Number.isFinite(source.timestamp) ? source.timestamp : Date.now(),
-      parts: [withPartId(call), withPartId(resultPart)],
+      timestamp: typeof source.timestamp === 'number' && Number.isFinite(source.timestamp) ? source.timestamp : now,
+      parts: [parts.withPartId(call), parts.withPartId(resultPart)],
     })
     return true
   }
@@ -292,20 +303,23 @@ export function replayApexEvents(
     if (!part) return false
     if (source.customType === 'intercom_message' && lastStreamingAssistant < 0) {
       copyTranscript()
+      const id = messageIds.next('agent')
       next.push({
-        id: nextTranscriptId('agent'),
+        id,
         role: 'agent',
-        timestamp: typeof source.timestamp === 'number' && Number.isFinite(source.timestamp) ? source.timestamp : Date.now(),
+        timestamp: typeof source.timestamp === 'number' && Number.isFinite(source.timestamp) ? source.timestamp : now,
         agentName: part.agentName,
-        parts: [withPartId({ type: 'text', text: part.text })],
+        parts: [createTranscriptIds(id).withPartId({ type: 'text', text: part.text })],
       })
       return true
     }
-    appendNode(draftParts(assistantIndex()), withPartId(part))
+    const draft = draftParts(assistantIndex())
+    appendNode(draft, draft.ids.withPartId(part))
     return true
   }
 
   for (const raw of events) {
+    now = typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : receivedAt
     if (stats) stats.eventScans += 1
     const type = string(raw.type) ?? string(raw.event)
     if (type === 'desktop_user_message' && Array.isArray(raw.messages) && raw.messages.every((row) => {
@@ -340,7 +354,7 @@ export function replayApexEvents(
       // Freeze the output already visible when the RPC response confirms
       // admission. Later deltas open a new assistant segment below this row,
       // so the steer cannot ride the live bottom edge as output grows.
-      finalizeStreaming(Date.now(), false)
+      finalizeStreaming(now, false)
       copyTranscript()
       next.push(accepted)
       continue
@@ -352,7 +366,7 @@ export function replayApexEvents(
         return message ? [message] : []
       })
       if (!pickedUp.length) continue
-      finalizeStreaming(Date.now(), false)
+      finalizeStreaming(now, false)
       copyTranscript()
       for (const message of pickedUp) {
         const existingIndex = next.findIndex((candidate) => candidate.id === message.id)
@@ -365,7 +379,7 @@ export function replayApexEvents(
           id: markerId,
           role: 'system',
           kind: 'steer-read-marker',
-          timestamp: Date.now(),
+          timestamp: now,
           parts: [{ type: 'text', text: pickedUp.length === 1 ? 'Steer read here' : `${pickedUp.length} steers read here` }],
         })
       }
@@ -377,7 +391,7 @@ export function replayApexEvents(
       // materialized transcript: flush the draft, apply the compaction policy,
       // and re-open drafting on the result.
       materializeDrafts()
-      rebase(applyCompactionEvent(next, raw) ?? next)
+      rebase(applyCompactionEvent(next, raw, now, messageIds) ?? next)
       continue
     }
     if (type === 'agent_start') {
@@ -400,7 +414,7 @@ export function replayApexEvents(
         const draft = partDrafts.get(lastStreamingAssistant)
         const tailPart = draft ? draft.tail?.part : next[lastStreamingAssistant].parts.at(-1)
         if (tailPart?.type === 'text' && tailPart.text.trim()) {
-          finalizeStreaming(Date.now(), false)
+          finalizeStreaming(now, false)
           appendAssistant('assistant')
         }
       }
@@ -426,13 +440,13 @@ export function replayApexEvents(
       const images = resultImages(message)
       if (images.length) {
         const draft = draftParts(index)
-        for (const image of images) appendNode(draft, withPartId(image))
+        for (const image of images) appendNode(draft, draft.ids.withPartId(image))
       }
       draftMessage(index).errorMessage = message.stopReason === 'error'
         ? string(message.errorMessage)?.slice(0, MAX_ERROR_CHARS) : undefined
       if (message.stopReason === 'error') {
         dropTailFallback(index)
-        finalizeStreaming(Date.now(), false)
+        finalizeStreaming(now, false)
       }
       continue
     }
@@ -443,10 +457,10 @@ export function replayApexEvents(
           const message = draftMessage(index)
           message.errorMessage = string(raw.finalError)?.slice(0, MAX_ERROR_CHARS) ?? message.errorMessage
           message.streaming = false
-          message.completedAt = Date.now()
+          message.completedAt = now
           dropTailFallback(index)
         }
-        finalizeStreaming(Date.now(), false)
+        finalizeStreaming(now, false)
       }
       continue
     }
@@ -458,7 +472,7 @@ export function replayApexEvents(
         const draft = draftParts(assistantIndex())
         const partType = deltaType === 'text_delta' ? 'text' : 'thinking'
         if (draft.tail?.part.type === partType && draft.tail !== draft.replyPreview && !draft.tail.part.partId?.startsWith(ACP_NOTICE_PREFIX)) draft.tail.part = { ...draft.tail.part, text: draft.tail.part.text + text }
-        else appendNode(draft, withPartId({ type: partType, text }))
+        else appendNode(draft, draft.ids.withPartId({ type: partType, text }))
       } else if (deltaType === 'toolcall_end') {
         const tool = record(delta?.toolCall)
         const name = string(tool?.name) ?? 'Tool'
@@ -483,7 +497,7 @@ export function replayApexEvents(
           if (existing) {
             existing.part = { ...call, partId: existing.part.partId }
             setToolResult(draft, existing, resultPart)
-          } else setToolResult(draft, appendNode(draft, withPartId(call)), resultPart)
+          } else setToolResult(draft, appendNode(draft, draft.ids.withPartId(call)), resultPart)
         }
         if (reply) {
           const part: MessagePart = { type: 'text', text: reply, partId: `${ACP_REPLY_PREFIX}${string(raw.toolCallId) ?? ''}` }
@@ -496,7 +510,7 @@ export function replayApexEvents(
     }
     if (type === 'tool_execution_start') {
       const name = string(raw.toolName) ?? 'Tool'
-      upsertToolDraft(assistantIndex(), effectiveToolId(string(raw.toolCallId), name), name, raw.args)
+      upsertToolDraft(assistantIndex(), effectiveToolId(string(raw.toolCallId), name), name, raw.args, typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp) ? raw.timestamp : undefined)
       continue
     }
     if (type === 'tool_execution_update') {
@@ -542,10 +556,16 @@ export function replayApexEvents(
         isError: raw.isError === true,
         ...(details ? { details } : {}),
       }
+      if (typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp)) {
+        resultPart.completedAt = raw.timestamp
+        if (call?.part.type === 'toolCall' && typeof call.part.startedAt === 'number') {
+          resultPart.durationMs = Math.max(0, raw.timestamp - call.part.startedAt)
+        }
+      }
       if (call) setToolResult(draft, call, resultPart)
       else {
-        appendNode(draft, withPartId({ type: 'toolCall', id, name }))
-        appendNode(draft, withPartId(resultPart))
+        appendNode(draft, draft.ids.withPartId({ type: 'toolCall', id, name }))
+        appendNode(draft, draft.ids.withPartId(resultPart))
       }
       continue
     }
@@ -554,7 +574,7 @@ export function replayApexEvents(
       continue
     }
     if (type === 'agent_end') {
-      finalizeStreaming(Date.now(), true)
+      finalizeStreaming(now, true)
       continue
     }
     if (type === 'retry_fallback_applied' || type === 'model_change') {
@@ -563,26 +583,28 @@ export function replayApexEvents(
       const text = fallbackNoticeText(fallback.label, fallback.from)
       const last = next.at(-1)
       if (last?.role === 'system' && last.parts.length === 1 && last.parts[0]?.type === 'text' && last.parts[0].text === text) continue
-      const timestamp = Date.now()
-      finalizeStreaming(timestamp, false)
+      finalizeStreaming(now, false)
       copyTranscript()
-      next.push({ id: nextTranscriptId('fallback'), role: 'system', timestamp, parts: [withPartId({ type: 'text', text })] })
+      const id = messageIds.next('fallback')
+      next.push({ id, role: 'system', timestamp: now, parts: [createTranscriptIds(id).withPartId({ type: 'text', text })] })
       continue
     }
     if (type === 'extension_error' || type === 'error' || type === 'transport_error') {
       const text = string(raw.error) ?? string(raw.message) ?? 'The agent encountered an error.'
-      finalizeStreaming(Date.now(), false)
+      finalizeStreaming(now, false)
       if (next.at(-1)?.role === 'system') continue
       copyTranscript()
-      next.push({ id: nextTranscriptId('error'), role: 'system', timestamp: Date.now(), parts: [withPartId({ type: 'text', text })] })
+      const id = messageIds.next('error')
+      next.push({ id, role: 'system', timestamp: now, parts: [createTranscriptIds(id).withPartId({ type: 'text', text })] })
       continue
     }
     if (type === 'runtime_exit') {
-      finalizeStreaming(Date.now(), false)
+      finalizeStreaming(now, false)
       if (raw.expected === true || next.at(-1)?.role === 'system') continue
       const reason = raw.code !== null && raw.code !== undefined ? `exit code ${String(raw.code)}` : string(raw.signal) ?? 'an unknown error'
       copyTranscript()
-      next.push({ id: nextTranscriptId('error'), role: 'system', timestamp: Date.now(), parts: [withPartId({ type: 'text', text: `The agent stopped unexpectedly (${reason}). Send the message again to restart it.` })] })
+      const id = messageIds.next('error')
+      next.push({ id, role: 'system', timestamp: now, parts: [createTranscriptIds(id).withPartId({ type: 'text', text: `The agent stopped unexpectedly (${reason}). Send the message again to restart it.` })] })
     }
   }
 
@@ -596,12 +618,16 @@ export interface ApexEventBuffer {
   replay(messages: TranscriptMessage[]): TranscriptMessage[]
 }
 
-export function createApexEventBuffer(): ApexEventBuffer {
+export function createApexEventBuffer(clock?: () => number): ApexEventBuffer {
   const events: Record<string, unknown>[] = []
+  let receivedAt: number | undefined
   return {
     get size() { return events.length },
-    push(event) { events.push(event) },
-    replay(messages) { return replayApexEvents(messages, events) },
+    push(event) {
+      receivedAt = clock?.()
+      events.push(event)
+    },
+    replay(messages) { return replayApexEvents(messages, events, undefined, receivedAt) },
   }
 }
 

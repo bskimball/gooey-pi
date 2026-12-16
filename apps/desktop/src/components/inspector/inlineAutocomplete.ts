@@ -185,6 +185,7 @@ const autocompleteLifecycleMachine = setup({
     events: {} as
       | { type: 'SCHEDULE' }
       | { type: 'START_REQUEST'; requestId: string; version: number; pos: number }
+      | { type: 'TYPE'; version: number; pos: number }
       | { type: 'COMPLETE'; requestId: string }
       | { type: 'CANCEL' },
   },
@@ -219,6 +220,12 @@ const autocompleteLifecycleMachine = setup({
     },
     requesting: {
       on: {
+        TYPE: {
+          actions: assign({
+            expectedVersion: ({ event }) => event.version,
+            expectedPos: ({ event }) => event.pos,
+          }),
+        },
         COMPLETE: {
           guard: ({ context, event }) => context.activeRequestId === event.requestId,
           target: 'idle',
@@ -261,6 +268,17 @@ function createRequestId(): string {
 
 function contextKey(prefix: string, suffix: string) {
   return prefix.slice(-512) + '\0' + suffix.slice(0, 256)
+}
+
+function typedAtCursor(update: ViewUpdate) {
+  const before = update.startState.selection.main.head
+  const after = update.state.selection.main.head
+  if (after <= before || !update.transactions.every(tr => tr.isUserEvent('input.type'))) return false
+  let contiguous = true
+  update.changes.iterChanges((from, to, _fromB, toB) => {
+    contiguous &&= from === before && to === before && toB === after
+  }, true)
+  return contiguous
 }
 
 export function inlineAutocomplete(config?: InlineAutocompleteConfig): Extension {
@@ -345,7 +363,7 @@ export function inlineAutocomplete(config?: InlineAutocompleteConfig): Extension
 
         this.actor.send({ type: 'START_REQUEST', requestId, version, pos })
 
-        void Promise.resolve(config.request({ requestId, prefix, suffix })).then(
+        void config.request({ requestId, prefix, suffix }).catch(() => null).then(
           (suggestion) => {
             const snapshot = this.actor.getSnapshot()
             if (
@@ -365,18 +383,18 @@ export function inlineAutocomplete(config?: InlineAutocompleteConfig): Extension
             ) {
               return
             }
-            if (typeof suggestion === 'string' && suggestion.length > 0) {
-              const text = suggestion.replace(/\r\n?/g, '\n')
+            const typed = this.view.state.doc.sliceString(pos, expectedPos)
+            const text = suggestion?.replace(/\r\n?/g, '\n') ?? ''
+            if (text) {
               this.cache.set(contextKey(prefix, suffix), text)
               if (this.cache.size > 16) this.cache.delete(this.cache.keys().next().value!)
-              this.view.dispatch({
-                effects: setGhostText.of({ pos: expectedPos, text }),
-              })
             }
-          },
-          () => {
-            if (!this.destroyed) {
-              this.actor.send({ type: 'COMPLETE', requestId })
+            if (typed && (!text.startsWith(typed) || text === typed)) {
+              this.schedule()
+            } else if (text.length > typed.length) {
+              this.view.dispatch({
+                effects: setGhostText.of({ pos: expectedPos, text: text.slice(typed.length) }),
+              })
             }
           },
         )
@@ -398,9 +416,27 @@ export function inlineAutocomplete(config?: InlineAutocompleteConfig): Extension
         }
 
         if (update.state.field(ghostTextField, false)) return
-        if (update.docChanged) this.schedule()
+        // A native turn can take seconds. Keep it alive across plain typing,
+        // but only display a result that matches every intervening character.
+        if (update.docChanged && this.actor.getSnapshot().matches('requesting') && typedAtCursor(update)) {
+          this.actor.send({ type: 'TYPE', version: this.docVersion, pos: update.state.selection.main.head })
+        } else if (update.docChanged) this.schedule()
         else if (clearedGhost) this.cancelPending()
-        else if (update.selectionSet) this.schedule(true)
+        else if (update.selectionSet && update.startState.selection.main.head !== update.state.selection.main.head) this.schedule(true)
+      }
+
+      resumeAfterComposition(): void {
+        if (this.view.hasFocus && this.canRequest()) this.schedule()
+      }
+
+      requestNow(): boolean {
+        if (!this.canRequest()) return false
+        if (this.actor.getSnapshot().matches('requesting')) return true
+        dismissGhostText(this.view)
+        this.cancelPending()
+        this.actor.send({ type: 'SCHEDULE' })
+        this.fireRequest()
+        return true
       }
 
       destroy(): void {
@@ -418,7 +454,15 @@ export function inlineAutocomplete(config?: InlineAutocompleteConfig): Extension
       view.dispatch({ effects: setGhostText.of(null) })
     }
   }
-  const handlers = EditorView.domEventHandlers({ blur: clearSuggestion, compositionstart: clearSuggestion })
+  const handlers = EditorView.domEventHandlers({
+    blur: clearSuggestion,
+    compositionstart: clearSuggestion,
+    compositionend(_event, view) {
+      // Allow CodeMirror to flush the final composition transaction first.
+      setTimeout(() => view.plugin(requesterPlugin)?.resumeAfterComposition(), 0)
+    },
+  })
 
-  return [ghostTextField, ghostTextTheme, ghostTextKeymap, requesterPlugin, handlers]
+  const manual = keymap.of([{ key: 'Alt-]', run: view => view.plugin(requesterPlugin)?.requestNow() ?? false }])
+  return [ghostTextField, ghostTextTheme, ghostTextKeymap, manual, requesterPlugin, handlers]
 }

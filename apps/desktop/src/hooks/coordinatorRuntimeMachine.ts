@@ -51,7 +51,7 @@ function receive(current: Session, event: ApexEventEnvelope['event']): Session {
   } else if (type === 'runtime_exit') dialogs = []
   return {
     attachment: { ...current.attachment, runtime },
-    messages: replayApexEvents(current.messages, [event]),
+    messages: replayApexEvents(current.messages, [event], undefined, Date.now()),
     dialogs,
     disconnected: current.disconnected || type === 'runtime_exit',
   }

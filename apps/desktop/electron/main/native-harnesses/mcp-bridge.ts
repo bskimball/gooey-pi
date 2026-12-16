@@ -249,7 +249,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
       if (!scope.threadFile) throw new NativeToolError('Thread history is not ready yet.')
       if (args.fromTurn !== undefined && args.toTurn !== undefined) return threadHistory.read(scope.threadFile, { offset: args.fromTurn, limit: args.toTurn - args.fromTurn + 1, query: args.query })
       return threadHistory.read(scope.threadFile, args)
-    }))
+    }, READ_ONLY))
   }
   if (mcpHub) {
     const context = (signal: AbortSignal) => ({
@@ -325,11 +325,11 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     if (browser.evaluate) tools.push(browserTool('evaluate', 'Evaluate JavaScript in the page.', evaluateArgs, browser.evaluate.bind(browser)))
   }
   if (design) {
-    tools.push(tool('apex_design_list', 'List Design workspaces for this project.', noArgs, () => design.listWorkspaces(cwd)))
+    tools.push(tool('apex_design_list', 'List Design workspaces for this project.', noArgs, () => design.listWorkspaces(cwd), READ_ONLY))
     const call = design.call?.bind(design)
     if (call) {
       const sessionAction = (action: string) => (args: Record<string, unknown>) => call({ cwd, sessionFile: sessionKey() }, { action, ...args })
-      tools.push(tool('apex_design_status', 'Inspect the Design selection and pins.', noArgs, sessionAction('status')))
+      tools.push(tool('apex_design_status', 'Inspect the Design selection and pins.', noArgs, sessionAction('status'), READ_ONLY))
       tools.push(tool('apex_design_export', 'Export an HTML artboard.', exportArgs,
         args => call({ cwd, sessionFile: isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined }, { action: 'export', ...args }), SAFE_ACTION))
       if (!child) {
@@ -343,9 +343,9 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     const active = terminals.readActive(sessionKey())
     if (!active) throw new NativeToolError('No active terminal is open for this task.')
     return active
-  }))
+  }, READ_ONLY))
   if (desktopUi && hasSession) {
-    tools.push(tool('apex_desktop_ui_get', 'Read the Apex layout and tabs.', noArgs, () => desktopUi.get(sessionKey())))
+    tools.push(tool('apex_desktop_ui_get', 'Read the Apex layout and tabs.', noArgs, () => desktopUi.get(sessionKey()), READ_ONLY))
     if (!child) tools.push(tool('apex_desktop_ui_set', 'Adjust the Apex layout. Supply at least one layout field.', layoutArgs,
       args => desktopUi.set(sessionKey(), args), SAFE_ACTION))
   }

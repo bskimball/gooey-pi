@@ -11,21 +11,26 @@ import { formatMcpHubServerGuidance, type McpHubPromptServer } from '../mcp-hub/
 
 export function buildNativeOrchestrationInstructions(
   engine: Engine,
-  options?: { isSubagent?: boolean; mcpServers?: readonly McpHubPromptServer[] },
+  options?: { isSubagent?: boolean; platform?: NodeJS.Platform; mcpServers?: readonly McpHubPromptServer[] },
 ): string {
-  const computerUse = engine === 'codex-app-server' ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
+  const codex = engine === 'codex-app-server'
+  const shell = codex && (options?.platform ?? process.platform) === 'win32'
+    ? 'Windows PowerShell 5.1: avoid &&, || and POSIX flags. Use ; and check $LASTEXITCODE.\n'
+    : ''
+  const computerUse = codex ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
   if (options?.isSubagent) {
-    return `${computerUse}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
+    return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
-  const codex = engine === 'codex-app-server'
-  const mcpDiscovery = mcpServerGuidance || 'Discover and use global/project MCP Hub tools via apex_mcp_search → apex_mcp_describe → apex_mcp_call.'
-  return `${computerUse}Ordinary coding needs no orchestration. For same-engine, same-model delegation without isolation, prefer ${codex ? 'spawn_agent' : 'start_subagent'} for native caching and allowance.
-For another model, provider or isolated worktree, always call apex_orchestrator_capabilities first (once per thread). Never guess or substitute models; report unavailable ones. Use apex_delegate_task with exact model key, task, optional role, thinking (match requested reasoning to live levels), isolation (shared/worktree), wait (default true).
-For parallel tasks use wait:false then apex_task_wait with taskId or taskIds. Never poll with sleep or apex_task_status. Stop unused tasks with apex_task_cancel.
-For MCP server add/update/test/enable/disable/remove, call apex_mcp_manage directly (stdio or Streamable HTTP; global by default, project for project-only). Ask only for missing URL, command or key. ${mcpDiscovery}
-- For visual designs, prototypes or artboards, use apex_design_list to find the workspace root. Keep HTML artboards (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) and relative assets together in one .apex/designs/<slug>/ folder. Call apex_design_open when asked to show the Design tab. Use apex_design_status for selection and pins, apex_design_export for HTML/PNG/PDF, apex_design_clear_pins to clear feedback and apex_design_close to close the view.
-- Use apex_browser_* for Browser/Preview tabs, apex_editor_* for a connected VS Code window, apex_terminal_read for the active terminal, and apex_desktop_ui_get / apex_desktop_ui_set for Apex layout.`
+  const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
+  return `${computerUse}${shell}Work directly by default. Same model, shared: prefer ${codex ? 'spawn_agent' : 'start_subagent'}.
+Default role routing (user overrides win): architecture/lead/review Neon (antigravity/gemini-4-neon), versatile implementation/fixes Astra (codex/gpt-6.3-astra), deep-context advisor Carbon (antigravity/gemini-4-carbon) (thorough, slower), fast lookups/file scans Hydrogen (antigravity/gemini-4-hydrogen), computer use Sol (codex/gpt-6.2-sol) or Terra (codex/gpt-6.1-terra).
+Other models/worktrees: apex_orchestrator_capabilities first (once per thread). Use live keys only. Report unavailable models, never substitute. apex_delegate_task takes model, task, role, thinking (live levels), isolation (shared/worktree), wait (default true).
+Parallel: wait:false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel unused: apex_task_cancel.
+Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.
+Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
+Root: apex_design_list. Keep HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) and relative assets in .apex/designs/<slug>/. Show: apex_design_open. Pins: apex_design_status, apex_design_clear_pins. HTML/PNG/PDF: apex_design_export. Close: apex_design_close.
+Browser/Preview: apex_browser_*. VS Code: apex_editor_*. Terminal: apex_terminal_read. Layout: apex_desktop_ui_get / apex_desktop_ui_set.`
 }
 
 export function nativeCapabilities({ providers, models }: ApexModelCatalog) {

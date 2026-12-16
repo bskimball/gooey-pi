@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { completionStatus, currentCompletions, selectedCompletion } from '@codemirror/autocomplete'
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
 import { EditorSelection, EditorState, StateEffect, Transaction } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
@@ -29,6 +30,10 @@ function dispatchKey(view: EditorView, key: string, init: KeyboardEventInit = {}
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
   view.contentDOM.dispatchEvent(event)
   return event
+}
+
+function typeAtCursor(view: EditorView, insert: string) {
+  view.dispatch({ ...view.state.replaceSelection(insert), userEvent: 'input.type' })
 }
 
 describe('inlineAutocomplete CodeMirror 6 extension', () => {
@@ -310,7 +315,44 @@ describe('inlineAutocomplete CodeMirror 6 extension', () => {
     expect(view.state.sliceDoc()).toBe('function ok() {  ')
   })
 
-  it('cancels in-flight requests and discards stale responses on typing or cursor movement', async () => {
+  it('resumes after IME commit, then allows manual refresh without duplicate requests', async () => {
+    const request = vi.fn(async () => 'word')
+    const view = mountEditor('abc', request)
+    view.focus()
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    view.dispatch({ ...view.state.replaceSelection('文'), userEvent: 'input.type.compose' })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(request).not.toHaveBeenCalled()
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(request).toHaveBeenCalledOnce()
+    expect(view.state.field(ghostTextField)?.text).toBe('word')
+    dispatchKey(view, ']', { altKey: true })
+    dispatchKey(view, ']', { altKey: true })
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['different', 'bc', null])('retries against the new prefix after an unusable pending result %s', async result => {
+    const pending = createDeferred<string | null>()
+    const request = vi.fn<(params: InlineAutocompleteRequestParams) => Promise<string | null>>().mockReturnValueOnce(pending.promise).mockResolvedValue('next')
+    const cancel = vi.fn()
+    const view = mountEditor('', request, cancel)
+    typeAtCursor(view, 'a')
+    await vi.advanceTimersByTimeAsync(300)
+    typeAtCursor(view, 'b')
+    typeAtCursor(view, 'c')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(request).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    pending.resolve(result)
+    await vi.advanceTimersByTimeAsync(299)
+    expect(view.state.field(ghostTextField)).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ prefix: 'abc' }))
+    expect(view.state.field(ghostTextField)?.text).toBe('next')
+  })
+
+  it('cancels in-flight requests and discards stale responses on replacement or cursor movement', async () => {
     const first = createDeferred<string | null>()
     const second = createDeferred<string | null>()
     const request = vi.fn<(params: InlineAutocompleteRequestParams) => Promise<string | null>>().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
@@ -326,9 +368,10 @@ describe('inlineAutocomplete CodeMirror 6 extension', () => {
     expect(request).toHaveBeenCalledTimes(1)
     const firstId = request.mock.calls[0][0].requestId
 
-    // 2. Typing while first request is in flight cancels it immediately.
+    // A replacement changes the original prefix, unlike appending at the cursor.
     view.dispatch({
-      changes: { from: 8, to: 8, insert: '1' },
+      changes: { from: 7, to: 8, insert: ' 1' },
+      userEvent: 'input.type',
       selection: { anchor: 9 },
     })
     expect(cancel).toHaveBeenCalledWith(firstId)
@@ -472,6 +515,66 @@ describe('EditorPanel type-ahead integration', () => {
       },
     }
   }
+
+  it('retains an in-flight suggestion across typing and rerenders, and gives unselected Tab to ghost text', async () => {
+    const pending = createDeferred<EditorAutocompleteResult | null>()
+    complete.mockReturnValueOnce(pending.promise)
+    const { rerender } = await renderPanel()
+    const view = findEditorView()
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } })
+      typeAtCursor(view, 'g')
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    await rerender(true)
+    act(() => {
+      typeAtCursor(view, 'r')
+      typeAtCursor(view, 'e')
+    })
+    await act(async () => {
+      pending.resolve({ text: 'reetUser()', model: 'test', engine: 'codex-app-server' })
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    expect(complete).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    expect(container.querySelector('.cm-ghost-text')?.textContent).toBe('etUser()')
+    expect(currentCompletions(view.state).filter(c => c.label === 'greeting')).toMatchObject([{ type: 'variable' }])
+    expect(selectedCompletion(view.state)).toBeNull()
+    act(() => { dispatchKey(view, 'Tab') })
+    expect(view.state.sliceDoc()).toBe('const greeting = greetUser()')
+    expect(completionStatus(view.state)).toBeNull()
+  })
+
+  it.each(['Tab', 'Enter'])('uses %s for the selected popup item ahead of a visible ghost', async key => {
+    await renderPanel()
+    const view = findEditorView()
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } })
+      typeAtCursor(view, 'gree')
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(view.state.field(ghostTextField)).not.toBeNull()
+    act(() => { dispatchKey(view, 'ArrowDown') })
+    expect(selectedCompletion(view.state)?.label).toBe('greeting')
+    act(() => { dispatchKey(view, key) })
+    expect(view.state.sliceDoc()).toBe('const greeting = greeting')
+    expect(view.state.field(ghostTextField)).toBeNull()
+  })
+
+  it('closes the list before dismissing ghost text, then falls back to indentation', async () => {
+    await renderPanel()
+    const view = findEditorView()
+    act(() => { typeAtCursor(view, 'gree') })
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(completionStatus(view.state)).toBe('active')
+    act(() => { dispatchKey(view, 'Escape') })
+    expect(completionStatus(view.state)).toBeNull()
+    expect(view.state.field(ghostTextField)).not.toBeNull()
+    act(() => { dispatchKey(view, 'Escape') })
+    expect(view.state.field(ghostTextField)).toBeNull()
+    act(() => { dispatchKey(view, 'Tab') })
+    expect(view.state.sliceDoc()).toMatch(/^\s+gree/)
+  })
 
   it('shows Terra for Codex and Hydrogen for Antigravity, and toggles via onToggleEditorAutocomplete', async () => {
     const onToggle = vi.fn()

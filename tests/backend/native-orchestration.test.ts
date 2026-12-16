@@ -84,6 +84,26 @@ it('lists orchestration first, exposes live models and rejects scope overrides',
   }
 })
 
+it.each(['codex-app-server', 'antigravity-acp'] as const)('routes parent roles through live keys and gives execution guidance for %s', engine => {
+  const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32' })
+  expect(Buffer.byteLength(parent)).toBeLessThan(1800)
+  for (const phrase of [
+    'user overrides', 'apex_orchestrator_capabilities', 'live keys',
+    'architecture/lead/review Neon (antigravity/gemini-4-neon)', 'versatile implementation/fixes Astra (codex/gpt-6.3-astra)',
+    'deep-context advisor Carbon (antigravity/gemini-4-carbon) (thorough, slower)',
+    'fast lookups/file scans Hydrogen (antigravity/gemini-4-hydrogen)', 'computer use Sol (codex/gpt-6.2-sol) or Terra (codex/gpt-6.1-terra)',
+    'Drive tasks to resolution', 'recover stalled subagents', 'live browser or dev:inspect', 'Design tab artboards for UI redesign options',
+  ]) expect(parent).toContain(phrase)
+  expect(buildNativeOrchestrationInstructions(engine, { isSubagent: true })).not.toContain('Default role routing')
+})
+
+it.each([true, false])('limits PowerShell guidance to Codex Windows sessions (subagent=%s)', isSubagent => {
+  const windows = buildNativeOrchestrationInstructions('codex-app-server', { isSubagent, platform: 'win32' })
+  for (const phrase of ['Windows PowerShell 5.1', '&&', '||', ';', '$LASTEXITCODE', 'POSIX flags']) expect(windows).toContain(phrase)
+  expect(buildNativeOrchestrationInstructions('codex-app-server', { isSubagent, platform: 'linux' })).not.toContain('PowerShell')
+  expect(buildNativeOrchestrationInstructions('antigravity-acp', { isSubagent, platform: 'win32' })).not.toContain('PowerShell')
+})
+
 it.each([true, false])('collects Gemini reports for Codex with wait=%s without awaiting the ACP prompt RPC', async (wait) => {
   const { tenant, startChild, sendPrompt, emit } = await setup()
   const api = tenant()

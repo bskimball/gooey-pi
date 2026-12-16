@@ -38,7 +38,7 @@ export class DesktopSessionProjection {
       this.messages = [...previous.map((row) => row.streaming ? { ...row, streaming: false } : row), message]
       return { type: 'desktop_user_message', message, messages: this.messages }
     }
-    this.messages = replayApexEvents(this.messages, [event])
+    this.messages = replayApexEvents(this.messages, [event], undefined, Date.now())
     return undefined
   }
 

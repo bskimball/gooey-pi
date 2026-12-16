@@ -7,7 +7,7 @@ import { McpHubClientPool } from '../../apps/desktop/electron/main/mcp-hub/clien
 import { McpHubService, type NativeComputerUse } from '../../apps/desktop/electron/main/mcp-hub/service'
 import { McpHubStore } from '../../apps/desktop/electron/main/mcp-hub/store'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
-import { isNativeSessionFile, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, type NativeSessionRecord } from '../../apps/desktop/electron/main/native-harnesses/session-store'
+import { compactTranscriptForStorage, isNativeSessionFile, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, type NativeSessionRecord } from '../../apps/desktop/electron/main/native-harnesses/session-store'
 
 type Tenant = ReturnType<ApexNativeMcpBridge['registerTenant']>
 function post({ url, token }: Pick<Tenant, 'url' | 'token'>, payload: unknown, accept = 'application/json') {
@@ -154,12 +154,17 @@ describe('ApexNativeMcpBridge', () => {
     const design = { listWorkspaces, call: vi.fn(async () => 'ok') }
     const desktopUi = { get: vi.fn(async () => 'layout'), set: vi.fn(async () => 'applied') }
     const terminals = { readActive: vi.fn((): string | undefined => 'output') }
-    bridge = new ApexNativeMcpBridge({ design, desktopUi, terminals })
+    bridge = new ApexNativeMcpBridge({ design, desktopUi, terminals, threadHistory: { read: vi.fn() } })
     await bridge.start()
     const base = { engine: 'codex-app-server' as const, cwd: '/repo' }
     const parent = bridge.registerTenant(base, true)
     const threadFile = 'native://codex/first'
-    expect(JSON.stringify(await rpc(parent, 'tools/list'))).toContain('apex_terminal_read')
+    const readOnly = ['apex_read_thread', 'apex_design_list', 'apex_design_status', 'apex_terminal_read', 'apex_desktop_ui_get']
+    expect(await rpc(parent, 'tools/list')).toMatchObject({
+      result: { tools: expect.arrayContaining(readOnly.map(name => expect.objectContaining({
+        name, annotations: expect.objectContaining({ readOnlyHint: true, destructiveHint: false }),
+      }))) },
+    })
     bridge.bindTenantRuntime(parent.tenantKey, 'codex:first', threadFile)
     const call = (tenant: Tenant, name: string, args = {}) => rpc(tenant, 'tools/call', { name: `apex_${name}`, arguments: args })
     const layout = { inspectorTab: 'design', inspectorOpen: true, sidebarOpen: false, reason: 'Show artboards' }
@@ -394,6 +399,39 @@ describe('NativeSessionStore', () => {
     expect(readdirSync(join(dir, 'store'))).toEqual(['sessions.json'])
   })
 
+  it('compacts only oversized tool payloads, retaining live objects and timing through async storage', async () => {
+    const file = fixture()
+    const store = new NativeSessionStore(file)
+    const head = 'a'.repeat(24_576)
+    const tail = 'b'.repeat(8_192)
+    const text = head + 'middle' + tail
+    const payload = { text }
+    const summary = { truncated: true, originalChars: JSON.stringify(payload).length }
+    const small = { type: 'toolResult' as const, text: head + tail, details: 'x'.repeat(32_766) }
+    const first = { id: 'first', role: 'assistant' as const, parts: [small] }
+    const last = { id: 'last', role: 'assistant' as const, parts: [
+      { type: 'toolCall' as const, id: 't', name: 'read', args: payload, startedAt: 100 },
+      { type: 'toolResult' as const, toolCallId: 't', text, details: payload, completedAt: 145, durationMs: 45 },
+      small,
+    ] }
+    const live = [first, last]
+    const compact = compactTranscriptForStorage(live)
+    expect(compact[0]).toBe(first)
+    expect(compact[1]).not.toBe(last)
+    expect(compact[1].parts[2]).toBe(small)
+    expect(compact[1].parts[0]).toMatchObject({ args: summary })
+    expect(compact[1].parts[1]).toMatchObject({ details: summary, text: `${head}\n…[truncated 6 chars for transcript storage]…\n${tail}` })
+    expect(last.parts[0]).toMatchObject({ args: payload })
+    expect(last.parts[1]).toMatchObject({ text, details: payload })
+    store.saveTranscript(base.engine, 'tool', live)
+    expect(await store.readTranscriptAsync(base.engine, 'tool')).toEqual(compact)
+    await store.flush()
+    const reopened = new NativeSessionStore(file)
+    expect(await reopened.readTranscriptAsync(base.engine, 'tool')).toEqual(compact)
+    expect(reopened.readTranscript(base.engine, 'tool')).toEqual(compact)
+    expect(await reopened.readTranscriptAsync(base.engine, 'missing')).toEqual([])
+  })
+
   it('bounds transcript history and quarantines corrupt files', async () => {
     const store = new NativeSessionStore(fixture())
     const id = '../unsafe:thread'
@@ -408,6 +446,9 @@ describe('NativeSessionStore', () => {
     for (const invalid of ['{', '[{"id":"1","role":"assistant","parts":[{"type":"text","text":42}]}]']) {
       writeFileSync(join(path, files[0]), invalid)
       expect(() => store.readTranscript(base.engine, id)).toThrow('quarantined')
+      writeFileSync(join(path, files[0]), invalid)
+      await expect(store.readTranscriptAsync(base.engine, id)).rejects.toThrow('Corrupt native transcript quarantined')
+      expect(await store.readTranscriptAsync(base.engine, id)).toEqual([])
       expect(readdirSync(path).some(name => name.startsWith(`${files[0]}.corrupt.`))).toBe(true)
     }
   })

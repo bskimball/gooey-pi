@@ -1,5 +1,5 @@
 import type { MessagePart, TranscriptMessage } from 'apex-core/types/api'
-import { nextTranscriptId, withPartId } from './ids'
+import { createTranscriptIds } from './ids'
 import { record, string } from './parse'
 
 /** Compaction policy: parsing, dedupe, and transcript application. */
@@ -95,15 +95,15 @@ function compactionIndex(messages: TranscriptMessage[], status?: CompactionPart[
   return -1
 }
 
-function appendCompaction(messages: TranscriptMessage[], part: CompactionPart, now: number): TranscriptMessage[] {
+function appendCompaction(messages: TranscriptMessage[], part: CompactionPart, now: number, id: string): TranscriptMessage[] {
   return [...messages, {
-    id: nextTranscriptId('compaction'),
+    id,
     role: 'system',
     timestamp: now,
     startedAt: now,
     completedAt: part.status === 'running' ? undefined : now,
     streaming: part.status === 'running',
-    parts: [withPartId(part)],
+    parts: [createTranscriptIds(id).withPartId(part)],
   }]
 }
 
@@ -112,16 +112,15 @@ function appendCompaction(messages: TranscriptMessage[], part: CompactionPart, n
  * when the event carries no compaction semantics; returns the input array
  * unchanged when the event is a duplicate of already-recorded state.
  */
-export function applyCompactionEvent(messages: TranscriptMessage[], raw: Record<string, unknown>): TranscriptMessage[] | undefined {
+export function applyCompactionEvent(messages: TranscriptMessage[], raw: Record<string, unknown>, now: number, ids: ReturnType<typeof createTranscriptIds>): TranscriptMessage[] | undefined {
   const type = string(raw.type) ?? string(raw.event)
   if (type === 'compaction_start') {
     const running = compactionIndex(messages, 'running')
     if (running >= 0) return messages
-    const completedAt = Date.now()
     const finalized = messages.map((message) => message.role === 'assistant' && message.streaming
-      ? { ...message, streaming: false, completedAt }
+      ? { ...message, streaming: false, completedAt: now }
       : message)
-    return appendCompaction(finalized, compactionPartFromStart(raw), completedAt)
+    return appendCompaction(finalized, compactionPartFromStart(raw), now, ids.next('compaction'))
   }
   let part: CompactionPart | undefined
   if (type === 'compaction_end') part = compactionPartFromEnd(raw)
@@ -133,14 +132,13 @@ export function applyCompactionEvent(messages: TranscriptMessage[], raw: Record<
     const alreadyPersisted = part.status !== 'running' && messages.some((message, index) => index !== running
       && message.parts.some((candidate) => candidate.type === 'compaction' && candidate.status !== 'running' && sameCompactionResult(candidate, part!)))
     if (alreadyPersisted) return messages.filter((_, index) => index !== running)
-    const completedAt = Date.now()
     return messages.map((message, index) => index === running
-      ? { ...message, completedAt, streaming: false, parts: message.parts.map((candidate) => candidate.type === 'compaction' ? { ...candidate, ...part } : candidate) }
+      ? { ...message, completedAt: now, streaming: false, parts: message.parts.map((candidate) => candidate.type === 'compaction' ? { ...candidate, ...part } : candidate) }
       : message)
   }
   if (part.status !== 'running') {
     const duplicate = messages.some((message) => message.parts.some((candidate) => candidate.type === 'compaction' && candidate.status !== 'running' && sameCompactionResult(candidate, part!)))
     if (duplicate) return messages
   }
-  return appendCompaction(messages, part, Date.now())
+  return appendCompaction(messages, part, now, ids.next('compaction'))
 }

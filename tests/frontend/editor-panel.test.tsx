@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { currentCompletions, startCompletion } from '@codemirror/autocomplete'
 import { undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { act } from 'react'
@@ -150,6 +151,49 @@ describe('EditorPanel with editorPanelMachine', () => {
     expect(button('Save').disabled).toBe(true)
   })
 
+  it.each([
+    ['ts', '// interfaceLabel\n', 'inter', ['interface', 'interfaceLabel']],
+    ['js', '// returnValue\n', 'ret', ['return', 'returnValue']],
+    ['tsx', 'const maximum = Math', '.', ['max', 'min']],
+    ['css', '/* colorToken */\na { ', 'col', ['color', 'colorToken']],
+    ['html', '<!-- divider -->\n', '<di', ['div', 'divider']],
+    ['md', 'descriptive text\n', 'des', ['descriptive']],
+    ['json', '{"description":"', 'des', ['description']],
+    ['py', '# importName\n', 'imp', ['import', 'importName']],
+  ] as const)('combines available language and document completions for .%s files', async (ext, text, typed, expected) => {
+    const { onOpenInEditor } = await renderEditor()
+    const path = 'example.' + ext
+    readTextFile.mockResolvedValueOnce({ ...disk, path, text })
+    await act(async () => onOpenInEditor({ ...file, path, fullPath: file.root + '/' + path }))
+    await act(async () => vi.dynamicImportSettled())
+    const view = editor()
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } })
+      view.dispatch({ ...view.state.replaceSelection(typed), userEvent: 'input.type' })
+    })
+    await vi.waitFor(() => expect(currentCompletions(view.state).map(item => item.label)).toEqual(expect.arrayContaining([...expected])))
+    const list = document.body.querySelector('.cm-tooltip-autocomplete')
+    expect(list).not.toBeNull()
+    expect(container.contains(list)).toBe(false)
+    await act(async () => onOpenInEditor(file))
+    expect(document.body.querySelector('.cm-tooltip-autocomplete')).toBeNull()
+  })
+
+  it('opens the word list with Ctrl+Space in the detached Inspector document', async () => {
+    const frame = document.createElement('iframe')
+    document.body.append(frame)
+    onTestFinished(() => frame.remove())
+    const popup = frame.contentWindow!
+    popup.document.body.append(container)
+    await renderEditor(undefined, undefined, popup)
+    const view = editor()
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    await vi.waitFor(() => expect(popup.document.body.querySelector('.cm-tooltip-autocomplete')?.textContent).toContain('second'))
+    expect(document.body.querySelector('.cm-tooltip-autocomplete')).toBeNull()
+  })
+
   it('uses the detached Inspector document to dismiss the file switcher', async () => {
     const frame = document.createElement('iframe')
     document.body.append(frame)
@@ -232,6 +276,7 @@ describe('EditorPanel with editorPanelMachine', () => {
     const { actor } = await renderEditor()
     expect(container.textContent).toContain('Read-only (truncated)')
     expect(editor().state.readOnly).toBe(true)
+    expect(startCompletion(editor())).toBe(false)
     const { id } = actor.getSnapshot().context.openFiles[0]
     act(() => {
       actor.send({ type: 'EDIT', id, text: 'incomplete' })

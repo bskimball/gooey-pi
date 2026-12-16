@@ -52,8 +52,9 @@ function fixture() {
     emit(runtimeId, { type: 'agent_end', stopReason: runtimeId.startsWith('codex') ? 'stop' : 'end_turn' })
   }
   const prompted = async (n = 1) => {
-    await vi.waitFor(() => expect(client.sendCommand).toHaveBeenCalledTimes(n), { interval: 1 })
-    return client.sendCommand.mock.calls[n - 1][0]
+    const prompts = () => client.sendCommand.mock.calls.filter(([, command]) => (command as { type: string }).type === 'prompt')
+    await vi.waitFor(() => expect(prompts()).toHaveLength(n), { interval: 1 })
+    return prompts()[n - 1][0]
   }
   return { options, settings, client, emit, delta, finish, prompted, service: new EditorAutocompleteService(options) }
 }
@@ -229,7 +230,7 @@ describe('editor autocomplete', () => {
   })
 
   it('supersedes a streaming turn, ignores stale events and cancels only the matching request', async () => {
-    const { service, client, prompted, finish } = fixture()
+    const { service, client, prompted, finish, emit } = fixture()
     const first = service.complete(request)
     const old = await prompted()
     const second = service.complete({ ...request, engine: 'antigravity-acp', requestId: 'second' })
@@ -240,8 +241,47 @@ describe('editor autocomplete', () => {
     service.cancel('first')
     expect(client.stopSession).not.toHaveBeenCalled()
     service.cancel('second')
+    emit(current, { type: 'agent_end', stopReason: 'cancelled' })
     expect(await second).toBeNull()
+    expect(client.stopSession).not.toHaveBeenCalled()
+    await service.dispose()
     expect(client.stopSession).toHaveBeenCalledWith(current)
+  })
+
+  it.each(['codex-app-server', 'antigravity-acp'] as const)('drains a cancelled %s turn before reusing its worker', async engine => {
+    const { service, client, prompted, delta, emit, finish } = fixture()
+    const first = service.complete({ ...request, engine })
+    const id = await prompted()
+    delta(id, 'partial')
+    service.cancel(request.requestId)
+    const next = service.complete({ ...request, engine, requestId: 'next' })
+    await vi.waitFor(() => expect(client.sendCommand).toHaveBeenCalledWith(id,
+      engine === 'antigravity-acp' ? { type: 'abort', waitForEnd: true } : { type: 'abort' }))
+    expect(client.sendCommand).toHaveBeenCalledTimes(2)
+    delta(id, 'late')
+    emit(id, { type: 'agent_end', stopReason: engine === 'antigravity-acp' ? 'cancelled' : 'aborted' })
+    expect(await first).toBeNull()
+    expect(await prompted(2)).toBe(id)
+    finish(id)
+    expect(await next).toMatchObject({ text: '42' })
+    expect(client.stopThread).not.toHaveBeenCalled()
+    expect(client.stopSession).not.toHaveBeenCalled()
+    await service.dispose()
+  })
+
+  it('retires an unresponsive interrupted worker and isolates its late events', async () => {
+    vi.useFakeTimers()
+    const { service, client, finish } = fixture()
+    const first = service.complete(request)
+    await vi.advanceTimersByTimeAsync(0)
+    const next = service.complete({ ...request, requestId: 'next' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await first).toBeNull()
+    expect(client.stopThread).toHaveBeenCalledWith('codex:1')
+    expect(client.startThread).toHaveBeenCalledTimes(2)
+    finish('codex:1')
+    finish('codex:2')
+    expect(await next).toMatchObject({ text: '42' })
     await service.dispose()
   })
 

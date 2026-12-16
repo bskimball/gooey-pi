@@ -113,6 +113,7 @@ interface Worker {
   runtimeId: string
   turns: number
   prompt(message: string): Promise<unknown>
+  interrupt(signal: AbortSignal): Promise<unknown>
   close(): Promise<unknown>
 }
 
@@ -128,11 +129,12 @@ const machine = setup({
   types: {
     input: {} as Turn,
     context: {} as Turn & { text: string; worker?: Worker },
-    events: {} as { type: 'cancel' } | { type: 'delta'; text: string } | { type: 'end' },
+    events: {} as { type: 'cancel' } | { type: 'interrupt' } | { type: 'delta'; text: string } | { type: 'end' },
     output: {} as EditorAutocompleteResult | null,
   },
   actors: {
     open: fromPromise<Worker, Turn>(({ input, signal }) => input.open(signal)),
+    interrupt: fromPromise<unknown, Worker>(({ input, signal }) => input.interrupt(signal)),
     prompt: fromPromise<unknown, { worker: Worker; message: string }>(({ input }) =>
       input.worker.prompt(input.message)),
   },
@@ -159,9 +161,18 @@ const machine = setup({
       },
       on: {
         cancel: 'cancelled',
+        interrupt: 'interrupting',
         delta: { actions: assign({ text: ({ context, event }) => (context.text + event.text).slice(0, 8192) }) },
         end: 'completed',
       },
+    },
+    // Native events identify the runtime, not the request. Drain the old stream
+    // through agent_end before letting another prompt reuse this runtime.
+    interrupting: {
+      entry: assign({ text: '' }),
+      invoke: { src: 'interrupt', input: ({ context }) => context.worker!, onError: 'cancelled' },
+      after: { 1000: 'cancelled' },
+      on: { end: 'completed', cancel: 'cancelled' },
     },
     cancelled: { type: 'final', entry: [({ context }) => context.retire(), assign({ worker: undefined })] },
     completed: {
@@ -181,6 +192,7 @@ interface Slot {
   warming?: AbortController
   opening?: { key: string; promise: Promise<Worker> }
   active?: ActorRefFrom<typeof machine>
+  draining?: ActorRefFrom<typeof machine>
 }
 
 const isDelta = S.is(S.Struct({ type: S.Literal('text_delta'), delta: S.String }))
@@ -238,7 +250,7 @@ export class EditorAutocompleteService {
   ) {
     if (this.disposed) return null
     slot.warming?.abort()
-    slot.active?.send({ type: 'cancel' })
+    this.cancelActive(slot)
     if (!model) {
       this.retire(slot)
       return null
@@ -254,11 +266,26 @@ export class EditorAutocompleteService {
     slot.active = actor
     const result = toPromise(actor)
     actor.start()
-    try { return await result } finally { if (slot.active === actor) slot.active = undefined }
+    try {
+      return await result
+    } finally {
+      if (slot.active === actor) slot.active = undefined
+      if (slot.draining === actor) slot.draining = undefined
+    }
+  }
+
+  private cancelActive(slot: Slot) {
+    const actor = slot.active
+    if (!actor) return
+    slot.active = undefined
+    if (slot === this.editor && actor.getSnapshot().matches('streaming')) {
+      slot.draining = actor
+      actor.send({ type: 'interrupt' })
+    } else actor.send({ type: 'cancel' })
   }
 
   cancel(requestId: string) {
-    if (this.editor.active?.getSnapshot().context.requestId === requestId) this.editor.active.send({ type: 'cancel' })
+    if (this.editor.active?.getSnapshot().context.requestId === requestId) this.cancelActive(this.editor)
   }
 
   cancelComposer(requestId: string) {
@@ -269,11 +296,12 @@ export class EditorAutocompleteService {
     if (!runtimeId) return
     const slot = [this.editor, this.composer].find(candidate => candidate.worker?.runtimeId === runtimeId)
     if (!slot) return
-    const active = slot.active?.getSnapshot().context.worker?.runtimeId === runtimeId ? slot.active : undefined
+    const active = slot.draining ?? (slot.active?.getSnapshot().context.worker?.runtimeId === runtimeId ? slot.active : undefined)
     if (event.type === 'message_update' && isDelta(event.assistantMessageEvent)) {
       active?.send({ type: 'delta', text: event.assistantMessageEvent.delta })
     } else if (event.type === 'agent_end' && (event.stopReason === undefined || event.stopReason === 'stop' ||
-      event.stopReason === 'end_turn' || event.stopReason === 'max_tokens')) {
+      event.stopReason === 'end_turn' || event.stopReason === 'max_tokens' ||
+      (slot.draining && (event.stopReason === 'aborted' || event.stopReason === 'cancelled')))) {
       active?.send({ type: 'end' })
     } else if (['error', 'agent_end', 'runtime_exit', 'tool_execution_start', 'extension_ui_request'].includes(String(event.type))) {
       active?.send({ type: 'cancel' })
@@ -284,7 +312,11 @@ export class EditorAutocompleteService {
   private async open(slot: Slot, engine: NativeExternalEngineId, cwd: string, model: string, instruction: string, signal: AbortSignal) {
     const authorized = await Effect.runPromise(Effect.tryPromise(() => this.options.authorizeCwd(cwd)), { signal })
     signal.throwIfAborted()
-    if (slot.worker?.engine === engine && slot.worker.model === model && slot.worker.cwd === authorized) return slot.worker
+    if (slot.worker?.engine === engine && slot.worker.model === model && slot.worker.cwd === authorized) {
+      if (slot.draining) await toPromise(slot.draining)
+      signal.throwIfAborted()
+      if (slot.worker) return slot.worker
+    }
     const key = JSON.stringify([engine, authorized, model])
     if (slot.opening?.key === key) return slot.opening.promise
     this.retire(slot)
@@ -315,6 +347,11 @@ export class EditorAutocompleteService {
       return {
         ...key, runtimeId,
         prompt: message => starting = client.sendCommand(runtimeId, { type: 'prompt', message }),
+        interrupt: async signal => {
+          await starting
+          signal.throwIfAborted()
+          return client.sendCommand(runtimeId, { type: 'abort' })
+        },
         // stopThread interrupts the active turn. Wait for turn/start to supply its ID.
         close: async () => {
           await starting?.catch(() => undefined)
@@ -333,6 +370,7 @@ export class EditorAutocompleteService {
     return {
       ...key, runtimeId,
       prompt: message => client.sendCommand(runtimeId, { type: 'prompt', message: needsInstruction ? instruction + '\n\n' + message : message }),
+      interrupt: () => client.sendCommand(runtimeId, { type: 'abort', waitForEnd: true }),
       // stopSession sends session/cancel before closing an active ACP session.
       close: () => client.stopSession(runtimeId),
     }
@@ -340,6 +378,7 @@ export class EditorAutocompleteService {
 
   private retire(slot: Slot) {
     slot.opening = undefined
+    slot.draining?.send({ type: 'cancel' })
     this.retireWorker(slot)
   }
 
