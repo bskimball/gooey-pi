@@ -24,7 +24,7 @@ export interface NativeMcpServices {
   }
   collaboration?: Pick<AgentCollaborationBridge, 'registerNativeClaim' | 'bindSession' | 'invokeDirect' | 'revokeToken'>
   orchestrator?: NativeMcpOrchestrator
-  mcpHub?: Pick<McpHubService, 'executeHubTool'>
+  mcpHub?: Pick<McpHubService, 'executeHubTool'> & Partial<Pick<McpHubService, 'listPromptServers'>>
   codexComputerUse?: (tenant: Readonly<NativeMcpTenant>) => NativeComputerUse | Promise<NativeComputerUse>
   threadHistory?: { read(threadFile: string, options: { offset?: number; limit?: number; query?: string }): unknown }
   git?: {

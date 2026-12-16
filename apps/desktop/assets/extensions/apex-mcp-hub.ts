@@ -74,6 +74,7 @@ function parseCallResults(value: unknown): HubCallResultItem[] | null {
 }
 
 interface PromptEvent {
+  systemPrompt?: string
   systemPromptOptions?: { customPrompt?: string; appendSystemPrompt?: string }
 }
 interface HostType {
@@ -88,7 +89,7 @@ interface HostType {
 type ToolContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 interface PiApi {
   typebox?: { Type: HostType }
-  on?(event: 'before_agent_start', handler: (event: PromptEvent) => void): void
+  on?(event: 'before_agent_start', handler: (event: PromptEvent) => void | { systemPrompt: string } | Promise<void | { systemPrompt: string }>): void
   registerTool(tool: {
     name: string
     label: string
@@ -99,11 +100,62 @@ interface PiApi {
   }): void
 }
 
+interface PromptServerSummary {
+  id: string
+  enabled: boolean
+  description?: string
+  integration?: 'exa' | 'context7' | 'github'
+  readOnly?: boolean
+}
+
+const MAX_PROMPT_SERVERS = 12
+const MAX_PROMPT_DESC_CHARS = 80
+
+function sanitizePromptText(value: string): string {
+  return value.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function parsePromptServers(value: unknown): PromptServerSummary[] {
+  if (!Array.isArray(value)) return []
+  const out: PromptServerSummary[] = []
+  for (const item of value) {
+    if (!isPlainRecord(item) || typeof item.id !== 'string' || !item.id.trim() || item.enabled !== true) continue
+    const integration = item.integration === 'exa' || item.integration === 'context7' || item.integration === 'github' ? item.integration : undefined
+    out.push({
+      id: item.id,
+      enabled: true,
+      ...(typeof item.description === 'string' && item.description ? { description: item.description } : {}),
+      ...(integration ? { integration } : {}),
+      ...(typeof item.readOnly === 'boolean' ? { readOnly: item.readOnly } : {}),
+    })
+  }
+  return out
+}
+
+function formatServerGuidance(servers: readonly PromptServerSummary[]): string {
+  if (!servers.length) return ''
+  const shown = servers.slice(0, MAX_PROMPT_SERVERS).map((server) => {
+    const id = sanitizePromptText(server.id)
+    const preset = server.integration ?? (id === 'exa' || id === 'context7' || id === 'github' ? id : undefined)
+    if (preset === 'exa') return `${id} (use for deeper semantic/code research or full-page extraction when native web search falls short)`
+    if (preset === 'context7') return `${id} (prefer for up-to-date library/framework docs and code examples)`
+    if (preset === 'github') return `${id} (prefer for GitHub repos, issues, PRs and workflows${server.readOnly ? '; read-only' : ''})`
+    const rawDesc = server.description ? sanitizePromptText(server.description) : ''
+    const desc = rawDesc.length > MAX_PROMPT_DESC_CHARS ? `${rawDesc.slice(0, MAX_PROMPT_DESC_CHARS - 1).trimEnd()}…` : rawDesc
+    return desc ? `${id} (${desc})` : id
+  })
+  const extra = servers.length > MAX_PROMPT_SERVERS ? `; +${servers.length - MAX_PROMPT_SERVERS} more via apex_mcp_list_servers` : ''
+  return `Configured MCP Hub servers: ${shown.join('; ')}${extra}. Prefer native tools for computer use and quick web search; use these MCP Hub servers when relevant via apex_mcp_search (filter by server) → apex_mcp_describe → apex_mcp_call.`
+}
+
 const guidelines = [
   'For "add mcp server ...", connect, update, test, enable, disable or remove requests, call apex_mcp_manage with the server id, optional scope ("global" for all projects or "project" for this project only), and any required stdio command or Streamable HTTP URL (such as Exa or executor.sh). Ask only for missing required details.',
   'Discover and use configured global and project MCP Hub tools via apex_mcp_search → apex_mcp_describe → apex_mcp_call.',
 ]
-const section = ['# Apex MCP Hub', ...guidelines.map((line) => `- ${line}`)].join('\n')
+function buildSection(serverGuidance: string): string {
+  const lines = serverGuidance ? [guidelines[0], serverGuidance] : guidelines
+  return ['# Apex MCP Hub', ...lines.map((line) => `- ${line}`)].join('\n')
+}
 async function resolveHostTypebox(): Promise<HostType> {
   const moduleName = 'typebox'
   try {
@@ -215,10 +267,34 @@ function registerTools(pi: PiApi, Type: HostType, url: string, token: string) {
       headers: Type.Optional(strings()),
     }),
   )
-  pi.on?.('before_agent_start', (event) => {
+  async function fetchPromptServerGuidance(): Promise<string> {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'list_servers', params: {} }),
+        signal: AbortSignal.timeout(1500),
+      })
+      const body = parseBrokerResponse(await response.text())
+      if (!body || !body.ok) return ''
+      return formatServerGuidance(parsePromptServers(body.result))
+    } catch {
+      return ''
+    }
+  }
+  pi.on?.('before_agent_start', async (event) => {
+    const serverGuidance = await fetchPromptServerGuidance()
     const options = event.systemPromptOptions
-    if (process.env.PI_SUBAGENT === '1' || !options?.customPrompt) return
-    const existing = options.appendSystemPrompt ?? ''
-    if (!existing.includes(section)) options.appendSystemPrompt = existing.trim() ? `${existing}\n\n${section}` : section
+    if (options?.customPrompt) {
+      if (process.env.PI_SUBAGENT === '1') return
+      const existing = options.appendSystemPrompt ?? ''
+      if (existing.includes('# Apex MCP Hub')) return
+      const section = buildSection(serverGuidance)
+      options.appendSystemPrompt = existing.trim() ? `${existing}\n\n${section}` : section
+      return
+    }
+    if (serverGuidance && typeof event.systemPrompt === 'string' && !event.systemPrompt.includes('Configured MCP Hub servers:')) {
+      return { systemPrompt: `${event.systemPrompt}\n\n# Apex MCP Hub\n- ${serverGuidance}` }
+    }
   })
 }

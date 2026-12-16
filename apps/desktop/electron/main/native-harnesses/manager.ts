@@ -166,6 +166,7 @@ function toApexRuntimeInfo(
 export class NativeHarnessManager {
   private readonly authorizeCwd: (cwd: string) => Promise<string>
   private readonly git?: RelayGitReader
+  private readonly mcpHub?: NativeMcpServices['mcpHub']
   private readonly mcpBridge: ApexNativeMcpBridge
   private readonly delegation: NativeDelegationRegistry
   private readonly childFiles = new Set<string>()
@@ -221,6 +222,7 @@ export class NativeHarnessManager {
   constructor(options: NativeHarnessManagerOptions) {
     this.authorizeCwd = options.authorizeCwd
     this.git = options.git
+    this.mcpHub = options.mcpServices?.mcpHub
     this.delegation = new NativeDelegationRegistry({
       getCapabilities: async () => nativeCapabilities(await this.nativeCatalog(new Set(), new Set())),
       // Only the registry supplies this path: the authorized tenant cwd or its new detached checkout.
@@ -780,7 +782,8 @@ export class NativeHarnessManager {
 
     await this.mcpBridge.start()
     const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
-    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent })
+    const mcpServers = this.mcpHub?.listPromptServers?.(cwd, engine === 'codex-app-server' ? 'unknown' : undefined)
+    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers })
     const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
     const launch = async (sessionId?: string) => {
       if (engine === 'codex-app-server') {

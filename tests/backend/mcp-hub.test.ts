@@ -575,3 +575,36 @@ it('preserves image content blocks from MCP servers through Native loopback and 
   await service.removeServer('computer-use')
   expect(await service.syncComputerUseServer(true, '/usr/local/bin/cua-driver')).toMatchObject({ ok: true, server: { id: 'computer-use', enabled: true } })
 })
+
+it('lists enabled prompt servers respecting Codex computer-use routing and injects live servers in Pi before_agent_start', async () => {
+  const { service, store } = serviceFixture()
+  store.upsert({ id: 'context7', transport: 'http', url: 'https://mcp.context7.com/mcp', description: 'Library docs', enabled: true })
+  store.upsert({ id: 'disabled-srv', transport: 'http', url: remote.url, description: 'Off', enabled: false })
+  store.registerComputerUse('/usr/local/bin/cua-driver')
+
+  expect(service.listPromptServers(process.cwd(), 'unknown').map((s) => s.id)).toEqual(['context7'])
+  expect(service.listPromptServers(process.cwd(), undefined).map((s) => s.id)).toEqual(['context7', 'computer-use'])
+
+  const bridge = new McpHubAgentBridge(service)
+  await bridge.start()
+  cleanup.push(() => bridge.stop())
+  for (const [key, value] of Object.entries(bridge.environmentFor({ cwd: process.cwd() }))) vi.stubEnv(key, value)
+
+  type Handler = (event: { systemPrompt?: string; systemPromptOptions?: { customPrompt?: string; appendSystemPrompt?: string } }) => Promise<void | { systemPrompt: string }> | void
+  let beforeStart: Handler | undefined
+  await registerHub({
+    registerTool: () => undefined,
+    on: (_event, handler) => {
+      beforeStart = handler as Handler
+    },
+  })
+  expect(beforeStart).toBeDefined()
+
+  const standard = await beforeStart!({ systemPrompt: 'Base prompt' })
+  expect(standard).toMatchObject({ systemPrompt: expect.stringContaining('Configured MCP Hub servers: context7') })
+  expect(standard?.systemPrompt).toContain('Prefer native tools for computer use and quick web search')
+
+  const customEvent = { systemPromptOptions: { customPrompt: 'Custom', appendSystemPrompt: '' } }
+  await beforeStart!(customEvent)
+  expect(customEvent.systemPromptOptions.appendSystemPrompt).toContain('Configured MCP Hub servers: context7')
+})

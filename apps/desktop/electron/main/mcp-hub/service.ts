@@ -18,6 +18,38 @@ export interface McpHubToolCallOutput {
   images?: McpHubImageBlock[]
 }
 
+export interface McpHubPromptServer {
+  id: string
+  description?: string
+  integration?: 'exa' | 'context7' | 'github'
+  readOnly?: boolean
+  managedComputerUse?: boolean
+}
+
+const MAX_PROMPT_SERVERS = 12
+const MAX_PROMPT_DESC_CHARS = 80
+
+function sanitizePromptText(value: string): string {
+  return value.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+export function formatMcpHubServerGuidance(servers?: readonly McpHubPromptServer[]): string {
+  const list = servers?.filter((server) => Boolean(server.id.trim())) ?? []
+  if (!list.length) return ''
+  const shown = list.slice(0, MAX_PROMPT_SERVERS).map((server) => {
+    const id = sanitizePromptText(server.id)
+    const preset = server.integration ?? (id === 'exa' || id === 'context7' || id === 'github' ? id : undefined)
+    if (preset === 'exa') return `${id} (use for deeper semantic/code research or full-page extraction when native web search falls short)`
+    if (preset === 'context7') return `${id} (prefer for up-to-date library/framework docs and code examples)`
+    if (preset === 'github') return `${id} (prefer for GitHub repos, issues, PRs and workflows${server.readOnly ? '; read-only' : ''})`
+    const rawDesc = server.description ? sanitizePromptText(server.description) : ''
+    const desc = rawDesc.length > MAX_PROMPT_DESC_CHARS ? `${rawDesc.slice(0, MAX_PROMPT_DESC_CHARS - 1).trimEnd()}…` : rawDesc
+    return desc ? `${id} (${desc})` : id
+  })
+  const extra = list.length > MAX_PROMPT_SERVERS ? `; +${list.length - MAX_PROMPT_SERVERS} more via apex_mcp_list_servers` : ''
+  return `Configured MCP Hub servers: ${shown.join('; ')}${extra}. Prefer native tools for computer use and quick web search; use these MCP Hub servers when relevant via apex_mcp_search (filter by server) → apex_mcp_describe → apex_mcp_call.`
+}
+
 export type NativeComputerUse = 'available' | 'unavailable' | 'denied' | 'unknown'
 
 export interface McpHubContext {
@@ -168,6 +200,18 @@ export class McpHubService {
 
   listServers(projectPath?: string): McpHubServerSummary[] {
     return this.store.list(projectPath).map((record) => this.summary(record))
+  }
+
+  listPromptServers(cwd?: string, native?: NativeComputerUse): McpHubPromptServer[] {
+    const normalizedCwd = cwd?.trim() ? normalizeMcpProjectPath(cwd) : undefined
+    return this.effectiveServers(normalizedCwd, native)
+      .filter((record) => record.enabled)
+      .map((record) => ({
+        id: record.id,
+        ...(record.description ? { description: record.description } : {}),
+        ...(record.transport === 'http' && record.integration ? { integration: record.integration.id, readOnly: record.integration.readOnly } : {}),
+        ...(isManagedComputerUse(record) ? { managedComputerUse: true } : {}),
+      }))
   }
 
   async connectIntegration(raw: unknown): Promise<McpHubTestResult> {
