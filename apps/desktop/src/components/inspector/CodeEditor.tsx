@@ -11,10 +11,11 @@ import { useStableCallback } from '@/hooks/useStableCallback'
 import type { EditorDiagnostic } from '@/types/api'
 import { InspectorWindowContext } from '../InspectorWindow'
 import { styles } from './editorPanel.stylex'
-import { inlineAutocomplete, skipAutocompleteAnnotation, type InlineAutocompleteRequestParams } from './inlineAutocomplete'
+import { inlineAutocomplete, setGhostText, skipAutocompleteAnnotation, type InlineAutocompleteRequestParams } from './inlineAutocomplete'
 
 export interface CodeEditorAutocomplete {
   enabled: boolean
+  warm?(): void
   request(params: InlineAutocompleteRequestParams): Promise<string | null>
   cancel(requestId: string): void
 }
@@ -218,7 +219,8 @@ export function CodeEditor({
   const previousFile = useRef({ tabKey, path })
   const lastJump = useRef<Pick<CachedTab, 'jumpToLine' | 'jumpRequest'>>({})
   const revisions = useRef({ formatRevision, resetRevision })
-  const autocompleteEnabled = Boolean(autocomplete?.enabled)
+  const autocompleteEnabled = Boolean(autocomplete?.enabled && !readOnly)
+  const warmAutocomplete = autocomplete?.warm
   const change = useStableCallback(onChange)
   const save = useStableCallback(onSave)
   const format = useStableCallback(() => {
@@ -371,18 +373,21 @@ export function CodeEditor({
   useLayoutEffect(() => {
     const view = viewRef.current
     if (!view) return
+    if (autocompleteEnabled) warmAutocomplete?.()
     view.dispatch({
-      effects: autocompleteCompartment.reconfigure(
-        autocompleteEnabled
-          ? inlineAutocomplete({
-              enabled: true,
-              request: requestAutocomplete,
-              cancel: cancelAutocomplete,
-            })
-          : [],
-      ),
+      effects: [
+        setGhostText.of(null),
+        autocompleteCompartment.reconfigure(
+          autocompleteEnabled
+            ? [
+                EditorView.domEventHandlers({ focus: () => { warmAutocomplete?.() } }),
+                inlineAutocomplete({ enabled: true, request: requestAutocomplete, cancel: cancelAutocomplete }),
+              ]
+            : [],
+        ),
+      ],
     })
-  }, [autocompleteEnabled, requestAutocomplete, cancelAutocomplete, tabKey, path])
+  }, [autocompleteEnabled, warmAutocomplete, requestAutocomplete, cancelAutocomplete, tabKey, path])
 
   useLayoutEffect(() => {
     const view = viewRef.current

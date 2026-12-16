@@ -836,7 +836,8 @@ describe("Composer skill mentions", () => {
 			});
 			const textarea = composerTextarea();
 			await setDraft("Read @sr");
-			await act(async () => undefined);
+			// TanStack Query schedules the file listing notification on the next timer tick.
+			await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
 			expect(listFiles).toHaveBeenCalledWith("/project-files-test", "pi");
 			expect(optionLabels()[0]).toBe("src/");
 			expect(await pressKey("Enter")).toBe(true);

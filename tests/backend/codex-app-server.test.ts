@@ -137,7 +137,7 @@ describe('Codex app-server', () => {
     server.hold.add('turn/start')
     const service = new EditorAutocompleteService({
       authorizeCwd: async () => cwd,
-      getSettings: () => ({ editorAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
+      getSettings: () => ({ editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
       getCodexClient: onEvent => new CodexAppServerClient({ spawn: () => server, onEvent, sandbox: 'read-only' }),
     })
     try {

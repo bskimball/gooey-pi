@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApexEventEnvelope, EditorAutocompleteRequest, RuntimeInfo } from 'apex-core/types/api'
 import {
   buildAutocompletePrompt,
+  buildComposerAutocompletePrompt,
+  cleanComposerCompletionText,
+  resolveComposerAutocompleteModel,
+  OPEN_TIMEOUT_MS,
+  TURN_TIMEOUT_MS,
   cleanCompletionText,
   EditorAutocompleteService,
   resolveAutocompleteModel,
@@ -14,8 +19,11 @@ const request: EditorAutocompleteRequest = {
   requestId: 'first', prefix: 'const x = ', suffix: ';',
 }
 
+const composer = { requestId: request.requestId, engine: request.engine, cwd: request.cwd, draft: 'Please review' }
+const late = { runtimeId: 'late', cwd: request.cwd, harness: 'native', isStreaming: false } as const
+
 function fixture() {
-  const settings = { editorAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }
+  const settings = { editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }
   let sink: (envelope: ApexEventEnvelope) => void
   let count = 0
   const runtime = (provider: string): RuntimeInfo => ({
@@ -47,7 +55,7 @@ function fixture() {
     await vi.waitFor(() => expect(client.sendCommand).toHaveBeenCalledTimes(n), { interval: 1 })
     return client.sendCommand.mock.calls[n - 1][0]
   }
-  return { options, settings, client, emit, finish, prompted, service: new EditorAutocompleteService(options) }
+  return { options, settings, client, emit, delta, finish, prompted, service: new EditorAutocompleteService(options) }
 }
 
 afterEach(() => vi.useRealTimers())
@@ -78,6 +86,8 @@ describe('editor autocomplete', () => {
     expect(buildAutocompletePrompt({ ...request, prefix: 'old' + prefix, suffix: suffix + 'more' }))
       .toBe(`File: src/foo.ts\nLanguage: typescript\n<PREFIX>${prefix}</PREFIX><CURSOR><SUFFIX>${suffix}</SUFFIX>`)
     expect(cleanCompletionText('```ts\r\nfoo(bar);\r\n```', 'x = foo(', ');\n')).toBe('bar')
+    const nested = '```ts\ncode\n```js\ninner'
+    expect(cleanCompletionText(nested, '', '')).toBe(nested)
     expect(cleanCompletionText('  foo\n', '', '')).toBe('  foo\n')
     expect(cleanCompletionText('x'.repeat(1201), '', '')).toHaveLength(1200)
     expect(cleanCompletionText(' \n', '', '')).toBeNull()
@@ -107,6 +117,14 @@ describe('editor autocomplete', () => {
         cwd: '/authorized/repo', model: 'gemini-4-hydrogen', thinkingLevel: 'low', mcpServers: [],
         systemPromptAppend: expect.stringContaining('inline code autocomplete'),
       }))
+      const draft = manager.completeComposer({ ...composer, engine: 'antigravity-acp' })
+      const draftId = await prompted(3)
+      expect(client.startSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        systemPromptAppend: expect.stringContaining('natural-language prompt type-ahead'),
+      }))
+      manager.cancelComposerCompletion(composer.requestId)
+      expect(await draft).toBeNull()
+      expect(client.stopSession).toHaveBeenCalledWith(draftId)
       expect(manager.list()).toEqual([])
     } finally {
       await manager.dispose()
@@ -116,14 +134,92 @@ describe('editor autocomplete', () => {
     expect(client.stopSession).toHaveBeenCalledWith('antigravity:2')
   })
 
-  it('reuses warm threads for 12 turns and replaces them on model and workspace changes', async () => {
+  it('warms enabled slots independently and reuses their authorized workers without prompting', async () => {
+    const { client, settings, options, prompted, finish } = fixture()
+    const manager = new NativeHarnessManager({ authorizeCwd: options.authorizeCwd, editorAutocomplete: options })
+    try {
+      settings.editorAutocomplete = false
+      manager.warmEditorCompletion(request)
+      expect(options.authorizeCwd).not.toHaveBeenCalled()
+      settings.editorAutocomplete = true
+      manager.warmEditorCompletion(request)
+      manager.warmComposerCompletion(composer)
+      await vi.waitFor(() => expect(client.startThread).toHaveBeenCalledTimes(2))
+      manager.warmEditorCompletion(request)
+      expect(client.sendCommand).not.toHaveBeenCalled()
+      const result = manager.completeEditor(request)
+      finish(await prompted())
+      expect(await result).toMatchObject({ text: '42' })
+      expect(client.startThread).toHaveBeenCalledTimes(2)
+    } finally {
+      await manager.dispose()
+    }
+  })
+
+  it('shares an opening warm worker with repeat hints and the first foreground request', async () => {
+    vi.useFakeTimers()
+    const { service, client, finish } = fixture()
+    let release!: (worker: RuntimeInfo) => void
+    client.startThread.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    service.warmEditor(request)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.startThread).toHaveBeenCalledOnce()
+    service.warmEditor(request)
+    await vi.advanceTimersByTimeAsync(0)
+    const result = service.complete(request)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.startThread).toHaveBeenCalledOnce()
+    expect(client.sendCommand).not.toHaveBeenCalled()
+    release(late)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.sendCommand).toHaveBeenCalledWith(late.runtimeId, expect.anything())
+    finish(late.runtimeId)
+    expect(await result).toMatchObject({ text: '42' })
+    await service.dispose()
+    service.warmEditor(request)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.startThread).toHaveBeenCalledOnce()
+  })
+
+  it('ignores death of the previous worker while a new request authorizes', async () => {
+    const { service, client, finish, prompted, emit } = fixture()
+    const first = service.complete(request)
+    const old = await prompted()
+    finish(old)
+    await first
+    const second = service.complete({ ...request, cwd: '/other' })
+    emit(old, { type: 'runtime_exit' })
+    finish(await prompted(2))
+    expect(await second).toMatchObject({ text: '42' })
+    expect(client.stopThread).toHaveBeenCalledExactlyOnceWith(old)
+    await service.dispose()
+  })
+
+  it('bounds shutdown when a turn start never acknowledges', async () => {
+    vi.useFakeTimers()
+    const { service, client } = fixture()
+    client.sendCommand.mockReturnValueOnce(new Promise(() => {}))
+    const result = service.complete(request)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.sendCommand).toHaveBeenCalledOnce()
+    const disposed = service.dispose()
+    await vi.advanceTimersByTimeAsync(749)
+    expect(client.dispose).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await disposed
+    expect(client.dispose).toHaveBeenCalledOnce()
+    expect(await result).toBeNull()
+  })
+
+  it('reuses warm threads for 6 turns and replaces them on model and workspace changes', async () => {
     const { service, settings, client, prompted, finish } = fixture()
-    for (let i = 1; i <= 15; i++) {
-      if (i === 14) settings.editorAutocompleteModels.codex = 'codex/custom'
-      const result = service.complete({ ...request, cwd: i === 15 ? '/other' : request.cwd })
+    for (let i = 1; i <= 9; i++) {
+      if (i === 8) settings.editorAutocompleteModels.codex = 'codex/custom'
+      const result = service.complete({ ...request, cwd: i === 9 ? '/other' : request.cwd })
       finish(await prompted(i))
       expect(await result).toMatchObject({ text: '42' })
-      expect(client.startThread).toHaveBeenCalledTimes(Math.max(1, i - 11))
+      if (i === 6) await vi.waitFor(() => expect(client.startThread).toHaveBeenCalledTimes(2))
+      expect(client.startThread).toHaveBeenCalledTimes(i < 6 ? 1 : Math.max(2, i - 5))
     }
     expect(client.startThread).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: '/authorized/other', model: 'custom' }))
     await service.dispose()
@@ -149,17 +245,65 @@ describe('editor autocomplete', () => {
     await service.dispose()
   })
 
-  it('closes sessions that arrive after cancellation without prompting', async () => {
-    const { service, client } = fixture()
+  it.each([true, false])('reuses a cancelled opening with the next request (already warm: %s)', async warm => {
+    const { service, client, prompted, finish } = fixture()
+    let release!: (runtime: RuntimeInfo) => void
+    client.startThread.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const first = service.complete(request)
+    await vi.waitFor(() => expect(client.startThread).toHaveBeenCalledOnce())
+    service.cancel(request.requestId)
+    expect(await first).toBeNull()
+    if (warm) {
+      release(late)
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    expect(client.sendCommand).not.toHaveBeenCalled()
+    const next = service.complete({ ...request, requestId: 'next', prefix: 'return ' })
+    if (!warm) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      release(late)
+    }
+    const id = await prompted()
+    expect(id).toBe('late')
+    expect(client.startThread).toHaveBeenCalledOnce()
+    expect(client.stopThread).not.toHaveBeenCalled()
+    expect(client.sendCommand).toHaveBeenCalledWith(id, expect.objectContaining({ message: expect.stringContaining('return ') }))
+    finish(id)
+    expect(await next).toMatchObject({ text: '42' })
+    await service.dispose()
+  })
+
+  it.each(['disposal', 'workspace change'])('closes a late opening after %s', async reason => {
+    const { service, client, prompted, finish } = fixture()
     let release!: (runtime: RuntimeInfo) => void
     client.startThread.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
     const result = service.complete(request)
     await vi.waitFor(() => expect(client.startThread).toHaveBeenCalledOnce())
-    service.cancel(request.requestId)
+    if (reason === 'disposal') await service.dispose()
+    else {
+      const next = service.complete({ ...request, cwd: '/other' })
+      finish(await prompted())
+      expect(await next).toMatchObject({ text: '42' })
+    }
     expect(await result).toBeNull()
-    release({ runtimeId: 'late', cwd: request.cwd, harness: 'native', isStreaming: false })
+    release(late)
     await vi.waitFor(() => expect(client.stopThread).toHaveBeenCalledWith('late'))
-    expect(client.sendCommand).not.toHaveBeenCalled()
+    expect(client.sendCommand).not.toHaveBeenCalledWith('late', expect.anything())
+    if (reason !== 'disposal') await service.dispose()
+  })
+
+  it.each(['tool_execution_start', 'extension_ui_request', 'error', 'runtime_exit'])('retires only the affected worker on %s', async type => {
+    const { service, client, prompted, emit, finish } = fixture()
+    const draft = service.completeComposer(composer)
+    const draftId = await prompted()
+    const editor = service.complete(request)
+    const codeId = await prompted(2)
+    emit(draftId, { type })
+    expect(await draft).toBeNull()
+    expect(client.stopThread).toHaveBeenCalledOnce()
+    expect(client.stopThread).toHaveBeenCalledWith(draftId)
+    finish(codeId)
+    expect(await editor).toMatchObject({ text: '42' })
     await service.dispose()
   })
 
@@ -180,16 +324,110 @@ describe('editor autocomplete', () => {
     expect(client.stopThread).toHaveBeenCalledTimes(3)
   })
 
-  it('times out after six seconds and stops the worker', async () => {
+  it('times out opening after 20 seconds without prompting a late session', async () => {
     vi.useFakeTimers()
     const { service, client } = fixture()
+    let release!: (runtime: RuntimeInfo) => void
+    client.startThread.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const settled = vi.fn()
+    const result = service.complete(request).then(settled)
+    await vi.advanceTimersByTimeAsync(OPEN_TIMEOUT_MS - 1)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await result
+    expect(settled).toHaveBeenCalledWith(null)
+    release(late)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.sendCommand).not.toHaveBeenCalled()
+    await service.dispose()
+  })
+
+  it('gives streaming a fresh 12 seconds after a slow opening and stops the worker', async () => {
+    vi.useFakeTimers()
+    const { service, client } = fixture()
+    client.startThread.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(late), 15_000)))
     const result = service.complete(request)
-    await vi.advanceTimersByTimeAsync(5999)
+    await vi.advanceTimersByTimeAsync(15_000 + TURN_TIMEOUT_MS - 1)
     expect(client.sendCommand).toHaveBeenCalledOnce()
     expect(client.stopThread).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(await result).toBeNull()
     expect(client.stopThread).toHaveBeenCalledOnce()
     await service.dispose()
+  })
+
+  it('accepts Hydrogen completions stopped by max_tokens', async () => {
+    const { service, delta, emit, prompted } = fixture()
+    const result = service.complete({ ...request, engine: 'antigravity-acp' })
+    const id = await prompted()
+    delta(id, '```ts\r\n42;')
+    emit(id, { type: 'agent_end', stopReason: 'max_tokens' })
+    expect(await result).toMatchObject({ text: '42' })
+    await service.dispose()
+  })
+})
+
+describe('Composer autocomplete', () => {
+  it('shares model overrides and defaults but has its own opt-out', async () => {
+    const { settings, service, options } = fixture()
+    settings.editorAutocomplete = false
+    expect(resolveComposerAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/gemini-4-hydrogen')
+    settings.editorAutocompleteModels.codex = ' codex/custom '
+    expect(resolveComposerAutocompleteModel(request.engine, settings)).toBe('codex/custom')
+    settings.composerAutocomplete = false
+    expect(resolveComposerAutocompleteModel(request.engine, settings)).toBeNull()
+    expect(await service.completeComposer(composer)).toBeNull()
+    expect(options.authorizeCwd).not.toHaveBeenCalled()
+  })
+
+  it('limits the conversation and keeps the end of the draft', () => {
+    const prompt = buildComposerAutocompletePrompt({
+      ...composer, draft: 'old' + 'd'.repeat(1500),
+      recentTurns: ['old', 'one', 'two', 'three', 'x'.repeat(401)].map(text => ({ role: 'user', text })),
+    })
+    expect(prompt).toBe(`user: one\nuser: two\nuser: three\nuser: ${'x'.repeat(400)}\n<DRAFT>${'d'.repeat(1500)}</DRAFT><CURSOR>`)
+  })
+
+  it('strips fences and overlaps, keeps one useful space and rejects unsafe suggestions', () => {
+    expect(cleanComposerCompletionText('```text\nreview  the changes  \n```', composer.draft)).toBe(' the changes')
+    expect(cleanComposerCompletionText('  the\nchanges ', 'review ')).toBe('the changes')
+    expect(cleanComposerCompletionText('review the changes', 'Please review ')).toBe('the changes')
+    expect(cleanComposerCompletionText(' review\r\n\tthe\tchanges', 'Please review ')).toBe('the changes')
+    expect(cleanComposerCompletionText('reviewer feedback', 'Please review ')).toBe('reviewer feedback')
+    expect(cleanComposerCompletionText('x'.repeat(250), '')).toHaveLength(200)
+    for (const text of [' ', 'review', ' /run', ' @file', 'run $tool', 'bad\0', 'bad\u202e', 'bad\u2028', 'bad\u2029']) {
+      expect(cleanComposerCompletionText(text, composer.draft)).toBeNull()
+    }
+  })
+
+  it('routes concurrent turns and matching request IDs independently on one client', async () => {
+    const { service, client, prompted, finish, delta, emit } = fixture()
+    const editor = service.complete(request)
+    const codeId = await prompted()
+    const draft = service.completeComposer(composer)
+    const draftId = await prompted(2)
+    expect(client.startThread).toHaveBeenLastCalledWith(expect.objectContaining({
+      developerInstructions: expect.stringContaining('natural-language prompt type-ahead'),
+    }))
+    expect(client.sendCommand).toHaveBeenCalledWith(draftId, { type: 'prompt', message: buildComposerAutocompletePrompt(composer) })
+    delta(draftId, ' the changes')
+    finish(codeId)
+    expect(await editor).toMatchObject({ text: '42' })
+    service.cancel(request.requestId)
+    emit(draftId, { type: 'agent_end', stopReason: 'stop' })
+    expect(await draft).toEqual({ text: ' the changes', engine: request.engine, model: 'codex/gpt-6.1-terra' })
+    const next = service.completeComposer(composer)
+    expect(await prompted(3)).toBe(draftId)
+    const code = service.complete(request)
+    expect(await prompted(4)).toBe(codeId)
+    service.cancelComposer('other')
+    expect(client.stopThread).not.toHaveBeenCalled()
+    service.cancelComposer(composer.requestId)
+    expect(await next).toBeNull()
+    expect(client.stopThread).toHaveBeenCalledWith(draftId)
+    finish(codeId)
+    expect(await code).toMatchObject({ text: '42' })
+    await service.dispose()
+    expect(client.dispose).toHaveBeenCalledOnce()
   })
 })

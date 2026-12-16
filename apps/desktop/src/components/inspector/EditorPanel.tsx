@@ -325,6 +325,9 @@ function FileEditor({
   const autocomplete = useMemo<CodeEditorAutocomplete>(
     () => ({
       enabled: autocompleteEnabled && !readOnly,
+      warm: () => {
+        void window.apex?.editorAutocomplete?.warm?.({ cwd: file.root, engine: autocompleteEngine }).catch(() => undefined)
+      },
       request: async ({ requestId, prefix, suffix }) => {
         const api = window.apex?.editorAutocomplete
         if (!api) return null
@@ -343,7 +346,7 @@ function FileEditor({
         void window.apex?.editorAutocomplete?.cancel(requestId)?.catch(() => undefined)
       },
     }),
-    [autocompleteEnabled, autocompleteEngine, file.root, path, readOnly],
+    [autocompleteEnabled, autocompleteEngine, configuredModelKey, file.root, path, readOnly],
   )
   const save = useStableCallback(() => {
     if (canSave) actor.send({ type: 'SAVE', id, formatOnSave })

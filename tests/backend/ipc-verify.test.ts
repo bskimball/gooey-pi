@@ -90,6 +90,51 @@ describe('registerIpc verify gate', () => {
     registration = registerIpc(stubs as never, EXPECTED_URL)
   })
 
+  it('authorizes Composer requests and checks draft and history bounds', async () => {
+    const completeComposer = vi.fn(async () => null)
+    const cancelComposerCompletion = vi.fn()
+    stubs.nativeHarnesses = { completeComposer, cancelComposerCompletion }
+    const event = fakeEvent()
+    const complete = handlers.get('composer-autocomplete:complete')!
+    const cancel = handlers.get('composer-autocomplete:cancel')!
+    const turn = { role: 'assistant', text: 'Previous response' }
+    const request = { requestId: 'a', cwd: '/repo', draft: 'Check', recentTurns: [turn], engine: 'antigravity-acp' }
+    expect(() => complete(event, request)).toThrow('IPC sender is not authorized')
+    registration.authorize(event.sender as never)
+    for (const patch of [
+      { engine: 'pi' }, { requestId: ' ' }, { cwd: '' }, { draft: null }, { draft: 'x'.repeat(200_001) },
+      { recentTurns: Array.from({ length: 5 }, () => ({ ...turn })) }, { recentTurns: [{ ...turn, role: 'system' }] },
+      { recentTurns: [{ ...turn, text: 'x'.repeat(401) }] },
+    ]) {
+      expect(() => complete(event, { ...request, ...patch })).toThrow()
+    }
+    expect(() => cancel(event, '')).toThrow()
+    expect(completeComposer).not.toHaveBeenCalled()
+    expect(cancelComposerCompletion).not.toHaveBeenCalled()
+    await complete(event, { ...request, model: 'ignored' })
+    cancel(event, 'a')
+    expect(completeComposer).toHaveBeenCalledWith(request)
+    expect(cancelComposerCompletion).toHaveBeenCalledWith('a')
+    await registration.dispose()
+  })
+
+  it.each(['editor', 'composer'])('authorizes and decodes %s warm requests', async target => {
+    const warm = vi.fn()
+    stubs.nativeHarnesses = target === 'editor' ? { warmEditorCompletion: warm } : { warmComposerCompletion: warm }
+    const handler = handlers.get(target + '-autocomplete:warm')!
+    const event = fakeEvent()
+    const request = { cwd: '/repo', engine: 'antigravity-acp' }
+    expect(() => handler(event, request)).toThrow('IPC sender is not authorized')
+    registration.authorize(event.sender as never)
+    for (const patch of [{ engine: 'pi' }, { cwd: ' ' }, { cwd: 'x'.repeat(4097) }]) {
+      expect(() => handler(event, { ...request, ...patch })).toThrow()
+    }
+    expect(warm).not.toHaveBeenCalled()
+    await handler(event, { ...request, model: 'ignored' })
+    expect(warm).toHaveBeenCalledWith(request)
+    await registration.dispose()
+  })
+
   it('authorizes and decodes editor completions before invoking native workers', async () => {
     const completeEditor = vi.fn(async () => null)
     const cancelEditorCompletion = vi.fn()
@@ -100,7 +145,8 @@ describe('registerIpc verify gate', () => {
     const request = { requestId: 'a', cwd: '/repo', path: 'a.ts', language: 'typescript', prefix: '', suffix: '', engine: 'codex-app-server' }
     expect(() => complete(event, request)).toThrow('IPC sender is not authorized')
     registration.authorize(event.sender as never)
-    for (const patch of [{ engine: 'pi' }, { requestId: ' ' }, { cwd: '' }, { path: '\0' }, { language: 2 }, { prefix: null }, { suffix: [] }]) {
+    for (const patch of [{ engine: 'pi' }, { requestId: ' ' }, { cwd: '' }, { path: '\0' }, { language: 2 }, { prefix: null }, { suffix: [] },
+      { path: 'a\nb' }, { language: 'ts\rfoo' }, { prefix: 'x'.repeat(16_385) }, { suffix: 'x'.repeat(16_385) }]) {
       expect(() => complete(event, { ...request, ...patch })).toThrow()
     }
     expect(() => cancel(event, '')).toThrow()

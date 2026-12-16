@@ -145,13 +145,28 @@ const trimmedNonEmpty = (max: number) =>
 
 const completionRequestId = trimmedNonEmpty(256);
 const decodeCompletionId = S.decodeUnknownSync(completionRequestId);
+const decodeComposerCompletion = S.decodeUnknownSync(S.Struct({
+	requestId: completionRequestId,
+	cwd: trimmedNonEmpty(4096),
+	draft: trimmedNonEmpty(200_000),
+	recentTurns: S.optional(S.mutable(S.Array(S.Struct({
+		role: S.Literals(["user", "assistant"]),
+		text: S.String.check(S.isMaxLength(400)),
+	}))).check(S.isMaxLength(4))),
+	engine: NativeEngineIdSchema,
+}));
+const decodeCompletionWarm = S.decodeUnknownSync(S.Struct({
+	cwd: trimmedNonEmpty(4096),
+	engine: NativeEngineIdSchema,
+}));
+const singleLine = S.makeFilter((value: string) => !/[\r\n]/.test(value));
 const decodeCompletion = S.decodeUnknownSync(S.Struct({
 	requestId: completionRequestId,
 	cwd: trimmedNonEmpty(4096),
-	path: trimmedNonEmpty(4096),
-	language: trimmedNonEmpty(256),
-	prefix: S.String,
-	suffix: S.String,
+	path: trimmedNonEmpty(4096).check(singleLine),
+	language: trimmedNonEmpty(256).check(singleLine),
+	prefix: S.String.check(S.isMaxLength(16_384)),
+	suffix: S.String.check(S.isMaxLength(16_384)),
 	engine: NativeEngineIdSchema,
 }));
 
@@ -428,6 +443,10 @@ export function registerIpc(
 	});
 	handle("app:resolve-browser-source", (_event, cwd, hint) => resolveBrowserSource(services.projects, cwd, hint));
 	handle("app:read-workspace-image", (_event, cwd, path) => readWorkspaceImage(services.projects, cwd, path));
+	handle("composer-autocomplete:warm", (_event, request) => nativeManager().warmComposerCompletion(decodeCompletionWarm(request)));
+	handle("composer-autocomplete:complete", (_event, request) => nativeManager().completeComposer(decodeComposerCompletion(request)));
+	handle("composer-autocomplete:cancel", (_event, requestId) => nativeManager().cancelComposerCompletion(decodeCompletionId(requestId)));
+	handle("editor-autocomplete:warm", (_event, request) => nativeManager().warmEditorCompletion(decodeCompletionWarm(request)));
 	handle("editor-autocomplete:complete", (_event, request) => nativeManager().completeEditor(decodeCompletion(request)));
 	handle("editor-autocomplete:cancel", (_event, requestId) => nativeManager().cancelEditorCompletion(decodeCompletionId(requestId)));
 	handle("editor-tools:format", (_event, root, path, text, harness) =>

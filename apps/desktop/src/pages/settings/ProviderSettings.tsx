@@ -380,7 +380,7 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
         </section>
       ) : null}
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ''}`}>
-        <h2>Editor</h2>
+        <h2>Editor and Composer</h2>
         <SettingsToggle
           label="Format on save"
           description="Format files automatically on save in Apex's built-in Editor using your project's formatter (e.g. Oxfmt, Prettier, Biome, Ruff)."
@@ -393,13 +393,19 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
           checked={settings.editorAutocomplete}
           onChange={(editorAutocomplete) => { void onUpdate({ editorAutocomplete }) }}
         />
+        <SettingsToggle
+          label="Composer type-ahead"
+          description="Suggest text at the end of your draft using the same fast models as Editor type-ahead."
+          checked={settings.composerAutocomplete}
+          onChange={(composerAutocomplete) => { void onUpdate({ composerAutocomplete }) }}
+        />
         <EditorAutocompleteModelRow
           id="editor-autocomplete-codex-model"
           label="Codex type-ahead model"
-          description="Fast model used for inline editor suggestions when Codex is active."
+          description="Fast model used for Editor and Composer suggestions when Codex is active."
           value={models.codex}
           fallback={DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.codex}
-          disabled={!settings.editorAutocomplete}
+          disabled={!settings.editorAutocomplete && !settings.composerAutocomplete}
           options={codexAutocompleteOptions}
           onCommit={(codex) => {
             void onUpdate({
@@ -413,10 +419,10 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
         <EditorAutocompleteModelRow
           id="editor-autocomplete-antigravity-model"
           label="Antigravity type-ahead model"
-          description="Fast model used for inline editor suggestions when Antigravity is active."
+          description="Fast model used for Editor and Composer suggestions when Antigravity is active."
           value={models.antigravity}
           fallback={DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity}
-          disabled={!settings.editorAutocomplete}
+          disabled={!settings.editorAutocomplete && !settings.composerAutocomplete}
           options={antigravityAutocompleteOptions}
           onCommit={(antigravity) => {
             void onUpdate({

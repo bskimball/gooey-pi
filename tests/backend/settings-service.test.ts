@@ -32,26 +32,31 @@ describe('SettingsService.update', () => {
     const service = makeService()
     expect(service.get()).toMatchObject({
       editorAutocomplete: true,
+      composerAutocomplete: true,
       editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'antigravity/gemini-4-hydrogen' },
     })
     await service.update({
       editorAutocomplete: false,
+      composerAutocomplete: false,
       editorAutocompleteModels: { codex: '  codex/custom ', antigravity: 'antigravity/custom ' },
     })
     const path = join(dirs.at(-1)!, 'state.json')
     expect(new JsonStateStore(path).getSettings()).toMatchObject({
       editorAutocomplete: false,
+      composerAutocomplete: false,
       editorAutocompleteModels: { codex: 'codex/custom', antigravity: 'antigravity/custom' },
     })
     writeFileSync(path, JSON.stringify({ version: 4, settings: { editorAutocompleteModels: { codex: ' ', antigravity: ' custom ' } } }))
     expect(new JsonStateStore(path).getSettings()).toMatchObject({
       editorAutocomplete: true,
+      composerAutocomplete: true,
       editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'custom' },
     })
   })
 
   it('rejects invalid autocomplete patches', async () => {
     const service = makeService()
+    await expect(service.update({ composerAutocomplete: 'false' })).rejects.toThrow(/boolean/)
     await expect(service.update({ editorAutocomplete: 'false' })).rejects.toThrow(/boolean/)
     for (const models of [null, {}, { codex: 'x' }, { codex: ' ', antigravity: 'a' },
       { codex: 'x', antigravity: 'b'.repeat(257) }, { codex: 'x', antigravity: 'b', other: 'x' }]) {

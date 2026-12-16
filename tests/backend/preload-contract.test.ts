@@ -50,6 +50,12 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   ['editorTools', 'format', 'editor-tools:format', ['/repo', 'file.ts', 'const x=1', 'native']],
   ['editorTools', 'diagnostics', 'editor-tools:diagnostics', ['/repo', 'file.ts', 'pi']],
   ['editorBridge', 'getState', 'editor-bridge:state', ['/repo']],
+  ['composerAutocomplete', 'warm', 'composer-autocomplete:warm', [{ cwd: '/repo', engine: 'codex-app-server' }]],
+  ['composerAutocomplete', 'complete', 'composer-autocomplete:complete', [{
+    requestId: 'a', cwd: '/repo', draft: 'Please check', engine: 'antigravity-acp',
+  }]],
+  ['composerAutocomplete', 'cancel', 'composer-autocomplete:cancel', ['a']],
+  ['editorAutocomplete', 'warm', 'editor-autocomplete:warm', [{ cwd: '/repo', engine: 'codex-app-server' }]],
   ['editorAutocomplete', 'complete', 'editor-autocomplete:complete', [{
     requestId: 'a', cwd: '/repo', path: 'file.ts', language: 'typescript', prefix: 'let ', suffix: '', engine: 'codex-app-server',
   }]],

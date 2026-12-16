@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
+import { EditorSelection, EditorState, StateEffect, Transaction } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -8,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { createActor } from 'xstate'
 import { EditorPanel } from '../../apps/desktop/src/components/inspector/EditorPanel'
 import { editorPanelMachine, type EditorTarget } from '../../apps/desktop/src/components/inspector/editorPanelMachine'
-import { DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS, ghostTextField, inlineAutocomplete, type InlineAutocompleteRequestParams } from '../../apps/desktop/src/components/inspector/inlineAutocomplete'
+import { acceptGhostText, acceptGhostTextChunk, dismissGhostText, skipAutocompleteAnnotation, DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS, ghostTextField, inlineAutocomplete, type InlineAutocompleteRequestParams } from '../../apps/desktop/src/components/inspector/inlineAutocomplete'
 import { TaskWorkflowContext } from '../../apps/desktop/src/lib/task-context'
 import { DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, type ApexApi, type EditorAutocompleteResult, type NativeExternalEngineId } from '../../apps/desktop/src/types/api'
 
@@ -56,7 +57,7 @@ describe('inlineAutocomplete CodeMirror 6 extension', () => {
     const view = new EditorView({
       parent: host,
       doc,
-      extensions: [inlineAutocomplete({ enabled, request, cancel }), keymap.of([indentWithTab, ...defaultKeymap])],
+      extensions: [EditorState.allowMultipleSelections.of(true), inlineAutocomplete({ enabled, request, cancel }), keymap.of([indentWithTab, ...defaultKeymap])],
     })
     onTestFinished(() => view.destroy())
     return view
@@ -89,6 +90,150 @@ describe('inlineAutocomplete CodeMirror 6 extension', () => {
     expect(view.state.field(ghostTextField)).toEqual({ pos: 12, text: ' = 42;' })
     const widget = host.querySelector<HTMLElement>('[data-ghost-text="true"]')
     expect(widget?.textContent).toBe(' = 42;')
+  })
+
+  it('keeps the remaining suggestion while typing through it without another request', async () => {
+    const request = vi.fn(async () => ' = 42;')
+    const cancel = vi.fn()
+    const view = mountEditor('const ', request, cancel)
+    view.dispatch({ changes: { from: 6, insert: 'x' }, selection: { anchor: 7 } })
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS)
+    view.dispatch({ changes: { from: 7, insert: ' = ' }, selection: { anchor: 10 } })
+    view.dispatch({ changes: { from: 10, insert: '4' }, selection: { anchor: 11 } })
+    expect(view.state.field(ghostTextField)).toEqual({ pos: 11, text: '2;' })
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS)
+    expect(request).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    view.dispatch({ changes: { from: 11, insert: '2;' }, selection: { anchor: 13 } })
+    expect(view.state.field(ghostTextField)).toBeNull()
+    expect(view.state.sliceDoc()).toBe('const x = 42;')
+  })
+
+  it.each(['\n', '\r\n'])('normalizes CRLF during type-through, chunk and full acceptance with %j documents', async separator => {
+    const request = vi.fn(async () => 'one\r\ntwo\rthree\r\nfour')
+    const view = mountEditor('x', request)
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.lineSeparator.of(separator)) })
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(view.state.field(ghostTextField)?.text).toBe('one\ntwo\nthree\nfour')
+    view.dispatch({ changes: { from: 2, insert: 'one' + separator }, selection: { anchor: 6 } })
+    expect(view.state.field(ghostTextField)).toEqual({ pos: 6, text: 'two\nthree\nfour' })
+    expect(acceptGhostTextChunk(view)).toBe(true)
+    expect(acceptGhostTextChunk(view)).toBe(true)
+    expect(view.state.selection.main.head).toBe(15)
+    expect(acceptGhostText(view)).toBe(true)
+    expect(view.state.sliceDoc()).toBe(['x.one', 'two', 'three', 'four'].join(separator))
+    expect(view.state.selection.main.head).toBe(view.state.doc.length)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('restores cached suggestions on backspace and cursor return without another IPC request', async () => {
+    expect(DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS).toBe(300)
+    const request = vi.fn(async () => 'foo')
+    const view = mountEditor('x', request)
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(300)
+    view.dispatch({ changes: { from: 2, insert: 'b' }, selection: { anchor: 3 } })
+    view.dispatch({ changes: { from: 2, to: 3 }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.state.field(ghostTextField)?.text).toBe('foo')
+    view.dispatch({ selection: { anchor: 0 } })
+    view.dispatch({ selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.state.field(ghostTextField)?.text).toBe('foo')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('evicts the least recently used context after 16 entries', async () => {
+    const request = vi.fn(async () => '!')
+    const view = mountEditor('x', request)
+    const replace = (insert: string) => view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert }, selection: { anchor: insert.length },
+    })
+    for (let i = 0; i < 16; i++) {
+      replace(String(i))
+      await vi.advanceTimersByTimeAsync(300)
+    }
+    replace('0')
+    await vi.advanceTimersByTimeAsync(0)
+    replace('16')
+    await vi.advanceTimersByTimeAsync(300)
+    replace('0')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.state.field(ghostTextField)?.text).toBe('!')
+    replace('1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.state.field(ghostTextField)).toBeNull()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledTimes(18)
+  })
+
+  it.each(['input.type.compose', 'undo', 'redo', 'skip'])('clears matching text and suppresses requests for %s', async event => {
+    const request = vi.fn(async () => 'foo')
+    const view = mountEditor('x', request)
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(300)
+    view.dispatch({
+      changes: { from: 2, insert: 'f' }, selection: { anchor: 3 },
+      annotations: event === 'skip' ? skipAutocompleteAnnotation.of(true) : Transaction.userEvent.of(event),
+    })
+    expect(view.state.field(ghostTextField)).toBeNull()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('clears the suggestion and skips edits with multiple cursors', async () => {
+    const request = vi.fn(async () => 'foo')
+    const view = mountEditor('x', request)
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(300)
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(2)], 1) })
+    expect(view.state.field(ghostTextField)).toBeNull()
+    view.dispatch(view.state.replaceSelection('a'))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('leaves IME keys alone and clears visible text on composition start', async () => {
+    const request = vi.fn(async () => 'foo')
+    const view = mountEditor('x', request)
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(300)
+    vi.spyOn(view, 'composing', 'get').mockReturnValue(true)
+    expect(acceptGhostText(view)).toBe(false)
+    expect(acceptGhostTextChunk(view)).toBe(false)
+    expect(dismissGhostText(view)).toBe(false)
+    expect(view.state.field(ghostTextField)?.text).toBe('foo')
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    expect(view.state.field(ghostTextField)).toBeNull()
+    view.dispatch({ changes: { from: 2, insert: 'a' }, selection: { anchor: 3 } })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('cancels in-flight requests on composition start', async () => {
+    const pending = createDeferred<string>()
+    const cancel = vi.fn()
+    const view = mountEditor('x', () => pending.promise, cancel)
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(300)
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    expect(cancel).toHaveBeenCalledOnce()
+    pending.resolve('foo')
+    await Promise.resolve()
+    expect(view.state.field(ghostTextField)).toBeNull()
+  })
+
+  it('requests a new completion when typed text diverges', async () => {
+    const request = vi.fn(async () => 'foo')
+    const view = mountEditor('x', request)
+    view.dispatch({ changes: { from: 1, insert: '.' }, selection: { anchor: 2 } })
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS)
+    view.dispatch({ changes: { from: 2, insert: 'b' }, selection: { anchor: 3 } })
+    expect(view.state.field(ghostTextField)).toBeNull()
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOCOMPLETE_DEBOUNCE_MS)
+    expect(request).toHaveBeenCalledTimes(2)
   })
 
   it('accepts full ghost text with Tab and falls back to indentWithTab when no ghost text is active', async () => {
@@ -213,6 +358,7 @@ describe('EditorPanel type-ahead integration', () => {
   const readTextFile = vi.fn<ApexApi['projects']['readTextFile']>()
   const writeTextFile = vi.fn<ApexApi['projects']['writeTextFile']>()
   const listFiles = vi.fn<ApexApi['projects']['listFiles']>()
+  const warm = vi.fn(async () => undefined)
   const complete = vi.fn<NonNullable<ApexApi['editorAutocomplete']>['complete']>()
   const cancel = vi.fn<NonNullable<ApexApi['editorAutocomplete']>['cancel']>()
 
@@ -236,10 +382,11 @@ describe('EditorPanel type-ahead integration', () => {
     writeTextFile.mockReset().mockResolvedValue({ path: file.path, revision: 'r2' })
     listFiles.mockReset().mockResolvedValue({ entries: [{ path: file.path, type: 'file' }], skipped: 0 })
     complete.mockReset().mockResolvedValue({ text: '"hello"', model: DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.codex, engine: 'codex-app-server' })
+    warm.mockClear()
     cancel.mockReset().mockResolvedValue(undefined)
     vi.stubGlobal('apex', {
       projects: { readTextFile, writeTextFile, listFiles },
-      editorAutocomplete: { complete, cancel },
+      editorAutocomplete: { warm, complete, cancel },
     })
   })
 
@@ -351,6 +498,40 @@ describe('EditorPanel type-ahead integration', () => {
     expect(offToggle.getAttribute('aria-pressed')).toBe('false')
     await act(async () => offToggle.click())
     expect(onToggle).toHaveBeenLastCalledWith(true)
+  })
+
+  it('warms on enable, engine switch and editor focus without requesting a completion', async () => {
+    const { rerender } = await renderPanel({ enabled: false })
+    const view = findEditorView()
+    expect(warm).not.toHaveBeenCalled()
+    await rerender(true)
+    expect(warm).toHaveBeenCalledWith({ cwd: file.root, engine: 'codex-app-server' })
+    await rerender(true, 'antigravity-acp')
+    expect(warm).toHaveBeenLastCalledWith({ cwd: file.root, engine: 'antigravity-acp' })
+    warm.mockClear()
+    act(() => { view.contentDOM.dispatchEvent(new FocusEvent('focus')) })
+    expect(warm).toHaveBeenCalledWith({ cwd: file.root, engine: 'antigravity-acp' })
+    expect(complete).not.toHaveBeenCalled()
+  })
+
+  it('drops visible and cached suggestions when changing engines', async () => {
+    const { rerender } = await renderPanel()
+    const view = findEditorView()
+    const end = view.state.doc.length
+    await act(async () => {
+      view.dispatch({ changes: { from: end, insert: 'x' }, selection: { anchor: end + 1 } })
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(view.state.field(ghostTextField)?.text).toBe('"hello"')
+    await rerender(true, 'antigravity-acp')
+    expect(view.state.field(ghostTextField)).toBeNull()
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 0 } })
+      view.dispatch({ selection: { anchor: end + 1 } })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(view.state.field(ghostTextField)).toBeNull()
+    expect(complete).toHaveBeenCalledOnce()
   })
 
   it('wires CodeEditor to window.apex.editorAutocomplete and disables/cancels requests when toggled off', async () => {

@@ -371,10 +371,8 @@ export function translateAcpSessionUpdate(
           state.modelConfig = model
           if (model.currentValue) state.currentModelId = model.currentValue
         }
-        if (thought) {
-          state.thoughtConfig = thought
-          if (thought.currentValue) state.currentThinkingLevel = thought.currentValue
-        }
+        state.thoughtConfig = thought
+        state.currentThinkingLevel = thought?.currentValue
       }
       return []
     }
@@ -393,6 +391,7 @@ export function mapAcpModelsToCatalog(
   const modelConfig = findAcpConfigOption(newSessionResult.configOptions, 'model')
   const thoughtConfig = findAcpConfigOption(newSessionResult.configOptions, 'thought_level')
   const inventoryIds = (newSessionResult.models?.availableModels ?? []).map((item) => item.modelId)
+  const hasLevelVariants = inventoryIds.some(id => APEX_THINKING_LEVELS.some(level => id.endsWith(`-${level}`)))
   const globalThoughtLevels = flattenAcpConfigValues(thoughtConfig).map((entry) => entry.value).filter(isThinkingLevel)
 
   const seen = new Map<string, { id: string; name: string }>()
@@ -409,8 +408,7 @@ export function mapAcpModelsToCatalog(
   const contextWindow = options.contextWindow ?? DEFAULT_CONTEXT_WINDOW
   const models: ApexModelDescriptor[] = [...seen.values()].map(({ id, name }) => {
     const inventoryLevels = APEX_THINKING_LEVELS.filter((level) => inventoryIds.includes(`${id}-${level}`))
-    const availableThinkingLevels =
-      inventoryLevels.length > 0 ? inventoryLevels : globalThoughtLevels.length > 0 ? [...globalThoughtLevels] : []
+    const availableThinkingLevels = hasLevelVariants ? inventoryLevels : [...globalThoughtLevels]
     return {
       key: `${ANTIGRAVITY_PROVIDER_ID}/${id}`, provider: ANTIGRAVITY_PROVIDER_ID, id, name,
       reasoning: availableThinkingLevels.length > 0, input, contextWindow, maxTokens: DEFAULT_MAX_TOKENS,
@@ -872,7 +870,8 @@ class AcpDaemon {
       if (
         options.thinkingLevel &&
         session.translation.currentThinkingLevel !== options.thinkingLevel &&
-        (session.availableThinkingLevels.length === 0 || session.availableThinkingLevels.some(level => level === options.thinkingLevel))
+        (session.availableThinkingLevels.some(level => level === options.thinkingLevel) ||
+          (session.availableThinkingLevels.length === 0 && Boolean(session.translation.thoughtConfig)))
       ) {
         await this.applyConfigOption(peer, session, 'thought_level', options.thinkingLevel)
       }
@@ -903,11 +902,14 @@ class AcpDaemon {
       { timeoutMs: this.requestTimeoutMs, decode: decodeAcpSetConfigOptionResult },
     )
     if (result.configOptions) translateAcpSessionUpdate({ sessionUpdate: 'config_option_update', configOptions: result.configOptions }, session.translation)
-    else if (kind === 'model') session.translation.currentModelId = value
-    else session.translation.currentThinkingLevel = value
+    else if (kind === 'model') {
+      session.translation.currentModelId = value
+      session.translation.thoughtConfig = undefined
+      session.translation.currentThinkingLevel = undefined
+    } else session.translation.currentThinkingLevel = value
     if (kind === 'model') {
       const thoughtLevels = flattenAcpConfigValues(session.translation.thoughtConfig).map((entry) => entry.value).filter(isThinkingLevel)
-      if (thoughtLevels.length > 0) session.availableThinkingLevels = thoughtLevels
+      session.availableThinkingLevels = thoughtLevels
     }
   }
 

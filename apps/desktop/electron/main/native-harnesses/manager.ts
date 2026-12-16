@@ -4,7 +4,9 @@ import * as S from 'effect/Schema'
 import type {
   ApexEventEnvelope,
   ApexModelCatalog,
+  ComposerAutocompleteRequest,
   EditorAutocompleteRequest,
+  EditorAutocompleteWarmRequest,
   NativeEngineDaemonState,
   NativeEngineStatus,
   NativeExternalEngineId,
@@ -1240,6 +1242,22 @@ export class NativeHarnessManager {
       packetBytes: packet.packetBytes,
       changedFiles: packet.changedFiles,
     }
+  }
+
+  warmEditorCompletion(request: EditorAutocompleteWarmRequest) {
+    this.autocomplete?.warmEditor(request)
+  }
+
+  warmComposerCompletion(request: EditorAutocompleteWarmRequest) {
+    this.autocomplete?.warmComposer(request)
+  }
+
+  async completeComposer(request: ComposerAutocompleteRequest) {
+    return this.autocomplete?.completeComposer(request) ?? null
+  }
+
+  cancelComposerCompletion(requestId: string) {
+    this.autocomplete?.cancelComposer(requestId)
   }
 
   async completeEditor(request: EditorAutocompleteRequest) {

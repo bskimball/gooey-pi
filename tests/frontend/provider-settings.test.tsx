@@ -141,6 +141,28 @@ describe('provider settings behavior and accessibility', () => {
     expect(onSetModelEnabled).toHaveBeenCalledWith('openai-codex/gpt-5.6', false)
   })
 
+  it('enables Composer type-ahead by default and toggles it independently', async () => {
+    const onUpdate = vi.fn().mockResolvedValue(undefined)
+    await render(
+      <ProvidersSettings
+        harness="pi"
+        settings={{ ...DEFAULT_SETTINGS, editorAutocomplete: false }}
+        onUpdate={onUpdate}
+        catalog={catalog}
+        onRefresh={noop}
+        onSetEnabled={noop}
+        onSetAllEnabled={noop}
+        onSetAllDisabled={noop}
+        onSetModelEnabled={noop}
+        onOpenDocs={() => undefined}
+      />,
+    )
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Composer type-ahead"]')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    await click(toggle!)
+    expect(onUpdate).toHaveBeenCalledWith({ composerAutocomplete: false })
+  })
+
   it('defaults Format on save to enabled and updates settings.editorFormatOnSave when toggled', async () => {
     expect(DEFAULT_SETTINGS.editorFormatOnSave).toBe(true)
     const onUpdate = vi.fn().mockResolvedValue(undefined)

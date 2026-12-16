@@ -218,6 +218,7 @@ export function defaultSettings(): AppSettings {
     codexPromptPredictions: false,
     antigravityPromptPredictions: false,
     editorAutocomplete: true,
+    composerAutocomplete: true,
     editorFormatOnSave: true,
     editorAutocompleteModels: { ...DEFAULT_EDITOR_AUTOCOMPLETE_MODELS },
     piDisabledProviders: [],
@@ -384,6 +385,7 @@ function parseSettings(value: unknown): AppSettings {
     codexPromptPredictions: value.codexPromptPredictions === true,
     antigravityPromptPredictions: value.antigravityPromptPredictions === true,
     editorAutocomplete: value.editorAutocomplete !== false,
+    composerAutocomplete: Schema.is(Schema.Boolean)(value.composerAutocomplete) ? value.composerAutocomplete : defaults.composerAutocomplete,
     editorFormatOnSave: value.editorFormatOnSave !== false,
     editorAutocompleteModels,
     piDisabledProviders: Array.isArray(value.piDisabledProviders)

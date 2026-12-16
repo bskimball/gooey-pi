@@ -73,7 +73,13 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 let nextCoordinatorOpen = 0;
 
 const api: ApexApi = {
+	composerAutocomplete: {
+		warm: (request) => invoke("composer-autocomplete:warm", request),
+		complete: (request) => invoke("composer-autocomplete:complete", request),
+		cancel: (requestId) => invoke("composer-autocomplete:cancel", requestId),
+	},
 	editorAutocomplete: {
+		warm: (request) => invoke("editor-autocomplete:warm", request),
 		complete: (request) => invoke("editor-autocomplete:complete", request),
 		cancel: (requestId) => invoke("editor-autocomplete:cancel", requestId),
 	},

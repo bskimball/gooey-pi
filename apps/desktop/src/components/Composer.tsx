@@ -4,7 +4,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { appendTaskContext, EXCERPT_LIMIT, useTaskWorkflowContext, type TaskExcerpt } from '@/lib/task-context';
 import { cleanRequestErrorDetail } from "@/app/workspace";
 import type { ExtensionTabControls } from "@/hooks/useAgentBrowserTabs";
@@ -15,6 +15,8 @@ import { appendAnnotationsToPrompt, type BrowserReference } from "@/lib/browser-
 import { appendDesignPinsToPrompt } from "apex-core/design";
 import { BrowserSelectionTray } from "./BrowserSelectionTray";
 import { DesignPinTray } from "./DesignPinTray";
+import { handleTypeaheadKey, useComposerTypeahead, type ComposerTypeaheadConfig } from "@/hooks/useComposerTypeahead";
+import { ComposerTypeaheadOverlay } from "./ComposerTypeaheadOverlay";
 import { useComposerMenu } from "@/hooks/useComposerMenu";
 import {
 	appendCapabilityRouting,
@@ -123,6 +125,7 @@ import { composerMarker, styles } from './composer.stylex';
 import { ComposerBusyIndicator } from './ComposerBusyIndicator';
 
 interface ComposerProps {
+	typeahead?: ComposerTypeaheadConfig;
 	promptPrediction?: string;
 	onDismissPrediction?(): void;
 	handoffSessionId?: string;
@@ -243,6 +246,7 @@ function resolveDroppedFilePath(file: File): string {
 
 export const Composer = memo(function Composer({
 	busy,
+	typeahead: typeaheadConfig,
 	promptPrediction,
 	onDismissPrediction,
 	handoffSessionId,
@@ -426,7 +430,12 @@ export const Composer = memo(function Composer({
 			draftKey ? (readComposerDraft(draftKey, true)?.text ?? "") :
 				(isolatedDraft ? "" : takeComposerDraft()),
 	);
-	const [caret, setCaret] = useState(() => value.length);
+	const [caret, setStart] = useState(() => value.length);
+	const [selectionEnd, setEnd] = useState(() => value.length);
+	const setCaret = (start: number, end = start) => { setStart(start); setEnd(end); };
+	const [focused, setFocused] = useState(false);
+	const [isComposing, setIsComposing] = useState(false);
+	const mirrorRef = useRef<HTMLDivElement>(null);
 	const [sessionReferenceIds, setSessionReferenceIds] = useState<
 		ReadonlyMap<string, string>
 	>(() => new Map());
@@ -462,6 +471,9 @@ export const Composer = memo(function Composer({
 	const menuId = useId();
 	const menuRef = useRef<HTMLDivElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	useLayoutEffect(() => {
+		setFocused(document.activeElement === textareaRef.current);
+	}, [focusSignal]);
 	const submittingRef = useRef(false); // single-flight guard until the admitting prop re-renders
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const imageStatusId = useId();
@@ -677,6 +689,14 @@ export const Composer = memo(function Composer({
 	});
 	// Argument choices execute commands immediately rather than just editing the draft.
 	const menu = loading && draftMenu === "argument" ? null : draftMenu;
+	const nativePrediction = isNativeModelKey(model) ? promptPrediction : undefined;
+	const typeahead = useComposerTypeahead({
+		enabled: false,
+		...typeaheadConfig,
+		draftKey, value, selectionStart: caret, selectionEnd, promptPrediction: nativePrediction,
+		suppressed: Boolean(!focused || disabled || loading || busy || admitting || menu || dictation.state !== "idle" || isComposing),
+	});
+	const { ghostText } = typeahead;
 	const chooseSuggestion = (index: number) => suggestions[index]?.choose();
 	useEffect(() => {
 		menuRef.current
@@ -735,6 +755,7 @@ export const Composer = memo(function Composer({
 		const currentTerminalContext = terminalSelection?.text ? terminalSelection : undefined;
 		const hasTerminalSelection = Boolean(currentTerminalContext?.text);
 		const draftValue = valueOverride ?? value;
+		typeahead.handleSubmit(draftValue);
 		const route = handoffAddress(draftValue);
 		if (route) {
 			if (!handoffs || !handoffSessionId || disabled || loading) {
@@ -948,6 +969,7 @@ export const Composer = memo(function Composer({
 		const submittedValue = draftValue;
 		const submittedComposerImages = currentImages;
 		setValue("");
+		setCaret(0);
 		imageAttachments.clear();
 		setAttachmentError("");
 		setMenu(null);
@@ -975,7 +997,12 @@ export const Composer = memo(function Composer({
 				restoreComposerDraft(draftKeyRef.current, { text: submittedValue, model, effort, fast }, true);
 			}
 			if (mountedRef.current) {
-				setValue((current) => submittedValue && current ? `${submittedValue}\n\n${current}` : submittedValue || current);
+				const current = submittedRevision === recallRevision.current ? "" : textareaRef.current?.value ?? "";
+				const restored = submittedValue && current
+					? `${submittedValue}\n\n${current}`
+					: submittedValue || current;
+				setValue(restored);
+				setCaret(restored.length, restored.length);
 				const restoration = imageAttachments.restoreWithinLimits(submittedComposerImages);
 				const detail = cleanRequestErrorDetail(error);
 				const prefix = detail ? `Message was not sent (${detail.replace(/[.]+$/, "")}).` : "Message was not sent.";
@@ -1016,6 +1043,7 @@ export const Composer = memo(function Composer({
 			: transcript;
 		clearRecall();
 		setValue(next);
+		setCaret(next.length);
 		if (send) await submit(messageEnterAction, next);
 		else requestAnimationFrame(() => textareaRef.current?.focus());
 	};
@@ -1042,8 +1070,8 @@ export const Composer = memo(function Composer({
 		!terminalSelection?.text && excerpts.length === 0;
 	const prediction = value === "" && emptyContext && !menu && !queuedMessages.length &&
 		!busy && !admitting && !loading && !disabled && !processingImages && !processingSelection &&
-		dictation.state === "idle" && isNativeModelKey(model)
-		? promptPrediction : undefined;
+		dictation.state === "idle"
+		? nativePrediction : undefined;
 	const submitDisabled =
 		(!value.trim() && emptyContext) ||
 		processingImages ||
@@ -1238,15 +1266,40 @@ export const Composer = memo(function Composer({
 					) : null}
 				</AnimatePresence>
 				<div {...stylex.props(styles.input)}>
+					<ComposerTypeaheadOverlay value={value} ghostText={ghostText} mirrorRef={mirrorRef} textareaRef={textareaRef} />
 					<textarea
-						{...stylex.props(styles.textarea)}
+						{...stylex.props(styles.inputLayer, styles.textarea)}
 						data-isolated-draft={isolatedDraft || undefined}
 						data-composer-draft-key={draftKey}
 						ref={textareaRef}
 						value={value}
 						disabled={disabled}
 						rows={2}
-						style={{ fieldSizing: "content" }}
+						onScroll={(event) => {
+							if (mirrorRef.current && mirrorRef.current.scrollTop !== event.currentTarget.scrollTop) {
+								mirrorRef.current.scrollTop = event.currentTarget.scrollTop;
+							}
+						}}
+						onFocus={() => {
+							setFocused(true);
+							if (typeaheadConfig?.enabled && typeaheadConfig.cwd) {
+								void window.apex?.composerAutocomplete?.warm?.({
+									cwd: typeaheadConfig.cwd,
+									engine: typeaheadConfig.engine,
+								})?.catch(() => undefined);
+							}
+						}}
+						onBlur={() => {
+							setFocused(false);
+							setIsComposing(false);
+							typeahead.handleBlur();
+						}}
+						onCompositionStart={() => setIsComposing(true)}
+						onCompositionEnd={(event) => {
+							setIsComposing(false);
+							const { selectionStart, selectionEnd, value } = event.currentTarget;
+							setCaret(selectionStart ?? value.length, selectionEnd ?? value.length);
+						}}
 						placeholder={
 							prediction ? `${prediction}  ·  Tab to accept` : disabled
 								? "Add a project to begin"
@@ -1261,9 +1314,9 @@ export const Composer = memo(function Composer({
 												: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
 						}
 						aria-label={`Message ${shortName}`}
-						aria-description={prediction ? `Suggestion: ${prediction}. Press Tab to insert or Escape to dismiss.` : busy ? busyShortcutCopy(messageEnterAction).description : undefined}
+						aria-description={prediction || ghostText ? `Suggestion: ${prediction || ghostText}. Press Tab to insert or Escape to dismiss.` : busy ? busyShortcutCopy(messageEnterAction).description : undefined}
 						role="combobox"
-						aria-autocomplete={prediction ? "both" : "list"}
+						aria-autocomplete={prediction || ghostText ? "both" : "list"}
 						aria-expanded={Boolean(menu && suggestions.length)}
 						aria-controls={menu ? menuId : undefined}
 						aria-activedescendant={
@@ -1274,11 +1327,13 @@ export const Composer = memo(function Composer({
 						onChange={(event) => {
 							clearRecall();
 							setValue(event.target.value);
-							setCaret(event.target.selectionStart ?? event.target.value.length);
+							setCaret(event.target.selectionStart, event.target.selectionEnd);
 						}}
-						onSelect={(event) =>
-							setCaret(event.currentTarget.selectionStart)
-						}
+						onSelect={(event) => {
+							// React can replay the pre-acceptance selection during the same keydown.
+							if (event.nativeEvent.type === "keydown" && event.nativeEvent.defaultPrevented) return;
+							setCaret(event.currentTarget.selectionStart, event.currentTarget.selectionEnd);
+						}}
 						onPaste={(event) => {
 							const files = [...event.clipboardData.items]
 								.filter((item) => item.kind === "file")
@@ -1357,6 +1412,7 @@ export const Composer = memo(function Composer({
 								if (event.key === "Tab") setDraft(prediction);
 								return;
 							}
+							if (handleTypeaheadKey(event, typeahead, setDraft, nativePrediction, onDismissPrediction)) return;
 							const intent = messageActionForKey(
 								{
 									key: event.key,

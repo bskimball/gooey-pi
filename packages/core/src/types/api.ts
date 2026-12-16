@@ -752,7 +752,9 @@ export interface AppSettings {
   antigravityPromptPredictions: boolean
   /** Inline ghost-text type-ahead in Apex's built-in Inspector code editor. */
   editorAutocomplete: boolean
-  /** Per-provider model keys used for Inspector code editor type-ahead. */
+  /** Suggest continuations at the end of a Composer draft. */
+  composerAutocomplete: boolean
+  /** Per-provider models shared by Editor and Composer type-ahead. */
   editorAutocompleteModels: EditorAutocompleteModels
   /** Automatically format files on save in Apex's built-in Inspector code editor. */
   editorFormatOnSave: boolean
@@ -1369,6 +1371,26 @@ export const DEFAULT_EDITOR_AUTOCOMPLETE_MODELS: Readonly<EditorAutocompleteMode
   antigravity: 'antigravity/gemini-4-hydrogen',
 }
 
+export interface ComposerAutocompleteContextTurn {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export interface ComposerAutocompleteRequest {
+  requestId: string
+  cwd: string
+  draft: string
+  recentTurns?: ComposerAutocompleteContextTurn[]
+  engine: NativeExternalEngineId
+}
+
+export type ComposerAutocompleteResult = EditorAutocompleteResult
+
+export interface EditorAutocompleteWarmRequest {
+  cwd: string
+  engine: NativeExternalEngineId
+}
+
 export interface EditorAutocompleteRequest {
   requestId: string
   cwd: string
@@ -1652,7 +1674,13 @@ export interface ApexApi {
     onPointer(callback: (event: AgentBrowserPointerEvent) => void): () => void
     onActivity(callback: (event: AgentBrowserActivityEvent) => void): () => void
   }
+  composerAutocomplete?: {
+    warm?(request: EditorAutocompleteWarmRequest): Promise<void>
+    complete(request: ComposerAutocompleteRequest): Promise<ComposerAutocompleteResult | null>
+    cancel(requestId: string): Promise<void>
+  }
   editorAutocomplete?: {
+    warm?(request: EditorAutocompleteWarmRequest): Promise<void>
     complete(request: EditorAutocompleteRequest): Promise<EditorAutocompleteResult | null>
     cancel(requestId: string): Promise<void>
   }

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import type { ApexEventEnvelope } from 'apex-core/types/api'
 import { EditorAutocompleteService } from '../../apps/desktop/electron/main/native-harnesses/editor-autocomplete'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AcpJsonRpcPeer,
   decodeAcpSessionUpdateParams,
@@ -594,6 +594,52 @@ describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', 
 })
 
 describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
+  it.each([true, false])('drops Neon effort when switching to Hydrogen (configOptions returned: %s)', async withOptions => {
+    const server = new FakeAgyServer()
+    const initial = defaultSessionResult()
+    const hydrogen = 'gemini-4-hydrogen'
+    initial.configOptions[0].options.push({ value: hydrogen, name: 'Hydrogen' })
+    initial.models.availableModels.push({ modelId: hydrogen, name: 'Hydrogen' })
+    expect(mapAcpModelsToCatalog(initial).models.find(model => model.id === hydrogen))
+      .toMatchObject({ reasoning: false, availableThinkingLevels: [] })
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_params, id) => server.respond(id, initial))
+    server.onRequest('session/set_config_option', (params, id) => {
+      if (params.configId !== 'model') return server.respondError(id, -1, 'unsupported thought_level')
+      server.respond(id, withOptions ? { configOptions: [{ id: 'model', category: 'model', currentValue: hydrogen }] } : {})
+    })
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+    const client = new AntigravityAcpClient({ spawner: server.spawner, onEvent: vi.fn() })
+    try {
+      const runtime = await client.startSession({ cwd: '/repo', model: hydrogen, thinkingLevel: 'low' })
+      expect(runtime).toMatchObject({ model: { id: hydrogen }, availableThinkingLevels: [] })
+      expect(runtime.thinkingLevel).toBeUndefined()
+      expect(server.received.filter(message => message.method === 'session/set_config_option')).toEqual([
+        expect.objectContaining({ params: expect.objectContaining({ configId: 'model', value: hydrogen }) }),
+      ])
+    } finally {
+      await client.dispose()
+    }
+  })
+
+  it('skips effort configuration when Hydrogen has no thought level option', async () => {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_params, id) => server.respond(id, {
+      sessionId: 'hydrogen',
+      configOptions: [{ id: 'model', category: 'model', currentValue: 'gemini-4-hydrogen' }],
+    }))
+    server.onRequest('session/set_config_option', (_params, id) => server.respond(id, {}))
+    server.onRequest('session/close', (_params, id) => server.respond(id, {}))
+    const client = new AntigravityAcpClient({ spawner: server.spawner, onEvent: vi.fn() })
+    try {
+      await client.startSession({ cwd: '/repo', model: 'gemini-4-hydrogen', thinkingLevel: 'low' })
+      expect(server.received.map(message => message.method)).not.toContain('session/set_config_option')
+    } finally {
+      await client.dispose()
+    }
+  })
+
   it('cancels a private autocomplete prompt before closing its session', async () => {
     const server = new FakeAgyServer()
     server.onRequest('initialize', (_params, id) => server.respond(id, defaultInitResult()))
@@ -605,7 +651,7 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     server.onRequest('session/prompt', () => started())
     const service = new EditorAutocompleteService({
       authorizeCwd: async cwd => cwd,
-      getSettings: () => ({ editorAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
+      getSettings: () => ({ editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
       getAntigravityClient: (cwd, onEvent) => new AntigravityAcpClient({ cwd, spawner: server.spawner, onEvent }),
     })
     try {

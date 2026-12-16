@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   codexPromptPredictions: false,
   antigravityPromptPredictions: false,
   editorAutocomplete: true,
+  composerAutocomplete: true,
   editorAutocompleteModels: { ...DEFAULT_EDITOR_AUTOCOMPLETE_MODELS },
   editorFormatOnSave: true,
   piDisabledProviders: [],

@@ -162,6 +162,11 @@ describe('persisted project parsing', () => {
 })
 
 describe('persisted settings parsing', () => {
+  it('defaults malformed Composer preferences independently of the editor', () => {
+    const { settings } = loadState({ version: 4, settings: { composerAutocomplete: 'false', editorAutocomplete: false } })
+    expect(settings).toMatchObject({ composerAutocomplete: true, editorAutocomplete: false })
+  })
+
   it('round-trips retired preferences across startup and later writes without exposing them to Pi', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gooeypi-retired-settings-'))
     dirs.push(dir)
