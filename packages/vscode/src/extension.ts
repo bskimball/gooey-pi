@@ -120,6 +120,9 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.window.onDidChangeActiveTextEditor(scheduleContext),
     vscode.window.onDidChangeTextEditorSelection(scheduleContext),
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.document === vscode.window.activeTextEditor?.document) scheduleContext()
+    }),
     vscode.workspace.onDidSaveTextDocument(scheduleContext),
     vscode.workspace.onDidCloseTextDocument(scheduleContext),
     vscode.window.tabGroups.onDidChangeTabs(scheduleContext),

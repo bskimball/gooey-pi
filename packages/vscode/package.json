@@ -1,7 +1,7 @@
 {
   "name": "apex-vscode",
   "displayName": "Apex",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Connect VS Code to Apex Desktop for editor context, diagnostics, and questions about your code.",
   "categories": [

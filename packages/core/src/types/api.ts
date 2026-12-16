@@ -1321,6 +1321,14 @@ export interface McpHubTestResult {
   error?: string
 }
 
+export interface EditorBridgeOpenFile {
+  path: string
+  relativePath: string
+  active: boolean
+  dirty: boolean
+  preview: boolean
+}
+
 export interface EditorBridgeWindowState {
   windowId: string
   appName: string
@@ -1332,8 +1340,9 @@ export interface EditorBridgeWindowState {
     dirty: boolean
     line: number
     column: number
-    selection?: { startLine: number; endLine: number }
+    selection?: { startLine: number; endLine: number; text: string; truncated: boolean }
   } | null
+  openFiles: EditorBridgeOpenFile[]
   tabCount: number
   updatedAt: string
 }

@@ -1,6 +1,7 @@
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import * as stylex from '@stylexjs/stylex'
+import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import type { QueuedPrompt } from '@/types/api'
 import { ArrowUp, CaretDown, Clock, PencilSimpleLine, Trash } from './icons'
 import { IconButton } from './ui'
@@ -18,6 +19,9 @@ export function ComposerQueue({ queuedMessages, onSendNow, onEdit, onDelete }: C
   const [expanded, setExpanded] = useState(false)
   const listId = useId()
   const instant = Boolean(useReducedMotion()) || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+  const rows = useMemo(() => queuedMessages.map(queued => ({
+    queued, visibleText: splitVsCodeContextBlock(queued.text).text,
+  })), [queuedMessages])
   const collapsible = queuedMessages.length > 1
   const open = !collapsible || expanded
   return (
@@ -57,7 +61,7 @@ export function ComposerQueue({ queuedMessages, onSendNow, onEdit, onDelete }: C
             style={{ overflow: 'hidden' }}
           >
             <AnimatePresence initial={false}>
-              {queuedMessages.map((queued) => (
+              {rows.map(({ queued, visibleText }) => (
                 <motion.div
                   className={`composer-queue__item ${stylex.props(rowMarker, styles.item).className}`}
                   key={queued.id}
@@ -66,11 +70,11 @@ export function ComposerQueue({ queuedMessages, onSendNow, onEdit, onDelete }: C
                   exit={instant ? undefined : { height: 0, opacity: 0, transition: { duration: 0.13, ease: [0.2, 0, 0, 1] } }}
                   style={{ overflow: 'hidden' }}
                 >
-                  <span {...stylex.props(styles.text)}>{queued.text}</span>
+                  <span {...stylex.props(styles.text)}>{visibleText}</span>
                   <span className={`composer-queue__actions ${stylex.props(styles.actions).className}`}>
                     <IconButton
                       size="small"
-                      label={`Send queued message immediately: ${queued.text}`}
+                      label={`Send queued message immediately: ${visibleText}`}
                       className="composer-queue__action"
                       xstyle={styles.action}
                       title="Send queued message immediately"
@@ -80,7 +84,7 @@ export function ComposerQueue({ queuedMessages, onSendNow, onEdit, onDelete }: C
                     </IconButton>
                     <IconButton
                       size="small"
-                      label={`Edit queued message: ${queued.text}`}
+                      label={`Edit queued message: ${visibleText}`}
                       className="composer-queue__action"
                       xstyle={styles.action}
                       title="Edit queued message"
@@ -90,7 +94,7 @@ export function ComposerQueue({ queuedMessages, onSendNow, onEdit, onDelete }: C
                     </IconButton>
                     <IconButton
                       size="small"
-                      label={`Delete queued message: ${queued.text}`}
+                      label={`Delete queued message: ${visibleText}`}
                       className="composer-queue__action"
                       xstyle={[styles.action, styles.deleteAction]}
                       title="Delete queued message"

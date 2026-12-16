@@ -11,6 +11,7 @@ import { Code, FileCode, Paperclip, X } from '../icons'
 import { ApexButton, EmptyState, IconButton } from '../ui'
 import type { EditorSelection } from './CodeEditor'
 import { isDirty, type BufferState, type EditorActor, type EditorActions, type EditorTarget } from './editorPanelMachine'
+import { linkedTarget } from './linkedTarget'
 import { styles } from './editorPanel.stylex'
 
 const CodeEditor = lazy(() => import('./CodeEditor').then((module) => ({ default: module.CodeEditor })))
@@ -22,21 +23,6 @@ interface EditorProps extends EditorActions {
   cwd?: string
   harness: HarnessId
   onBrowse(): void
-}
-
-function linkedTarget({ editorBridge, project, cwd, harness }: EditorProps): EditorTarget | undefined {
-  const active = editorBridge?.matchingWindow?.activeFile
-  if (!active) return
-  const fullPath = active.path.replaceAll('\\', '/')
-  const roots = [cwd, project?.primaryFolder, ...(project?.folders ?? []), ...(editorBridge?.matchingWindow?.workspaceFolders.map((folder) => folder.path) ?? [])]
-  for (const root of roots) {
-    if (!root) continue
-    const prefix = root.replaceAll('\\', '/').replace(/\/$/, '') + '/'
-    const candidate = fullPath.slice(0, prefix.length)
-    if (candidate === prefix || (/^[a-z]:/i.test(prefix) && candidate.toLowerCase() === prefix.toLowerCase())) {
-      return { root, path: fullPath.slice(prefix.length), fullPath: active.path, harness, line: active.line }
-    }
-  }
 }
 
 const loading = (
@@ -52,7 +38,7 @@ export function EditorPanel(props: EditorProps) {
   const currentTab = useRef<HTMLDivElement>(null)
   const instant = useInstantMotion()
   const linked = editorBridge?.matchingWindow
-  const target = linkedTarget(props)
+  const target = linkedTarget(linked?.activeFile, linked, props.project, props.cwd, props.harness)
   const openLinked = target && onOpenInEditor ? () => onOpenInEditor(target) : undefined
   useEffect(() => {
     currentTab.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })

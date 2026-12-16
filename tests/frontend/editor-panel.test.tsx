@@ -211,6 +211,7 @@ describe('EditorPanel with editorPanelMachine', () => {
       appName: 'VS Code',
       workspaceFolders: [{ name: 'repo', path: file.root }],
       activeFile: { path: file.fullPath, relativePath: file.path, languageId: 'plaintext', dirty: false, line: 2, column: 1 },
+      openFiles: [],
       tabCount: 1,
       updatedAt: '2026-01-01T00:00:00Z',
     }

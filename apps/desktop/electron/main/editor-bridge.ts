@@ -16,7 +16,7 @@ import {
   type EditorBridgeOpenParams,
   type EditorWorkspaceFolder,
 } from 'apex-core/sessions/editor-bridge'
-import type { EditorBridgeAskEvent, EditorBridgeState, EditorBridgeWindowState } from 'apex-core/types/api'
+import type { EditorBridgeAskEvent, EditorBridgeOpenFile, EditorBridgeState, EditorBridgeWindowState } from 'apex-core/types/api'
 import { isPathWithin } from 'apex-core/validation'
 import * as Schema from 'effect/Schema'
 import { createActor } from 'xstate'
@@ -61,22 +61,50 @@ async function canonicalRoots(folders: EditorWorkspaceFolder[]): Promise<string[
   }))
 }
 
+function projectOpenFiles(context: EditorBridgeContext | null): EditorBridgeOpenFile[] {
+  if (!context) return []
+  const files = new Map<string, EditorBridgeOpenFile>()
+  for (const tab of context.tabs) {
+    const path = tab.path || tab.relativePath
+    if (!path || (files.has(path) && !tab.active)) continue
+    files.set(path, {
+      path,
+      relativePath: tab.relativePath || basename(path),
+      active: tab.active,
+      dirty: tab.dirty,
+      preview: tab.preview,
+    })
+  }
+  const openFiles = [...files.values()].sort((a, b) => Number(b.active) - Number(a.active))
+  const { active } = context
+  if (active && !files.has(active.path)) {
+    openFiles.unshift({
+      path: active.path, relativePath: active.relativePath || basename(active.path),
+      active: true, dirty: active.dirty, preview: false,
+    })
+  }
+  return openFiles.slice(0, 24)
+}
+
 function projectWindow({ windowId, appName, workspaceFolders, context, updatedAt }: EditorWindow): EditorBridgeWindowState {
   const active = context?.active
-  const selection = active?.selections[0]
+  const selection = active?.selections.find(({ text }) => text.length > 0)
   return {
     windowId,
     appName,
     workspaceFolders: workspaceFolders.map(({ name, path }) => ({ name, path })),
     activeFile: active ? {
       path: active.path,
-      relativePath: active.relativePath ?? basename(active.path),
+      relativePath: active.relativePath || basename(active.path),
       languageId: active.languageId,
       dirty: active.dirty,
       line: active.cursor.line,
       column: active.cursor.column,
-      selection: selection ? { startLine: selection.start.line, endLine: selection.end.line } : undefined,
+      selection: selection ? {
+        startLine: selection.start.line, endLine: selection.end.line, text: selection.text, truncated: selection.truncated,
+      } : undefined,
     } : null,
+    openFiles: projectOpenFiles(context),
     tabCount: context?.tabs.length ?? 0,
     updatedAt,
   }

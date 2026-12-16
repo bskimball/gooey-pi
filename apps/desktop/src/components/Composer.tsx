@@ -48,6 +48,8 @@ import {
 	appendSessionRouting,
 	findSessionMentions,
 } from "@/lib/session-mentions";
+import { appendVsCodeContextToPrompt, splitVsCodeContextBlock } from "@/lib/vscode-context";
+import { VsCodeContextPreview, VsCodeContextTray, useVsCodeContext } from "./VsCodeContextTray";
 import { appendTerminalContextToPrompt } from "@/lib/terminal-context";
 import { APEX_THINKING_LABELS } from "@/types/api";
 import type {
@@ -71,6 +73,7 @@ import type {
 	SessionRecord,
 	SessionUsage,
 	SkillRecord,
+	EditorBridgeWindowState,
 	TerminalPromptContext,
 	VoiceTranscriptionProvider,
 } from "@/types/api";
@@ -172,6 +175,8 @@ interface ComposerProps {
 	onRevealBrowserReference?(reference: BrowserReference): void;
 	/** The active terminal's selection, updated on selection changes only; the chip shows and submit sends exactly this. */
 	terminalSelection?: TerminalPromptContext;
+	vscodeWindow?: EditorBridgeWindowState | null;
+	onOpenVsCodeFile?(path: string, line?: number): void;
 	taskExcerpts?: TaskExcerpt[];
 	onRemoveTaskExcerpts?(ids: string[]): void;
 	/** Messages waiting for a turn boundary. */
@@ -275,6 +280,8 @@ export const Composer = memo(function Composer({
 	focusSignal = 0,
 	onRevealBrowserReference,
 	terminalSelection,
+	vscodeWindow,
+	onOpenVsCodeFile,
 	taskExcerpts,
 	onRemoveTaskExcerpts,
 	queuedMessages = [],
@@ -421,6 +428,7 @@ export const Composer = memo(function Composer({
 	const [selectedSkillIds, setSelectedSkillIds] = useState<
 		ReadonlyMap<string, string>
 	>(() => new Map());
+	const vscode = useVsCodeContext(vscodeWindow);
 	const [terminalSelectionOpen, setTerminalSelectionOpen] = useState(false);
 	const referenceFilesRef = useRef<(paths: string[]) => void>(noop);
 	const [forwardFileReferences] = useState(
@@ -913,7 +921,10 @@ export const Composer = memo(function Composer({
 					promptWithDesignPins,
 					commandDraft ? undefined : currentTerminalContext,
 				);
-		const promptWithContext = appendTaskContext(promptWithExistingContext, currentExcerpts);
+		const promptWithContext = appendVsCodeContextToPrompt(
+			appendTaskContext(promptWithExistingContext, currentExcerpts),
+			commandDraft || bashDraft || vscode?.excluded ? undefined : vscode?.context,
+		);
 		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: promptWithContext, streamingBehavior: intent === "steer" ? "steer" : "followUp", ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
 		if (new TextEncoder().encode(frame).byteLength > MAX_IMAGE_PROMPT_BYTES) {
 			setAttachmentError(
@@ -1041,7 +1052,7 @@ export const Composer = memo(function Composer({
 						}}
 						onEdit={(queued) => {
 							onEditQueuedMessage?.(queued);
-							setDraft(queued.text);
+							setDraft(splitVsCodeContextBlock(queued.text).text);
 						}}
 						onDelete={onDeleteQueuedMessage}
 					/>
@@ -1090,9 +1101,11 @@ export const Composer = memo(function Composer({
 				<DesignPinTray pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
 				{images.length ||
 				unsupportedFiles.length ||
+				vscode ||
 				terminalSelection?.text ||
 				(extensionTab && browserExtension) ? (
 					<div {...stylex.props(styles.attachments)} aria-label="Attachments">
+						{vscode && <VsCodeContextTray tray={vscode} />}
 						{extensionTab && browserExtension ? (
 							<ExtensionTabPill tab={visibleSharedSelection || processingSelection ? extensionTab : { ...extensionTab, selection: undefined }} extension={browserExtension} />
 						) : null}
@@ -1187,6 +1200,7 @@ export const Composer = memo(function Composer({
 						</AnimatePresence>
 					</div>
 				) : null}
+				<VsCodeContextPreview tray={vscode} onOpenInEditor={onOpenVsCodeFile} />
 				<AnimatePresence initial={false}>
 					{terminalSelectionOpen && terminalSelection?.text ? (
 						<motion.div

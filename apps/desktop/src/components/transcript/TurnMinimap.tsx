@@ -7,6 +7,7 @@ import { stripModelRoutingNote } from '@/lib/model-mentions'
 import { boundText } from '@/lib/render-bounds'
 import { splitSessionRouting } from '@/lib/session-mentions'
 import { splitTaskContext } from '@/lib/task-context'
+import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import { splitTerminalContextBlock } from '@/lib/terminal-context'
 import type { TranscriptMessage } from '@/types/api'
 import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
@@ -29,7 +30,7 @@ function promptPreview(message: TranscriptMessage) {
   const text = (Array.isArray(message.parts) ? message.parts : [])
     .flatMap((part) => {
       if (!part || part.type !== 'text') return []
-      const terminal = splitTerminalContextBlock(splitTaskContext(part.text).text)
+      const terminal = splitTerminalContextBlock(splitTaskContext(splitVsCodeContextBlock(part.text).text).text)
       const capability = splitCapabilityRouting(stripModelRoutingNote(splitAnnotationBlock(terminal.text).text))
       return splitSessionRouting(capability.text).text
     })

@@ -161,12 +161,27 @@ describe('EditorBridgeServer over loopback', () => {
     const client = await connect()
     const changed = vi.fn()
     const unsubscribe = server.onStateChanged(changed)
-    client.pushContext(await editorContextSnapshot(cwd))
+    const context = await editorContextSnapshot(cwd)
+    const sibling = join(root, 'sibling.ts')
+    const [tab] = context.tabs
+    context.tabs.unshift(
+      { uri: pathToFileURL(sibling).href, path: sibling, active: false, dirty: false, preview: true },
+      { ...tab, active: false, preview: true },
+    )
+    client.pushContext(context)
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({
-      windows: [expect.objectContaining({ tabCount: 1 })],
+      windows: [expect.objectContaining({ tabCount: 3 })],
     })))
     expect((await server.getState(cwd)).matchingWindow).toMatchObject({
-      tabCount: 1, activeFile: { path, relativePath: 'pkg/file.ts', dirty: true, line: 2, column: 5, selection: { startLine: 2, endLine: 2 } },
+      tabCount: 3,
+      activeFile: {
+        path, relativePath: 'pkg/file.ts', dirty: true, line: 2, column: 5,
+        selection: { startLine: 2, endLine: 2, text: 'live', truncated: false },
+      },
+      openFiles: [
+        { path, relativePath: 'pkg/file.ts', active: true, dirty: true, preview: false },
+        { path: sibling, relativePath: 'sibling.ts', active: false, dirty: false, preview: true },
+      ],
     })
     client.updateWorkspaces([folder(outside)])
     await vi.waitFor(async () => expect((await server.getState(outside)).matchingWindow).toMatchObject({
@@ -178,6 +193,37 @@ describe('EditorBridgeServer over loopback', () => {
     client.close()
     await vi.waitFor(async () => expect((await server.getState()).connected).toBe(false))
     expect(changed).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips collapsed cursors and clears the selection when no text remains selected', async () => {
+    const client = await connect()
+    const context = await editorContextSnapshot(cwd)
+    const active = context.active
+    if (!active) throw new Error('Expected an active editor')
+    const cursor = { start: active.cursor, end: active.cursor, text: '', truncated: false }
+    const selected = { ...active.selections[0], end: { line: 3, column: 1 }, text: 'live edit\n', truncated: true }
+    client.pushContext({ ...context, active: { ...active, selections: [cursor, selected] } })
+    await vi.waitFor(async () => expect((await server.getState(cwd)).matchingWindow?.activeFile?.selection).toEqual({
+      startLine: 2, endLine: 3, text: 'live edit\n', truncated: true,
+    }))
+    client.pushContext({ ...context, active: { ...active, selections: [cursor] } })
+    await vi.waitFor(async () => expect((await server.getState(cwd)).matchingWindow?.activeFile).toMatchObject({
+      path, selection: undefined,
+    }))
+  })
+
+  it('reserves a slot for the active editor when missing from a long tab list', async () => {
+    const client = await connect()
+    const context = await editorContextSnapshot(cwd)
+    const tabs = Array.from({ length: 25 }, (_, index) => ({
+      uri: pathToFileURL(join(root, `${index}.ts`)).href, relativePath: `${index}.ts`, active: false, dirty: false, preview: false,
+    }))
+    client.pushContext({ ...context, tabs: [{ uri: 'untitled:1', active: false, dirty: true, preview: false }, ...tabs] })
+    await vi.waitFor(async () => expect((await server.getState(cwd)).matchingWindow?.tabCount).toBe(26))
+    const files = (await server.getState(cwd)).matchingWindow?.openFiles
+    expect(files).toHaveLength(24)
+    expect(files?.[0]).toEqual({ path, relativePath: 'pkg/file.ts', active: true, dirty: true, preview: false })
+    expect(files?.[1]).toMatchObject({ path: '0.ts', relativePath: '0.ts' })
   })
 
   it('delivers asks only for paths under a root held by the requesting window', async () => {
