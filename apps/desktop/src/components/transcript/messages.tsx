@@ -16,6 +16,7 @@ import { routedSessionReferences, splitSessionRouting, type RoutedSessionReferen
 import { splitEditorContextBlock } from '@/lib/editor-context'
 import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import { splitTerminalContextBlock } from '@/lib/terminal-context'
+import { splitSpaceContextBlock } from '@/lib/space-context'
 import { writeClipboardText } from '@/lib/clipboard'
 import { boundText } from '@/lib/render-bounds'
 import { HARNESS_SHORT_NAMES } from '@/lib/harness'
@@ -83,7 +84,92 @@ function isPinnedPart(parts: MessagePart[], index: number): boolean {
 
 interface NarrativeBubbleOptions {
   message: TranscriptMessage
-  showActions: boolean
+  shortName: string
+}
+
+const chatStyles = stylex.create({
+  group: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: 5,
+    maxWidth: 'min(76%, 640px)',
+    minWidth: 0,
+  },
+  paper: {
+    position: 'relative',
+    isolation: 'isolate',
+    width: 'fit-content',
+    // Keep both 22px corners at full radius even on the first streamed glyph.
+    minWidth: 44,
+    minHeight: 44,
+    maxWidth: '100%',
+    paddingTop: 12,
+    paddingRight: 18,
+    paddingBottom: 12,
+    paddingLeft: 18,
+    borderRadius: 22,
+    color: 'var(--text)',
+    fontSize: 15,
+    lineHeight: '22px',
+    // Leave the bottom corner to the SVG with a 1px overlap inside the stroke.
+    '::before': {
+      content: '""',
+      position: 'absolute',
+      inset: 0,
+      zIndex: -1,
+      borderWidth: 1,
+      borderStyle: 'solid',
+      borderColor: 'var(--bubble-edge)',
+      backgroundColor: 'var(--paper)',
+      borderRadius: 'inherit',
+      clipPath: 'polygon(0 0, 100% 0, 100% 100%, 21px 100%, 21px calc(100% - 23px), 0 calc(100% - 23px))',
+    },
+  },
+  tail: {
+    position: 'absolute',
+    bottom: 0,
+    left: -10,
+    zIndex: -1,
+    overflow: 'hidden',
+    pointerEvents: 'none',
+  },
+  mark: {
+    position: 'absolute',
+    bottom: 0,
+    left: 'calc(-1 * var(--chief-gutter))',
+    display: 'grid',
+    placeItems: 'center',
+    width: 24,
+    height: 24,
+    borderRadius: '50%',
+    backgroundImage: 'linear-gradient(135deg, #357ba6, #5c488d)',
+    color: 'white',
+  },
+  speaker: {
+    color: 'var(--text-secondary)',
+    fontSize: 12,
+    fontWeight: 600,
+    marginRight: -6,
+  },
+})
+
+function ChatBubbleTail() {
+  return (
+    <svg aria-hidden="true" className={`chat-bubble-tail ${stylex.props(chatStyles.tail).className ?? ''}`} width="32" height="24" viewBox="0 0 32 24" stroke="var(--bubble-edge)" fill="var(--paper)">
+      <path d="M10.5 0C10.5 11 9 17 1 22Q0 23.5 2 23.5Q11 23.5 17 19.5Q22 23.5 31 23.5H33V-1H10.5V0" />
+    </svg>
+  )
+}
+
+function ChiefMark() {
+  return (
+    <span className={`chat-chief-mark ${stylex.props(chatStyles.mark).className ?? ''}`} aria-hidden="true">
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M10 3C11.6 10 13 11.4 20 13c-7 1.6-8.4 3-10 10-1.6-7-3-8.4-10-10C7 11.4 8.4 10 10 3ZM19 0q.6 4.4 5 5-4.4.6-5 5-.6-4.4-5-5 4.4-.6 5-5Z" />
+      </svg>
+    </span>
+  )
 }
 
 function partsText(parts: MessagePart[]): string {
@@ -131,7 +217,6 @@ export function renderNarrativeWithActivity(
     if (!splitBubble && current?.activity === activity && current.pinned === pinned) current.parts.push(part)
     else groups.push({ activity, pinned, parts: [part] })
   })
-  const narrativeGroupCount = chatBubbles ? groups.filter((group) => !group.activity).length : 0
   return groups.map((group, index) => {
     if (group.activity && !group.pinned && condensed) {
       return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={streaming && index === groups.length - 1} subagents={subagents} turnFailed={turnFailed} />
@@ -142,11 +227,14 @@ export function renderNarrativeWithActivity(
       return <WorkTimeline key={`${keyPrefix}-activity-${index}`} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} subagents={subagents} />
     }
     if (chatBubbles) {
-      const bubbleText = !streaming && (chatBubbles.showActions || narrativeGroupCount > 1) ? partsText(group.parts) : ''
       return (
-        <div key={`${keyPrefix}-narrative-${index}`} className="message__bubble">
-          {renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}
-          {bubbleText ? <MessageActions message={chatBubbles.message} text={bubbleText} /> : null}
+        <div key={`${keyPrefix}-narrative-${index}`} className={`message__bubble-group ${stylex.props(chatStyles.group).className ?? ''}`}>
+          <div className={`message__bubble ${stylex.props(chatStyles.paper).className ?? ''}`}>
+            <ChiefMark />
+            <ChatBubbleTail />
+            {renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}
+          </div>
+          <MessageActions message={chatBubbles.message} text={streaming ? '' : partsText(group.parts)} chat shortName={chatBubbles.shortName} />
         </div>
       )
     }
@@ -193,8 +281,24 @@ function CopyMessageButton({ message, text, className }: { message: TranscriptMe
   )
 }
 
-function MessageActions({ message, text = messageText(message), children }: { message: TranscriptMessage; text?: string; children?: ReactNode }) {
-  return text || children ? <div className={`message-actions ${stylex.props(transcriptStyles.messageActions).className ?? ""}`}>{text ? <CopyMessageButton message={message} text={text} /> : null}{children}</div> : null
+const chatTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
+
+function MessageActions({ message, text = messageText(message), chat, shortName, children }: {
+  message: TranscriptMessage
+  text?: string
+  chat?: boolean
+  shortName?: string
+  children?: ReactNode
+}) {
+  const date = chat && message.timestamp != null ? new Date(message.timestamp) : null
+  return text || children || shortName ? (
+    <div className={`message-actions ${stylex.props(transcriptStyles.messageActions).className ?? ''}`}>
+      {shortName ? <strong {...stylex.props(chatStyles.speaker)}>{shortName}</strong> : null}
+      {date && Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{chatTime.format(date)}</time> : null}
+      {text ? <CopyMessageButton message={message} text={text} /> : null}
+      {children}
+    </div>
+  ) : null
 }
 
 function workedDuration(message: TranscriptMessage): string {
@@ -243,13 +347,13 @@ export const AssistantMessage = memo(
       (part) => part.type === 'agentMessage' || part.type === 'compaction' || (part.type === 'thinking' && showReasoning) || ((part.type === 'toolCall' || part.type === 'toolResult') && showTools),
     )
     const showReceipt = counts !== undefined && (counts.agents + counts.tools > 0 || hasVisibleActivity || Boolean(git?.files.length))
-    const copyableText = live ? '' : stripLegacyImportedToolSummary(messageText(message))
+    const copyableText = live || variant === 'chat' ? '' : stripLegacyImportedToolSummary(messageText(message))
     const running = live && hasVisibleActivity
     const { parts: displayParts, footer: deliveryFooter } = live ? { parts: cleanParts, footer: null } : extractTrailingDeliveryFooter(cleanParts)
     if (!live && !message.errorMessage && !deliveryFooter && !showReceipt && displayParts.length === 0) {
       return null
     }
-    const chatBubbles = variant === 'chat' ? { message, showActions: !showReceipt } : undefined
+    const chatBubbles = variant === 'chat' ? { message, shortName } : undefined
     return (
       <article className={`message message--assistant${live ? ' message--streaming' : ''} ${stylex.props(transcriptStyles.message, transcriptStyles.messageAssistant).className ?? ""}`}>
         <div className={`message__content ${stylex.props(transcriptStyles.messageContent).className ?? ""}`}>
@@ -323,7 +427,8 @@ function SessionReferenceText({ text, references, onOpen }: { text: string; refe
 }
 
 function visibleUserText(text: string): string {
-  const editor = splitEditorContextBlock(splitVsCodeContextBlock(text).text)
+  const space = splitSpaceContextBlock(text)
+  const editor = splitEditorContextBlock(splitVsCodeContextBlock(space.text).text)
   const terminal = splitTerminalContextBlock(splitTaskContext(editor.text).text)
   const annotations = splitAnnotationBlock(terminal.text)
   const modelRouting = splitModelRoutingNote(annotations.text)
@@ -335,7 +440,8 @@ function UserText({ text, images, onOpenSessionReference }: { text: string; imag
   // Sent prompts can carry verbose model-facing context blocks. Keep both
   // attachments collapsed and capability/model routing hidden while preserving the
   // user's own message.
-  const vscode = splitVsCodeContextBlock(text)
+  const space = splitSpaceContextBlock(text)
+  const vscode = splitVsCodeContextBlock(space.text)
   const editor = splitEditorContextBlock(vscode.text)
   const task = splitTaskContext(editor.text)
   const terminal = splitTerminalContextBlock(task.text)
@@ -344,7 +450,7 @@ function UserText({ text, images, onOpenSessionReference }: { text: string; imag
   const capability = splitCapabilityRouting(modelRouting.text)
   const sessions = splitSessionRouting(capability.text)
   const references = routedSessionReferences(sessions.block)
-  if (!vscode.block && !editor.block && !task.block && !sessions.block && !capability.block && !modelRouting.block && !annotations.block && !terminal.block) return <InlineText text={text} />
+  if (!space.block && !vscode.block && !editor.block && !task.block && !sessions.block && !capability.block && !modelRouting.block && !annotations.block && !terminal.block) return <InlineText text={text} />
   return (
     <>
       {sessions.text && sessions.text !== '[Page annotations]' && sessions.text !== '[Terminal selection]' ? <SessionReferenceText text={sessions.text} references={references} onOpen={onOpenSessionReference} /> : null}
@@ -395,11 +501,11 @@ function UserWorkflowActions({ messageId }: { messageId: string }) {
   )
 }
 
-export const UserMessage = memo(function UserMessage({ message, turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
+export const UserMessage = memo(function UserMessage({ message, variant = 'thread', turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; variant?: 'thread' | 'chat'; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
   const copyableText = message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
   const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
   const images = message.parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
-  const referencedImages = new Set(message.parts.flatMap((part) => part.type === 'text' ? parseAnnotationReferences(splitAnnotationBlock(splitTerminalContextBlock(splitTaskContext(splitEditorContextBlock(splitVsCodeContextBlock(part.text).text).text).text).text).block ?? '').flatMap((reference) => reference.imageIndex === undefined ? [] : [reference.imageIndex]) : []))
+  const referencedImages = new Set(message.parts.flatMap((part) => part.type === 'text' ? parseAnnotationReferences(splitAnnotationBlock(splitTerminalContextBlock(splitTaskContext(splitEditorContextBlock(splitVsCodeContextBlock(splitSpaceContextBlock(part.text).text).text).text).text).text).block ?? '').flatMap((reference) => reference.imageIndex === undefined ? [] : [reference.imageIndex]) : []))
   let imageIndex = 0
   const visibleParts = referencedImages.size
     ? message.parts.filter((part) => part.type !== 'image' || !referencedImages.has(imageIndex++))
@@ -407,7 +513,8 @@ export const UserMessage = memo(function UserMessage({ message, turnSince, turnR
   return (
     <article className={`message message--user ${stylex.props(transcriptStyles.message, transcriptStyles.messageUser).className ?? ""}`}>
       <span className={`user-eyebrow ${stylex.props(transcriptStyles.userEyebrow).className ?? ""}`}>You</span>
-      <div className={`user-bubble ${stylex.props(transcriptStyles.userBubble).className ?? ""}`}>
+      <div className={`user-bubble ${stylex.props(transcriptStyles.userBubble, variant === 'chat' && chatStyles.paper).className ?? ""}`}>
+        {variant === 'chat' ? <ChatBubbleTail /> : null}
         {visibleParts.map((part, index) => (part.type === 'text' ? <UserText key={index} text={part.text} images={images} onOpenSessionReference={onOpenSessionReference} /> : part.type === 'image' ? imageRunAt(visibleParts, index, part.partId ?? `user-${index}`) : null))}
       </div>
       {turnState ? (
@@ -423,8 +530,7 @@ export const UserMessage = memo(function UserMessage({ message, turnSince, turnR
         </span>
       ) : null}
       {message.steerState ? <div className={[`message__steer-state is-${message.steerState}`, stylex.props(transcriptStyles.messageSteerState, ((message.steerState === "read")) && transcriptStyles.messageSteerStateIsRead).className].filter(Boolean).join(' ')} role="status">{message.steerState === 'accepted' ? 'Accepted — waiting for the next safe steering point' : 'Read by agent'}</div> : null}
-      {/* Workflow actions sit in the hover-revealed row beside Copy, styled like it. */}
-      <MessageActions message={message} text={copyableText}>
+      <MessageActions message={message} text={copyableText} chat={variant === 'chat'}>
         <UserWorkflowActions messageId={message.id} />
       </MessageActions>
     </article>

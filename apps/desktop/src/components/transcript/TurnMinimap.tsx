@@ -6,10 +6,12 @@ import { splitCapabilityRouting } from '@/lib/capability-mentions'
 import { stripModelRoutingNote } from '@/lib/model-mentions'
 import { boundText } from '@/lib/render-bounds'
 import { splitSessionRouting } from '@/lib/session-mentions'
+import { splitSpaceContextBlock } from '@/lib/space-context'
 import { splitTaskContext } from '@/lib/task-context'
 import { splitEditorContextBlock } from '@/lib/editor-context'
 import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import { splitTerminalContextBlock } from '@/lib/terminal-context'
+import { isWatchBatchMessage } from '@/lib/watch-batch'
 import type { TranscriptMessage } from '@/types/api'
 import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
 import { firstPromptAt, prompts } from './turn-navigator'
@@ -31,7 +33,8 @@ function promptPreview(message: TranscriptMessage) {
   const text = (Array.isArray(message.parts) ? message.parts : [])
     .flatMap((part) => {
       if (!part || part.type !== 'text') return []
-      const editor = splitEditorContextBlock(splitVsCodeContextBlock(part.text).text)
+      const space = splitSpaceContextBlock(part.text)
+      const editor = splitEditorContextBlock(splitVsCodeContextBlock(space.text).text)
       const terminal = splitTerminalContextBlock(splitTaskContext(editor.text).text)
       const capability = splitCapabilityRouting(stripModelRoutingNote(splitAnnotationBlock(terminal.text).text))
       return splitSessionRouting(capability.text).text
@@ -52,7 +55,7 @@ interface Props {
 }
 
 function isPrompt(message: TranscriptMessage) {
-  return message.role === 'user' && message.kind !== 'steer-read-marker'
+  return message.role === 'user' && message.kind !== 'steer-read-marker' && !isWatchBatchMessage(message)
 }
 
 function sameMinimap(prev: Props, next: Props) {

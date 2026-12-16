@@ -34,6 +34,16 @@ function render(messages: TranscriptMessage[], active = false, showTools = true)
 }
 
 describe('transcript rendering', () => {
+  it('keeps chat tails, avatar marks and footer metadata out of regular threads', () => {
+    const html = render([
+      { id: 'prompt', role: 'user', timestamp: 1000, parts: [{ type: 'text', text: 'Try it' }] },
+      { id: 'reply', role: 'assistant', timestamp: 2000, parts: [{ type: 'text', text: 'Done' }] },
+    ])
+    const thread = new DOMParser().parseFromString(html, 'text/html')
+    expect(thread.querySelectorAll('.message-actions')).toHaveLength(2)
+    expect(thread.querySelector('.message__bubble, .chat-bubble-tail, .chat-chief-mark, .message-actions time, .message-actions strong')).toBeNull()
+  })
+
   it('counts unrecovered failed tools in the collapsed summary without exposing output or hidden tools', () => {
     const messages: TranscriptMessage[] = [{ id: 'checks', role: 'assistant', parts: [
       { type: 'toolCall', name: 'bash', args: { command: 'npm run lint' } },

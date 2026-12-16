@@ -16,6 +16,8 @@ import { HARNESS_SHORT_NAMES } from '@/lib/harness'
 import { PiWelcomeMark } from './ui'
 import apexCrest from '../../assets/icon.svg?inline'
 import { ActivityMessage, AgentMessage, AssistantMessage, GoalMessage, SteerReadMarker, UserMessage } from './transcript/messages'
+import { WatchBatchMessage } from './transcript/WatchBatchMessage'
+import { isWatchBatchMessage, parseWatchBatchMessage } from '@/lib/watch-batch'
 import { useTranscriptScroll } from './transcript/scroll'
 import { createAssistantTurnCoalescer } from './transcript/grouping'
 import { createSessionSummarySelector } from './inspector/session-summary'
@@ -103,7 +105,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
   for (let index = visibleMessages.length - 1; index >= 0; index -= 1) {
     const candidate = visibleMessages[index]
     if (candidate.role === 'user' && candidate.kind !== 'steer-read-marker') {
-      lastUserMessageIndex = index
+      if (!isWatchBatchMessage(candidate)) lastUserMessageIndex = index
       break
     }
   }
@@ -142,7 +144,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
           let turnSince: string | number | undefined
           let turnRunning = false
           let turnFailed = false
-          if (message.role === 'user' && message.kind !== 'steer-read-marker') {
+          if (message.role === 'user' && message.kind !== 'steer-read-marker' && !isWatchBatchMessage(message)) {
             // The last turn can still be running between segments, e.g. during compaction.
             turnRunning = active && messageIndex === lastUserMessageIndex
             let firstSegment: TranscriptMessage | undefined
@@ -202,11 +204,13 @@ interface TranscriptRowProps {
 
 const TranscriptRow = memo(function TranscriptRow({ message, first, options, live, git, turnSince, turnRunning, turnFailed }: TranscriptRowProps) {
   const { harness, workingName, showReasoning, showTools, variant, onOpenChanges, onOpenSessionReference } = options
-  const isSubsequentUserTurn = !first && message.role === 'user' && message.kind !== 'steer-read-marker'
+  const watchBatch = message.kind === 'steer-read-marker' ? null : parseWatchBatchMessage(message)
+  const isSubsequentUserTurn = !first && message.role === 'user' && message.kind !== 'steer-read-marker' && !watchBatch
   return <div {...stylex.props(isSubsequentUserTurn && (variant === 'chat' ? styles.chatUserTurn : styles.threadUserTurn))}>
     <ErrorBoundary fallback={<div className={`message message--render-failure ${stylex.props(transcriptStyles.message).className ?? ""}`} role="note">This message could not be displayed.</div>}>
       {message.kind === 'steer-read-marker' ? <SteerReadMarker message={message} />
-        : message.role === 'user' ? <UserMessage message={message} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />
+        : watchBatch ? <WatchBatchMessage batch={watchBatch} onOpenSessionReference={onOpenSessionReference} />
+        : message.role === 'user' ? <UserMessage message={message} variant={variant} turnSince={turnSince} turnRunning={turnRunning} turnFailed={turnFailed} onOpenSessionReference={onOpenSessionReference} />
         : message.role === 'assistant' ? <AssistantMessage live={live} message={message} harness={harness} shortName={workingName} showReasoning={showReasoning} showTools={showTools} git={git} onOpenChanges={onOpenChanges} variant={variant} />
         : message.role === 'agent' ? <AgentMessage message={message} />
         : message.role === 'goal' ? <GoalMessage message={message} />

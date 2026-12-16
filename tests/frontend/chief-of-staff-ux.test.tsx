@@ -316,6 +316,7 @@ describe('ActivityCoordinator operational starter chips and session links', () =
               completedAt: '2026-01-01T00:00:05.000Z',
               parts: [
                 { type: 'text', text: 'Checking active threads now.' },
+                { type: 'thinking', text: 'I will check which sessions are running.' },
                 { type: 'toolCall', id: 'c1', name: 'gooeypi_session_list', args: {} },
                 { type: 'toolResult', toolCallId: 'c1', name: 'gooeypi_session_list', text: '[]' },
                 { type: 'text', text: 'Found 2 running threads. Arming watches.' },
@@ -346,6 +347,17 @@ describe('ActivityCoordinator operational starter chips and session links', () =
 
       const workGroups = [...container.querySelectorAll('.message--assistant .work-group')]
       expect(workGroups).toHaveLength(2)
+      for (const bubble of bubbles) {
+        expect(bubble.querySelector('.chat-chief-mark')).not.toBeNull()
+        expect(bubble.nextElementSibling?.querySelector('strong')?.textContent).toBe('Chief of Staff')
+        expect(bubble.nextElementSibling?.querySelector('[aria-label="Copy assistant message"]')).not.toBeNull()
+      }
+      expect(container.querySelector('.turn-receipt')).not.toBeNull()
+      expect(container.querySelectorAll('[aria-label="Copy assistant message"]')).toHaveLength(3)
+      await act(async () => workGroups[0].querySelector<HTMLButtonElement>('.work-group__summary')!.click())
+      expect(workGroups[0].querySelector('.work-timeline .activity-line--reasoning')).not.toBeNull()
+      expect(workGroups[0].querySelector('.work-timeline .activity-line--tool')).not.toBeNull()
+      expect(container.querySelector('.message__bubble .work-timeline')).toBeNull()
       // Tool work rows must sit outside bubbles, chronologically between them.
       for (const group of workGroups) expect(group.closest('.message__bubble')).toBeNull()
 
