@@ -3,5 +3,7 @@ webview/**
 node_modules/**
 *.vsix
 tsconfig.json
-vite.config.ts
+vite*.ts
+scripts/**
+media/apex.svg
 .gitignore

@@ -48,6 +48,7 @@ import type { DesignBridge } from "./design/agent-bridge";
 import { registerDesignIpc } from "./design/ipc";
 import type { DesignStoreService } from "./design/store";
 import type { SessionHandoff } from "./session-handoff";
+import type { EditorBridgeServer } from "./editor-bridge";
 import type { SessionService } from "./sessions";
 import { SpecialistRegistry, type SpecialistPush } from "./specialists";
 import type { SettingsService } from "./settings-schedules";
@@ -63,6 +64,7 @@ import type { McpHubService } from "./mcp-hub/service";
 import type { VoiceService } from "./voice";
 
 const coordinatorHarness = S.Literals(['pi', 'native']);
+const decodeEditorPosition = S.decodeUnknownSync(S.UndefinedOr(S.Int.check(S.isGreaterThan(0), S.isLessThanOrEqualTo(2_147_483_647))));
 const decodeCoordinatorHarness = S.decodeUnknownSync(S.UndefinedOr(coordinatorHarness));
 const decodeCoordinatorOptions = S.decodeUnknownSync(S.UndefinedOr(S.Struct({
 	harness: S.optional(coordinatorHarness),
@@ -95,6 +97,7 @@ interface Services {
 	finishTask: FinishTaskService;
 	rewind: RewindService;
 	sessionHandoff: SessionHandoff;
+	editorBridge: EditorBridgeServer;
 	extensionPathContext: ExtensionPathContext;
 	agents: AgentRpcManager;
 	nativeHarnesses?: NativeHarnessManager;
@@ -407,25 +410,19 @@ export function registerIpc(
 	});
 	handle("app:resolve-browser-source", (_event, cwd, hint) => resolveBrowserSource(services.projects, cwd, hint));
 	handle("app:read-workspace-image", (_event, cwd, path) => readWorkspaceImage(services.projects, cwd, path));
-	handle("app:open-in-vscode", async (_event, path, line) => {
+	handle("editor-bridge:state", (_event, cwd) =>
+		services.editorBridge.getState(typeof cwd === "string" ? cwd : undefined),
+	);
+	handle("app:open-in-vscode", async (_event, path, lineValue, columnValue) => {
 		try {
-			if (line !== undefined && (typeof line !== "number" || !Number.isSafeInteger(line) || line < 1 || line > 2_147_483_647)) {
-				throw new TypeError("line must be a positive integer no greater than 2147483647");
-			}
-			const requested = await requireExistingPath(path);
-			const domains = [services.projects];
-			let authorized: string | undefined;
-			for (const domain of domains) {
-				try {
-					authorized = await domain.authorizePath(requested);
-					break;
-				} catch {
-					/* denial here defers to the next harness's projects */
-				}
-			}
-			if (!authorized) throw new Error("no registered project covers the path");
+			const line = decodeEditorPosition(lineValue);
+			const column = decodeEditorPosition(columnValue);
+			// Native and Pi share the same workspace grants.
+			const authorized = await services.projects.authorizePath(await requireExistingPath(path));
+			if (await services.editorBridge?.openFile(authorized, { line, column, preserveFocus: false })) return true;
+			const suffix = line ? `:${line}${column ? `:${column}` : ""}` : "";
 			await shell.openExternal(
-				`vscode://file${pathToFileURL(authorized).pathname}${line === undefined ? "" : `:${line}`}`,
+				`vscode://file${pathToFileURL(authorized).pathname}${suffix}`,
 				{ activate: true },
 			);
 			return true;
@@ -478,6 +475,9 @@ export function registerIpc(
 	);
 	handle("projects:read-text-file", (_event, root, path, harness) =>
 		projectsFor(requireHarness(harness)).readTextFile(root, path),
+	);
+	handle("projects:write-text-file", (_event, root, path, text, expectedRevision, harness) =>
+		projectsFor(requireHarness(harness)).writeTextFile(root, path, text, expectedRevision),
 	);
 	handle("projects:list-files", (_event, root, harness) =>
 		projectsFor(requireHarness(harness)).listFiles(root),
@@ -832,10 +832,6 @@ export function registerIpc(
 			await services.agents.requestRuntimeEnvironmentRefresh();
 		}
 		return services.mcpHub.syncComputerUseServer(services.cuaDriver.executable(), true);
-	});
-	handle("sessions:continue-in-vscode", (_event, filePath, mode) => {
-		if (isNativeSessionFile(filePath)) throw new Error("Continue in VS Code is only available for Pi sessions.");
-		return services.sessionHandoff.continueInVsCode(filePath, mode);
 	});
 	handle("sessions:archive", async (_event, filePath, archived) => {
 		const result = services.nativeHarnesses && isNativeSessionFile(filePath)
@@ -1363,15 +1359,16 @@ export function registerIpc(
 		typeof scheduleSubscription === "function"
 			? scheduleSubscription
 			: () => undefined;
-	const forwardWatchEvent = (channel: string, payload: unknown) => {
+	const forwardRendererEvent = (channel: string, payload: unknown) => {
 		if (closed || services.isShutdownStarted?.()) return;
 		for (const contents of authorized.values()) {
 			if (!contents.isDestroyed() && isTrustedRendererUrl(contents.getURL(), expectedRendererUrl)
 				&& isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)) contents.send(channel, payload);
 		}
 	};
-	const unsubscribeWatches = services.watches?.onChanged((rows) => forwardWatchEvent("coordinator:watches:changed", rows));
-	const unsubscribeAlerts = services.watches?.onAlert((alert) => forwardWatchEvent("coordinator:alert", alert));
+	const unsubscribeEditor = services.editorBridge?.onStateChanged((state) => forwardRendererEvent("editor-bridge:state", state));
+	const unsubscribeWatches = services.watches?.onChanged((rows) => forwardRendererEvent("coordinator:watches:changed", rows));
+	const unsubscribeAlerts = services.watches?.onAlert((alert) => forwardRendererEvent("coordinator:alert", alert));
 	const unsubscribeHandoffs = services.handoffs?.onChanged(() => {
 		for (const contents of authorized.values()) {
 			if (!contents.isDestroyed() && isTrustedRendererUrl(contents.getURL(), expectedRendererUrl)
@@ -1479,6 +1476,7 @@ export function registerIpc(
 			unsubscribeExtensionStatus?.();
 			unsubscribeDesignChanges?.();
 			unsubscribeSessionChanges();
+			unsubscribeEditor?.();
 			unsubscribeWatches?.();
 			unsubscribeAlerts?.();
 			unsubscribeHandoffs?.();

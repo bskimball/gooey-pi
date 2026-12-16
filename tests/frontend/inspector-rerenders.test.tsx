@@ -142,18 +142,20 @@ describe('Phase 2 coordination', () => {
 })
 
 describe('dynamic inspector tabs', () => {
+  const optionalTabs = ['Changes', 'Agents', 'Files', 'Editor', 'Browser', 'Design']
+
   it('pins Overview, lists only unopened views, and activates the selected view', async () => {
     await renderApp()
     expect(tabLabels()).toEqual(['Overview'])
     expect(closeButton('Overview')).toBeNull()
     expect(addButton()?.querySelector('svg')).not.toBeNull()
     const items = await openPicker()
-    expect(items.map((item) => item.textContent?.replace(/\d+$/, ''))).toEqual(['Changes', 'Agents', 'Files', 'Browser', 'Design'])
+    expect(items.map((item) => item.textContent?.replace(/\d+$/, ''))).toEqual(optionalTabs)
     await act(async () => items[0].click())
     expect(tabLabels()).toEqual(['Overview', 'Changes'])
     expect(activeTab()?.id).toBe('inspector-tab-changes')
     expect(closeButton('Changes')?.closest('[role="tab"]')).toBeNull()
-    expect(await openPicker()).toHaveLength(4)
+    expect(await openPicker()).toHaveLength(optionalTabs.length - 1)
   })
 
   it('preserves the selection on inactive close and selects the previous tab on active or middle close', async () => {
@@ -187,12 +189,12 @@ describe('dynamic inspector tabs', () => {
 
   it('removes the picker when full, then offers only the closed tab', async () => {
     await renderApp()
-    for (const label of ['Changes', 'Agents', 'Files', 'Browser', 'Design']) await addTab(label)
-    expect(tabLabels()).toHaveLength(6)
+    for (const label of optionalTabs) await addTab(label)
+    expect(tabLabels()).toEqual(['Overview', ...optionalTabs])
     expect(addButton()).toBeNull()
     expect(document.activeElement).toBe(activeTab())
     await act(async () => closeButton('Changes')?.click())
-    expect(tabLabels()).toHaveLength(5)
+    expect(tabLabels()).toEqual(['Overview', ...optionalTabs.filter((tab) => tab !== 'Changes')])
     const items = await openPicker()
     expect(items).toHaveLength(1)
     expect(items[0].textContent).toMatch(/^Changes/)
@@ -760,132 +762,6 @@ describe('RunConfigSection disclosure and formatting', () => {
     expect(body?.textContent).toContain('Fast mode')
     expect(body?.textContent).toContain('Schedules')
     expect(container.querySelector('.run-config__chips li.is-missing')?.textContent).toBe('Schedules')
-
-    Reflect.deleteProperty(window, 'apex')
-  })
-})
-
-describe('VS Code webview sub-agent inspection', () => {
-  it('opens sub-agent transcripts from the lane or toolbar and loads worker sessions via sessions:read', async () => {
-    const posted: Array<Record<string, unknown>> = []
-    Object.defineProperty(globalThis, 'acquireVsCodeApi', {
-      configurable: true,
-      value: () => ({
-        postMessage(message: Record<string, unknown>) {
-          posted.push(message)
-          if (message.type === 'sessions:list') {
-            window.dispatchEvent(new MessageEvent('message', {
-              data: {
-                type: 'sessions:list', requestId: message.requestId, currentPath: '/repo/session.jsonl',
-                sessions: [{ id: 'session', path: '/repo/session.jsonl', title: 'Inspect extension layout', preview: 'Inspect extension layout', messageCount: 3, updatedAt: Date.now() }],
-              },
-            }))
-          } else if (message.type === 'sessions:read') {
-            window.dispatchEvent(new MessageEvent('message', {
-              data: {
-                type: 'sessions:read',
-                requestId: message.requestId,
-                messages: [
-                  { id: 'w-u', role: 'user', parts: [{ type: 'text', text: 'Inspect the VS Code extension' }] },
-                  { id: 'w-a', role: 'assistant', parts: [{ type: 'text', text: 'Live sub-agent findings from disk' }] },
-                ],
-              },
-            }))
-          }
-        },
-      }),
-    })
-    const { installApexShim } = await import('../../packages/vscode/webview/host')
-    const { App: VsCodeApp } = await import('../../packages/vscode/webview/App')
-    installApexShim()
-
-    await act(async () => {
-      root.render(<VsCodeApp />)
-    })
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: {
-          type: 'state',
-          state: {
-            status: 'ready',
-            cwd: '/repo',
-            homeDir: '/home/dev',
-            isStreaming: true,
-            thinkingLevel: 'medium',
-            thinkingLevels: ['off', 'medium', 'high'],
-            models: [],
-            providers: [],
-            commands: [],
-            statuses: {},
-            queued: [],
-            messageEnterAction: 'queue',
-          },
-        },
-      }))
-      window.dispatchEvent(new MessageEvent('message', {
-        data: {
-          type: 'reset',
-          ops: [{
-            kind: 'saved',
-            message: {
-              id: 'm-1',
-              role: 'assistant',
-              parts: [
-                { type: 'toolCall', id: 'call-1', name: 'task_start', args: { agent: 'scout', prompt: 'Inspect the VS Code extension' } },
-                { type: 'toolResult', name: 'task_start', text: 'started task_1', details: { worker: { id: 'task_1', instanceId: 'worker-42', agent: 'scout' } } },
-              ],
-            },
-          }],
-        },
-      }))
-    })
-
-    const sessionTrigger = container.querySelector<HTMLButtonElement>('.apex-session-picker__trigger')!
-    await act(async () => { sessionTrigger.click() })
-    const sessionRow = container.querySelector<HTMLButtonElement>('.apex-session-picker__list [role="option"]')!
-    expect(sessionRow.querySelector('.session-row__title')?.textContent).toBe('Inspect extension layout')
-    expect(sessionRow.querySelector('.session-row__meta')?.textContent).toBe('3 messages')
-    await act(async () => { sessionTrigger.click() })
-
-    const toolbarTrigger = container.querySelector<HTMLButtonElement>('.apex-agents-trigger')!
-    expect(toolbarTrigger).not.toBeNull()
-    expect(toolbarTrigger.classList.contains('is-running')).toBe(true)
-    expect(toolbarTrigger.querySelector('.apex-agents-trigger__count')?.textContent).toBe('1')
-    expect(container.querySelector('.apex-specialists-pane')).toBeNull()
-
-    // Click the sub-agent lane primary button in the transcript to open its transcript view.
-    const summary = container.querySelector('.subagent-lane__summary')!
-    expect(summary.tagName).toBe('DIV')
-    expect(summary.hasAttribute('role')).toBe(false)
-    expect(container.querySelector('.subagent-lane__open')).toBeNull()
-    expect(summary.querySelector('button button')).toBeNull()
-    const primaryButton = summary.querySelector<HTMLButtonElement>('.subagent-lane__primary')!
-    expect(primaryButton.getAttribute('title')).toBe('Show agent in sidebar')
-    await act(async () => { primaryButton.click() })
-    await act(async () => {})
-
-    const pane = container.querySelector('.apex-specialists-pane')
-    expect(pane).not.toBeNull()
-    expect(posted).toContainEqual(expect.objectContaining({
-      type: 'sessions:read',
-      path: '/home/dev/.pi/agent/sessions/rpc-workers/worker-42/worker.jsonl',
-    }))
-    expect(pane?.textContent).toContain('Live sub-agent findings from disk')
-
-    // Close via Back to chat button and reopen via toolbar trigger.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('.apex-specialists-pane__close')!.click()
-    })
-    expect(container.querySelector('.apex-specialists-pane')).toBeNull()
-
-    await act(async () => { toolbarTrigger.click() })
-    expect(container.querySelector('.apex-specialists-pane')).not.toBeNull()
-
-    // Escape closes the sub-agents pane and returns to chat.
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
-    })
-    expect(container.querySelector('.apex-specialists-pane')).toBeNull()
 
     Reflect.deleteProperty(window, 'apex')
   })

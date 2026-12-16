@@ -25,7 +25,6 @@ import {
 	protocol,
 	safeStorage,
 	session,
-	shell,
 	webContents,
 } from "electron";
 import { assertNoMcpAuthenticationCommand } from "../../src/lib/mcp-policy";
@@ -104,7 +103,7 @@ import { AgentScheduleBridge } from "./schedules/agent-bridge";
 import { ScheduledRunExecutor } from "./schedules/executor";
 import { AutomationService } from "./schedules/service";
 import { describeDesktopSession, SessionHandoff } from "./session-handoff";
-import { DesktopLinkServer } from "./desktop-link";
+import { EditorBridgeServer } from "./editor-bridge";
 import { SessionService } from "./sessions";
 import { piSessionServiceOptions } from "apex-core/sessions/pi";
 import { SettingsService } from "./settings-schedules";
@@ -161,7 +160,7 @@ let agentScheduleBridges: AgentScheduleBridge[] = [];
 let extensionBrowserBridge: ExtensionBrowserBridge | null = null;
 let agentBrowser: AgentBrowserService | null = null;
 let agentBrowserBridge: AgentBrowserBridge | null = null;
-let desktopLink: DesktopLinkServer | null = null;
+let editorBridge: EditorBridgeServer | null = null;
 let agentCollaborationBridge: AgentCollaborationBridge | null = null;
 let backgroundJobBridge: BackgroundJobBridge | null = null;
 let desktopUiBridge: DesktopUiBridge | null = null;
@@ -961,12 +960,12 @@ async function bootstrap(): Promise<void> {
 	piManager.setDisabledModelsProvider(piDisabledModels);
 	const sideConversations = new SideConversations(join(app.getPath("userData"), "side-conversations"), piSessions, piManager, authorizeCwd);
 	piManager.setReadOnlySessionProvider((path) => sideConversations.isReadOnly(path));
-	const sessionHandoff = new SessionHandoff({ agents: piManager, sessions: piSessions, projects: piProjects, isReadOnlySession: (path) => sideConversations.isReadOnly(path), openExternal: (url) => shell.openExternal(url, { activate: true }) });
+	const sessionHandoff = new SessionHandoff({ agents: piManager, isReadOnlySession: (path) => sideConversations.isReadOnly(path) });
 	const rewind = new RewindService(piManager, piManager.runReceipts(), repositoryUseGate, () => piSessions.list(undefined, true, true), () => sessionHandoff.otherOwners());
 	const finishTask = new FinishTaskService(join(app.getPath("userData"), "finished-tasks"), piManager, git, repositoryUseGate, (path) => piSessions.requireSessionPath(path), () => piSessions.list(undefined, true, true), () => sessionHandoff.otherOwners(), worktreeProvenance);
 	piManager.setPromptAcceptedListener((path) => finishTask.clearForAcceptedPrompt(path));
-	desktopLink = new DesktopLinkServer(piManager, (cwd) => piProjects.authorizePath(cwd));
-	await desktopLink.start();
+	const localEditorBridge = new EditorBridgeServer(authorizeCwd);
+	editorBridge = localEditorBridge;
 	piManager.setWorkspaceUseProvider((cwd, owner, retireIfIdle) =>
 		repositoryUseGate.beginWorkspaceUse(cwd, owner, retireIfIdle),
 	);
@@ -1358,7 +1357,12 @@ async function bootstrap(): Promise<void> {
 		authorizeCwd,
 		git,
 		mcpServices: {
-			git,
+			editor: {
+				context: (cwd) => localEditorBridge.editorRequest(cwd, "editor.context"),
+				read: (cwd, params) => localEditorBridge.editorRequest(cwd, "editor.read", params),
+				diagnostics: (cwd, params) => localEditorBridge.editorRequest(cwd, "editor.diagnostics", params),
+				open: (cwd, params) => localEditorBridge.editorRequest(cwd, "editor.open", params),
+			},
 			browser: browserService,
 			terminals,
 			design: {
@@ -1457,7 +1461,7 @@ async function bootstrap(): Promise<void> {
 				environment.APEX_SCHEDULE_TOKEN,
 			],
 			["browser", browserBridge, environment.APEX_BROWSER_TOKEN],
-			...(desktopLink ? [["editor", desktopLink.editor, environment.APEX_EDITOR_TOKEN] as [string, { revoke(token: string | undefined): boolean }, string | undefined]] : []),
+			["editor", localEditorBridge.editor, environment.APEX_EDITOR_TOKEN],
 			[
 				"collaboration",
 				collaborationBridge,
@@ -1498,7 +1502,7 @@ async function bootstrap(): Promise<void> {
 		const space = sessionPath && coordinatorState.spaces?.find((item) => item.coordinatorSession && resolve(item.coordinatorSession) === resolve(sessionPath));
 		const isCoordinator = sessionPath && globalCoordinator && resolve(globalCoordinator) === resolve(sessionPath);
 		return {
-			...desktopLink?.editor.environmentFor(scope),
+			...localEditorBridge.editor.environmentFor(scope),
 			APEX_EDITOR_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'editor').filename, extensionPathContext),
 			APEX_VISUAL_PREVIEW_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'visualPreview').filename, extensionPathContext),
 			...extensionRuntimeEnvironment(
@@ -1528,7 +1532,6 @@ async function bootstrap(): Promise<void> {
 		};
 	});
 	piManager.setRuntimeStartListener((environment, info) => {
-		desktopLink?.editor.bindRuntime(environment.APEX_EDITOR_TOKEN, info.runtimeId);
 		browserBridge.bindSession(
 			environment.APEX_BROWSER_TOKEN,
 			info.sessionFile,
@@ -1576,6 +1579,7 @@ async function bootstrap(): Promise<void> {
 			finishTask,
 			rewind,
 			sessionHandoff,
+			editorBridge: localEditorBridge,
 			extensionPathContext,
 			agents: piManager,
 			nativeHarnesses: nativeHarnessesInstance,
@@ -1650,6 +1654,10 @@ async function bootstrap(): Promise<void> {
 			return renderer;
 		}
 	};
+	localEditorBridge.onAsk((event) => requestWindow("activation", () => {
+		trustedRuntimeRenderer()?.send("editor-bridge:ask", event);
+	}));
+	await localEditorBridge.start();
 	const forwardAgentEvent = (envelope: ApexEventEnvelope): void => {
 		trustedRuntimeRenderer()?.send("agent:event", envelope);
 	};
@@ -1877,7 +1885,7 @@ app.on("before-quit", (event) => {
 	agentBrowser?.beginShutdown();
 	void settleShutdown([ipcShutdown ?? Promise.resolve(),
 		...agentScheduleBridges.map((bridge) => bridge.stop()),
-		desktopLink?.stop() ?? Promise.resolve(),
+		editorBridge?.stop() ?? Promise.resolve(),
 		agentBrowserBridge?.stop() ?? Promise.resolve(),
 		extensionBrowserBridge?.stop() ?? Promise.resolve(),
 		agentCollaborationBridge?.stop() ?? Promise.resolve(),

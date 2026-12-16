@@ -112,11 +112,7 @@ describe('Sidebar memoization and scale bounds', () => {
     const previous = sidebarProps(() => { oldCalls += 1 })
     const proxy = createSidebarActionProxy(previous)
     const stable = proxy.callbacks
-    const handoff = vi.fn()
-    proxy.update({ ...sidebarProps(() => { newCalls += 1 }), onContinueInVsCode: handoff })
-    const session = { filePath: '/session.jsonl' } as SessionRecord
-    stable.onContinueInVsCode?.(session)
-    expect(handoff.mock.calls).toEqual([[session]])
+    proxy.update(sidebarProps(() => { newCalls += 1 }))
 
     expect(proxy.callbacks).toBe(stable)
     stable.onNewSession()

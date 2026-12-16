@@ -325,21 +325,32 @@ describe('registerIpc verify gate', () => {
     const authorizePath = vi.fn().mockImplementation(async (value: string) => value)
     stubs.projects = { authorizePath }
     electronMocks.shell.openExternal.mockReset()
+    const openFile = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)
+    stubs.editorBridge = { openFile }
     const open = handlers.get('app:open-in-vscode')!
     const uri = `vscode://file${pathToFileURL(realpathSync(path)).pathname}`
     try {
+      await expect(open(event, path, 42, 7)).resolves.toBe(true)
+      expect(openFile).toHaveBeenCalledWith(realpathSync(path), { line: 42, column: 7, preserveFocus: false })
+      expect(electronMocks.shell.openExternal).not.toHaveBeenCalled()
+      await expect(open(event, path, 42, 7)).resolves.toBe(true)
+      expect(openFile).toHaveBeenCalledTimes(2)
+      expect(electronMocks.shell.openExternal).toHaveBeenLastCalledWith(`${uri}:42:7`, { activate: true })
       await expect(open(event, path)).resolves.toBe(true)
       expect(electronMocks.shell.openExternal).toHaveBeenLastCalledWith(uri, { activate: true })
       await expect(open(event, path, 42)).resolves.toBe(true)
       expect(electronMocks.shell.openExternal).toHaveBeenLastCalledWith(`${uri}:42`, { activate: true })
       await expect(open(event, path, 2_147_483_647)).resolves.toBe(true)
       electronMocks.shell.openExternal.mockClear()
+      openFile.mockClear()
+      await expect(open(event, path, 42, 0)).resolves.toBe(false)
       for (const line of [0, -1, 1.5, NaN, Infinity, 2_147_483_648, '42', null]) {
         await expect(open(event, path, line)).resolves.toBe(false)
       }
       await expect(open(event, join(directory, 'missing.ts'), 1)).resolves.toBe(false)
       authorizePath.mockRejectedValue(new Error('Path is outside registered projects'))
       await expect(open(event, path, 1)).resolves.toBe(false)
+      expect(openFile).not.toHaveBeenCalled()
       expect(electronMocks.shell.openExternal).not.toHaveBeenCalled()
     } finally {
       registration.dispose()
@@ -347,10 +358,25 @@ describe('registerIpc verify gate', () => {
     }
   })
 
+  it('requests editor bridge state for the supplied workspace or all windows', async () => {
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const state = { connected: false, windows: [], matchingWindow: null }
+    const getState = vi.fn().mockResolvedValue(state)
+    stubs.editorBridge = { getState }
+    const get = handlers.get('editor-bridge:state')!
+    await expect(get(event, '/repo')).resolves.toEqual(state)
+    expect(getState).toHaveBeenCalledWith('/repo')
+    await expect(get(event)).resolves.toEqual(state)
+    expect(getState).toHaveBeenLastCalledWith(undefined)
+    registration.dispose()
+  })
+
   it('routes project operations to Pi with their arguments intact', async () => {
     const event = fakeEvent()
     registration.authorize(event.sender as never)
     const cases = [
+      ['projects:write-text-file', 'writeTextFile', ['/repo', 'file.ts', 'updated', 'revision']],
       ['projects:list-files', 'listFiles', ['/repo']],
       ['projects:add', 'add', []],
       ['projects:grant-inferred', 'grantInferred', ['/repo']],
@@ -423,86 +449,7 @@ describe('registerIpc verify gate', () => {
     expect(disposeCoordinator).toHaveBeenCalledOnce()
   })
 
-  it('opens busy and idle authorized sessions alongside VS Code while retaining Desktop ownership', async () => {
-    const event = fakeEvent()
-    registration.authorize(event.sender as never)
-    const ownersDir = mkdtempSync(join(tmpdir(), 'apex-handoff-'))
-    const sessionPath = join(ownersDir, 'held session.jsonl')
-    let streaming = true
-    const runtimes = [{ runtimeId: 'r1', sessionFile: sessionPath, isStreaming: true, isCompacting: false }]
-    const order: string[] = []
-    const agents = {
-      list: vi.fn(() => runtimes.map((runtime) => ({ ...runtime, isStreaming: streaming }))),
-      getForSession: vi.fn(() => runtimes[0] && { ...runtimes[0], isStreaming: streaming }),
-      stopForSession: vi.fn(async () => { order.push('stop'); runtimes.length = 0 }),
-      releaseIdleSession: vi.fn(async () => {
-        if (streaming) return false
-        order.push('release')
-        runtimes.length = 0
-        return true
-      }),
-      pinAttachment: vi.fn(() => vi.fn()),
-      setSessionAttachGuard: vi.fn(),
-      setSessionClaimProvider: vi.fn(),
-    }
-    const openExternal = vi.fn(async (url: string) => { order.push(url) })
-    const authorizePath = vi.fn(async (path: string) => { order.push(`authorize ${path}`); return '/work/repo' })
-    let readOnly = false
-    const handoff = new SessionHandoff({
-      isReadOnlySession: () => readOnly,
-      agents: agents as never,
-      sessions: { requireSessionPath: vi.fn(async () => sessionPath), list: vi.fn(async () => [{ filePath: sessionPath, projectPath: '/work/repo' }]) } as never,
-      projects: { authorizePath },
-      openExternal,
-      ownersDir,
-      focusDelayMs: 0,
-    })
-    stubs.sessionHandoff = handoff
-    try {
-      expect(agents.setSessionAttachGuard).toHaveBeenCalledOnce()
-      readOnly = true
-      for (const mode of ['transfer', 'attach']) await expect(handlers.get('sessions:continue-in-vscode')!(event, sessionPath, mode)).rejects.toThrow('side read-only sessions cannot continue in VS Code')
-      expect(agents.releaseIdleSession).not.toHaveBeenCalled()
-      expect(agents.pinAttachment).not.toHaveBeenCalled()
-      expect(openExternal).not.toHaveBeenCalled()
-      readOnly = false
-      await expect(handlers.get('sessions:continue-in-vscode')!(event, sessionPath, 'invalid')).rejects.toThrow('Invalid VS Code handoff mode')
-      await expect(handlers.get('sessions:continue-in-vscode')!(event, sessionPath)).rejects.toThrow('Stop the current run')
-      expect(openExternal).not.toHaveBeenCalled()
-      await expect(handlers.get('sessions:continue-in-vscode')!(event, sessionPath, 'attach')).resolves.toBeUndefined()
-      expect(agents.stopForSession).not.toHaveBeenCalled()
-
-      streaming = false
-      order.length = 0
-      await handlers.get('sessions:continue-in-vscode')!(event, sessionPath, 'attach')
-      expect(order).toEqual([
-        'authorize /work/repo',
-        expect.stringMatching(/^vscode:\/\/file\/.*work\/repo$/),
-        `vscode://bdkinc.apex-vscode/attach?session=${encodeURIComponent(sessionPath)}`,
-      ])
-      const record = JSON.parse(readFileSync(join(ownersDir, `desktop-${process.pid}.json`), 'utf8')) as { sessions: string[] }
-      expect(record.sessions).toEqual([join(realpathSync(ownersDir), 'held session.jsonl')])
-      expect(agents.stopForSession).not.toHaveBeenCalled()
-      order.length = 0
-      await handlers.get('sessions:continue-in-vscode')!(event, sessionPath, 'transfer')
-      expect(order).toEqual([
-        'authorize /work/repo', 'release',
-        expect.stringMatching(/^vscode:\/\/file\/.*work\/repo$/),
-        `vscode://bdkinc.apex-vscode/open?session=${encodeURIComponent(sessionPath)}`,
-      ])
-      const released = JSON.parse(readFileSync(join(ownersDir, `desktop-${process.pid}.json`), 'utf8')) as { sessions: string[] }
-      expect(released.sessions).toEqual([])
-      await expect(handlers.get('sessions:runtime-owners')!(event)).resolves.toEqual([])
-    } finally {
-      await handoff.dispose()
-      await handoff.publish(true)
-      expect(() => readFileSync(join(ownersDir, `desktop-${process.pid}.json`), 'utf8')).toThrow()
-      registration.dispose()
-      rmSync(ownersDir, { recursive: true, force: true })
-    }
-  })
-
-  it('releases an idle session Apex for VS Code requests and keeps a busy one', async () => {
+  it('honors legacy release requests for idle sessions and keeps busy ones', async () => {
     const ownersDir = mkdtempSync(join(tmpdir(), 'apex-handoff-release-'))
     const sessionPath = join(ownersDir, 'held.jsonl')
     writeFileSync(sessionPath, '')
@@ -520,8 +467,13 @@ describe('registerIpc verify gate', () => {
       setSessionClaimProvider: vi.fn(),
     }
     let readOnly = true
-    const handoff = new SessionHandoff({ agents: agents as never, sessions: {} as never, projects: {} as never, isReadOnlySession: () => readOnly, openExternal: vi.fn(), ownersDir })
+    const handoff = new SessionHandoff({ agents: agents as never, isReadOnlySession: () => readOnly, ownersDir })
+    stubs.sessionHandoff = handoff
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
     try {
+      expect(agents.setSessionAttachGuard).toHaveBeenCalledOnce()
+      await expect(handlers.get('sessions:runtime-owners')!(event)).resolves.toEqual([])
       await runtimeOwners.requestSessionRelease(sessionPath, ownersDir)
       await handoff.releaseRequestedSessions()
       expect(agents.releaseIdleSession).not.toHaveBeenCalled()
@@ -554,10 +506,7 @@ describe('registerIpc verify gate', () => {
     })
     const handoff = new SessionHandoff({
       agents: { list: () => [], setSessionAttachGuard: vi.fn(), setSessionClaimProvider: vi.fn() } as never,
-      sessions: {} as never,
-      projects: {} as never,
       isReadOnlySession: () => false,
-      openExternal: vi.fn(),
       ownersDir,
     })
     try {

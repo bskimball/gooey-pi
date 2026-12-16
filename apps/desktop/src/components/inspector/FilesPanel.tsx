@@ -24,6 +24,7 @@ import { errorMessage } from '@/lib/errors'
 import type { GitStatus, HarnessId, ProjectFileEntry, ProjectRecord } from '@/types/api'
 import { Banner } from '@astryxdesign/core/Banner'
 import { ApexButton, EmptyState, IconButton, Modal } from '../ui'
+import type { EditorActions } from './editorPanelMachine'
 import { ContextExcerpt } from '../ContextExcerpt'
 
 function fileManagerName(platform?: NodeJS.Platform): string {
@@ -250,7 +251,9 @@ export function FilesPanel({
   platform,
   onOpen,
   onReveal,
-}: {
+  onOpenInEditor,
+  onOpenInVsCode,
+}: EditorActions & {
   project?: ProjectRecord
   git: GitStatus
   platform?: NodeJS.Platform
@@ -394,7 +397,9 @@ export function FilesPanel({
                         ? isSearching
                           ? undefined
                           : () => toggleExpand(node.id)
-                        : () => send({ type: 'SELECT', file: node })
+                        : () => onOpenInEditor
+                          ? onOpenInEditor({ root: node.root, path: node.path, fullPath: node.fullPath, harness: project.harness })
+                          : send({ type: 'SELECT', file: node })
                     }
                     onDoubleClick={
                       isDirectory
@@ -434,6 +439,11 @@ export function FilesPanel({
                       <small className={[`file-tree__status ${statusClassName}`, stylex.props(filesPanelStyles.fileTreeStatus, (status === 'M') && filesPanelStyles.fileTreeStatusModified, ((status === 'M') ? (false) : ((status === 'A'))) && filesPanelStyles.fileTreeStatusAdded, ((status === 'M') ? (false) : (((status === 'A') ? (false) : ((status === 'D'))))) && filesPanelStyles.fileTreeStatusDeleted).className].filter(Boolean).join(' ')}>{status}</small>
                     ) : null}
                   </button>
+                  {!isDirectory && onOpenInVsCode && <IconButton
+                    size="small" className="file-tree__reveal" xstyle={filesPanelStyles.fileTreeReveal}
+                    label={`Open ${node.name} in VS Code`} title="Open in VS Code"
+                    onClick={() => onOpenInVsCode(node.fullPath)}
+                  ><Code size={13} /></IconButton>}
                   <IconButton
                     size="small"
                     className="file-tree__reveal"

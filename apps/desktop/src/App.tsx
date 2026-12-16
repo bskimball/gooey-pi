@@ -14,7 +14,10 @@ import { prefersInstantMotion, useInstantMotion } from '@/components/ContentMoti
 import { transitionWorkspace, WorkspaceTransition } from '@/components/WorkspaceTransition'
 import { ChiefOfStaffOpening } from '@/components/activity/ChiefOfStaffOpening'
 import { useTaskWorkflowCommands } from '@/hooks/useTaskWorkflowCommands'
-import { TaskWorkflowContext } from '@/lib/task-context'
+import { useEditorBridge } from '@/hooks/useEditorBridge'
+import type { EditorBridgeAskEvent } from '@/types/api'
+import type { EditorRequest, EditorTarget } from '@/components/inspector/editorPanelMachine'
+import { EXCERPT_LIMIT, TaskWorkflowContext } from '@/lib/task-context'
 import { TaskWorkflowFinished, TaskWorkflowNotice } from '@/components/TaskWorkflowChrome'
 import { AppRail } from '@/components/AppRail'
 import { TitleToolbar } from '@/components/TitleToolbar'
@@ -236,7 +239,7 @@ export default function App() {
     if (!bridge) return
     void revealPath(bridge.app, path).then((failure) => { if (failure) setToast(failure) })
   }, [bridge])
-  const openPathInVsCode = useCallback((path: string) => { if (bridge) void openInVsCode(bridge.app, path).then((failure) => { if (failure) setToast(failure) }) }, [bridge])
+  const openPathInVsCode = useCallback((path: string, line?: number, column?: number) => { if (bridge) void openInVsCode(bridge.app, path, line, column).then((failure) => { if (failure) setToast(failure) }) }, [bridge])
   const appUpdates = useAppUpdates(bridge, reportError)
   useEffect(() => {
     window.localStorage.setItem('prime-work.cleared-session-attention', JSON.stringify(clearedAttention))
@@ -322,6 +325,7 @@ export default function App() {
     reportError,
   })
   const activeCwd = workspaceCwd(activeProject, activeSession)
+  const editorBridge = useEditorBridge(activeCwd)
   const mentionableSessions = useMemo(() => chatSessions.filter((session) => !session.archived
     && session.depth === 0
     && session.id !== activeSession?.id
@@ -985,12 +989,20 @@ export default function App() {
     onSetProjectSortMode: setProjectSortMode, onTogglePinProject: (project) => { void togglePinProject(project) },
     onClose: toggleSidebar,
     onRenameSession: renameSession, onArchiveSession: (session) => setSessionArchived(session, true),
-    onContinueInVsCode: (session) => { if (bridge) void bridge.sessions.continueInVsCode(session.filePath).then(() => setToast(`Opening “${session.title}” in VS Code…`), reportError) },
     onOpenSessionInHarness: (session, targetHarness) => { void openSessionInHarness(session, targetHarness) },
     onOpenInVsCode: openPathInVsCode,
   })
 
   const selectPreviousSession = usePreviousSession(workspace.activeSessionId, chatSessions, (session) => void selectSession(session), () => setToast('There is no previous session to return to yet.'))
+  const [editorRequest, setEditorRequest] = useState<EditorRequest | null>(null)
+  const editorRequestId = useRef(0)
+  const handleOpenFileInEditor = useStableCallback((target: EditorTarget) => {
+    setEditorRequest({ ...target, id: ++editorRequestId.current })
+    openInspectorTab('editor')
+  })
+  const handleEditorRequest = useCallback((id: number) => {
+    setEditorRequest(current => current?.id === id ? null : current)
+  }, [])
   const showInspectorTab = (tab: InspectorTab) => { setView('session'); openInspectorTab(tab) }
   // With the Agents panel already showing, its shortcut steps through the live agents.
   const showAgentsOrNextLive = () => {
@@ -1040,6 +1052,17 @@ export default function App() {
     setSeededSessionDraft({ id: Date.now(), text: `${header}${quoted}\n\n` })
   })
   const taskWorkflow = useTaskWorkflowCommands({ bridge, session: activeSession, runtime: workspace.runtime, busy: busy || submitting || externalSessionRunning, loading: workspace.loadingSession, setSessions, selectSession, onStartSessionFromExcerpt: handleStartSessionFromExcerpt, reportError, workspaceRef: workspace.workspaceRef, onSend: sendPrompt })
+  const handleEditorAsk = useStableCallback((event: EditorBridgeAskEvent) => {
+    const activeSessionFile = taskWorkflow.context.sessionFile
+    if (!activeSessionFile) return setToast('Open a chat before attaching a selection from VS Code.')
+    if (!event.selection.trim() || event.selection.length > EXCERPT_LIMIT) return setToast('Select 1 to 32,768 characters in VS Code.')
+    taskWorkflow.context.attach({
+      source: 'VS Code', path: event.relativePath, range: `L${event.startLine}-L${event.endLine}`,
+      text: event.selection, sessionFile: activeSessionFile,
+    })
+    setToast(`Attached ${event.relativePath}:${event.startLine}-${event.endLine} from VS Code`)
+  })
+  useEffect(() => window.apex?.editorBridge?.onAsk(handleEditorAsk), [handleEditorAsk])
   const activityControls = useActivityControls({ bridge, compactLayout: layout.compactLayout, workspace, pendingByRuntime: extension.pendingByRuntime, respondForRuntime: extension.respondForRuntime, openForRuntime: extension.openForRuntime, showExtensionUi: extension.showExtensionUi, sendPrompt, setSessions, reportError })
   const dockedQuestion = view === 'session' && !activeOwner && extension.extensionUi?.request.method === 'questionnaire'
     && extension.extensionUi.runtimeId === workspace.runtime?.runtimeId ? extension.extensionUi : null
@@ -1061,9 +1084,9 @@ export default function App() {
   const handoffSessionId = handoffs && activeSession?.depth === 0 && !activeSession.archived && !activeOwner && !workspace.loadingSession && activeProject && !activeProject.inferred && !activeProject.readOnly ? activeSession.id : undefined
   const grantKey = useMemo(() => JSON.stringify(projects.map(p => [p.id, p.folders, p.readOnly]).sort()), [projects])
   return <MotionConfig reducedMotion={settingsState.settings.reduceMotion ? 'always' : 'user'}><I18nProvider preference={settingsState.settings.locale}><InspectorWindowContext value={inspectorWindow}><TaskWorkflowContext.Provider value={taskWorkflow.context}><HandoffHub api={handoffs} open={openHandoff} notify={setToast} grantKey={grantKey}><div className={`app-shell ${stylex.props(workbenchStyles.appShell).className ?? ""}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px` } as CSSProperties} aria-busy={!initialized} data-platform={platform} data-ready={initialized ? 'true' : 'false'}>
-    <AppRail onNavigate={navigate} vscodeProject={view === 'session' ? activeProject : undefined} activeProjectScriptKind={view === 'session' ? activeProjectScriptKind(activeProjectScriptRun, activeProject?.id) : undefined} onRunProjectScript={startProjectScript} onStopProjectScript={stopProjectScript} terminalOpen={sessionVisible && terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} voiceOpen={voiceOrbOpen} onToggleVoice={handleToggleVoice} view={view} platform={platform} />
+    <AppRail vscodeLinked={Boolean(editorBridge.matchingWindow)} onNavigate={navigate} vscodeProject={view === 'session' ? activeProject : undefined} activeProjectScriptKind={view === 'session' ? activeProjectScriptKind(activeProjectScriptRun, activeProject?.id) : undefined} onRunProjectScript={startProjectScript} onStopProjectScript={stopProjectScript} terminalOpen={sessionVisible && terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} voiceOpen={voiceOrbOpen} onToggleVoice={handleToggleVoice} view={view} platform={platform} />
     <AnimatePresence initial={false} custom={panelInstant} presenceAffectsLayout={false}>
-    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} onContinueInVsCode={bridge ? sidebarActions.onContinueInVsCode : undefined} overlay={layout.compactLayout} platform={platform} /> : null}
+    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} overlay={layout.compactLayout} platform={platform} /> : null}
     </AnimatePresence>
     {sidebarVisible && !layout.compactLayout ? <ResizeHandle orientation="vertical" edge="end" cssVariable="--sidebar-width" scopeSelector=".app-shell" label="Resize sidebar" value={layout.sidebarWidth} min={SIDEBAR_MIN} max={layout.sidebarMax} defaultValue={SIDEBAR_DEFAULT} onChange={layout.setSidebarWidth} /> : null}
     <AnimatePresence initial={false}>
@@ -1134,7 +1157,7 @@ export default function App() {
         </div>
         {view === 'session' ? <>
           {inspectorDocked && !layout.compactLayout ? <ResizeHandle orientation="vertical" label="Resize inspector" value={layout.inspectorWidth} min={INSPECTOR_MIN} max={layout.inspectorMax} defaultValue={layout.inspectorDefaultWidth} onChange={layout.setInspectorWidth} /> : null}
-          <Suspense fallback={inspectorVisible ? <LoadingPanel label="inspector" /> : null}><Inspector visible={inspectorVisible} harness={activeHarness} instantShell={panelInstant} onShellMotionComplete={inspectorMotionComplete} expanded={layout.inspectorExpanded} onToggleExpanded={inspectorDetached ? undefined : handleUserToggleInspectorExpanded} browserActive={Boolean(busy && agentBrowser.activityEvent && (agentBrowser.activityEvent.sessionFile === activeRuntimeSessionFile || agentBrowser.activityEvent.sessionFile === activeSessionFilePath))} key={`inspector-${browserGeneration}`} selectedSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey ? selectedSpecialist.id : null} onSelectSpecialist={openSpecialist} trackedSpecialists={activeTrackedSpecialists} activeTab={settingsState.inspectorTab} openTabs={settingsState.openInspectorTabs} onTabChange={handleUserInspectorTabChange} onCloseTab={handleUserCloseInspectorTab} onClose={handleUserToggleInspector} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} project={activeProject} cwd={activeCwd} runtime={workspace.runtime} behaviorMode={activeSession?.behaviorMode} messages={settingsState .inspectorTab === 'summary' || settingsState.inspectorTab === 'specialists' ? workspace.messages : EMPTY_MESSAGES} git={git} automations={inspectorAutomations} onOpenAutomation={openAutomation} browserHome={settingsState.settings.browserHome} browserNavigationRequest={browserNavigationRequest} onBrowserNavigationRequestHandled={handleBrowserNavigationRequest} browserAnnotations={browserAnnotations} design={designWorkspace} agentBrowserTabs={activeAgentTabs} activeAgentTabId={activeAgentTabId} agentPreviewSelected={agentPreviewSelected} onSelectAgentTab={selectAgentTab} onCloseAgentTab={agentBrowser.close} onShowBrowserPreview={showBrowserPreview} onAgentSlotRect={setAgentSlotRect} agentSessionKey={activeRuntimeSessionFile ?? activeSessionFilePath} onPreviewContext={previewContext} previewPointerEvent={agentBrowser.pointerEvent?.tabId === 'preview' ? agentBrowser.pointerEvent : null} onNavigateAgentTab={navigateAgentTab} agentBrowserExtension={agentBrowser.extension} onRefreshGit={refreshGit} onOpenExternal={openExternal} onRevealPath={revealInFileManager} onGrantProject={grantActiveProject} overlay={layout.compactLayout && !inspectorDetached} platform={platform} homeDir={meta?.homeDir} /></Suspense>
+          <Suspense fallback={inspectorVisible ? <LoadingPanel label="inspector" /> : null}><Inspector editorBridge={editorBridge} editorFileRequest={editorRequest} onEditorFileRequestHandled={handleEditorRequest} onOpenInEditor={handleOpenFileInEditor} onOpenInVsCode={bridge ? openPathInVsCode : undefined} visible={inspectorVisible} harness={activeHarness} instantShell={panelInstant} onShellMotionComplete={inspectorMotionComplete} expanded={layout.inspectorExpanded} onToggleExpanded={inspectorDetached ? undefined : handleUserToggleInspectorExpanded} browserActive={Boolean(busy && agentBrowser.activityEvent && (agentBrowser.activityEvent.sessionFile === activeRuntimeSessionFile || agentBrowser.activityEvent.sessionFile === activeSessionFilePath))} key={`inspector-${browserGeneration}`} selectedSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey ? selectedSpecialist.id : null} onSelectSpecialist={openSpecialist} trackedSpecialists={activeTrackedSpecialists} activeTab={settingsState.inspectorTab} openTabs={settingsState.openInspectorTabs} onTabChange={handleUserInspectorTabChange} onCloseTab={handleUserCloseInspectorTab} onClose={handleUserToggleInspector} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} project={activeProject} cwd={activeCwd} runtime={workspace.runtime} behaviorMode={activeSession?.behaviorMode} messages={settingsState .inspectorTab === 'summary' || settingsState.inspectorTab === 'specialists' ? workspace.messages : EMPTY_MESSAGES} git={git} automations={inspectorAutomations} onOpenAutomation={openAutomation} browserHome={settingsState.settings.browserHome} browserNavigationRequest={browserNavigationRequest} onBrowserNavigationRequestHandled={handleBrowserNavigationRequest} browserAnnotations={browserAnnotations} design={designWorkspace} agentBrowserTabs={activeAgentTabs} activeAgentTabId={activeAgentTabId} agentPreviewSelected={agentPreviewSelected} onSelectAgentTab={selectAgentTab} onCloseAgentTab={agentBrowser.close} onShowBrowserPreview={showBrowserPreview} onAgentSlotRect={setAgentSlotRect} agentSessionKey={activeRuntimeSessionFile ?? activeSessionFilePath} onPreviewContext={previewContext} previewPointerEvent={agentBrowser.pointerEvent?.tabId === 'preview' ? agentBrowser.pointerEvent : null} onNavigateAgentTab={navigateAgentTab} agentBrowserExtension={agentBrowser.extension} onRefreshGit={refreshGit} onOpenExternal={openExternal} onRevealPath={revealInFileManager} onGrantProject={grantActiveProject} overlay={layout.compactLayout && !inspectorDetached} platform={platform} homeDir={meta?.homeDir} /></Suspense>
           <AnimatePresence initial={false}>
             {inspectorDocked ? (
               <motion.button

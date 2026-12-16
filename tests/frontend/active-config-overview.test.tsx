@@ -278,12 +278,9 @@ describe('ActiveConfigOverview', () => {
     expect(dialog.textContent).toContain('Fast')
   })
 
-  it('keeps VS Code webview --surface-user aligned with desktop surface-hover/surface-selected mix', () => {
-    const vscodeCss = readFileSync(resolve(process.cwd(), 'packages/vscode/webview/apex.css'), 'utf8')
+  it('mixes the desktop user surface from hover and selected surfaces', () => {
     const desktopCss = readFileSync(resolve(process.cwd(), 'apps/desktop/src/styles/base.css'), 'utf8')
     expect(desktopCss).toContain('--surface-user: color-mix(in srgb, var(--surface-hover) 70%, var(--surface-selected));')
     expect(desktopCss).toContain('--surface-user: color-mix(in srgb, var(--surface-hover) 82%, var(--surface-selected));')
-    expect(vscodeCss).toContain('--surface-user: color-mix(in srgb, var(--surface-hover) 70%, var(--surface-selected));')
-    expect(vscodeCss).toContain('--surface-user: color-mix(in srgb, var(--surface-hover) 82%, var(--surface-selected));')
   })
 })

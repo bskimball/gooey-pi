@@ -315,6 +315,8 @@ describe('Task review workflows', () => {
     expect(document.body.textContent).toContain('read/search-only tools')
     expect(container.querySelector('[aria-label="Attached excerpts"]')?.textContent).toContain('Selected parent context')
     expect(agent.stop).not.toHaveBeenCalled()
+    // Let the composer restore focus after /btw before selecting the reply.
+    await act(async () => { await new Promise(requestAnimationFrame) })
     const answer = container.querySelector('.context-excerpt p')!
     const range = document.createRange(); range.setStart(answer.firstChild!, 5); range.setEnd(answer.firstChild!, 13)
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range)

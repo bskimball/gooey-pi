@@ -1554,7 +1554,7 @@ describe('harness settings surfaces', () => {
     expect(promoteStartedSession).toHaveBeenCalledWith(nativeSession, 'codex:rt-9')
   })
 
-  it('hides Continue in VS Code for native:// sessions and compares loading in areSidebarPropsEqual', async () => {
+  it('offers Open in Pi for native:// sessions and compares loading in areSidebarPropsEqual', async () => {
     const nativeProject: ProjectRecord = { ...apexProject, id: 'native-p', harness: 'native' }
     const nativeSession: SessionRecord = {
       ...apexSession,
@@ -1571,7 +1571,6 @@ describe('harness settings surfaces', () => {
       activeSessionId: nativeSession.id,
       activeView: 'session' as const,
       activeHarness: 'native' as const,
-      onContinueInVsCode: vi.fn(),
       onOpenSessionInHarness: vi.fn(),
       onSelectProject: vi.fn(),
       onSelectSession: vi.fn(),

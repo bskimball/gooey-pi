@@ -11,5 +11,5 @@
     "incremental": true,
     "tsBuildInfoFile": "../../node_modules/.cache/tsc/vscode.tsbuildinfo"
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/extension.ts", "vite.host.config.ts"]
 }

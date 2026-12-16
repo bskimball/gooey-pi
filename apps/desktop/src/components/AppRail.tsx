@@ -15,6 +15,7 @@ const WindowsAppMenu = lazy(() => import('./WindowsAppMenu'))
 interface AppRailProps {
   view: WorkspaceView
   vscodeProject?: ProjectRecord
+  vscodeLinked?: boolean
   activeProjectScriptKind?: 'setup' | 'run'
   onRunProjectScript?(target: { command: string; label?: string }): Promise<void> | void
   onStopProjectScript?(): void
@@ -29,7 +30,7 @@ interface AppRailProps {
   platform?: NodeJS.Platform
 }
 
-export function AppRail({ view, vscodeProject, activeProjectScriptKind, onRunProjectScript, onStopProjectScript, terminalOpen = false, onToggleTerminal, onOpenInVsCode, sidebarOpen, onToggleSidebar, voiceOpen, onToggleVoice, onNavigate, platform = 'darwin' }: AppRailProps) {
+export function AppRail({ view, vscodeProject, vscodeLinked, activeProjectScriptKind, onRunProjectScript, onStopProjectScript, terminalOpen = false, onToggleTerminal, onOpenInVsCode, sidebarOpen, onToggleSidebar, voiceOpen, onToggleVoice, onNavigate, platform = 'darwin' }: AppRailProps) {
   const { t } = useI18n()
   const sidebarShortcut = shortcutLabel(platform, ['Primary', 'B'])
   const terminalShortcut = shortcutLabel(platform, ['Primary', 'J'])
@@ -108,7 +109,7 @@ export function AppRail({ view, vscodeProject, activeProjectScriptKind, onRunPro
             ) : null}
           </div>
         ) : null}
-        {onOpenInVsCode ? <IconButton xstyle={railStyles.button} label={vscodeProject ? `Open ${vscodeProject.name} in VS Code` : 'Open in VS Code'} disabled={!vscodeProject} onClick={() => { if (vscodeProject) onOpenInVsCode(vscodeProject.path) }}><Code size={16} /></IconButton> : null}
+        {onOpenInVsCode ? <IconButton xstyle={[railStyles.button, vscodeLinked && railStyles.active]} label={vscodeProject && vscodeLinked ? `VS Code linked · Open ${vscodeProject.name}` : vscodeProject ? `Open ${vscodeProject.name} in VS Code` : 'Open in VS Code'} disabled={!vscodeProject} onClick={() => { if (vscodeProject) onOpenInVsCode(vscodeProject.path) }}><Code size={16} /></IconButton> : null}
         {onToggleTerminal ? <IconButton xstyle={[railStyles.button, terminalOpen && railStyles.active]} className={terminalOpen ? 'is-active' : ''} label={`Toggle terminal (${terminalShortcut})`} aria-pressed={terminalOpen} onClick={onToggleTerminal}><Terminal size={16} /></IconButton> : null}
         <IconButton xstyle={[railStyles.button, voiceOpen && railStyles.active]} className={voiceOpen ? `is-active voice-toggle--active ${stylex.props(voiceStyles.voiceToggleActive).className}` : ''} label={voiceOpen ? 'Close realtime voice' : 'Open realtime voice'} aria-pressed={voiceOpen} onClick={onToggleVoice}><Waveform size={16} /></IconButton>
         <IconButton xstyle={[railStyles.button, view === 'settings' && railStyles.current]} className={view === 'settings' ? 'is-active' : ''} label={`${t('nav.settings')} (${settingsShortcut})`} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => onNavigate('settings')}><Gear size={16} /></IconButton>

@@ -16,6 +16,12 @@ import { isNativeSessionFile, type NativeSessionRecord } from './session-store'
 type BrowserAction = (sessionKey: string, params: Record<string, unknown>) => unknown
 
 export interface NativeMcpServices {
+  editor?: {
+    context(cwd: string): Promise<unknown>
+    read(cwd: string, params: Record<string, unknown>): Promise<unknown>
+    diagnostics(cwd: string, params: Record<string, unknown>): Promise<unknown>
+    open(cwd: string, params: Record<string, unknown>): Promise<unknown>
+  }
   collaboration?: Pick<AgentCollaborationBridge, 'registerNativeClaim' | 'bindSession' | 'invokeDirect' | 'revokeToken'>
   orchestrator?: NativeMcpOrchestrator
   mcpHub?: Pick<McpHubService, 'executeHubTool'>
@@ -82,6 +88,15 @@ const navigateArgs = Schema.Struct({ tabId, url: Schema.optional(url), action: S
 const coordinate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20_000))
 const ref = Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(999)))
 const flag = Schema.optional(Schema.Boolean)
+const positiveInt = Schema.Int.check(Schema.isGreaterThan(0))
+const editorPosition = Schema.optional(positiveInt)
+const editorFile = Schema.Struct({ path: Schema.optional(Schema.String), uri: Schema.optional(Schema.String) })
+const editorRead = Schema.Struct({
+  ...editorFile.fields, line: editorPosition, limit: Schema.optional(positiveInt.check(Schema.isLessThanOrEqualTo(1000))),
+})
+const editorOpen = Schema.Struct({
+  ...editorFile.fields, line: editorPosition, column: editorPosition, endLine: editorPosition, endColumn: editorPosition, preserveFocus: flag,
+})
 const clickArgs = Schema.Struct({ tabId, ref, x: Schema.optional(coordinate), y: Schema.optional(coordinate),
   button: Schema.optional(Schema.Literals(['left', 'middle', 'right'])), double: flag, fast: flag,
 }).check(Schema.makeFilter(args => args.ref !== undefined ? args.x === undefined && args.y === undefined : args.x !== undefined && args.y !== undefined))
@@ -199,10 +214,20 @@ function collaborationTools(call: Collaborate) {
   ]
 }
 
-function desktopTools({ git, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
+function desktopTools({ git, editor, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
   const { cwd } = scope
   const child = scope.isChild || scope.isSubagent
   const tools = []
+  if (editor) {
+    tools.push(tool('apex_editor_context', 'Read the active VS Code file, cursor, selection, open tabs and workspace folders for this project.',
+      noArgs, () => editor.context(cwd), READ_ONLY))
+    tools.push(tool('apex_editor_read', 'Read the live VS Code buffer including unsaved edits. Defaults to the active file. Lines start at 1.',
+      editorRead, args => editor.read(cwd, args), READ_ONLY))
+    tools.push(tool('apex_editor_diagnostics', 'Read VS Code errors and warnings for a file. Defaults to the active editor.',
+      editorFile, args => editor.diagnostics(cwd, args), READ_ONLY))
+    tools.push(tool('apex_editor_open', 'Open a file in VS Code and reveal a range. Lines and columns start at 1.',
+      editorOpen, args => editor.open(cwd, args), SAFE_ACTION))
+  }
   if (orchestrator && !child) {
     // A blocking wait must return before the engine's MCP client abandons the call,
     // or the parent loses the taskId while the child keeps running.

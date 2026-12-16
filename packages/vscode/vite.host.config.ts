@@ -7,10 +7,9 @@ export default defineConfig({
   build: {
     ssr: resolve(__dirname, 'src/extension.ts'),
     outDir: 'dist',
-    emptyOutDir: false,
-    target: 'node20',
-    minify: false,
-    sourcemap: true,
+    emptyOutDir: true,
+    target: 'node18',
+    minify: 'esbuild',
     rollupOptions: {
       external: (id) => id === 'vscode' || isBuiltin(id),
       output: { format: 'cjs', entryFileNames: 'extension.js', inlineDynamicImports: true },

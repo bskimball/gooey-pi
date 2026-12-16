@@ -515,6 +515,50 @@ describe('broad project root authorization', () => {
 })
 
 describe('ProjectService file listing', () => {
+  async function editableFile() {
+    const { root, service, store } = setup()
+    const path = 'edit.txt'
+    writeFileSync(join(root, path), 'original content')
+    const now = new Date().toISOString()
+    await store.update((state) => {
+      state.projects.push({ id: 'project', harness: 'pi', name: 'Project', path: root, folders: [root], primaryFolder: root, pinned: false, createdAt: now, lastOpenedAt: now, folderIdentities: identities(root) })
+    })
+    const { revision } = await service.readTextFile(root, path)
+    return { root, service, path, revision }
+  }
+
+  it('saves UTF-8 text and returns the new revision for the next save', async () => {
+    const { root, service, path, revision } = await editableFile()
+    const text = 'new \u2603\r\n'
+    const saved = await service.writeTextFile(root, path, text, revision)
+    expect(saved).toEqual({ path, revision: expect.any(String) })
+    expect(saved.revision).not.toBe(revision)
+    expect(await filesystem.readFile(join(root, path), 'utf8')).toBe(text)
+    expect(await service.readTextFile(root, path)).toMatchObject(saved)
+    await service.writeTextFile(root, path, '', saved.revision)
+    expect(await filesystem.readFile(join(root, path), 'utf8')).toBe('')
+  })
+
+  it('preserves external edits when saving a stale revision', async () => {
+    const { root, service, path, revision } = await editableFile()
+    writeFileSync(join(root, path), 'external')
+    await expect(service.writeTextFile(root, path, 'overwrite', revision)).rejects.toThrow(/changed on disk/)
+    expect(await filesystem.readFile(join(root, path), 'utf8')).toBe('external')
+  })
+
+  it('rejects writes outside the workspace through absolute, relative and linked paths', async () => {
+    const { root, service, revision } = await editableFile()
+    const outside = join(root, '..', 'outside')
+    mkdirSync(outside)
+    const file = join(outside, 'secret.txt')
+    writeFileSync(file, 'private')
+    symlinkSync(outside, join(root, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    for (const path of [file, '../outside/secret.txt', 'escape/secret.txt']) {
+      await expect(service.writeTextFile(root, path, 'overwrite', revision)).rejects.toThrow(/outside/)
+    }
+    expect(await filesystem.readFile(file, 'utf8')).toBe('private')
+  })
+
   it('reads authorized current UTF-8 text with explicit truncation and rejects escaped or binary paths', async () => {
     const { root, service, store } = setup()
     const outside = join(root, '..', 'outside'); mkdirSync(outside)
@@ -527,7 +571,7 @@ describe('ProjectService file listing', () => {
     writeFileSync(join(root, 'large.txt'), `${'a'.repeat(MAX_WORKSPACE_TEXT_BYTES - 1)}😀tail`)
     await expect(service.readTextFile(root, 'src/current.txt')).rejects.toThrow(/not inside an added/)
     await store.update((state) => { state.projects.push({ id: 'project', harness: 'pi', name: 'Project', path: root, folders: [root], primaryFolder: root, pinned: false, createdAt: new Date().toISOString(), lastOpenedAt: new Date().toISOString(), folderIdentities: identities(root) }) })
-    expect(await service.readTextFile(root, 'src/current.txt')).toEqual({ path: 'src/current.txt', text: 'first\nsecond ☃\n', truncated: false })
+    expect(await service.readTextFile(root, 'src/current.txt')).toEqual({ path: 'src/current.txt', text: 'first\nsecond ☃\n', truncated: false, revision: expect.any(String) })
     writeFileSync(join(root, 'src', 'current.txt'), '\uFEFFupdated\r\n')
     expect((await service.readTextFile(root, 'src/current.txt')).text).toBe('\uFEFFupdated\r\n')
     await expect(service.readTextFile(root, '../outside/secret.txt')).rejects.toThrow(/outside the active workspace/)

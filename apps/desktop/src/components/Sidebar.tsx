@@ -7,7 +7,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
-  Archive, Stack, CalendarDots, CaretDown, CaretRight, Check, ChatCircleDots, Code, Copy, DotsThree, Folder, FolderPlus,
+  Archive, Stack, CalendarDots, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, Folder, FolderPlus,
   FunnelSimple, Gauge, Lightning, MagnifyingGlass, NotePencil, Package, PushPin, Robot, SidebarLeft, Trash, X,
 } from './icons'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -129,7 +129,6 @@ export interface SidebarProps {
   onArchiveSession(session: SessionRecord): Promise<void>
   /** Sessions held by another live Apex app, keyed by session file path. */
   runtimeOwners?: ReadonlyMap<string, RuntimeOwnerView>
-  onContinueInVsCode?(session: SessionRecord): void
   onOpenSessionInHarness?(session: SessionRecord, targetHarness: HarnessId): void
   finishedSessions?: ReadonlySet<string>
   taskActionPending?: boolean
@@ -230,7 +229,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onContinueInVsCode, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const handoffAttentionCount = useHandoffAttentionCount()
   const totalActivityCount = activityAlertCount + handoffAttentionCount
   const totalActivityUrgent = activityAlertUrgent || handoffAttentionCount > 0
@@ -658,12 +657,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                             </ApexButton>
                                           )
                                         })() : null}
-                                        {onContinueInVsCode && !session.filePath.startsWith('native://') && session.harness !== 'native' && !runtimeOwners?.has(session.filePath) ? <button
-                                          type="button"
-                                          disabled={sessionRunning || effectiveStatus === 'waiting'}
-                                          title={sessionRunning || effectiveStatus === 'waiting' ? 'Stop the current run before continuing in VS Code.' : 'Move this session to VS Code. You can close Desktop afterward.'}
-                                          onClick={() => { setSessionMenu(null); onContinueInVsCode(session) }}
-                                        ><Code size={12}/> Continue in VS Code</button> : null}
                                         {activeSessionId === session.id && onOpenSideConversation ? sideConversations?.map((side, index) => <button key={side.sessionFile} type="button" disabled={taskActionPending} onClick={() => { setSessionMenu(null); onOpenSideConversation(side.sessionFile) }}><ChatCircleDots size={12} /> Open side conversation {index + 1}</button>) : null}
                                       </SidebarRowMenu> : null}</AnimatePresence>
                                     </>
@@ -729,7 +722,6 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.onRenameSession === next.onRenameSession
     && previous.onArchiveSession === next.onArchiveSession
     && previous.runtimeOwners === next.runtimeOwners
-    && previous.onContinueInVsCode === next.onContinueInVsCode
     && previous.onOpenSessionInHarness === next.onOpenSessionInHarness
     && previous.finishedSessions === next.finishedSessions
     && previous.taskActionPending === next.taskActionPending

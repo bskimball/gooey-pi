@@ -3,14 +3,15 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, File, FileCode, GitBranch, Sparkle } from '../icons'
+import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, Code, File, FileCode, GitBranch, Sparkle } from '../icons'
 import { AnimatePresence } from 'motion/react'
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSplitDiffRows, parseUnifiedDiffWithLineNumbers, type EnrichedDiffLine } from '@/lib/word-diff'
 import { DiffModeToggle, DiffWords, type DiffMode } from '../transcript/edit-diff'
 import { useMachine } from '@xstate/react'
 import { errorMessage } from '@/lib/errors'
-import type { GitStatus } from '@/types/api'
+import type { EditorActions } from './editorPanelMachine'
+import type { GitStatus, HarnessId } from '@/types/api'
 import { boundLines } from '@/lib/render-bounds'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
@@ -159,7 +160,7 @@ const DiffView = memo(function DiffView({ text, path, scope, mode }: { text: str
   </ContextExcerpt>
 })
 
-export function ChangesPanel({ cwd, git, readOnly = false, onGrantProject, onRefreshGit }: { cwd?: string; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }) {
+export function ChangesPanel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, git, readOnly = false, onGrantProject, onRefreshGit }: EditorActions & { cwd?: string; harness?: HarnessId; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }) {
   const [mode, setMode] = useState<DiffMode>('unified')
   const [snapshot, send] = useMachine(changesPanelMachine, {
     input: { initialSelectedPath: git.files[0]?.path },
@@ -173,6 +174,10 @@ export function ChangesPanel({ cwd, git, readOnly = false, onGrantProject, onRef
   const nextRequestIdRef = useRef(0)
   const visibleFiles = git.files.filter((file) => scope === 'staged' ? file.staged : !file.staged)
   const activeSelectedPath = visibleFiles.some((file) => file.path === selectedPath) ? selectedPath : undefined
+
+  const target = cwd && activeSelectedPath ? {
+    root: cwd, path: activeSelectedPath, fullPath: `${cwd.replace(/[\\/]$/, '')}/${activeSelectedPath}`, harness,
+  } : undefined
 
   useEffect(() => {
     if (!visibleFiles.some((file) => file.path === selectedPath)) {
@@ -309,6 +314,8 @@ export function ChangesPanel({ cwd, git, readOnly = false, onGrantProject, onRef
               <div {...stylex.props(styles.diffPath)}><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>
               {!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}
               <div {...stylex.props(styles.diffActions)}>
+                {target && onOpenInEditor && <IconButton size="small" label="Open in Editor" onClick={() => onOpenInEditor(target)}><FileCode size={13} /></IconButton>}
+                {target && onOpenInVsCode && <IconButton size="small" label="Open in VS Code" onClick={() => onOpenInVsCode(target.fullPath)}><Code size={13} /></IconButton>}
                 <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', [selectedPath])}>
                   {scope === 'staged' ? 'Unstage' : 'Stage'}
                 </ApexButton>

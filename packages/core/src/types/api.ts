@@ -59,7 +59,7 @@ export interface ApexExtensionApi {
 export type ThemeMode = 'system' | 'light' | 'dark'
 export const WORKSPACE_VIEWS = ['session', 'projects', 'activity', 'scheduled', 'plugins', 'settings', 'quota'] as const
 export type WorkspaceView = (typeof WORKSPACE_VIEWS)[number]
-export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'design', 'files'] as const
+export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'design', 'files', 'editor'] as const
 export type InspectorTab = (typeof INSPECTOR_TABS)[number]
 
 export interface DesktopUiLayoutSnapshot {
@@ -1321,7 +1321,46 @@ export interface McpHubTestResult {
   error?: string
 }
 
+export interface EditorBridgeWindowState {
+  windowId: string
+  appName: string
+  workspaceFolders: Array<{ name: string; path: string }>
+  activeFile: {
+    path: string
+    relativePath: string
+    languageId: string
+    dirty: boolean
+    line: number
+    column: number
+    selection?: { startLine: number; endLine: number }
+  } | null
+  tabCount: number
+  updatedAt: string
+}
+
+export interface EditorBridgeState {
+  connected: boolean
+  matchingWindow: EditorBridgeWindowState | null
+  windows: EditorBridgeWindowState[]
+}
+
+export interface EditorBridgeAskEvent {
+  path: string
+  relativePath: string
+  root: string
+  languageId: string
+  startLine: number
+  endLine: number
+  selection: string
+  prompt?: string
+}
+
 export interface ApexApi {
+  editorBridge: {
+    getState(cwd?: string): Promise<EditorBridgeState>
+    onStateChanged(listener: (state: EditorBridgeState) => void): () => void
+    onAsk(listener: (event: EditorBridgeAskEvent) => void): () => void
+  }
   handoffs?: HandoffApi
   quota: {
     getOverview(): Promise<QuotaOverview>
@@ -1348,7 +1387,20 @@ export interface ApexApi {
     onAlert?(callback: (alert: CoordinatorAlertEvent) => void): () => void
     onOpenAlert?(callback: (payload: CoordinatorOpenAlertPayload) => void): () => void
   }
-  app: { getMeta(): Promise<AppMeta>; refreshHarnesses(): Promise<{ meta: AppMeta; settings: AppSettings }>; openExternal(url: string): Promise<boolean>; revealPath(path: string): Promise<boolean>; openInVsCode(path: string, line?: number): Promise<boolean>; resolveBrowserSource(cwd: string, hint: BrowserSourceHint): Promise<BrowserSourceResult>; readWorkspaceImage(cwd: string, path: string): Promise<PromptImage>; popupMenu(menu: ApplicationMenuName, x: number, y: number): Promise<boolean>; prepareInspectorWindow(): Promise<string>; setTitleBarTheme(theme: Exclude<ThemeMode, 'system'>): Promise<boolean>; onOpenSettings(callback: () => void): () => void; /** Absolute path of a dropped or picked file; empty for clipboard data that never existed on disk. */ pathForFile(file: File): string }
+  app: {
+    getMeta(): Promise<AppMeta>
+    refreshHarnesses(): Promise<{ meta: AppMeta; settings: AppSettings }>
+    openExternal(url: string): Promise<boolean>
+    revealPath(path: string): Promise<boolean>
+    openInVsCode(path: string, line?: number, column?: number): Promise<boolean>
+    resolveBrowserSource(cwd: string, hint: BrowserSourceHint): Promise<BrowserSourceResult>
+    readWorkspaceImage(cwd: string, path: string): Promise<PromptImage>
+    popupMenu(menu: ApplicationMenuName, x: number, y: number): Promise<boolean>
+    prepareInspectorWindow(): Promise<string>
+    setTitleBarTheme(theme: Exclude<ThemeMode, 'system'>): Promise<boolean>
+    onOpenSettings(callback: () => void): () => void
+    /** Absolute path of a dropped or picked file; empty for clipboard data that never existed on disk. */ pathForFile(file: File): string
+  }
   updates: {
     getState(): Promise<AppUpdateState>
     check(): Promise<AppUpdateState>
@@ -1358,7 +1410,8 @@ export interface ApexApi {
   projects: {
     list(harness?: HarnessId): Promise<ProjectRecord[]>
     listFiles(root: string, harness?: HarnessId): Promise<ProjectFileListing>
-    readTextFile(root: string, path: string, harness?: HarnessId): Promise<{ path: string; text: string; truncated: boolean }>
+    readTextFile(root: string, path: string, harness?: HarnessId): Promise<{ path: string; text: string; truncated: boolean; revision: string }>
+    writeTextFile(root: string, path: string, text: string, expectedRevision: string, harness?: HarnessId): Promise<{ path: string; revision: string }>
     listCheckouts(projectId: string, harness?: HarnessId): Promise<CheckoutCatalog>
     executeCheckout(projectId: string, action: CheckoutAction, harness?: HarnessId): Promise<CheckoutChangeResult>
     add(harness?: HarnessId): Promise<ProjectRecord | null>
@@ -1392,7 +1445,6 @@ export interface ApexApi {
     /** Other live Apex apps (VS Code windows, other desktop instances) and the sessions their Pi runtimes hold. */
     runtimeOwners(): Promise<RuntimeOwnerView[]>
     /** Transfers an idle session to VS Code by default; attach keeps Desktop's runtime running. */
-    continueInVsCode(filePath: string, mode?: 'transfer' | 'attach'): Promise<void>
     /** Opens (or clones with transcript continuity) a session in either Pi or Native mode. */
     openInHarness(filePath: string, targetHarness: HarnessId, engine?: NativeExternalEngineId): Promise<SessionRecord>
   }

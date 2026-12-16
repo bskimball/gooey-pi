@@ -273,7 +273,7 @@ describe('archived activity cleanup', () => {
     const confirm = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((button) => button.textContent?.trim() === 'Clear chat')!
     await act(async () => confirm.click())
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
-    expect(reset).toHaveBeenCalledWith(undefined)
+    expect(reset).toHaveBeenCalledWith(undefined, 'pi')
     await vi.waitFor(() => expect(container.textContent).not.toContain('Old conversation'))
     expect(clearButton()).toBeUndefined()
   })

@@ -15,10 +15,9 @@ const allTargets = [
   ['extensions', 'tsconfig.extensions.json'],
   ['browser-agent', 'tsconfig.browser-agent.json'],
   ['vscode', 'packages/vscode/tsconfig.json'],
-  ['vscode-webview', 'packages/vscode/webview/tsconfig.json'],
 ]
 
-const targets = vscodeOnly ? allTargets.filter(([label]) => label === 'vscode' || label === 'vscode-webview') : allTargets
+const targets = vscodeOnly ? allTargets.filter(([label]) => label === 'vscode') : allTargets
 
 mkdirSync(resolve(root, 'node_modules/.cache/tsc'), { recursive: true })
 

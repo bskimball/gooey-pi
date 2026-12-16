@@ -25,9 +25,9 @@ export async function revealPath(app: ShellApi, path: string): Promise<string | 
   }
 }
 
-export async function openInVsCode(app: Pick<ApexApi['app'], 'openInVsCode'>, path: string): Promise<string | null> {
+export async function openInVsCode(app: Pick<ApexApi['app'], 'openInVsCode'>, path: string, line?: number, column?: number): Promise<string | null> {
   try {
-    return await app.openInVsCode(path) ? null : `Apex could not open ${path} in VS Code. Is VS Code installed?`
+    return await app.openInVsCode(path, line, column) ? null : `Apex could not open ${path} in VS Code. Is VS Code installed?`
   } catch (error) {
     return errorMessage(error)
   }

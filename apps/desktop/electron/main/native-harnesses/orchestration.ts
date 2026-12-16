@@ -17,7 +17,7 @@ For another model, provider or isolated worktree, always call apex_orchestrator_
 For parallel tasks use wait:false then apex_task_wait with taskId or taskIds. Never poll with sleep or apex_task_status. Stop unused tasks with apex_task_cancel.
 For MCP server add/update/test/enable/disable/remove, call apex_mcp_manage directly (stdio or Streamable HTTP; global by default, project for project-only). Ask only for missing URL, command or key. Discover and use global/project MCP Hub tools via apex_mcp_search → apex_mcp_describe → apex_mcp_call.
 - For visual designs, prototypes or artboards, use apex_design_list to find the workspace root. Keep HTML artboards (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) and relative assets together in one .apex/designs/<slug>/ folder. Call apex_design_open when asked to show the Design tab. Use apex_design_status for selection and pins, apex_design_export for HTML/PNG/PDF, apex_design_clear_pins to clear feedback and apex_design_close to close the view.
-- Use apex_browser_* to inspect and interact with Apex Browser and Preview tabs, apex_terminal_read for the active terminal, and apex_desktop_ui_get / apex_desktop_ui_set for Apex layout and tabs.`
+- Use apex_browser_* for Browser/Preview tabs, apex_editor_* for a connected VS Code window, apex_terminal_read for the active terminal, and apex_desktop_ui_get / apex_desktop_ui_set for Apex layout.`
 }
 
 export function nativeCapabilities({ providers, models }: ApexModelCatalog) {

@@ -15,6 +15,7 @@ import type { DesignWorkspaceApi } from "@/hooks/useDesignWorkspace";
 import type {
 	AgentBrowserTabRecord,
 	AutomationScheduleRecord,
+	EditorBridgeState,
 	GitStatus,
 	HarnessId,
 	InspectorTab,
@@ -29,6 +30,9 @@ import { ArrowsInSimple, ArrowsOutSimple, SidebarRight } from "./icons";
 import { BrowserPanel } from "./inspector/BrowserPanel";
 import { ChangesPanel } from "./inspector/ChangesPanel";
 import { DesignPanel } from "./inspector/design/DesignPanel";
+import { useMachine } from "@xstate/react";
+import { EditorPanel } from "./inspector/EditorPanel";
+import { editorPanelMachine, type EditorActions, type EditorActor, type EditorRequest } from "./inspector/editorPanelMachine";
 import { FilesPanel } from "./inspector/FilesPanel";
 import { SpecialistsPanel } from "./inspector/SpecialistsPanel";
 import { SummaryPanel } from "./inspector/SummaryPanel";
@@ -41,7 +45,10 @@ import { InspectorWindowButton } from "./InspectorWindow";
 import { InspectorShell } from "./InspectorShell";
 import { useInstantMotion } from "./ContentMotion";
 
-export interface InspectorProps {
+export interface InspectorProps extends EditorActions {
+	editorBridge?: EditorBridgeState;
+	editorFileRequest?: EditorRequest | null;
+	onEditorFileRequestHandled?(id: number): void;
 	platform?: NodeJS.Platform;
 	homeDir?: string;
 	activeTab: InspectorTab;
@@ -140,8 +147,30 @@ function SlidePane({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivEl
 }
 
 /** Memoized so streaming transcript updates (which this component no longer consumes outside the Summary tab) do not re-render the inspector shell. */
-export const Inspector = memo(function Inspector({
+export const Inspector = memo(function Inspector(props: InspectorProps) {
+	const { editorFileRequest, onEditorFileRequestHandled, project, harness, cwd } = props;
+	const [, sendEditor, editor] = useMachine(editorPanelMachine);
+	const editorHarness = project?.harness ?? harness ?? "pi";
+	const projectKey = JSON.stringify([editorHarness, project?.id, cwd ?? project?.primaryFolder]);
+	useLayoutEffect(() => {
+		sendEditor({ type: "SYNC_PROJECT", projectKey });
+	}, [projectKey, sendEditor]);
+	useLayoutEffect(() => {
+		if (!editorFileRequest) return;
+		sendEditor({ type: "OPEN_FILE", file: editorFileRequest });
+		onEditorFileRequestHandled?.(editorFileRequest.id);
+	}, [editorFileRequest, onEditorFileRequestHandled, sendEditor]);
+
+	return <InspectorContent {...props} editor={editor} />;
+});
+
+// Only the editor subscribes to buffer changes inside this memoized shell.
+const InspectorContent = memo(function InspectorContent({
 	activeTab,
+	editorBridge,
+	editor,
+	onOpenInEditor,
+	onOpenInVsCode,
 	openTabs: controlledTabs,
 	onTabChange,
 	onCloseTab,
@@ -188,7 +217,8 @@ export const Inspector = memo(function Inspector({
 	platform = "darwin",
 	homeDir,
 	trackedSpecialists,
-}: InspectorProps) {
+}: InspectorProps & { editor: EditorActor }) {
+	const editorHarness = project?.harness ?? harness ?? "pi";
 	// Standalone inspectors control only the selection. Keep their strip in sync
 	// on the same render, including when a story changes activeTab externally.
 	const [localTabs, setLocalTabs] = useState(initialInspectorTabs);
@@ -351,7 +381,10 @@ export const Inspector = memo(function Inspector({
 						{activeTab === "changes" ? (
 							<ChangesPanel
 								key={cwd ?? "no-workspace"}
-								cwd={cwd}
+								cwd={cwd ?? project?.primaryFolder}
+								harness={editorHarness}
+								onOpenInEditor={onOpenInEditor}
+								onOpenInVsCode={onOpenInVsCode}
 								git={git}
 								readOnly={project?.readOnly === true}
 								onGrantProject={onGrantProject}
@@ -360,11 +393,25 @@ export const Inspector = memo(function Inspector({
 						) : null}
 						{activeTab === "files" ? (
 							<FilesPanel
+								onOpenInEditor={onOpenInEditor}
+								onOpenInVsCode={onOpenInVsCode}
 								project={project}
 								git={git}
 								platform={platform}
 								onOpen={handleOpenFile}
 								onReveal={onRevealPath}
+							/>
+						) : null}
+						{activeTab === "editor" ? (
+							<EditorPanel
+								actor={editor}
+								project={project}
+								harness={editorHarness}
+								cwd={cwd}
+								editorBridge={editorBridge}
+								onOpenInEditor={onOpenInEditor}
+								onOpenInVsCode={onOpenInVsCode}
+								onBrowse={() => onTabChange("files")}
 							/>
 						) : null}
 						{activeTab === "design" && design ? (

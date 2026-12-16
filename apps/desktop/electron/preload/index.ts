@@ -73,12 +73,17 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 let nextCoordinatorOpen = 0;
 
 const api: ApexApi = {
+	editorBridge: {
+		getState: (cwd) => invoke("editor-bridge:state", cwd),
+		onStateChanged: (callback) => subscribe("editor-bridge:state", callback),
+		onAsk: (callback) => subscribe("editor-bridge:ask", callback),
+	},
 	app: {
 		getMeta: () => invoke("app:get-meta"),
 		refreshHarnesses: () => invoke("app:refresh-harnesses"),
 		openExternal: (url) => invoke("app:open-external", url),
 		revealPath: (path) => invoke("app:reveal-path", path),
-		openInVsCode: (path, line) => line === undefined ? invoke("app:open-in-vscode", path) : invoke("app:open-in-vscode", path, line),
+		openInVsCode: (...args) => invoke("app:open-in-vscode", ...args),
 		resolveBrowserSource: (cwd, hint) => invoke("app:resolve-browser-source", cwd, hint),
 		readWorkspaceImage: (cwd, path) => invoke("app:read-workspace-image", cwd, path),
 		popupMenu: (menu, x, y) => invoke("app:popup-menu", menu, x, y),
@@ -117,6 +122,8 @@ const api: ApexApi = {
 		list: (harness) => invoke("projects:list", harness),
 		listFiles: (root, harness) => invoke("projects:list-files", root, harness),
 		readTextFile: (root, path, harness) => invoke("projects:read-text-file", root, path, harness),
+		writeTextFile: (root, path, text, expectedRevision, harness) =>
+			invoke("projects:write-text-file", root, path, text, expectedRevision, harness),
 		listCheckouts: (projectId, harness) =>
 			invoke("projects:list-checkouts", projectId, harness),
 		executeCheckout: (projectId, action, harness) =>
@@ -185,8 +192,6 @@ const api: ApexApi = {
 		onChanged: (callback) =>
 			subscribe<SessionChangeEvent>("sessions:changed", callback),
 		runtimeOwners: () => invoke("sessions:runtime-owners"),
-		continueInVsCode: (filePath, mode) =>
-			invoke("sessions:continue-in-vscode", filePath, mode),
 		openInHarness: (filePath, targetHarness, engine) =>
 			invoke("sessions:open-in-harness", filePath, targetHarness, engine),
 	},
