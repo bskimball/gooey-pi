@@ -41,10 +41,18 @@ export function buildAutocompletePrompt({ path, language, prefix, suffix }: Edit
 }
 
 function overlap(left: string, right: string) {
-  for (let size = Math.min(left.length, right.length); size > 0; size--) {
-    if (left.endsWith(right.slice(0, size))) return size
+  const size = Math.min(left.length, right.length)
+  if (!size) return 0
+  // KMP failure links over the only prefix that can overlap the left suffix.
+  const failure = new Uint32Array(size)
+  function advance(matched: number, character: string) {
+    while (matched > 0 && right[matched] !== character) matched = failure[matched - 1]
+    return right[matched] === character ? matched + 1 : matched
   }
-  return 0
+  for (let i = 1; i < size; i++) failure[i] = advance(failure[i - 1], right[i])
+  let matched = 0
+  for (let i = left.length - size; i < left.length; i++) matched = advance(matched, left[i])
+  return matched
 }
 
 export function cleanCompletionText(raw: string, prefix: string, suffix: string) {

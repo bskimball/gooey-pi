@@ -99,6 +99,7 @@ const decodeRuff = Schema.decodeUnknownSync(
   Schema.Array(
     Schema.Struct({
       message: Schema.String,
+      severity: Schema.optional(Schema.String),
       location: ruffPosition,
       end_location: ruffPosition,
     }),
@@ -108,7 +109,7 @@ const decodeRuff = Schema.decodeUnknownSync(
 export function parseRuffDiagnostics(value: unknown): EditorDiagnostic[] {
   return decodeRuff(payload(value))
     .slice(0, limit)
-    .map((item) => diagnostic(item.message, 'error', 'ruff', { line: item.location.row, column: item.location.column }, { line: item.end_location.row, column: item.end_location.column }))
+    .map((item) => diagnostic(item.message, item.severity ?? 'error', 'ruff', { line: item.location.row, column: item.location.column }, { line: item.end_location.row, column: item.end_location.column }))
 }
 
 const decodeBiome = Schema.decodeUnknownSync(
@@ -145,12 +146,20 @@ function bytePositions(bytes: Buffer) {
 }
 
 export function parseBiomeDiagnostics(value: unknown, sourceText: Buffer | string = ''): EditorDiagnostic[] {
-  const fromFile = bytePositions(Buffer.isBuffer(sourceText) ? sourceText : Buffer.from(sourceText))
+  const positions = new Map<string | Buffer, ReturnType<typeof bytePositions>>()
+  function positionsFor(text: string | Buffer) {
+    let lookup = positions.get(text)
+    if (!lookup) {
+      lookup = bytePositions(Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8'))
+      positions.set(text, lookup)
+    }
+    return lookup
+  }
   return decodeBiome(payload(value))
     .diagnostics.slice(0, limit)
     .map((item) => {
       const { span, sourceCode } = item.location
-      const positionAt = sourceCode ? bytePositions(Buffer.from(sourceCode)) : fromFile
+      const positionAt = positionsFor(sourceCode || sourceText)
       return diagnostic(item.description, item.severity, 'biome', positionAt(span?.[0] ?? 0), span ? positionAt(span[1]) : undefined)
     })
 }

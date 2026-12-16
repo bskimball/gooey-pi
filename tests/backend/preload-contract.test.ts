@@ -60,6 +60,7 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   ['projects', 'renamePath', 'projects:rename-path', ['/repo', 'src/old.ts', 'src/new.ts', 'omp']],
   ['projects', 'deletePath', 'projects:delete-path', ['/repo', 'src/old.ts', 'omp']],
   ['projects', 'readTextFile', 'projects:read-text-file', ['/repo', 'src/file.ts', 'omp']],
+  ['projects', 'readTextFile', 'projects:read-text-file', ['/repo', 'src/file.ts', 'omp', { maxBytes: 2097152 }]],
   ['projects', 'listCheckouts', 'projects:list-checkouts', ['project-id', 'omp']],
   ['projects', 'executeCheckout', 'projects:execute-checkout', ['project-id', { strategy: 'branch', operation: 'switch', branch: 'feature' }, 'omp']],
   ['projects', 'add', 'projects:add', ['omp']],

@@ -885,8 +885,8 @@ export class ProjectService {
     })
   }
 
-  readTextFile(root: unknown, path: unknown) {
-    return readWorkspaceText(this, root, path)
+  readTextFile(root: unknown, path: unknown, options?: unknown) {
+    return readWorkspaceText(this, root, path, options)
   }
 
   writeTextFile(root: unknown, path: unknown, text: unknown, expectedRevision: unknown) {

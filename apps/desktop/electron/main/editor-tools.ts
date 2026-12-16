@@ -8,12 +8,12 @@ import type { EditorBridgeServer } from './editor-bridge'
 import { mapVsCodeDiagnostics, parseBiomeDiagnostics, parseEslintDiagnostics, parseOxlintDiagnostics, parseRuffDiagnostics } from './editor-diagnostics'
 import { runProcess } from './process-utils'
 import type { ProjectService } from './projects'
+import { MAX_EDITOR_TEXT_BYTES } from './workspace-text'
 
 export { mapVsCodeDiagnostics, parseBiomeDiagnostics, parseEslintDiagnostics, parseOxlintDiagnostics, parseRuffDiagnostics }
 
 type Projects = Pick<ProjectService, 'authorizeReadOnlyCwd'>
 type Bridge = Pick<EditorBridgeServer, 'getState' | 'editorRequest'>
-const maxTextBytes = 2 * 1024 * 1024
 const decodeText = Schema.decodeUnknownSync(Schema.String)
 const decodePath = Schema.decodeUnknownSync(
   Schema.NonEmptyString.check(
@@ -36,8 +36,9 @@ async function workspaceFile(projects: Projects, rootValue: unknown, pathValue: 
   })
   const target = entry ? await realpath(candidate) : join(await realpath(dirname(candidate)), basename(candidate))
   if (!isPathWithin(root, target)) throw new Error('File path resolves outside the active workspace')
-  if (entry && !(await stat(target)).isFile()) throw new Error('File path is not a regular file')
-  return { root, target, extension: extname(target).toLowerCase(), exists: !!entry }
+  const info = entry ? await stat(target, { bigint: true }) : null
+  if (info && !info.isFile()) throw new Error('File path is not a regular file')
+  return { root, target, extension: extname(target).toLowerCase(), info }
 }
 
 const nodeEntries = {
@@ -50,6 +51,26 @@ const nodeEntries = {
 type LocalTool = keyof typeof nodeEntries
 const windows = process.platform === 'win32'
 
+type ToolCache<T> = Map<string, { expires: number; lookup: Promise<T | null> }>
+const systemTools: ToolCache<string> = new Map()
+const localTools: ToolCache<{ executable: string } | { script: string }> = new Map()
+
+export function clearEditorToolsCache() {
+  systemTools.clear()
+  localTools.clear()
+}
+
+function cachedTool<T>(cache: ToolCache<T>, key: string, discover: () => Promise<T | null>) {
+  const now = Date.now()
+  const cached = cache.get(key)
+  if (cached && cached.expires > now) return cached.lookup
+  // Bound retained paths even when a workspace visits many distinct directories.
+  if (cache.size >= 1024) cache.clear()
+  const lookup = discover()
+  cache.set(key, { expires: now + 15_000, lookup })
+  return lookup
+}
+
 async function available(file: string) {
   try {
     await access(file, constants.X_OK)
@@ -60,30 +81,41 @@ async function available(file: string) {
 }
 
 // Resolve PATH explicitly so Windows never searches the workspace for node.exe or a system tool.
-async function systemExecutable(name: string) {
-  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
-    if (!isAbsolute(directory)) continue
-    const file = join(directory, windows ? name + '.exe' : name)
-    if (await available(file)) return file
+function systemExecutable(name: string) {
+  const path = process.env.PATH ?? ''
+  return cachedTool(systemTools, JSON.stringify([path, name]), async () => {
+    for (const directory of path.split(delimiter)) {
+      if (!isAbsolute(directory)) continue
+      const file = join(directory, windows ? name + '.exe' : name)
+      if (await available(file)) return file
+    }
+    return null
+  })
+}
+
+async function discoverLocalTool(dir: string, name: LocalTool) {
+  const modules = join(dir, 'node_modules')
+  const bin = join(modules, '.bin', name)
+  const file = windows ? bin + '.exe' : bin
+  if (await available(file)) return { executable: file }
+  if (!windows || !(await available(bin + '.cmd'))) return null
+  // npm's batch shims execute these package entry points. Skip cmd.exe entirely.
+  for (const entry of nodeEntries[name]) {
+    const script = join(modules, entry)
+    if (await available(script)) return { script }
   }
   return null
 }
 
 async function localTool<T extends LocalTool>(root: string, target: string, names: readonly T[]) {
   for (let dir = dirname(target); isPathWithin(root, dir); dir = dirname(dir)) {
-    const modules = join(dir, 'node_modules')
     for (const name of names) {
-      const bin = join(modules, '.bin', name)
-      const file = windows ? bin + '.exe' : bin
-      if (await available(file)) return { name, file, prefix: [] }
-      if (!windows || !(await available(bin + '.cmd'))) continue
-      // npm's batch shims execute these package entry points. Skip cmd.exe entirely.
-      for (const entry of nodeEntries[name]) {
-        const script = join(modules, entry)
-        if (!(await available(script))) continue
-        const node = process.versions.electron ? await systemExecutable('node') : process.execPath
-        if (node) return { name, file: node, prefix: [script] }
-      }
+      const key = JSON.stringify([root, dir, name])
+      const tool = await cachedTool(localTools, key, () => discoverLocalTool(dir, name))
+      if (!tool) continue
+      if ('executable' in tool) return { name, file: tool.executable, prefix: [] }
+      const node = process.versions.electron ? await systemExecutable('node') : process.execPath
+      if (node) return { name, file: node, prefix: [tool.script] }
     }
     if (dir === dirname(dir)) break
   }
@@ -107,7 +139,7 @@ function formatter(root: string, target: string, extension: string) {
 
 export async function formatWorkspaceText(projects: Projects, rootValue: unknown, pathValue: unknown, textValue: unknown): Promise<EditorFormatResult> {
   const text = decodeText(textValue)
-  if (Buffer.byteLength(text) > maxTextBytes) throw new Error('Workspace text exceeds 2 MiB')
+  if (Buffer.byteLength(text) > MAX_EDITOR_TEXT_BYTES) throw new Error('Workspace text exceeds 2 MiB')
   const { root, target, extension } = await workspaceFile(projects, rootValue, pathValue)
   const unchanged = { text, changed: false, formatter: null }
   try {
@@ -133,7 +165,7 @@ async function sourceBytes(target: string) {
   const file = await open(target, 'r')
   try {
     const size = (await file.stat()).size
-    if (size > maxTextBytes) return undefined
+    if (size > MAX_EDITOR_TEXT_BYTES) return undefined
     const buffer = Buffer.alloc(size)
     const { bytesRead } = await file.read(buffer)
     return bytesRead === size ? buffer : undefined
@@ -142,8 +174,27 @@ async function sourceBytes(target: string) {
   }
 }
 
+type WorkspaceFile = Awaited<ReturnType<typeof workspaceFile>>
+const pendingDiagnostics = new Map<string, { bridge?: Bridge; result: Promise<EditorDiagnosticsResult> }>()
+const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ diagnostics: Schema.Array(Schema.Unknown) })))
+
 export async function diagnoseWorkspaceFile(projects: Projects, editorBridge: Bridge | undefined, rootValue: unknown, pathValue: unknown): Promise<EditorDiagnosticsResult> {
-  const { root, target, extension, exists } = await workspaceFile(projects, rootValue, pathValue)
+  const file = await workspaceFile(projects, rootValue, pathValue)
+  const { root, target, info } = file
+  // Authorize each caller independently and never share a check across saves.
+  const key = JSON.stringify([root, target, info && `${info.ino}:${info.mtimeNs}:${info.size}`])
+  const pending = pendingDiagnostics.get(key)
+  if (pending && pending.bridge === editorBridge) return pending.result
+  const result = runDiagnostics(file, editorBridge)
+  pendingDiagnostics.set(key, { bridge: editorBridge, result })
+  try {
+    return await result
+  } finally {
+    if (pendingDiagnostics.get(key)?.result === result) pendingDiagnostics.delete(key)
+  }
+}
+
+async function runDiagnostics({ root, target, extension, info }: WorkspaceFile, editorBridge?: Bridge): Promise<EditorDiagnosticsResult> {
   if (editorBridge) {
     try {
       const state = await editorBridge.getState(root)
@@ -157,7 +208,7 @@ export async function diagnoseWorkspaceFile(projects: Projects, editorBridge: Br
   }
 
   const none: EditorDiagnosticsResult = { source: 'none', diagnostics: [] }
-  if (!exists) return none
+  if (!info) return none
   try {
     const tool = javascript.has(extension) ? await localTool(root, target, ['oxlint', 'biome', 'eslint']) : extension === '.py' ? await systemTool('ruff') : null
     if (!tool) return none
@@ -172,8 +223,10 @@ export async function diagnoseWorkspaceFile(projects: Projects, editorBridge: Br
     if (result.timedOut || result.outputExceeded || (result.code !== 0 && result.code !== 1)) return none
     const source = tool.name
     const parse = { oxlint: parseOxlintDiagnostics, biome: parseBiomeDiagnostics, eslint: parseEslintDiagnostics, ruff: parseRuffDiagnostics }[source]
-    const bytes = source === 'oxlint' || source === 'biome' ? await sourceBytes(target) : undefined
-    const diagnostics = parse(result.stdout, bytes)
+    const byteOffsets = source === 'oxlint' || source === 'biome'
+    const report = byteOffsets && result.stdout.trim() ? decodeReport(result.stdout) : undefined
+    if (byteOffsets && !report?.diagnostics.length) return result.code === 0 ? { source, diagnostics: [] } : none
+    const diagnostics = report ? parse(report, await sourceBytes(target)) : parse(result.stdout)
     return result.code === 1 && !diagnostics.length ? none : { source, diagnostics }
   } catch {
     return none

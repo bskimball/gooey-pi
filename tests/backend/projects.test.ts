@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isBroadProjectRoot, ProjectService } from '../../apps/desktop/electron/main/projects'
 import { discoverProjectScripts } from '../../apps/desktop/electron/main/project-scripts'
-import { MAX_WORKSPACE_TEXT_BYTES } from '../../apps/desktop/electron/main/workspace-text'
+import { MAX_EDITOR_TEXT_BYTES, MAX_WORKSPACE_TEXT_BYTES } from '../../apps/desktop/electron/main/workspace-text'
 import { CheckoutService } from '../../apps/desktop/electron/main/checkouts'
 import { RepositoryUseGate } from '../../apps/desktop/electron/main/repository-use-gate'
 import { JsonStateStore } from '../../apps/desktop/electron/main/store'
@@ -715,6 +715,19 @@ describe('ProjectService file listing', () => {
 
     expect(await filesystem.readFile(join(outside, 'secret.txt'), 'utf8')).toBe('private')
     expect(await filesystem.readFile(join(root, 'keep.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('allows bounded editor reads while keeping the 256 KiB preview default', async () => {
+    const { root, service, store } = setup()
+    await store.update((state) => { state.projects.push({ id: 'project', harness: 'pi', name: 'Project', path: root, folders: [root], primaryFolder: root, pinned: false, createdAt: new Date().toISOString(), lastOpenedAt: new Date().toISOString(), folderIdentities: identities(root) }) })
+    const text = 'a'.repeat(300 * 1024)
+    writeFileSync(join(root, 'editor.ts'), text)
+    expect(await service.readTextFile(root, 'editor.ts')).toMatchObject({ text: text.slice(0, 256 * 1024), truncated: true })
+    expect(await service.readTextFile(root, 'editor.ts', { maxBytes: MAX_EDITOR_TEXT_BYTES })).toMatchObject({ text, truncated: false })
+    expect(await service.readTextFile(root, 'editor.ts', { maxBytes: 1 })).toMatchObject({ text: 'a', truncated: true })
+    for (const maxBytes of [0, -1, 1.5, '1024', null, MAX_EDITOR_TEXT_BYTES + 1]) {
+      await expect(service.readTextFile(root, 'editor.ts', { maxBytes })).rejects.toThrow(/maxBytes/)
+    }
   })
 
   it('reads authorized current UTF-8 text with explicit truncation and rejects escaped or binary paths', async () => {

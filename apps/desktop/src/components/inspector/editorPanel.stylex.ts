@@ -77,7 +77,6 @@ export const styles = stylex.create({
     color: 'var(--apex)',
     fontWeight: 550,
     borderColor: 'var(--border-apex)',
-    pointerEvents: 'none',
     boxShadow: 'none',
   },
   hud: { gap: { default: 5, '@container (max-width: 350px)': 2 }, bottom: 12, height: 28, maxWidth: 'calc(100% - 24px)', fontVariantNumeric: 'tabular-nums' },

@@ -440,6 +440,18 @@ describe('registerIpc verify gate', () => {
     }
   })
 
+  it('forwards optional text read limits after the harness', async () => {
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const readTextFile = vi.fn()
+    stubs.projects = { readTextFile }
+    const read = handlers.get('projects:read-text-file')!
+    await read(event, '/repo', 'file.ts', 'native')
+    await read(event, '/repo', 'file.ts', 'native', { maxBytes: 2097152 })
+    expect(readTextFile.mock.calls).toEqual([['/repo', 'file.ts', undefined], ['/repo', 'file.ts', { maxBytes: 2097152 }]])
+    registration.dispose()
+  })
+
   it('routes project operations to Pi with their arguments intact', async () => {
     const event = fakeEvent()
     registration.authorize(event.sender as never)

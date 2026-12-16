@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { undo } from '@codemirror/commands'
 import { diagnosticCount, forEachDiagnostic, type Diagnostic } from '@codemirror/lint'
 import { EditorView } from '@codemirror/view'
 import { act } from 'react'
@@ -158,6 +159,39 @@ describe('EditorPanel lint diagnostics and formatting', () => {
     expect(writeTextFile).toHaveBeenCalledWith(file.root, file.path, 'const x = 1;\nconst y = 3;\n', 'r1', file.harness)
     expect(editor().state.sliceDoc()).toBe('const x = 1;\nconst y = 3;\n')
     expect(container.querySelector('[aria-label="Unsaved"]')).toBeNull()
+    expect(button('Save').disabled).toBe(true)
+  })
+
+  it.each(['Save', 'Format'])('undoes just the format from %s, preserving the cursor in an unchanged suffix', async (action) => {
+    const draft = 'const a=1\r\nconst b = 2;\r\n'
+    const formatted = 'const a = 1;\r\nconst b = 2;\r\n'
+    formatMock.mockResolvedValueOnce({ text: formatted, changed: true, formatter: 'oxfmt' })
+    readTextFile.mockResolvedValueOnce({ ...disk, text: 'initial\r\n' })
+    await renderEditor()
+    edit(draft)
+    const view = editor()
+    act(() => view.dispatch({ selection: { anchor: view.state.doc.line(2).from + 6 } }))
+    await click(action)
+    expect(view.state.sliceDoc()).toBe(formatted)
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(2).from + 6)
+    act(() => {
+      expect(undo(view)).toBe(true)
+    })
+    expect(view.state.sliceDoc()).toBe(draft)
+    expect(button('Save').disabled).toBe(false)
+  })
+
+  it('restores the original line endings when undoing a format', async () => {
+    const crlf = disk.text.replaceAll('\n', '\r\n')
+    readTextFile.mockResolvedValueOnce({ ...disk, text: crlf })
+    formatMock.mockResolvedValueOnce({ text: disk.text, changed: true, formatter: 'oxfmt' })
+    await renderEditor()
+    await click('Format')
+    expect(editor().state.sliceDoc()).toBe(disk.text)
+    act(() => {
+      expect(undo(editor())).toBe(true)
+    })
+    expect(editor().state.sliceDoc()).toBe(crlf)
     expect(button('Save').disabled).toBe(true)
   })
 
@@ -339,6 +373,22 @@ describe('EditorPanel lint diagnostics and formatting', () => {
     expect(diagnosticsMock).toHaveBeenCalledTimes(3)
     expect(diagnosticCount(editor().state)).toBe(0)
     expect(container.querySelector('[data-diagnostics-source]')).toBeNull()
+  })
+
+  it('lets CodeMirror map existing diagnostics through typing instead of resetting their offsets', async () => {
+    diagnosticsMock.mockResolvedValueOnce({
+      source: 'oxlint',
+      diagnostics: [{ line: 1, column: 7, endLine: 1, endColumn: 8, severity: 'warning', message: 'Unused x' }],
+    })
+    await renderEditor()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EDITOR_DIAGNOSTICS_DEBOUNCE_MS)
+    })
+    const view = editor()
+    act(() => view.dispatch({ changes: { from: 0, insert: 'export ' } }))
+    const offsets: number[] = []
+    forEachDiagnostic(view.state, (_, from) => offsets.push(from))
+    expect(offsets).toEqual([13])
   })
 
   it('jumps to a problem repeatedly and attaches its message with current draft context', async () => {

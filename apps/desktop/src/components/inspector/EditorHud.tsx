@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion } from 'motion/react'
-import { useId, useState } from 'react'
+import { memo, useId, useState } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import { EXCERPT_LIMIT, useTaskWorkflowContext } from '@/lib/task-context'
 import type { EditorDiagnostic, EditorDiagnosticsResult } from '@/types/api'
@@ -14,7 +14,7 @@ interface ProblemsProps {
   diagnostics: readonly EditorDiagnostic[]
   source: EditorDiagnosticsResult['source']
   path: string
-  draftText: string
+  getDraftText(): string
   onJump(problem: EditorDiagnostic): void
 }
 
@@ -22,7 +22,7 @@ function severityStyle(severity: EditorDiagnostic['severity']) {
   return severity === 'error' ? styles.danger : severity === 'warning' ? styles.warning : null
 }
 
-function Problems({ diagnostics, source, path, draftText, onJump }: ProblemsProps) {
+function Problems({ diagnostics, source, path, getDraftText, onJump }: ProblemsProps) {
   const workflow = useTaskWorkflowContext()
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -40,7 +40,7 @@ function Problems({ diagnostics, source, path, draftText, onJump }: ProblemsProp
 
   function ask(problem: EditorDiagnostic) {
     if (!workflow?.sessionFile) return
-    const lines = draftText.split(/\r\n?|\n/)
+    const lines = getDraftText().split(/\r\n?|\n/)
     const line = Math.max(1, Math.min(problem.line, lines.length))
     const start = Math.max(1, line - 2)
     const end = Math.min(lines.length, line + 2)
@@ -120,6 +120,11 @@ function Problems({ diagnostics, source, path, draftText, onJump }: ProblemsProp
 
 interface HudProps extends ProblemsProps {
   selection: EditorSelection
+  lineWrapping: boolean
+  onToggleWrap(): void
+  onGotoLine(): void
+  canAttach: boolean
+  onAttach(): void
   linked: boolean
   switcherId: string
   switcherOpen: boolean
@@ -130,16 +135,39 @@ interface HudProps extends ProblemsProps {
   onToggleEditorAutocomplete?(enabled: boolean): void
 }
 
-export function EditorHud({ selection, linked, switcherId, switcherOpen, onToggleFiles, autocompleteEnabled, autocompleteTitle, modelShortName, onToggleEditorAutocomplete, ...problems }: HudProps) {
+export const EditorHud = memo(function EditorHud({
+  selection,
+  lineWrapping,
+  onToggleWrap,
+  onGotoLine,
+  canAttach,
+  onAttach,
+  linked,
+  switcherId,
+  switcherOpen,
+  onToggleFiles,
+  autocompleteEnabled,
+  autocompleteTitle,
+  modelShortName,
+  onToggleEditorAutocomplete,
+  ...problems
+}: HudProps) {
   const instant = useInstantMotion()
   const { line, column, fromLine, toLine, selectedText } = selection
+  const live = fromLine === toLine ? `Live in Composer · L${fromLine}` : `Live in Composer · L${fromLine}–L${toLine}`
   return (
     <>
       <AnimatePresence initial={false}>
         {selectedText && (
           <motion.span {...stylex.props(styles.capsule, styles.live)} {...arrivalMotionProps(instant, true)} exit={instant ? undefined : { opacity: 0 }}>
             <span {...stylex.props(styles.dot)} />
-            Live in Composer · L{fromLine}–L{toLine}
+            {canAttach ? (
+              <ApexButton compact variant="quiet" xstyle={styles.hudButton} title="Attach selection to chat" onClick={onAttach}>
+                {live}
+              </ApexButton>
+            ) : (
+              live
+            )}
           </motion.span>
         )}
       </AnimatePresence>
@@ -176,8 +204,21 @@ export function EditorHud({ selection, linked, switcherId, switcherOpen, onToggl
           {autocompleteEnabled ? modelShortName : 'Type-ahead off'}
         </ApexButton>
         <span {...stylex.props(styles.separator)} />
-        <span {...stylex.props(styles.meta)}>{selectedText ? `L${fromLine}–${toLine}` : `${line}:${column}`}</span>
+        <ApexButton
+          compact
+          variant="quiet"
+          xstyle={[styles.hudButton, lineWrapping && styles.selected]}
+          aria-label="Toggle word wrap"
+          title="Word wrap"
+          aria-pressed={lineWrapping}
+          onClick={onToggleWrap}
+        >
+          Wrap
+        </ApexButton>
+        <ApexButton compact variant="quiet" xstyle={[styles.hudButton, styles.meta]} aria-label="Go to line" title="Go to line" onClick={onGotoLine}>
+          {selectedText ? `L${fromLine}–${toLine}` : `${line}:${column}`}
+        </ApexButton>
       </motion.div>
     </>
   )
-}
+})

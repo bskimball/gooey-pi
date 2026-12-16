@@ -1476,7 +1476,7 @@ export interface ApexApi {
     onFilesChanged(callback: (event: { root: string }) => void): () => void
     duplicatePath(root: string, path: string, harness?: HarnessId): Promise<{ sourcePath: string; path: string; fullPath: string; type: 'file' | 'directory' }>
     listFiles(root: string, harness?: HarnessId): Promise<ProjectFileListing>
-    readTextFile(root: string, path: string, harness?: HarnessId): Promise<{ path: string; text: string; truncated: boolean; revision: string }>
+    readTextFile(root: string, path: string, harness?: HarnessId, options?: { maxBytes?: number }): Promise<{ path: string; text: string; truncated: boolean; revision: string }>
     writeTextFile(root: string, path: string, text: string, expectedRevision: string, harness?: HarnessId): Promise<{ path: string; revision: string }>
     createFile(root: string, path: string, text?: string, harness?: HarnessId): Promise<{ path: string; fullPath: string; revision: string }>
     createDirectory(root: string, path: string, harness?: HarnessId): Promise<{ path: string; fullPath: string }>

@@ -1,4 +1,5 @@
 import { assign, enqueueActions, fromPromise, setup, type ActorRefFrom, type SnapshotFrom } from 'xstate'
+import { shallowEqual } from '@xstate/react'
 import { errorMessage } from '@/lib/errors'
 import type { EditorDiagnostic, EditorDiagnosticsResult, HarnessId } from '@/types/api'
 
@@ -28,9 +29,12 @@ interface FileContext {
   staleConflict: boolean
   savedNoticeAt?: number
   saveCount: number
+  formatRevision: number
+  resetRevision: number
 }
 
 type FileEvent =
+  | { type: 'EXTERNAL_CHANGE' }
   | { type: 'EDIT'; text: string }
   | { type: 'SAVE'; formatOnSave?: boolean }
   | { type: 'FORMAT' }
@@ -39,14 +43,18 @@ type FileEvent =
 export const isDirty = (buffer: FileContext) => buffer.draftText !== buffer.diskText
 
 function initialFile(file: FileTab): FileContext {
-  return { file, diskText: '', draftText: '', revision: null, truncated: false, error: null, staleConflict: false, saveCount: 0 }
+  return { file, diskText: '', draftText: '', revision: null, truncated: false, error: null, staleConflict: false, saveCount: 0, formatRevision: 0, resetRevision: 0 }
 }
+
+const MAX_EDITOR_TEXT_BYTES = 2 * 1024 * 1024
 
 // Each file owns its pending IPC so switching tabs cannot redirect a completion.
 const fileMachine = setup({
   types: { input: {} as FileTab, context: {} as FileContext, events: {} as FileEvent },
   actors: {
-    read: fromPromise(({ input: { root, path, harness } }: { input: FileTab }) => window.apex.projects.readTextFile(root, path, harness)),
+    read: fromPromise(({ input: { root, path, harness } }: { input: FileTab }) =>
+      window.apex.projects.readTextFile(root, path, harness, { maxBytes: MAX_EDITOR_TEXT_BYTES }),
+    ),
     write: fromPromise(async ({ input }: { input: { context: FileContext; formatOnSave: boolean } }) => {
       const {
         file: { root, path, harness },
@@ -101,7 +109,8 @@ const fileMachine = setup({
         input: ({ context }) => context.file,
         onDone: {
           target: 'ready',
-          actions: assign(({ event: { output } }) => ({
+          actions: assign(({ context, event: { output } }) => ({
+            resetRevision: context.resetRevision + 1,
             diskText: output.text,
             draftText: output.text,
             revision: output.revision,
@@ -113,7 +122,34 @@ const fileMachine = setup({
         onError: { target: 'error', actions: assign({ error: ({ event }) => errorMessage(event.error) }) },
       },
     },
-    ready: {},
+    ready: { on: { EXTERNAL_CHANGE: 'checking' } },
+    checking: {
+      on: {
+        EXTERNAL_CHANGE: { target: 'checking', reenter: true },
+        RETARGET: { target: 'ready', actions: assign({ file: ({ event }) => event.file }) },
+      },
+      invoke: {
+        src: 'read',
+        input: ({ context }) => context.file,
+        onDone: {
+          target: 'ready',
+          actions: assign(({ context, event: { output } }) => {
+            if (context.revision === output.revision) return {}
+            if (isDirty(context)) return { staleConflict: true }
+            return {
+              diskText: output.text,
+              draftText: output.text,
+              revision: output.revision,
+              truncated: output.truncated,
+              resetRevision: context.resetRevision + 1,
+              staleConflict: false,
+              savedNoticeAt: undefined,
+            }
+          }),
+        },
+        onError: 'ready',
+      },
+    },
     saving: {
       entry: assign({ error: null }),
       invoke: {
@@ -127,6 +163,7 @@ const fileMachine = setup({
           actions: assign(({ context, event }) => ({
             diskText: event.output.diskText,
             draftText: context.draftText === event.output.originalDraftText ? event.output.diskText : context.draftText,
+            formatRevision: context.formatRevision + Number(context.draftText === event.output.originalDraftText && context.draftText !== event.output.diskText),
             revision: event.output.revision,
             staleConflict: false,
             savedNoticeAt: Date.now(),
@@ -150,11 +187,12 @@ const fileMachine = setup({
         onDone: {
           target: 'ready',
           actions: assign(({ context, event }) => {
-            if (!event.output.changed || context.draftText !== event.output.originalDraftText) {
+            if (!event.output.changed || event.output.text === context.draftText || context.draftText !== event.output.originalDraftText) {
               return {}
             }
             return {
               draftText: event.output.text,
+              formatRevision: context.formatRevision + 1,
               savedNoticeAt: undefined,
             }
           }),
@@ -180,6 +218,7 @@ const fileMachine = setup({
         target: '.ready',
         actions: assign({
           draftText: ({ context }) => context.diskText,
+          resetRevision: ({ context }) => context.resetRevision + 1,
           error: null,
           savedNoticeAt: undefined,
         }),
@@ -189,27 +228,31 @@ const fileMachine = setup({
 })
 
 type FileSnapshot = SnapshotFrom<typeof fileMachine>
-export type BufferState = FileContext & { status: FileSnapshot['value'] }
+export type BufferState = FileContext & { status: Exclude<FileSnapshot['value'], 'checking'> }
 interface PanelContext {
   projectKey: string
   openFiles: FileTab[]
   activeId: string | null
   buffers: Record<string, BufferState>
   actors: Record<string, ActorRefFrom<typeof fileMachine>>
+  pendingCloseId: string | null
   notice: string | null
 }
 
 type PanelEvent =
   | { type: 'OPEN_FILE'; file: EditorTarget }
-  | { type: 'SELECT_TAB' | 'CLOSE_TAB'; id: string }
+  | { type: 'EXTERNAL_CHANGE'; root: string }
+  | { type: 'CANCEL_CLOSE_TAB' | 'CONFIRM_DISCARD_CLOSE' }
+  | { type: 'CONFIRM_SAVE_CLOSE'; formatOnSave?: boolean }
+  | { type: 'SELECT_TAB' | 'CLOSE_TAB' | 'REQUEST_CLOSE_TAB'; id: string }
   | { type: 'SYNC_PROJECT'; projectKey: string }
   | { type: 'PATH_RENAMED'; root: string; oldPath: string; newPath: string }
   | { type: 'PATH_DELETED'; root: string; path: string }
   | { type: `xstate.snapshot.${string}`; snapshot: FileSnapshot }
-  | (FileEvent & { id: string })
+  | (Exclude<FileEvent, { type: 'EXTERNAL_CHANGE' }> & { id: string })
 
 function emptyPanel(projectKey: string): PanelContext {
-  return { projectKey, openFiles: [], activeId: null, buffers: {}, actors: {}, notice: null }
+  return { projectKey, pendingCloseId: null, openFiles: [], activeId: null, buffers: {}, actors: {}, notice: null }
 }
 
 function canClose(buffer: BufferState) {
@@ -224,7 +267,7 @@ function withoutFile(context: PanelContext, id: string) {
   const index = context.openFiles.findIndex((file) => file.id === id)
   const openFiles = context.openFiles.filter((file) => file.id !== id)
   const activeId = context.activeId === id ? ((openFiles[index] ?? openFiles[index - 1])?.id ?? null) : context.activeId
-  return { actors, buffers, openFiles, activeId, notice: null }
+  return { actors, buffers, openFiles, activeId, pendingCloseId: context.pendingCloseId === id ? null : context.pendingCloseId, notice: null }
 }
 
 export const editorPanelMachine = setup({
@@ -275,11 +318,50 @@ export const editorPanelMachine = setup({
       }),
     },
     'xstate.snapshot.*': {
-      actions: assign(({ context, event }) => {
-        const { context: buffer, value: status } = event.snapshot
+      actions: enqueueActions(({ context, event, enqueue }) => {
+        const { context: buffer, value } = event.snapshot
         const id = buffer.file.id
-        if (context.actors[id]?.id !== event.type.slice('xstate.snapshot.'.length)) return {}
-        return { buffers: { ...context.buffers, [id]: { ...buffer, status } } }
+        if (context.actors[id]?.id !== event.type.slice('xstate.snapshot.'.length)) return
+        const previous = context.buffers[id]
+        const status = value === 'checking' ? 'ready' : value
+        if (context.pendingCloseId === id && buffer.saveCount > previous.saveCount && !isDirty(buffer)) {
+          enqueue.stopChild(context.actors[id])
+          enqueue.assign(withoutFile(context, id))
+          return
+        }
+        const next = { ...buffer, status }
+        if (previous.status === status && previous.draftText === next.draftText && shallowEqual(previous, next)) return
+        enqueue.assign({ buffers: { ...context.buffers, [id]: next } })
+      }),
+    },
+    EXTERNAL_CHANGE: {
+      actions: enqueueActions(({ context, event, enqueue }) => {
+        for (const file of context.openFiles) {
+          if (file.root === event.root) enqueue.sendTo(context.actors[file.id], { type: 'EXTERNAL_CHANGE' })
+        }
+      }),
+    },
+    REQUEST_CLOSE_TAB: {
+      actions: enqueueActions(({ context, event, enqueue }) => {
+        const buffer = context.buffers[event.id]
+        if (!buffer || buffer.status === 'saving' || buffer.status === 'formatting') return
+        if (isDirty(buffer)) enqueue.assign({ pendingCloseId: event.id })
+        else enqueue.raise({ type: 'CLOSE_TAB', id: event.id })
+      }),
+    },
+    CANCEL_CLOSE_TAB: { actions: assign({ pendingCloseId: null }) },
+    CONFIRM_DISCARD_CLOSE: {
+      actions: enqueueActions(({ context, enqueue }) => {
+        const id = context.pendingCloseId
+        if (!id || context.buffers[id].status === 'saving' || context.buffers[id].status === 'formatting') return
+        enqueue.stopChild(context.actors[id])
+        enqueue.assign(withoutFile(context, id))
+      }),
+    },
+    CONFIRM_SAVE_CLOSE: {
+      actions: enqueueActions(({ context, event, enqueue }) => {
+        const id = context.pendingCloseId
+        if (id) enqueue.sendTo(context.actors[id], { type: 'SAVE', formatOnSave: event.formatOnSave })
       }),
     },
     SELECT_TAB: {
@@ -300,6 +382,7 @@ export const editorPanelMachine = setup({
         const actors = { ...context.actors }
         const buffers = { ...context.buffers }
         let activeId = context.activeId
+        let pendingCloseId = context.pendingCloseId
         const openFiles = context.openFiles.map((tab) => {
           if (tab.root !== event.root) return tab
           if (tab.path !== event.oldPath && !tab.path.startsWith(prefix)) return tab
@@ -319,20 +402,19 @@ export const editorPanelMachine = setup({
             buffers[nextId] = { ...buffer, file: nextFile }
           }
           if (activeId === tab.id) activeId = nextId
+          if (pendingCloseId === tab.id) pendingCloseId = nextId
           changed = true
           return nextFile
         })
         if (changed) {
-          enqueue.assign({ openFiles, actors, buffers, activeId })
+          enqueue.assign({ openFiles, actors, buffers, activeId, pendingCloseId })
         }
       }),
     },
     PATH_DELETED: {
       actions: enqueueActions(({ context, event, enqueue }) => {
         const prefix = `${event.path}/`
-        const matching = context.openFiles.filter(
-          (tab) => tab.root === event.root && (tab.path === event.path || tab.path.startsWith(prefix)),
-        )
+        const matching = context.openFiles.filter((tab) => tab.root === event.root && (tab.path === event.path || tab.path.startsWith(prefix)))
         if (!matching.length) return
         const deletedIds = new Set(matching.map((tab) => tab.id))
         const actors = { ...context.actors }
@@ -348,7 +430,8 @@ export const editorPanelMachine = setup({
           const oldIndex = context.openFiles.findIndex((tab) => tab.id === activeId)
           activeId = (openFiles[oldIndex] ?? openFiles[oldIndex - 1])?.id ?? null
         }
-        enqueue.assign({ openFiles, actors, buffers, activeId, notice: null })
+        const pendingCloseId = context.pendingCloseId && deletedIds.has(context.pendingCloseId) ? null : context.pendingCloseId
+        enqueue.assign({ openFiles, actors, buffers, activeId, pendingCloseId, notice: null })
       }),
     },
     EDIT: { actions: 'forward' },
@@ -375,9 +458,7 @@ interface DiagnosticsContext {
   diagnostics: readonly EditorDiagnostic[]
 }
 
-type DiagnosticsEvent =
-  | ({ type: 'SCHEDULE' } & DiagnosticsTarget)
-  | { type: 'CLEAR' }
+type DiagnosticsEvent = ({ type: 'SCHEDULE' } & DiagnosticsTarget) | { type: 'CLEAR' }
 
 export const editorDiagnosticsMachine = setup({
   types: {

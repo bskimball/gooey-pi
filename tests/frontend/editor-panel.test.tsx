@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -54,6 +55,22 @@ async function menuAction(label: string) {
   const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => entry.textContent?.includes(label))
   if (!item) throw new Error(`Missing menu item "${label}"`)
   await act(async () => item.click())
+}
+
+async function modalAction(label: string) {
+  const dialog = document.querySelector('dialog')
+  expect(dialog?.textContent).toContain('Unsaved changes')
+  const action = [...dialog!.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
+  expect(action?.disabled).toBe(false)
+  await act(async () => action!.click())
+}
+
+async function filterFiles(query: string) {
+  const field = container.querySelector<HTMLInputElement>('input[placeholder="Filter files…"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, query)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
 }
 
 function editor() {
@@ -127,7 +144,7 @@ describe('EditorPanel with editorPanelMachine', () => {
 
   it('reads the workspace file and displays its relative path and disk contents', async () => {
     await renderEditor()
-    expect(readTextFile).toHaveBeenCalledWith(file.root, file.path, file.harness)
+    expect(readTextFile).toHaveBeenCalledWith(file.root, file.path, file.harness, { maxBytes: 2 * 1024 * 1024 })
     expect(container.querySelector(`[title="${file.fullPath}"]`)?.textContent).toBe(file.path)
     expect(editor().state.sliceDoc()).toBe(disk.text)
     expect(button('Save').disabled).toBe(true)
@@ -236,10 +253,10 @@ describe('EditorPanel with editorPanelMachine', () => {
     expect(button('Switch file: two.txt').textContent).toContain('2')
     await click('Switch file: two.txt')
     expect(button(other.path).getAttribute('aria-pressed')).toBe('true')
-    expect(button(`Close ${file.path}`).disabled).toBe(true)
-    await act(async () => {
-      document.body.click()
-    })
+    expect(button(`Close ${file.path}`).disabled).toBe(false)
+    await click(`Close ${file.path}`)
+    await modalAction('Cancel')
+    expect(document.querySelector('dialog')).toBeNull()
     expect(container.querySelector('[aria-label="File switcher"]')).toBeNull()
     edit('second draft')
     await click('Switch file: two.txt')
@@ -250,6 +267,152 @@ describe('EditorPanel with editorPanelMachine', () => {
     expect(editor().state.sliceDoc()).toBe('second draft')
     expect(readTextFile).toHaveBeenCalledTimes(2)
     expect(writeTextFile).not.toHaveBeenCalled()
+  })
+
+  it('confirms closing a dirty background tab without losing the active file', async () => {
+    const { actor, onOpenInEditor } = await renderEditor()
+    edit('draft')
+    await act(async () => onOpenInEditor({ ...file, path: 'two.txt', fullPath: '/repo/two.txt' }))
+    await click('Switch file: two.txt')
+    await click('Close src/one.txt')
+    await modalAction('Discard changes')
+    expect(writeTextFile).not.toHaveBeenCalled()
+    expect(actor.getSnapshot().context.openFiles.map((tab) => tab.path)).toEqual(['two.txt'])
+    expect(editor().state.sliceDoc()).toBe(disk.text)
+  })
+
+  it('keeps a failed save open and closes only once the draft is saved', async () => {
+    await renderEditor()
+    edit('draft')
+    writeTextFile.mockRejectedValueOnce(new Error('Write failed'))
+    await click('Switch file: src/one.txt')
+    await click('Close src/one.txt')
+    await modalAction('Save & close')
+    expect(document.querySelector('dialog')?.textContent).toContain('Write failed')
+    expect(editor().state.sliceDoc()).toBe('draft')
+    await modalAction('Save & close')
+    expect(writeTextFile).toHaveBeenLastCalledWith(file.root, file.path, 'draft', disk.revision, file.harness)
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(container.textContent).toContain('No file open')
+  })
+
+  it('restores per-file history and scroll and reconfigures a renamed tab in the same view', async () => {
+    const { actor, onOpenInEditor } = await renderEditor()
+    const view = editor()
+    edit('original draft')
+    view.scrollDOM.scrollTop = 52
+    await act(async () => onOpenInEditor({ ...file, path: 'two.txt', fullPath: '/repo/two.txt' }))
+    edit('other draft')
+    await click('Switch file: two.txt')
+    await click(file.path)
+    expect(editor()).toBe(view)
+    expect(view.scrollDOM.scrollTop).toBe(52)
+    await act(async () => actor.send({ type: 'PATH_RENAMED', root: file.root, oldPath: file.path, newPath: 'one.ts' }))
+    expect(editor()).toBe(view)
+    expect(view.contentDOM.getAttribute('aria-label')).toBe('one.ts')
+    expect(view.scrollDOM.scrollTop).toBe(52)
+    act(() => {
+      expect(undo(view)).toBe(true)
+    })
+    expect(view.state.sliceDoc()).toBe(disk.text)
+    expect(button('Save').disabled).toBe(true)
+    await click('Switch file: one.ts')
+    await click('two.txt')
+    expect(view.state.sliceDoc()).toBe('other draft')
+    act(() => {
+      expect(undo(view)).toBe(true)
+    })
+    expect(view.state.sliceDoc()).toBe(disk.text)
+  })
+
+  it('retains history when the Files panel renames a file while the Editor panel is unmounted', async () => {
+    const { actor, onBrowse } = await renderEditor()
+    edit('draft')
+    await act(async () => root.render(null))
+    actor.send({ type: 'PATH_RENAMED', root: file.root, oldPath: file.path, newPath: 'renamed.txt' })
+    await act(async () => root.render(<EditorPanel actor={actor} harness={file.harness} onBrowse={onBrowse} />))
+    expect(editor().state.sliceDoc()).toBe('draft')
+    act(() => {
+      expect(undo(editor())).toBe(true)
+    })
+    expect(editor().state.sliceDoc()).toBe(disk.text)
+    expect(button('Save').disabled).toBe(true)
+    edit('after rename')
+    await click('Save')
+    expect(writeTextFile).toHaveBeenCalledWith(file.root, 'renamed.txt', 'after rename', disk.revision, file.harness)
+  })
+
+  it('watches open roots, silently refreshes clean files and warns before saving dirty files', async () => {
+    const unsubscribe = vi.fn()
+    const watchFiles = vi.fn().mockResolvedValue(true)
+    const unwatchFiles = vi.fn().mockResolvedValue(true)
+    const onFilesChanged = vi.fn<ApexApi['projects']['onFilesChanged']>().mockReturnValue(unsubscribe)
+    Object.assign(window.apex.projects, { watchFiles, unwatchFiles, onFilesChanged })
+    await renderEditor()
+    const view = editor()
+    expect(watchFiles).toHaveBeenCalledWith([file.root], file.harness)
+    const notify = onFilesChanged.mock.calls[0][0]
+    await act(async () => notify({ root: '/unrelated' }))
+    expect(readTextFile).toHaveBeenCalledTimes(1)
+    readTextFile.mockResolvedValueOnce({ ...disk, revision: 'r2', text: 'updated' })
+    await act(async () => notify({ root: file.root }))
+    expect(editor()).toBe(view)
+    expect(view.state.sliceDoc()).toBe('updated')
+    expect(button('Save').disabled).toBe(true)
+    edit('draft')
+    readTextFile.mockResolvedValueOnce({ ...disk, revision: 'r2', text: 'updated' })
+    await act(async () => notify({ root: file.root }))
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    readTextFile.mockResolvedValueOnce({ ...disk, revision: 'r3', text: 'another update' })
+    await act(async () => notify({ root: file.root }))
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('File changed on disk')
+    expect(button('Save').disabled).toBe(true)
+    expect(view.state.sliceDoc()).toBe('draft')
+    expect(writeTextFile).not.toHaveBeenCalled()
+    await act(async () => root.render(null))
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(unwatchFiles).toHaveBeenCalledOnce()
+  })
+
+  it('watches each root once and checks only the affected background buffers', async () => {
+    const watchFiles = vi.fn().mockResolvedValue(true)
+    const onFilesChanged = vi.fn<ApexApi['projects']['onFilesChanged']>().mockReturnValue(vi.fn())
+    Object.assign(window.apex.projects, { watchFiles, onFilesChanged })
+    const { onOpenInEditor } = await renderEditor()
+    edit('local')
+    await act(async () => onOpenInEditor({ ...file, path: 'two.txt', fullPath: '/repo/two.txt' }))
+    expect(watchFiles).toHaveBeenCalledOnce()
+    await act(async () => onOpenInEditor({ ...file, root: '/workspace', path: 'third.txt', fullPath: '/workspace/third.txt' }))
+    expect(watchFiles).toHaveBeenLastCalledWith(['/repo', '/workspace'], file.harness)
+    readTextFile.mockClear().mockResolvedValue({ ...disk, revision: 'r2', text: 'remote' })
+    const notify = onFilesChanged.mock.calls.at(-1)![0]
+    await act(async () => notify({ root: file.root }))
+    expect(readTextFile).toHaveBeenCalledTimes(2)
+    expect(readTextFile).toHaveBeenCalledWith(file.root, file.path, file.harness, { maxBytes: 2 * 1024 * 1024 })
+    expect(readTextFile).toHaveBeenCalledWith(file.root, 'two.txt', file.harness, { maxBytes: 2 * 1024 * 1024 })
+    expect(editor().state.sliceDoc()).toBe(disk.text)
+    await click('Switch file: third.txt')
+    await click('two.txt')
+    expect(editor().state.sliceDoc()).toBe('remote')
+    await click('Switch file: two.txt')
+    await click(file.path)
+    expect(editor().state.sliceDoc()).toBe('local')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('File changed on disk')
+  })
+
+  it('opens find and replace and go-to-line, and toggles wrapping without replacing the view', async () => {
+    await renderEditor()
+    const view = editor()
+    expect(view.dom.querySelector('.cm-foldGutter')).toBeTruthy()
+    await click('Toggle word wrap')
+    expect(view.contentDOM.classList.contains('cm-lineWrapping')).toBe(true)
+    await click('Toggle word wrap')
+    expect(view.contentDOM.classList.contains('cm-lineWrapping')).toBe(false)
+    await menuAction('Find & replace')
+    expect(view.dom.querySelector('input[name="search"]')).toBeTruthy()
+    expect(view.dom.querySelector('input[name="replace"]')).toBeTruthy()
+    await click('Go to line')
+    expect(view.dom.querySelector('input[name="line"]')).toBeTruthy()
   })
 
   it('opens the full path in VS Code at the one-based cursor line and column', async () => {
@@ -266,7 +429,7 @@ describe('EditorPanel with editorPanelMachine', () => {
     await menuAction('Attach excerpt to chat')
     expect(attach).toHaveBeenCalledWith({ ...excerpt, range: 'L1-L3', text: 'one\ntwo\nthree' })
     act(() => editor().dispatch({ selection: { anchor: 4, head: 11 } }))
-    await menuAction('Attach excerpt to chat')
+    await click('Live in Composer · L2–L3')
     expect(attach).toHaveBeenLastCalledWith({ ...excerpt, range: 'L2-L3', text: 'two\nthr' })
   })
 
@@ -365,6 +528,12 @@ describe('EditorPanel with editorPanelMachine', () => {
     await click('VS Code')
     expect(container.textContent).toContain('Live in VS Code')
     expect(container.querySelectorAll('[aria-label="Open src/one.txt from VS Code"]')).toHaveLength(1)
+    await filterFiles('sOne')
+    expect(container.querySelector('button[aria-label="src/one.txt"]')).toBeTruthy()
+    expect(container.querySelector('[aria-label="Open two.txt from VS Code"]')).toBeNull()
+    await filterFiles('TwT')
+    expect(container.querySelector('button[aria-label="src/one.txt"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Open src/one.txt from VS Code"]')).toBeNull()
     await click('Open two.txt from VS Code')
     expect(onOpenInEditor).toHaveBeenLastCalledWith({ ...file, path: 'two.txt', fullPath: '/repo/two.txt' })
   })

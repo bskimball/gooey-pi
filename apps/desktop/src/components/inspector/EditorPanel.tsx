@@ -1,8 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
 import { Banner } from '@astryxdesign/core/Banner'
-import { useMachine, useSelector } from '@xstate/react'
+import { shallowEqual, useMachine, useSelector } from '@xstate/react'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
-import { lazy, Suspense, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence } from 'motion/react'
+import { lazy, Suspense, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import { EDITOR_SELECTION_MAX_CHARS, type EditorSelectionContext } from '@/lib/editor-context'
 import { EXCERPT_LIMIT, useTaskWorkflowContext } from '@/lib/task-context'
@@ -11,8 +12,8 @@ import { InspectorWindowContext } from '../InspectorWindow'
 import { Code, DotsThree, FileCode, MagicWand } from '../icons'
 import { EditorFileSwitcher, VsCodeFiles, type LiveFiles } from './EditorFileSwitcher'
 import { EditorHud } from './EditorHud'
-import { ApexButton, EmptyState, IconButton } from '../ui'
-import type { CodeEditorAutocomplete, EditorSelection } from './CodeEditor'
+import { ApexButton, EmptyState, IconButton, Modal } from '../ui'
+import type { CodeEditorAutocomplete, CodeEditorHandle, EditorSelection } from './CodeEditor'
 import { editorDiagnosticsMachine, isDirty, type BufferState, type EditorActor, type EditorActions, type EditorTarget } from './editorPanelMachine'
 import { linkedTarget } from './linkedTarget'
 import { styles } from './editorPanel.stylex'
@@ -120,10 +121,28 @@ const loading = (
 
 export function EditorPanel(props: EditorProps) {
   const { actor, editorBridge, onOpenInEditor, onBrowse } = props
-  const { activeId, buffers, openFiles, notice } = useSelector(actor, (snapshot) => snapshot.context)
+  const openFiles = useSelector(actor, ({ context }) => context.openFiles)
+  const activeId = useSelector(actor, ({ context }) => context.activeId)
+  const notice = useSelector(actor, ({ context }) => context.notice)
+  const pending = useSelector(actor, ({ context }) => (context.pendingCloseId ? context.buffers[context.pendingCloseId] : null))
+  const cancelClose = () => actor.send({ type: 'CANCEL_CLOSE_TAB' })
   const active = openFiles.find((file) => file.id === activeId)
   const linked = editorBridge?.matchingWindow
   const { project, cwd, harness } = props
+  const watchKey = useMemo(() => [...new Set(openFiles.map(({ root }) => root))].sort().join('\0'), [openFiles])
+  useEffect(() => {
+    const api = window.apex?.projects
+    if (!watchKey || !api?.onFilesChanged || !api?.watchFiles) return
+    const roots = watchKey.split('\0')
+    const unsubscribe = api.onFilesChanged(({ root }) => {
+      if (roots.includes(root)) actor.send({ type: 'EXTERNAL_CHANGE', root })
+    })
+    void api.watchFiles(roots, harness)?.catch(() => undefined)
+    return () => {
+      unsubscribe?.()
+      void api.unwatchFiles?.()?.catch(() => undefined)
+    }
+  }, [actor, watchKey, harness])
   const targets = useMemo(() => {
     const files = new Map<string, EditorTarget>()
     for (const candidate of [linked?.activeFile, ...(linked?.openFiles ?? [])]) {
@@ -132,15 +151,18 @@ export function EditorPanel(props: EditorProps) {
     }
     return files
   }, [linked, project, cwd, harness])
-  const live: LiveFiles = {
-    targets: Array.from(targets.values()),
-    open: (file) => (onOpenInEditor ? onOpenInEditor(file) : actor.send({ type: 'OPEN_FILE', file })),
-  }
+  const live = useMemo<LiveFiles>(
+    () => ({
+      targets: Array.from(targets.values()),
+      open: (file) => (onOpenInEditor ? onOpenInEditor(file) : actor.send({ type: 'OPEN_FILE', file })),
+    }),
+    [actor, targets, onOpenInEditor],
+  )
   const current = linked?.activeFile && targets.get(linked.activeFile.path)
   return (
     <div {...stylex.props(styles.panel)}>
       {active ? (
-        <FileEditor key={active.id} {...props} live={live} file={active} buffer={buffers[active.id]} />
+        <FileEditor {...props} live={live} file={active} />
       ) : (
         <EmptyState
           icon={<FileCode size={24} />}
@@ -158,8 +180,48 @@ export function EditorPanel(props: EditorProps) {
         </EmptyState>
       )}
       {notice && <Banner status="warning" title={notice} />}
+      <AnimatePresence initial={false}>
+        {pending && <CloseDialog key="unsaved" actor={actor} buffer={pending} readOnly={props.project?.readOnly} formatOnSave={props.editorFormatOnSave} onCancel={cancelClose} />}
+      </AnimatePresence>
     </div>
   )
+}
+
+function CloseDialog({ actor, buffer, readOnly, formatOnSave, onCancel }: { actor: EditorActor; buffer: BufferState; readOnly?: boolean; formatOnSave?: boolean; onCancel(): void }) {
+  const busy = buffer.status === 'saving' || buffer.status === 'formatting'
+  return (
+    <Modal
+      title="Unsaved changes"
+      onClose={onCancel}
+      footer={
+        <>
+          <ApexButton variant="quiet" onClick={onCancel}>
+            Cancel
+          </ApexButton>
+          <ApexButton disabled={busy} onClick={() => actor.send({ type: 'CONFIRM_DISCARD_CLOSE' })}>
+            Discard changes
+          </ApexButton>
+          <ApexButton variant="primary" disabled={busy || readOnly || buffer.staleConflict || !isDirty(buffer)} onClick={() => actor.send({ type: 'CONFIRM_SAVE_CLOSE', formatOnSave })}>
+            Save &amp; close
+          </ApexButton>
+        </>
+      }
+    >
+      <p>
+        Save changes to <strong>{buffer.file.path}</strong> before closing?
+      </p>
+      {(buffer.staleConflict || buffer.error) && <Banner status="error" role="alert" title={buffer.staleConflict ? 'File changed on disk.' : (buffer.error ?? '')} />}
+    </Modal>
+  )
+}
+
+function lineCount(text: string) {
+  let count = 1
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 10 || (code === 13 && text.charCodeAt(i + 1) !== 10)) count++
+  }
+  return count
 }
 
 function FileEditor({
@@ -171,20 +233,26 @@ function FileEditor({
   project,
   onOpenInVsCode,
   onSelectionChange,
-  buffer,
   editorAutocompleteEnabled,
   editorAutocompleteModels,
   editorAutocompleteEngine,
   editorFormatOnSave,
   onToggleEditorAutocomplete,
-}: EditorProps & { live: LiveFiles; file: EditorTarget & { id: string }; buffer: BufferState }) {
+}: EditorProps & { live: LiveFiles; file: EditorTarget & { id: string } }) {
   const { id, path } = file
+  const buffer = useSelector(actor, ({ context }) => context.buffers[id])
+  const tabKey = useSelector(actor, ({ context }) => context.actors[id])
+  const editor = useRef<CodeEditorHandle>(null)
+  const [lineWrapping, setLineWrapping] = useState(false)
+  const toggleWrap = useStableCallback(() => setLineWrapping((wrap) => !wrap))
+  const gotoLine = useStableCallback(() => editor.current?.openGotoLine())
   const { popup } = useContext(InspectorWindowContext)
   const switcherId = useId()
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const closeSwitcher = useStableCallback(() => setSwitcherOpen(false))
-  const toggleFiles = () => setSwitcherOpen((open) => !open)
+  const toggleFiles = useStableCallback(() => setSwitcherOpen((open) => !open))
   const [jump, setJump] = useState<{ file: EditorTarget; line: number; column: number }>()
+  const jumpToProblem = useStableCallback(({ line, column }: { line: number; column: number }) => setJump({ file, line, column }))
   const workflow = useTaskWorkflowContext()
   const [selection, setSelection] = useState<EditorSelection>({ fromLine: 1, toLine: 1, line: 1, column: 1, selectedText: '' })
   const [diagnosticsSnapshot, sendDiagnostics] = useMachine(editorDiagnosticsMachine)
@@ -193,23 +261,27 @@ function FileEditor({
   const reportSelectionChange = useStableCallback((next: EditorSelectionContext | null) => {
     onSelectionChange?.(next)
   })
-  const handleSelection = useStableCallback((next: EditorSelection) => {
-    setSelection(next)
-    if (next.selectedText) {
-      hasEmittedSelectionRef.current = true
-      reportSelectionChange({
-        path: file.path,
-        fullPath: file.fullPath,
-        startLine: next.fromLine,
-        endLine: next.toLine,
-        text: next.selectedText.slice(0, EDITOR_SELECTION_MAX_CHARS),
-        truncated: next.selectedText.length > EDITOR_SELECTION_MAX_CHARS,
-      })
-    } else if (hasEmittedSelectionRef.current) {
-      hasEmittedSelectionRef.current = false
-      reportSelectionChange(null)
-    }
-  })
+  const handleSelection = useCallback(
+    (next: EditorSelection, restored?: boolean) => {
+      setSelection((previous) => (shallowEqual(previous, next) ? previous : next))
+      if (restored) return
+      if (next.selectedText) {
+        hasEmittedSelectionRef.current = true
+        reportSelectionChange({
+          path: file.path,
+          fullPath: file.fullPath,
+          startLine: next.fromLine,
+          endLine: next.toLine,
+          text: next.selectedText.slice(0, EDITOR_SELECTION_MAX_CHARS),
+          truncated: next.selectedText.length > EDITOR_SELECTION_MAX_CHARS,
+        })
+      } else if (hasEmittedSelectionRef.current) {
+        hasEmittedSelectionRef.current = false
+        reportSelectionChange(null)
+      }
+    },
+    [file, reportSelectionChange],
+  )
   useLayoutEffect(
     () => () => {
       if (hasEmittedSelectionRef.current) {
@@ -217,9 +289,10 @@ function FileEditor({
         reportSelectionChange(null)
       }
     },
-    [reportSelectionChange],
+    [reportSelectionChange, tabKey],
   )
   const { status, draftText, error, staleConflict, truncated, revision, saveCount } = buffer
+  const getDraftText = useStableCallback(() => draftText)
   const dirty = isDirty(buffer)
   const saving = status === 'saving'
   const formatting = status === 'formatting'
@@ -230,12 +303,15 @@ function FileEditor({
   const diagnosticsReady = Boolean(revision) && status !== 'loading'
   const linkedUpdatedAt = editorBridge?.matchingWindow?.updatedAt
   useEffect(() => {
+    sendDiagnostics({ type: 'CLEAR' })
+  }, [id, sendDiagnostics])
+  useEffect(() => {
     if (!diagnosticsReady) {
       sendDiagnostics({ type: 'CLEAR' })
       return
     }
     sendDiagnostics({ type: 'SCHEDULE', root: file.root, path: file.path, harness: file.harness })
-  }, [diagnosticsReady, file.root, file.path, file.harness, saveCount, linkedUpdatedAt, sendDiagnostics])
+  }, [diagnosticsReady, file.root, file.path, file.harness, revision, saveCount, linkedUpdatedAt, sendDiagnostics])
   const autocompleteEnabled = editorAutocompleteEnabled ?? true
   const autocompleteEngine: NativeExternalEngineId = editorAutocompleteEngine ?? 'codex-app-server'
   const autocompleteModels = editorAutocompleteModels ?? DEFAULT_EDITOR_AUTOCOMPLETE_MODELS
@@ -269,66 +345,75 @@ function FileEditor({
     }),
     [autocompleteEnabled, autocompleteEngine, file.root, path, readOnly],
   )
-  const save = () => {
+  const save = useStableCallback(() => {
     if (canSave) actor.send({ type: 'SAVE', id, formatOnSave })
-  }
-  const format = () => {
+  })
+  const format = useStableCallback(() => {
     if (canFormat) actor.send({ type: 'FORMAT', id })
-  }
+  })
   const label =
     status === 'loading' ? 'Loading…' : saving ? 'Saving…' : formatting ? 'Formatting…' : truncated ? 'Read-only (truncated)' : !revision ? '' : readOnly ? 'Read-only' : dirty ? 'Unsaved' : 'Saved'
   const text = selection.selectedText || draftText
-  const attach = () => {
-    const range = selection.selectedText ? `L${selection.fromLine}-L${selection.toLine}` : `L1-L${draftText.split(/\r\n?|\n/).length}`
+  const attach = useStableCallback(() => {
+    const range = selection.selectedText ? `L${selection.fromLine}-L${selection.toLine}` : `L1-L${lineCount(draftText)}`
     workflow?.attach({ source: 'Editor', path, range, text, sessionFile: workflow.sessionFile })
-  }
+  })
   const attachHint = !workflow?.sessionFile ? 'Open a chat to attach code' : text.length > EXCERPT_LIMIT ? 'Select at most 32,768 characters' : undefined
+  const canAttach = !attachHint && /\S/.test(text)
   const busy = saving || formatting || status === 'loading'
-  const discard = () => actor.send({ type: 'DISCARD', id })
+  const discard = useStableCallback(() => actor.send({ type: 'DISCARD', id }))
+  const openInVsCode = useStableCallback(() => onOpenInVsCode?.(file.fullPath, selection.line, selection.column))
+  const actions = useMemo(
+    () => (
+      <div {...stylex.props(styles.actions)}>
+        {dirty && (
+          <ApexButton variant="quiet" compact xstyle={styles.action} disabled={busy} onClick={discard}>
+            Discard
+          </ApexButton>
+        )}
+        <ApexButton compact variant={dirty ? 'primary' : 'quiet'} xstyle={styles.action} disabled={!canSave} title="Save (Ctrl/Cmd+S)" onClick={save}>
+          Save
+        </ApexButton>
+        <IconButton xstyle={styles.icon} size="small" label="Format" disabled={!canFormat} title="Format file (Shift+Alt+F)" onClick={format}>
+          <MagicWand size={14} />
+        </IconButton>
+        {onOpenInVsCode && (
+          <IconButton xstyle={styles.icon} size="small" label="Open in VS Code" onClick={openInVsCode}>
+            <Code size={14} />
+          </IconButton>
+        )}
+        <DropdownMenu
+          key={popup ? 'detached' : 'docked'}
+          presentation="popover"
+          placement="below"
+          alignment="end"
+          menuWidth={210}
+          renderTrigger={(trigger) => (
+            <IconButton {...trigger} xstyle={styles.icon} onPointerDown={popup ? undefined : trigger.onPointerDown} label="More actions" size="small">
+              <DotsThree size={16} />
+            </IconButton>
+          )}
+          items={[
+            dirty
+              ? { id: 'discard', label: 'Discard changes', isDisabled: busy, onClick: discard }
+              : { id: 'close', label: 'Close file', isDisabled: saving || formatting, onClick: () => actor.send({ type: 'CLOSE_TAB', id }) },
+            { id: 'find', label: 'Find & replace', isDisabled: !revision, onClick: () => editor.current?.openSearch() },
+            { id: 'attach', label: 'Attach excerpt to chat', description: attachHint, isDisabled: !canAttach, onClick: attach },
+            { id: 'browse', label: 'Browse Files', onClick: onBrowse },
+          ]}
+        />
+      </div>
+    ),
+    [actor, id, popup, dirty, busy, saving, formatting, canSave, canFormat, revision, attachHint, canAttach, save, format, discard, attach, onBrowse, onOpenInVsCode, openInVsCode],
+  )
   return (
     <>
       <div {...stylex.props(styles.header)}>
-        <EditorFileSwitcher actor={actor} live={live} file={file} id={switcherId} open={switcherOpen} onToggle={toggleFiles} onClose={closeSwitcher} onBrowse={onBrowse} />
+        <EditorFileSwitcher actor={actor} dirty={dirty} live={live} file={file} id={switcherId} open={switcherOpen} onToggle={toggleFiles} onClose={closeSwitcher} onBrowse={onBrowse} />
         <span role="status" {...stylex.props(styles.status, (label === 'Saved' || label === 'Unsaved') && styles.hidden)}>
           {label}
         </span>
-        <div {...stylex.props(styles.actions)}>
-          {dirty && (
-            <ApexButton variant="quiet" compact xstyle={styles.action} disabled={busy} onClick={discard}>
-              Discard
-            </ApexButton>
-          )}
-          <ApexButton compact variant={dirty ? 'primary' : 'quiet'} xstyle={styles.action} disabled={!canSave} title="Save (Ctrl/Cmd+S)" onClick={save}>
-            Save
-          </ApexButton>
-          <IconButton xstyle={styles.icon} size="small" label="Format" disabled={!canFormat} title="Format file (Shift+Alt+F)" onClick={format}>
-            <MagicWand size={14} />
-          </IconButton>
-          {onOpenInVsCode && (
-            <IconButton xstyle={styles.icon} size="small" label="Open in VS Code" onClick={() => onOpenInVsCode(file.fullPath, selection.line, selection.column)}>
-              <Code size={14} />
-            </IconButton>
-          )}
-          <DropdownMenu
-            key={popup ? 'detached' : 'docked'}
-            presentation="popover"
-            placement="below"
-            alignment="end"
-            menuWidth={210}
-            renderTrigger={(trigger) => (
-              <IconButton {...trigger} xstyle={styles.icon} onPointerDown={popup ? undefined : trigger.onPointerDown} label="More actions" size="small">
-                <DotsThree size={16} />
-              </IconButton>
-            )}
-            items={[
-              dirty
-                ? { id: 'discard', label: 'Discard changes', isDisabled: busy, onClick: discard }
-                : { id: 'close', label: 'Close file', isDisabled: saving || formatting, onClick: () => actor.send({ type: 'CLOSE_TAB', id }) },
-              { id: 'attach', label: 'Attach excerpt to chat', description: attachHint, isDisabled: Boolean(attachHint) || !text.trim(), onClick: attach },
-              { id: 'browse', label: 'Browse Files', onClick: onBrowse },
-            ]}
-          />
-        </div>
+        {actions}
       </div>
       {(error || staleConflict) && status !== 'loading' && (
         <div {...stylex.props(styles.error)}>
@@ -338,43 +423,50 @@ function FileEditor({
           </ApexButton>
         </div>
       )}
-      {status === 'loading'
-        ? loading
-        : revision && (
-            <div {...stylex.props(styles.viewport)}>
-              <Suspense fallback={loading}>
-                <CodeEditor
-                  path={path}
-                  value={draftText}
-                  readOnly={readOnly}
-                  jumpToLine={file.line}
-                  jumpRequest={jump?.file === file ? jump : undefined}
-                  autocomplete={autocomplete}
-                  diagnostics={diagnostics}
-                  onChange={(text) => actor.send({ type: 'EDIT', id, text })}
-                  onSave={save}
-                  onFormat={format}
-                  onSelection={handleSelection}
-                />
-              </Suspense>
-              <EditorHud
-                selection={selection}
-                linked={Boolean(editorBridge?.matchingWindow)}
-                switcherId={switcherId}
-                switcherOpen={switcherOpen}
-                onToggleFiles={toggleFiles}
-                diagnostics={diagnostics}
-                source={diagnosticsSource}
-                path={path}
-                draftText={draftText}
-                onJump={(problem) => setJump({ file, line: problem.line, column: problem.column })}
-                autocompleteEnabled={autocompleteEnabled}
-                autocompleteTitle={autocompleteTitle}
-                modelShortName={modelShortName}
-                onToggleEditorAutocomplete={onToggleEditorAutocomplete}
-              />
-            </div>
-          )}
+      {status === 'loading' && loading}
+      <div hidden={status === 'loading' || !revision} {...stylex.props(styles.viewport)}>
+        <Suspense fallback={loading}>
+          <CodeEditor
+            ref={editor}
+            tabKey={tabKey}
+            formatRevision={buffer.formatRevision}
+            resetRevision={buffer.resetRevision}
+            lineWrapping={lineWrapping}
+            path={path}
+            value={draftText}
+            readOnly={readOnly}
+            jumpToLine={revision ? file.line : undefined}
+            jumpRequest={jump?.file === file ? jump : undefined}
+            autocomplete={autocomplete}
+            diagnostics={diagnostics}
+            onChange={(text) => actor.send({ type: 'EDIT', id, text })}
+            onSave={save}
+            onFormat={format}
+            onSelection={handleSelection}
+          />
+        </Suspense>
+        <EditorHud
+          lineWrapping={lineWrapping}
+          onToggleWrap={toggleWrap}
+          onGotoLine={gotoLine}
+          canAttach={canAttach}
+          onAttach={attach}
+          selection={selection}
+          linked={Boolean(editorBridge?.matchingWindow)}
+          switcherId={switcherId}
+          switcherOpen={switcherOpen}
+          onToggleFiles={toggleFiles}
+          diagnostics={diagnostics}
+          source={diagnosticsSource}
+          path={path}
+          getDraftText={getDraftText}
+          onJump={jumpToProblem}
+          autocompleteEnabled={autocompleteEnabled}
+          autocompleteTitle={autocompleteTitle}
+          modelShortName={modelShortName}
+          onToggleEditorAutocomplete={onToggleEditorAutocomplete}
+        />
+      </div>
     </>
   )
 }

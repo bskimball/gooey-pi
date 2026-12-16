@@ -1,12 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { defaultKeymap, history, historyKeymap, indentWithTab, invertedEffects, isolateHistory } from '@codemirror/commands'
+import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
-import { search, searchKeymap } from '@codemirror/search'
-import { Annotation, Compartment, EditorState, Transaction, type Extension } from '@codemirror/state'
+import { gotoLine, openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import { Annotation, Compartment, EditorState, Text, Transaction, type Extension } from '@codemirror/state'
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { useContext, useEffect, useLayoutEffect, useRef } from 'react'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import type { EditorDiagnostic } from '@/types/api'
 import { InspectorWindowContext } from '../InspectorWindow'
@@ -27,7 +27,17 @@ export interface EditorSelection {
   selectedText: string
 }
 
+export interface CodeEditorHandle {
+  openSearch(): void
+  openGotoLine(): void
+}
+
 interface CodeEditorProps {
+  ref?: Ref<CodeEditorHandle>
+  tabKey: object
+  formatRevision: number
+  resetRevision: number
+  lineWrapping: boolean
   path: string
   value: string
   readOnly: boolean
@@ -38,7 +48,7 @@ interface CodeEditorProps {
   onChange(text: string): void
   onSave(): void
   onFormat?(): void
-  onSelection(selection: EditorSelection): void
+  onSelection(selection: EditorSelection, restored?: boolean): void
 }
 
 async function language(path: string): Promise<Extension> {
@@ -146,17 +156,69 @@ function mapDiagnostics(doc: EditorState['doc'], diagnostics?: readonly EditorDi
 
 const externalValue = Annotation.define<boolean>()
 const syntax = new Compartment()
+const handlers = new Compartment()
+const attributes = new Compartment()
+const separator = new Compartment()
+const preserveLineEndings = invertedEffects.of((transaction) => {
+  if (!transaction.reconfigured || transaction.startState.lineBreak === transaction.state.lineBreak) return []
+  return [separator.reconfigure(separator.get(transaction.startState) ?? [])]
+})
+const wrapping = new Compartment()
 const access = new Compartment()
 const autocompleteCompartment = new Compartment()
 const permissions = (readOnly: boolean) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]
 
-export function CodeEditor({ path, value, readOnly, jumpToLine, jumpRequest, autocomplete, diagnostics, onChange, onSave, onFormat, onSelection }: CodeEditorProps) {
+interface CachedTab {
+  state: EditorState
+  scrollTop: number
+  jumpToLine?: number
+  jumpRequest?: CodeEditorProps['jumpRequest']
+  text: string
+  formatRevision: number
+  resetRevision: number
+}
+
+// The file actor survives Inspector panel unmounts and renames. Closing the file releases the key.
+const tabs = new WeakMap<object, CachedTab>()
+
+function formatDiff(before: string, after: string) {
+  let from = 0
+  let to = before.length
+  let end = after.length
+  while (from < to && from < end && before[from] === after[from]) from++
+  while (to > from && end > from && before[to - 1] === after[end - 1]) {
+    to--
+    end--
+  }
+  return { from, to, insert: Text.of(after.slice(from, end).split('\n')) }
+}
+
+export function CodeEditor({
+  ref,
+  tabKey,
+  formatRevision,
+  resetRevision,
+  lineWrapping,
+  path,
+  value,
+  readOnly,
+  jumpToLine,
+  jumpRequest,
+  autocomplete,
+  diagnostics,
+  onChange,
+  onSave,
+  onFormat,
+  onSelection,
+}: CodeEditorProps) {
   const { popup } = useContext(InspectorWindowContext)
   const host = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const lastText = useRef(value)
+  const previousFile = useRef({ tabKey, path })
+  const lastJump = useRef<Pick<CachedTab, 'jumpToLine' | 'jumpRequest'>>({})
+  const revisions = useRef({ formatRevision, resetRevision })
   const autocompleteEnabled = Boolean(autocomplete?.enabled)
-  const autocompleteActiveRef = useRef(autocompleteEnabled)
   const change = useStableCallback(onChange)
   const save = useStableCallback(onSave)
   const format = useStableCallback(() => {
@@ -168,37 +230,54 @@ export function CodeEditor({ path, value, readOnly, jumpToLine, jumpRequest, aut
     autocomplete?.cancel(requestId)
   })
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      openSearch() {
+        if (viewRef.current) openSearchPanel(viewRef.current)
+      },
+      openGotoLine() {
+        if (viewRef.current) gotoLine(viewRef.current)
+      },
+    }),
+    [],
+  )
+
   useLayoutEffect(() => {
     if (!host.current) return
-    lastText.current = value
-    autocompleteActiveRef.current = autocompleteEnabled
-    const view = new EditorView({
-      parent: host.current,
-      doc: value,
-      extensions: [
-        theme,
-        syntaxHighlighting(highlighting),
-        syntax.of([]),
-        access.of(permissions(readOnly)),
-        autocompleteCompartment.of(
-          autocompleteEnabled
-            ? inlineAutocomplete({
-                enabled: true,
-                request: requestAutocomplete,
-                cancel: cancelAutocomplete,
-              })
-            : [],
-        ),
-        EditorView.contentAttributes.of({ 'aria-label': path }),
-        value.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [],
-        EditorView.scrollMargins.of(() => ({ bottom: 48 })),
-        lineNumbers(),
-        lintGutter(),
-        highlightActiveLine(),
-        highlightActiveLineGutter(),
-        bracketMatching(),
-        history(),
-        search({ top: true }),
+    const cached = tabs.get(tabKey)
+    tabs.delete(tabKey)
+    lastJump.current = { jumpToLine: cached?.jumpToLine, jumpRequest: cached?.jumpRequest }
+    lastText.current = cached?.text ?? value
+    revisions.current = { formatRevision: cached?.formatRevision ?? formatRevision, resetRevision: cached?.resetRevision ?? resetRevision }
+    const state =
+      cached?.state ??
+      EditorState.create({
+        doc: value,
+        extensions: [
+          theme,
+          syntaxHighlighting(highlighting),
+          syntax.of([]),
+          access.of(permissions(readOnly)),
+          autocompleteCompartment.of([]),
+          attributes.of([]),
+          separator.of(value.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : []),
+          wrapping.of([]),
+          EditorView.scrollMargins.of(() => ({ bottom: 48 })),
+          lineNumbers(),
+          foldGutter(),
+          lintGutter(),
+          highlightActiveLine(),
+          highlightActiveLineGutter(),
+          bracketMatching(),
+          history(),
+          preserveLineEndings,
+          search({ top: true }),
+          handlers.of([]),
+        ],
+      })
+    const active = state.update({
+      effects: handlers.reconfigure([
         keymap.of([
           {
             key: 'Mod-s',
@@ -216,26 +295,53 @@ export function CodeEditor({ path, value, readOnly, jumpToLine, jumpRequest, aut
             },
           },
           indentWithTab,
+          ...foldKeymap,
           ...searchKeymap,
           ...historyKeymap,
           ...defaultKeymap,
         ]),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalValue))) {
+          const textChanged = update.docChanged || update.startState.lineBreak !== update.state.lineBreak
+          if (textChanged && !update.transactions.some((tr) => tr.annotation(externalValue))) {
             lastText.current = update.state.sliceDoc()
             change(lastText.current)
           }
-          if (update.selectionSet || update.docChanged) report(selection(update.state))
+          if (update.selectionSet || textChanged) report(selection(update.state))
         }),
-      ],
-    })
+      ]),
+    }).state
+    const view = viewRef.current ?? new EditorView({ parent: host.current, state: active })
+    if (viewRef.current) view.setState(active)
     viewRef.current = view
-    report(selection(view.state))
+    view.scrollDOM.scrollTop = cached?.scrollTop ?? 0
+    report(selection(active), Boolean(cached))
     return () => {
-      viewRef.current = null
-      view.destroy()
+      // Detach callbacks and transient suggestions before caching an inactive document.
+      const inactive = view.state.update({ effects: [handlers.reconfigure([]), autocompleteCompartment.reconfigure([])] }).state
+      tabs.set(tabKey, { state: inactive, scrollTop: view.scrollDOM.scrollTop, text: lastText.current, ...revisions.current, ...lastJump.current })
     }
-  }, [path, change, report, save, format, requestAutocomplete, cancelAutocomplete])
+  }, [tabKey, change, report, save, format])
+
+  useLayoutEffect(
+    () => () => {
+      viewRef.current?.destroy()
+      viewRef.current = null
+    },
+    [],
+  )
+
+  useLayoutEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    const renamed = previousFile.current.tabKey === tabKey && previousFile.current.path !== path
+    previousFile.current = { tabKey, path }
+    view.dispatch({ effects: [attributes.reconfigure(EditorView.contentAttributes.of({ 'aria-label': path })), syntax.reconfigure([])] })
+    if (renamed && !view.state.selection.main.empty) report(selection(view.state))
+  }, [path, tabKey, report])
+
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({ effects: wrapping.reconfigure(lineWrapping ? EditorView.lineWrapping : []) })
+  }, [lineWrapping, tabKey])
 
   useLayoutEffect(() => {
     viewRef.current?.setRoot(popup && !popup.closed ? popup.document : document)
@@ -243,25 +349,28 @@ export function CodeEditor({ path, value, readOnly, jumpToLine, jumpRequest, aut
 
   useEffect(() => {
     const view = viewRef.current
+    let current = true
     void language(path).then(
       (extension) => {
-        if (view && viewRef.current === view) view.dispatch({ effects: syntax.reconfigure(extension) })
+        if (current && view && viewRef.current === view) view.dispatch({ effects: syntax.reconfigure(extension) })
       },
       () => {
         /* Plain text editing remains available offline. */
       },
     )
-  }, [path])
+    return () => {
+      current = false
+    }
+  }, [path, tabKey])
 
   useLayoutEffect(() => {
     const view = viewRef.current
     if (view && view.state.readOnly !== readOnly) view.dispatch({ effects: access.reconfigure(permissions(readOnly)) })
-  }, [readOnly])
+  }, [readOnly, tabKey])
 
   useLayoutEffect(() => {
     const view = viewRef.current
-    if (!view || autocompleteActiveRef.current === autocompleteEnabled) return
-    autocompleteActiveRef.current = autocompleteEnabled
+    if (!view) return
     view.dispatch({
       effects: autocompleteCompartment.reconfigure(
         autocompleteEnabled
@@ -273,33 +382,41 @@ export function CodeEditor({ path, value, readOnly, jumpToLine, jumpRequest, aut
           : [],
       ),
     })
-  }, [autocompleteEnabled, requestAutocomplete, cancelAutocomplete])
+  }, [autocompleteEnabled, requestAutocomplete, cancelAutocomplete, tabKey, path])
 
   useLayoutEffect(() => {
     const view = viewRef.current
-    if (!view || value === lastText.current) return
+    if (!view) return
+    const formatted = revisions.current.formatRevision !== formatRevision && revisions.current.resetRevision === resetRevision
+    revisions.current = { formatRevision, resetRevision }
+    if (value === lastText.current) return
     lastText.current = value
+    const doc = view.state.doc
+    const normalized = value.replace(/\r\n?/g, '\n')
     view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: value },
-      annotations: [externalValue.of(true), skipAutocompleteAnnotation.of(true), Transaction.addToHistory.of(false)],
+      changes: formatted ? formatDiff(doc.toString(), normalized) : { from: 0, to: doc.length, insert: Text.of(normalized.split('\n')) },
+      effects: separator.reconfigure(value.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : []),
+      annotations: [externalValue.of(true), skipAutocompleteAnnotation.of(true), formatted ? isolateHistory.of('full') : Transaction.addToHistory.of(false)],
     })
-  }, [value])
+  }, [value, formatRevision, resetRevision, tabKey])
 
   useLayoutEffect(() => {
     const view = viewRef.current
     if (!view) return
     view.dispatch(setDiagnostics(view.state, mapDiagnostics(view.state.doc, diagnostics)))
-  }, [diagnostics, value, path])
+  }, [diagnostics, path, tabKey, resetRevision])
 
   useLayoutEffect(() => {
     const view = viewRef.current
+    if (lastJump.current.jumpRequest === jumpRequest && lastJump.current.jumpToLine === jumpToLine) return
+    lastJump.current = { jumpRequest, jumpToLine }
     const number = jumpRequest?.line ?? jumpToLine
     if (!view || !number) return
     const line = view.state.doc.line(Math.max(1, Math.min(view.state.doc.lines, number)))
     const anchor = Math.min(line.to, line.from + Math.max(0, (jumpRequest?.column ?? 1) - 1))
     view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
     view.focus()
-  }, [jumpToLine, jumpRequest, path])
+  }, [jumpToLine, jumpRequest, tabKey])
 
   return <div ref={host} {...stylex.props(styles.code)} />
 }

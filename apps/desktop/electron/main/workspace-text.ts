@@ -7,6 +7,10 @@ import type { ProjectService } from './projects'
 
 export const MAX_WORKSPACE_TEXT_BYTES = 256 * 1024
 const MAX_WRITE_BYTES = 2 * 1024 * 1024
+export const MAX_EDITOR_TEXT_BYTES = MAX_WRITE_BYTES
+const decodeReadOptions = Schema.decodeUnknownSync(Schema.Struct({
+  maxBytes: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_WRITE_BYTES }))),
+}))
 const decodePath = Schema.decodeUnknownSync(Schema.NonEmptyString.check(Schema.isMaxLength(4096), Schema.makeFilter(value => !value.includes('\0'))))
 const decodeText = Schema.decodeUnknownSync(Schema.String)
 const decodeRevision = Schema.decodeUnknownSync(Schema.NonEmptyString)
@@ -27,7 +31,8 @@ async function resolveFile(root: string, pathValue: unknown) {
 }
 
 /** Read a bounded current-file preview within the requested authorized workspace. */
-export async function readWorkspaceText(projects: Pick<ProjectService, 'authorizeReadOnlyCwd'>, rootValue: unknown, pathValue: unknown) {
+export async function readWorkspaceText(projects: Pick<ProjectService, 'authorizeReadOnlyCwd'>, rootValue: unknown, pathValue: unknown, optionsValue?: unknown) {
+  const { maxBytes = MAX_WORKSPACE_TEXT_BYTES } = decodeReadOptions(optionsValue === undefined ? {} : optionsValue)
   const root = await projects.authorizeReadOnlyCwd(decodePath(rootValue))
   const { candidate, target, path } = await resolveFile(root, pathValue)
   if (!(await stat(target)).isFile()) throw new Error('File path is not a regular file')
@@ -43,7 +48,7 @@ export async function readWorkspaceText(projects: Pick<ProjectService, 'authoriz
       await projects.authorizeReadOnlyCwd(root)
     }
     await verify()
-    const size = Number(initial.size > BigInt(MAX_WORKSPACE_TEXT_BYTES + 4) ? BigInt(MAX_WORKSPACE_TEXT_BYTES + 4) : initial.size)
+    const size = Math.min(Number(initial.size), maxBytes + 4)
     const buffer = Buffer.alloc(size)
     let length = 0
     while (length < size) {
@@ -55,15 +60,16 @@ export async function readWorkspaceText(projects: Pick<ProjectService, 'authoriz
     if (final.size !== initial.size || final.mtimeNs !== initial.mtimeNs) throw new Error('File changed while reading')
     await verify()
     if (buffer.includes(0)) throw new Error('Binary files cannot be previewed as text')
-    try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer, { stream: initial.size > BigInt(length) }) }
-    catch { throw new Error('File is not valid UTF-8 text') }
-    const truncated = initial.size > BigInt(MAX_WORKSPACE_TEXT_BYTES)
-    let end = Math.min(length, MAX_WORKSPACE_TEXT_BYTES)
-    if (truncated && length > end && (buffer[end] & 0xc0) === 0x80) {
-      while (end > 0 && (buffer[end] & 0xc0) === 0x80) end--
+    const truncated = length > maxBytes
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    try {
+      // Streaming holds back a partial character at the cutoff. Validate its continuation in the lookahead.
+      const text = decoder.decode(truncated ? buffer.subarray(0, maxBytes) : buffer, { stream: truncated })
+      if (truncated) decoder.decode(buffer.subarray(maxBytes), { stream: initial.size > BigInt(length) })
+      return { path, text, truncated, revision: revision(initial) }
+    } catch {
+      throw new Error('File is not valid UTF-8 text')
     }
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, end))
-    return { path, text, truncated, revision: revision(initial) }
   } finally { await file.close() }
 }
 

@@ -133,7 +133,10 @@ const api: ApexApi = {
 		onFilesChanged: (callback) => subscribe("projects:files-changed", callback),
 		duplicatePath: (root, path, harness) => invoke("projects:duplicate-path", root, path, harness),
 		listFiles: (root, harness) => invoke("projects:list-files", root, harness),
-		readTextFile: (root, path, harness) => invoke("projects:read-text-file", root, path, harness),
+		readTextFile: (root, path, harness, options) =>
+			options === undefined
+				? invoke("projects:read-text-file", root, path, harness)
+				: invoke("projects:read-text-file", root, path, harness, options),
 		writeTextFile: (root, path, text, expectedRevision, harness) =>
 			invoke("projects:write-text-file", root, path, text, expectedRevision, harness),
 		createFile: (root, path, text, harness) =>

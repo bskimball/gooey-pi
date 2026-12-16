@@ -53,6 +53,12 @@ function fixture() {
 afterEach(() => vi.useRealTimers())
 
 describe('editor autocomplete', () => {
+  it('removes the longest overlap across repeating prefixes and suffixes', () => {
+    expect(cleanCompletionText('ababacXababa', 'ababab', 'ababac')).toBe('acX')
+    expect(cleanCompletionText('a'.repeat(3999) + 'b', 'a'.repeat(4000), '')).toBe('b')
+    expect(cleanCompletionText('😀ok😀', 'x😀', '😀y')).toBe('ok')
+  })
+
   it('uses the configured model keys, provider defaults and opt-out', async () => {
     const { service, settings, options } = fixture()
     expect(resolveAutocompleteModel('codex-app-server', settings)).toBe('codex/gpt-6.1-terra')

@@ -522,8 +522,8 @@ export function registerIpc(
 	handle("projects:list", (_event, harness) =>
 		requireHarness(harness) === "native" ? nativeProjects() : services.projects.list(),
 	);
-	handle("projects:read-text-file", (_event, root, path, harness) =>
-		projectsFor(requireHarness(harness)).readTextFile(root, path),
+	handle("projects:read-text-file", (_event, root, path, harness, options) =>
+		projectsFor(requireHarness(harness)).readTextFile(root, path, options),
 	);
 	handle("projects:write-text-file", (_event, root, path, text, expectedRevision, harness) =>
 		projectsFor(requireHarness(harness)).writeTextFile(root, path, text, expectedRevision),
