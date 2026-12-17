@@ -30,7 +30,7 @@ import {
 import { CodexAppServerClient, resolveCodexExecutable } from './codex-app-server'
 import { EditorAutocompleteService, type EditorAutocompleteOptions } from './editor-autocomplete'
 import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, stripNativeRouting, threadHistoryPage, trackTurn } from './continuity'
-import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry } from './orchestration'
+import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry, type NativeBundledSkillPromptEntry } from './orchestration'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, defaultModelForEngine, type RelayGitReader } from './relay'
 import { buildCoordinatorInstructions } from '../collaboration/coordinator'
@@ -89,6 +89,7 @@ export interface NativeHarnessManagerOptions {
   antigravityClient?: AntigravityAcpClient
   resolveCodex?: () => string
   resolveAntigravity?: () => string
+  resolveBundledSkills?: (cwd: string) => Promise<readonly NativeBundledSkillPromptEntry[]>
 }
 
 /**
@@ -213,6 +214,7 @@ export class NativeHarnessManager {
   private readonly antigravityAutoApprove: boolean
   private readonly resolveCodex: () => string
   private readonly resolveAntigravity: () => string
+  private readonly resolveBundledSkills?: (cwd: string) => Promise<readonly NativeBundledSkillPromptEntry[]>
   private codex?: CodexAppServerClient
   private antigravity?: AntigravityAcpClient
   private eventSink: (envelope: ApexEventEnvelope) => void = () => undefined
@@ -260,6 +262,7 @@ export class NativeHarnessManager {
     this.antigravityAutoApprove = options.antigravityAutoApprove ?? true
     this.resolveCodex = options.resolveCodex ?? (() => resolveCodexExecutable())
     this.resolveAntigravity = options.resolveAntigravity ?? (() => resolveAgyExecutable())
+    this.resolveBundledSkills = options.resolveBundledSkills
     if (options.codexClient) this.codex = options.codexClient
     if (options.antigravityClient) this.antigravity = options.antigravityClient
   }
@@ -798,7 +801,8 @@ export class NativeHarnessManager {
     await this.mcpBridge.start()
     const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
     const mcpServers = this.mcpHub?.listPromptServers?.(cwd, engine === 'codex-app-server' ? 'unknown' : undefined)
-    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers })
+    const bundledSkills = this.resolveBundledSkills ? await this.resolveBundledSkills(cwd) : undefined
+    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers, bundledSkills })
     const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
     const launch = async (sessionId?: string) => {
       if (engine === 'codex-app-server') {

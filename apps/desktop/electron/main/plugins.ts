@@ -170,7 +170,7 @@ export class PluginService {
         : item)
     const combined = this.skillPreferences
       ? await Promise.all(combinedBase.map(async (item) => {
-          if (item.kind !== 'skill' || (item.location !== 'user' && item.location !== 'project')) return item
+          if (item.kind !== 'skill' || (item.location !== 'user' && item.location !== 'project' && item.location !== 'bundled')) return item
           const enabled = await this.skillPreferences!.isEnabled({
             skillId: item.id,
             skillPath: item.path,

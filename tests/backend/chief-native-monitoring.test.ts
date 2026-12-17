@@ -150,7 +150,8 @@ it.each([
   await service['queue']
   await vi.advanceTimersByTimeAsync(7500)
   expect(alerts[1]).toMatchObject({ scopeId: scope, items: [{ sessionId: codexId, event: 'failed' }, { sessionId: agyId, event: 'completed' }] })
-  expect(followUp).toHaveBeenCalledTimes(2)
+  vi.useRealTimers()
+  await vi.waitFor(() => expect(followUp).toHaveBeenCalledTimes(2))
   expect(followUp).toHaveBeenCalledWith(harness === 'native' ? nativeChief : chief.filePath, expect.stringContaining(agyId), 'queue')
 })
 

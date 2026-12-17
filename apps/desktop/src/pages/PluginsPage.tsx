@@ -188,7 +188,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     const scope = skill.location === 'project' ? 'project' : 'user'
     const response = await onSetSkillEnabled({
       skillId: skill.id,
-      skillPath: skill.path,
+      skillPath: skill.location === 'bundled' ? undefined : skill.path,
       scope,
       projectPath: scope === 'project' ? activeProjectPath : undefined,
       enabled,
@@ -238,7 +238,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
       return <span className={`plugin-toggle ${stylex.props(pluginsStyles.pluginToggle).className ?? ""}`} role="img" aria-label={`Pi MCP Adapter required for ${skill.name}`} aria-describedby={capabilityDetailId(skill)}><ShieldCheck aria-hidden="true" size={14}/></span>
     }
     const isBrowser = skill.id === 'apex-browser'
-    const skillToggleable = skill.kind === 'skill' && Boolean(onSetSkillEnabled) && (skill.location === 'user' || (skill.location === 'project' && Boolean(activeProjectPath)))
+    const skillToggleable = skill.kind === 'skill' && Boolean(onSetSkillEnabled) && (skill.location === 'user' || skill.location === 'bundled' || (skill.location === 'project' && Boolean(activeProjectPath)))
     const actionable = skill.id === 'gooeypi-ask-user' || isBrowser || skill.id === 'gooeypi-computer-use' || skill.id === MCP_SUPPORT_SKILL_ID || skill.kind === 'mcp' || skill.kind === 'package' || skillToggleable
     if (!actionable) return <span className={[skill.enabled ? 'plugin-toggle is-enabled' : 'plugin-toggle', stylex.props(pluginsStyles.pluginToggle, skill.enabled && pluginsStyles.pluginToggleIsEnabled).className].filter(Boolean).join(' ')} aria-label={`${skill.enabled ? 'Enabled' : 'Unavailable'} ${skill.name}`}>{skill.enabled ? <Check size={14}/> : <Plus size={14}/>}</span>
     const updating = operation.busyId === skill.id
@@ -281,7 +281,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
         <div className={`directory-tools ${stylex.props(pluginsStyles.directoryTools, [responsiveStyles.directoryTools, responsiveLayoutStyles.directoryTools]).className ?? ""}`}>
           <TextInput label={`Search ${activeTab === 'plugins' ? 'capabilities' : 'skills'}`} isLabelHidden placeholder={`Search ${activeTab === 'plugins' ? 'capabilities' : 'skills'}`} startIcon={<MagnifyingGlass size={14}/>} value={query} onChange={setQuery} containerClassName="page-search" containerXstyle={pagesStyles.pageSearch} controlXstyle={pagesStyles.pageSearchControl} />
           <SelectControl label="Directory filter" value={filter} onChange={(event) => setFilter(event.target.value)}>
-            <option value="all">All sources</option><option value="installed">Enabled</option>{!isNative ? <option value="bundled">Bundled</option> : null}<option value="user">Global (personal)</option><option value="project">Project</option>{!isNative ? <option value="system">System</option> : null}
+            <option value="all">All sources</option><option value="installed">Enabled</option><option value="bundled">Bundled</option><option value="user">Global (personal)</option><option value="project">Project</option>{!isNative ? <option value="system">System</option> : null}
           </SelectControl>
         </div>
         {warnings.map((warning) => (
@@ -298,7 +298,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
           {visible.length ? (
             <div className={`directory-list ${stylex.props(pluginsStyles.directoryList, [responsiveStyles.directoryList, responsiveLayoutStyles.directoryList]).className ?? ""}`}>{visible.map((skill) => {
               const statusDetail = mcpStatusDetail(skill)
-              const locationLabel = skill.location === 'user' ? 'Global' : skill.location === 'project' ? 'Project' : skill.location
+              const locationLabel = skill.location === 'user' ? 'Global' : skill.location === 'project' ? 'Project' : skill.location === 'bundled' ? 'Bundled' : skill.location
               return <article key={skill.id}>
                 <span className={[`directory-icon directory-icon--${skill.kind}`, stylex.props(pluginsStyles.directoryIcon, ((skill.kind === "mcp")) && pluginsStyles.directoryIconMcp, ((skill.kind === "prompt")) && pluginsStyles.directoryIconPrompt).className].filter(Boolean).join(' ')}><SkillIcon skill={skill}/></span>
                 <div><div><h3>{skill.name}</h3><span title={skill.path}>{locationLabel}</span></div><p id={statusDetail ? capabilityDetailId(skill) : undefined}>{skill.description}{statusDetail ? ` ${statusDetail}` : ''}</p></div>

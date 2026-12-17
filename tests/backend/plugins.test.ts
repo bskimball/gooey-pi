@@ -1523,4 +1523,34 @@ describe('PluginService Pi parity', () => {
     expect(res2.ok).toBe(true)
     expect((await service.list(projectB)).skills.find((s) => s.name === 'deploy-check')?.enabled).toBe(false)
   })
+
+  it('persists enable/disable toggles for bundled native skills via SkillPreferencesStore', async () => {
+    const root = temp()
+    const agentDir = join(root, '.pi', 'agent')
+    const bundledSkill = join(root, 'skills', 'orchestrate', 'SKILL.md')
+    mkdirSync(agentDir, { recursive: true })
+    mkdirSync(resolve(bundledSkill, '..'), { recursive: true })
+    writeFileSync(bundledSkill, '---\nname: orchestrate\ndescription: Multi-model orchestration.\n---\n')
+    const prefs = new SkillPreferencesStore(join(root, 'skill-preferences.json'))
+    const service = new PluginService(() => null, async (path) => realpathSync(path), {
+      agentDir,
+      harness: 'native',
+      skillPreferences: prefs,
+      builtInSkills: () => [{
+        id: 'skill:bundled:orchestrate',
+        name: 'orchestrate',
+        description: 'Multi-model orchestration.',
+        kind: 'skill',
+        location: 'bundled',
+        path: bundledSkill,
+        enabled: true,
+      }],
+    })
+
+    expect((await service.list()).skills.find((s) => s.id === 'skill:bundled:orchestrate')?.enabled).toBe(true)
+    expect((await service.setSkillEnabled({ skillId: 'skill:bundled:orchestrate', scope: 'user', enabled: false })).ok).toBe(true)
+    expect((await service.list()).skills.find((s) => s.id === 'skill:bundled:orchestrate')?.enabled).toBe(false)
+    expect((await service.setSkillEnabled({ skillId: 'skill:bundled:orchestrate', scope: 'user', enabled: true })).ok).toBe(true)
+    expect((await service.list()).skills.find((s) => s.id === 'skill:bundled:orchestrate')?.enabled).toBe(true)
+  })
 })

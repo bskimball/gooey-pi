@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -8,7 +8,9 @@ import type { AntigravityAcpClient, AntigravityStartSessionOptions } from '../..
 import type { CodexAppServerClient, ThreadOptions } from '../../apps/desktop/electron/main/native-harnesses/codex-app-server'
 import { NativeHarnessManager } from '../../apps/desktop/electron/main/native-harnesses/manager'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
+import { listNativeBundledSkillRecords, resolveEnabledNativeBundledSkills } from '../../apps/desktop/electron/main/native-harnesses/bundled-skills'
 import { buildNativeOrchestrationInstructions, NativeDelegationRegistry } from '../../apps/desktop/electron/main/native-harnesses/orchestration'
+import { SkillPreferencesStore } from '../../apps/desktop/electron/main/plugins/skill-preferences'
 
 const cwd = process.cwd()
 const gemini = 'antigravity/gemini-4-neon'
@@ -84,17 +86,77 @@ it('lists orchestration first, exposes live models and rejects scope overrides',
   }
 })
 
-it.each(['codex-app-server', 'antigravity-acp'] as const)('routes parent roles through live keys and gives execution guidance for %s', engine => {
-  const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32' })
+it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role routing from default instructions and indexes bundled skills for %s', async engine => {
+  const skillsRoot = join(cwd, 'apps', 'desktop', 'assets', 'skills')
+  const bundledSkills = await resolveEnabledNativeBundledSkills(skillsRoot)
+  expect(bundledSkills.map((skill) => skill.name)).toEqual(['orchestrate', 'oracle', 'show-me'])
+
+  const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32', bundledSkills })
   expect(Buffer.byteLength(parent)).toBeLessThan(1800)
   for (const phrase of [
-    'user overrides', 'apex_orchestrator_capabilities', 'live keys',
-    'architecture/lead/review Neon (antigravity/gemini-4-neon)', 'versatile implementation/fixes Astra (codex/gpt-6.3-astra)',
-    'deep-context advisor Carbon (antigravity/gemini-4-carbon) (thorough, slower)',
-    'fast lookups/file scans Hydrogen (antigravity/gemini-4-hydrogen)', 'computer use Sol (codex/gpt-6.2-sol) or Terra (codex/gpt-6.1-terra)',
+    'apex_orchestrator_capabilities', 'live keys',
     'Drive tasks to resolution', 'recover stalled subagents', 'live browser or dev:inspect', 'Design tab artboards for UI redesign options',
+    `Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`,
+    '- orchestrate:',
+    '- oracle:',
+    '- show-me:',
   ]) expect(parent).toContain(phrase)
-  expect(buildNativeOrchestrationInstructions(engine, { isSubagent: true })).not.toContain('Default role routing')
+  for (const removed of [
+    'Default role routing', 'antigravity/gemini-4-neon', 'codex/gpt-6.3-astra',
+    'antigravity/gemini-4-carbon', 'antigravity/gemini-4-hydrogen', 'codex/gpt-6.2-sol', 'codex/gpt-6.1-terra',
+  ]) expect(parent).not.toContain(removed)
+
+  const subagent = buildNativeOrchestrationInstructions(engine, { isSubagent: true, bundledSkills })
+  expect(subagent).toContain(`- oracle (${join(skillsRoot, 'oracle', 'SKILL.md')}):`)
+  expect(subagent).not.toContain('orchestrate (')
+  expect(subagent).not.toContain('show-me (')
+
+  // Role routing, Oracle review rubric, and show-me visual guide live in the bundled SKILL.md files.
+  const orchestrateDoc = readFileSync(join(skillsRoot, 'orchestrate', 'SKILL.md'), 'utf8')
+  expect(orchestrateDoc).toContain('antigravity/gemini-4-neon')
+  expect(orchestrateDoc).toContain('codex/gpt-6.3-astra')
+  expect(orchestrateDoc).toContain('role: "oracle"')
+  const oracleDoc = readFileSync(join(skillsRoot, 'oracle', 'SKILL.md'), 'utf8')
+  expect(oracleDoc).toContain('Verdict: PASS')
+  expect(oracleDoc).toContain('BLOCK')
+  expect(oracleDoc).toContain('ADVISORY')
+  const showMeDoc = readFileSync(join(skillsRoot, 'show-me', 'SKILL.md'), 'utf8')
+  expect(showMeDoc).toContain('name: show-me')
+  expect(showMeDoc).toContain('apex_design_open')
+})
+
+it('resolves bundled native skills through SkillPreferencesStore and forwards enabled entries to native sessions', async () => {
+  const skillsRoot = join(cwd, 'apps', 'desktop', 'assets', 'skills')
+  const records = listNativeBundledSkillRecords(skillsRoot)
+  expect(records.map((record) => ({ id: record.id, name: record.name, location: record.location, kind: record.kind }))).toEqual([
+    { id: 'skill:bundled:orchestrate', name: 'orchestrate', location: 'bundled', kind: 'skill' },
+    { id: 'skill:bundled:oracle', name: 'oracle', location: 'bundled', kind: 'skill' },
+    { id: 'skill:bundled:show-me', name: 'show-me', location: 'bundled', kind: 'skill' },
+  ])
+
+  const tempDir = mkdtempSync(join(tmpdir(), 'apex-bundled-skills-'))
+  cleanup.push(async () => rmSync(tempDir, { recursive: true, force: true }))
+  const prefs = new SkillPreferencesStore(join(tempDir, 'skill-preferences.json'))
+  await prefs.setEnabled({ skillId: 'skill:bundled:orchestrate', scope: 'user', enabled: false })
+
+  const enabled = await resolveEnabledNativeBundledSkills(skillsRoot, prefs, cwd)
+  expect(enabled.map((skill) => skill.name)).toEqual(['oracle', 'show-me'])
+
+  const parent = { runtimeId: 'codex:p', sessionId: 'p', cwd, isStreaming: false }
+  const startThread = vi.fn(async (_opts: ThreadOptions) => parent)
+  const manager = new NativeHarnessManager({
+    authorizeCwd: async (path) => path,
+    resolveBundledSkills: (projectCwd) => resolveEnabledNativeBundledSkills(skillsRoot, prefs, projectCwd),
+    codexClient: { startThread, stopThread: vi.fn(), listRuntimes: () => [parent], listThreads: async () => [{ id: 'p', cwd }],
+      sendCommand: async () => ({ success: true }), dispose: vi.fn() } as unknown as CodexAppServerClient,
+  })
+  cleanup.push(() => manager.dispose())
+  await manager.start({ cwd, engine: 'codex-app-server' })
+  const instructions = startThread.mock.calls[0][0].developerInstructions ?? ''
+  expect(instructions).toContain(`Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`)
+  expect(instructions).toContain('- oracle:')
+  expect(instructions).toContain('- show-me:')
+  expect(instructions).not.toContain('- orchestrate:')
 })
 
 it.each([true, false])('limits PowerShell guidance to Codex Windows sessions (subagent=%s)', isSubagent => {

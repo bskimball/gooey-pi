@@ -3,7 +3,8 @@ import type { ExtensionBrowserBridge } from './extension-bridge'
 import { isAllowedTabUrl, type TabState } from './service-support'
 import type { NativeImageLike, WebContentsLike } from './web-contents'
 
-export async function routeExtensionNavigation(bridge: ExtensionBrowserBridge | undefined, tab: TabState, url: string, push: () => void): Promise<void> {
+/** Returns true when opening the Chrome tab already fulfilled this navigation. */
+export async function routeExtensionNavigation(bridge: ExtensionBrowserBridge | undefined, tab: TabState, url: string, push: () => void): Promise<boolean> {
   if (!isAllowedTabUrl(url)) throw new Error('Only credential-free http(s) URLs can be opened in the Apex browser')
   if (isLocalPreviewUrl(url) && !tab.pairedByUser) {
     const chromeTabId = tab.chromeTabId
@@ -21,9 +22,19 @@ export async function routeExtensionNavigation(bridge: ExtensionBrowserBridge | 
   } else if (tab.chromeTabId === undefined) {
     const id = await openChromeTab(bridge, tab, url)
     if (!Number.isSafeInteger(id)) throw new Error('Invalid Chrome tab id')
+    const snapshot = bridge?.getTabSnapshot?.(id)
+    const locallyPaused = tab.paused === true
     tab.chromeTabId = id
-    tab.url = url
+    tab.url = typeof snapshot?.url === 'string' && snapshot.url ? snapshot.url : url
+    if (typeof snapshot?.title === 'string' && snapshot.title) tab.title = snapshot.title
+    tab.paused = locallyPaused || snapshot?.paused === true
+    if (locallyPaused && snapshot?.paused !== true) {
+      await bridge?.call('sync_tab_state', { chromeTabId: id, paused: true }).catch(() => undefined)
+    }
+    push()
+    return true
   }
+  return false
 }
 
 /** Per-tab create_tab in flight. Concurrent navigations share it instead of creating a second Chrome tab. */
@@ -37,7 +48,7 @@ function openChromeTab(bridge: ExtensionBrowserBridge | undefined, tab: TabState
       return id
     })
   }
-  const create = Promise.resolve(bridge?.call('create_tab', { url })) as Promise<number>
+  const create = Promise.resolve(bridge?.call('create_tab', { url }, tab.sessionKey)) as Promise<number>
   const record = { url, id: create }
   opening.set(tab, record)
   const settle = () => {

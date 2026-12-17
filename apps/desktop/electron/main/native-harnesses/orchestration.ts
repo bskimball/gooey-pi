@@ -9,9 +9,38 @@ import * as S from 'effect/Schema'
 import { createActor, createMachine } from 'xstate'
 import { formatMcpHubServerGuidance, type McpHubPromptServer } from '../mcp-hub/service'
 
+export interface NativeBundledSkillPromptEntry {
+  readonly name: string
+  readonly description: string
+  readonly path: string
+  readonly subagentVisible?: boolean
+}
+
+function formatBundledSkillGuidance(
+  skills: readonly NativeBundledSkillPromptEntry[] | undefined,
+  isSubagent: boolean,
+): string {
+  if (!skills || skills.length === 0) return ''
+  const visible = isSubagent ? skills.filter((skill) => skill.subagentVisible === true) : skills
+  if (visible.length === 0) return ''
+  const sharedRoot = visible.length > 1
+    && visible.every((skill) => basename(skill.path) === 'SKILL.md' && basename(dirname(skill.path)) === skill.name)
+    ? dirname(dirname(visible[0].path))
+    : undefined
+  if (sharedRoot && visible.every((skill) => dirname(dirname(skill.path)) === sharedRoot)) {
+    return `Bundled skills in ${sharedRoot} (read <name>/SKILL.md when relevant):\n${visible.map((skill) => `- ${skill.name}: ${skill.description}`).join('\n')}`
+  }
+  return `Bundled skills (read SKILL.md when relevant):\n${visible.map((skill) => `- ${skill.name} (${skill.path}): ${skill.description}`).join('\n')}`
+}
+
 export function buildNativeOrchestrationInstructions(
   engine: Engine,
-  options?: { isSubagent?: boolean; platform?: NodeJS.Platform; mcpServers?: readonly McpHubPromptServer[] },
+  options?: {
+    isSubagent?: boolean
+    platform?: NodeJS.Platform
+    mcpServers?: readonly McpHubPromptServer[]
+    bundledSkills?: readonly NativeBundledSkillPromptEntry[]
+  },
 ): string {
   const codex = engine === 'codex-app-server'
   const shell = codex && (options?.platform ?? process.platform) === 'win32'
@@ -19,15 +48,15 @@ export function buildNativeOrchestrationInstructions(
     : ''
   const computerUse = codex ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
+  const bundledSkillGuidance = formatBundledSkillGuidance(options?.bundledSkills, Boolean(options?.isSubagent))
   if (options?.isSubagent) {
-    return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
+    return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
   return `${computerUse}${shell}Work directly by default. Same model, shared: prefer ${codex ? 'spawn_agent' : 'start_subagent'}.
-Default role routing (user overrides win): architecture/lead/review Neon (antigravity/gemini-4-neon), versatile implementation/fixes Astra (codex/gpt-6.3-astra), deep-context advisor Carbon (antigravity/gemini-4-carbon) (thorough, slower), fast lookups/file scans Hydrogen (antigravity/gemini-4-hydrogen), computer use Sol (codex/gpt-6.2-sol) or Terra (codex/gpt-6.1-terra).
 Other models/worktrees: apex_orchestrator_capabilities first (once per thread). Use live keys only. Report unavailable models, never substitute. apex_delegate_task takes model, task, role, thinking (live levels), isolation (shared/worktree), wait (default true).
 Parallel: wait:false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel unused: apex_task_cancel.
-Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.
+Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
 Root: apex_design_list. Keep HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) and relative assets in .apex/designs/<slug>/. Show: apex_design_open. Pins: apex_design_status, apex_design_clear_pins. HTML/PNG/PDF: apex_design_export. Close: apex_design_close.
 Browser/Preview: apex_browser_*. VS Code: apex_editor_*. Terminal: apex_terminal_read. Layout: apex_desktop_ui_get / apex_desktop_ui_set.`

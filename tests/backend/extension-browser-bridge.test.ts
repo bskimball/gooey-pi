@@ -168,6 +168,246 @@ describe("ExtensionBrowserBridge", () => {
 		expect(second.port).not.toBe(bridge.port);
 	});
 
+	it("creates a pending tab at the first URL and describes the redirect without navigating twice", async () => {
+		const { service, commands } = await fixture();
+		const { tabId } = await service.openTab(sessionA, {});
+		const url = "https://start.example/";
+		const page = await service.navigate(sessionA, { tabId, url });
+		expect(commands).toMatchObject([
+			{ method: "create_tab", params: { url } },
+			{ method: "evaluate", params: { chromeTabId: 10 } },
+		]);
+		expect(page).toMatchObject({ url: "https://example.com/", title: "Example" });
+
+		await service.navigate(sessionA, { tabId, url: page.url });
+		expect(commands.slice(2)).toMatchObject([
+			{ method: "navigate", params: { chromeTabId: 10, url: page.url } },
+			{ method: "evaluate" },
+		]);
+	});
+
+	it("preserves redirect metadata and user takeover received while create_tab is loading", async () => {
+		const { service, post, setResponder, base, headers } = await fixture();
+		setResponder(async (command) => {
+			if (command.method === "create_tab") {
+				await post("event", {
+					type: "tab_updated",
+					chromeTabId: 77,
+					url: "https://redirected.example/home",
+					title: "Redirected",
+					loading: false,
+				});
+				await post("event", {
+					type: "tab_pause_changed",
+					chromeTabId: 77,
+					paused: true,
+					reason: "user_input",
+				});
+				return 77;
+			}
+			return { url: "https://redirected.example/home", title: "Redirected", width: 1280, height: 720 };
+		});
+		const pending = await service.openTab(sessionA, {});
+		await expect(
+			service.navigate(sessionA, {
+				tabId: pending.tabId,
+				url: "https://initial.example/",
+			}),
+		).rejects.toThrow("Tab is paused by the user.");
+		const tabState = (await (await fetch(`${base}/tab-state`, { headers })).json()) as {
+			tabs: Array<Record<string, unknown>>;
+		};
+		expect(tabState.tabs).toContainEqual(
+			expect.objectContaining({
+				chromeTabId: 77,
+				sessionKey: sessionA,
+				url: "https://redirected.example/home",
+				title: "Redirected",
+				paused: true,
+			}),
+		);
+	});
+
+	it("preserves a desktop pause issued while create_tab is pending and blocks subsequent actions until resume", async () => {
+		const { service, setResponder, commands } = await fixture();
+		let releaseCreate!: (id: number) => void;
+		setResponder(async (command) => {
+			if (command.method === "create_tab") {
+				return new Promise<number>((resolve) => {
+					releaseCreate = resolve;
+				});
+			}
+			return true;
+		});
+		const pending = await service.openTab(sessionA, {});
+		const firstNav = service.navigate(sessionA, {
+			tabId: pending.tabId,
+			url: "https://pending-pause.example/",
+		});
+		await vi.waitFor(() => expect(releaseCreate).toBeTypeOf("function"));
+		const pause = service.setTabPaused(sessionA, String(pending.tabId), true);
+		releaseCreate(88);
+		await pause;
+		await expect(firstNav).rejects.toThrow("Tab is paused by the user.");
+		expect(
+			commands.some(
+				(command) =>
+					command.method === "sync_tab_state" &&
+					command.params.chromeTabId === 88 &&
+					command.params.paused === true,
+			),
+		).toBe(true);
+		await expect(
+			service.navigate(sessionA, {
+				tabId: pending.tabId,
+				url: "https://blocked.example/",
+			}),
+		).rejects.toThrow("Tab is paused by the user.");
+	});
+
+	it("rejects navigation when create_tab returns before pause event delivery and evaluate rejects as paused", async () => {
+		const { service, setResponder, commands } = await fixture();
+		setResponder((command) => {
+			if (command.method === "create_tab") return 89;
+			if (command.method === "evaluate")
+				throw new Error("Tab is paused by the user. Ask the user to resume agent control or wait until they finish.");
+			return true;
+		});
+		const pending = await service.openTab(sessionA, {});
+		await expect(
+			service.navigate(sessionA, {
+				tabId: pending.tabId,
+				url: "https://late-pause.example/",
+			}),
+		).rejects.toThrow("Tab is paused by the user.");
+		expect(commands.filter((command) => command.method === "navigate")).toHaveLength(0);
+	});
+
+	it("rejects create_tab and does not restore a tab unpaired while loading", async () => {
+		const { service, post, setResponder, base, headers } = await fixture();
+		setResponder(async (command) => {
+			if (command.method === "create_tab") {
+				await post("event", { type: "tab_unpaired", chromeTabId: 91 });
+				return 91;
+			}
+			return true;
+		});
+		const pending = await service.openTab(sessionA, {});
+		await expect(
+			service.navigate(sessionA, {
+				tabId: pending.tabId,
+				url: "https://unpaired-during-create.example/",
+			}),
+		).rejects.toThrow("not shared with Apex");
+		const handshake = (await (await fetch(`${base}/hello`, { headers })).json()) as {
+			tabs: Array<Record<string, unknown>>;
+		};
+		expect(handshake.tabs.some((tab) => tab.chromeTabId === 91)).toBe(false);
+	});
+
+	it("rejects session A create_tab if the tab is unpaired and re-paired to session B while loading", async () => {
+		const { service, post, setResponder } = await fixture();
+		const sessionB = resolve("/sessions/b.jsonl");
+		setResponder(async (command) => {
+			if (command.method === "create_tab") {
+				await post("event", { type: "tab_unpaired", chromeTabId: 92 });
+				await post("event", {
+					type: "tab_paired",
+					chromeTabId: 92,
+					sessionKey: sessionB,
+					url: "https://session-b.example/",
+					title: "Session B",
+				});
+				return 92;
+			}
+			return true;
+		});
+		const pendingA = await service.openTab(sessionA, {});
+		await expect(
+			service.navigate(sessionA, {
+				tabId: pendingA.tabId,
+				url: "https://session-a.example/",
+			}),
+		).rejects.toThrow("not shared with Apex");
+		expect(service.state().tabs.filter((tab) => tab.chromeTabId === 92)).toEqual([
+			expect.objectContaining({
+				chromeTabId: 92,
+				sessionFile: sessionB,
+				url: "https://session-b.example/",
+			}),
+		]);
+	});
+
+	it("keeps session A ownership when active session switches to B before early tab_updated during create_tab", async () => {
+		const { service, post, setResponder, base, headers } = await fixture();
+		const sessionB = resolve("/sessions/b-early-update.jsonl");
+		setResponder(async (command) => {
+			if (command.method === "create_tab") {
+				await post("event", {
+					type: "tab_updated",
+					chromeTabId: 93,
+					url: "https://session-a.example/redirected",
+					title: "Session A",
+					loading: false,
+				});
+				return 93;
+			}
+			if (command.method === "evaluate")
+				return JSON.stringify({
+					url: "https://session-a.example/redirected",
+					title: "Session A",
+					innerWidth: 1280,
+					innerHeight: 720,
+				});
+			return true;
+		});
+		const pendingA = await service.openTab(sessionA, {});
+		// Switch active session to B before session A's create_tab runs.
+		await service.setActiveSession(sessionB);
+		const nav = await service.navigate(sessionA, {
+			tabId: pendingA.tabId,
+			url: "https://session-a.example/",
+		});
+		expect(nav.url).toBe("https://session-a.example/redirected");
+		const tabState = (await (await fetch(`${base}/tab-state`, { headers })).json()) as {
+			tabs: Array<Record<string, unknown>>;
+		};
+		expect(tabState.tabs).toContainEqual(
+			expect.objectContaining({
+				chromeTabId: 93,
+				sessionKey: sessionA,
+				url: "https://session-a.example/redirected",
+			}),
+		);
+	});
+
+	it("preserves user takeover during direct openTab and blocks localhost close_tab", async () => {
+		const { service, post, setResponder, commands } = await fixture();
+		setResponder(async (command) => {
+			if (command.method === "create_tab") {
+				await post("event", {
+					type: "tab_pause_changed",
+					chromeTabId: 94,
+					paused: true,
+					reason: "user_input",
+				});
+				return 94;
+			}
+			return true;
+		});
+		const opened = await service.openTab(sessionA, {
+			url: "https://direct-open.example/",
+		});
+		expect(opened.paused).toBe(true);
+		await expect(
+			service.navigate(sessionA, {
+				tabId: opened.tabId,
+				url: "http://127.0.0.1:3000/",
+			}),
+		).rejects.toThrow("Tab is paused by the user.");
+		expect(commands.some((command) => command.method === "close_tab")).toBe(false);
+	});
+
 	it.each([false, true])("routes external URLs and shares tabs with the active thread after reconnecting (switch during handshake: %s)", async (duringHandshake) => {
 		const { service, commands, post, bridge, base, headers, controller } = await fixture();
 		const pending = await service.openTab(sessionA, {});
@@ -473,8 +713,23 @@ function workerFixture() {
 		tabs: {
 			onUpdated: eventSource(),
 			onRemoved: eventSource(),
-			get: vi.fn(async () => ({ id: 42, url: "https://example.test/" })),
+			create: vi.fn(async ({ url }: { url: string }) => ({ id: 99, url, status: "loading", windowId: 1 })),
+			group: vi.fn(async () => 1),
+			get: vi.fn(
+				async (): Promise<{
+					id: number;
+					url: string;
+					title?: string;
+					status?: string;
+					windowId?: number;
+				}> => ({ id: 42, url: "https://example.test/" }),
+			),
+			query: vi.fn(async () => [{ id: 42 }]),
 			sendMessage: vi.fn(async (_id: number, _message: Record<string, unknown>) => undefined),
+		},
+		tabGroups: {
+			query: vi.fn(async () => []),
+			update: vi.fn(async () => undefined),
 		},
 		scripting: { executeScript: vi.fn<(...args: unknown[]) => Promise<unknown>>().mockResolvedValue([{ result: null }]) },
 		debugger: { attach: vi.fn(), sendCommand, onDetach: eventSource() },
@@ -485,7 +740,7 @@ function workerFixture() {
 		new URL("../../packages/browser-extension/background.js", import.meta.url),
 		"utf8",
 	);
-	const worker = runInNewContext(`${source}\n;({ execute, tabs })`, {
+	const worker = runInNewContext(`${source}\n;({ execute, tabs, reconcileTabs })`, {
 		chrome,
 		URL,
 		Date: { now: () => now },
@@ -500,6 +755,10 @@ function workerFixture() {
 			params: Record<string, unknown>;
 		}): Promise<unknown>;
 		tabs: Map<number, { paused: boolean; picking?: boolean }>;
+		reconcileTabs(
+			handshakeTabs: Array<Record<string, unknown>>,
+			previous: Map<number, { paused: boolean }>,
+		): Promise<void>;
 	};
 	worker.tabs.set(42, { paused: false });
 	const message = (payload: Record<string, unknown>) =>
@@ -777,5 +1036,196 @@ describe("extension worker input and physical-tab queues", () => {
 		});
 		expect(pending.result).toBe(false);
 		expect(worker.events.some((event) => event.type === "element_selected")).toBe(false);
+	});
+
+	it("deduplicates repeated user takeover pause events until resumed", async () => {
+		const worker = workerFixture();
+		expect((await worker.message({ kind: "wheel", x: 10, y: 10 })).result).toBe(true);
+		expect((await worker.message({ kind: "wheel", x: 12, y: 12 })).result).toBe(true);
+		expect((await worker.message({ kind: "key" })).result).toBe(true);
+		expect(worker.events.filter((event) => event.type === "tab_pause_changed")).toHaveLength(1);
+		expect((await worker.message({ type: "SET_TAB_PAUSED", paused: false })).result).toBe(true);
+		expect((await worker.message({ kind: "wheel", x: 20, y: 20 })).result).toBe(true);
+		expect(worker.events.filter((event) => event.type === "tab_pause_changed")).toHaveLength(3);
+	});
+
+	it("filters irrelevant chrome.tabs.onUpdated events and deduplicates identical snapshots", () => {
+		const worker = workerFixture();
+		const onUpdated = worker.chrome.tabs.onUpdated.addListener.mock.calls[0]?.[0] as (
+			id: number,
+			change: Record<string, unknown>,
+			tab: Record<string, unknown>,
+		) => void;
+		onUpdated(42, { audible: true }, { id: 42, url: "https://a.test/", title: "A", status: "complete" });
+		onUpdated(42, { favIconUrl: "https://a.test/favicon.ico" }, { id: 42, url: "https://a.test/", title: "A", status: "complete" });
+		expect(worker.events.filter((event) => event.type === "tab_updated")).toHaveLength(0);
+
+		onUpdated(42, { title: "A" }, { id: 42, url: "https://a.test/", title: "A", status: "complete" });
+		onUpdated(42, { title: "A" }, { id: 42, url: "https://a.test/", title: "A", status: "complete" });
+		expect(worker.events.filter((event) => event.type === "tab_updated")).toHaveLength(1);
+
+		onUpdated(42, { url: "https://b.test/" }, { id: 42, url: "https://b.test/", title: "A", status: "loading" });
+		expect(worker.events.filter((event) => event.type === "tab_updated")).toHaveLength(2);
+	});
+
+	it("serves targeted GET_TAB_STATE and avoids tabs.query when chromeTabId is explicit", async () => {
+		const worker = workerFixture();
+		worker.tabs.set(42, { paused: true, picking: false });
+		const stateReply = await worker.message({ type: "GET_TAB_STATE" });
+		expect(stateReply.result).toEqual({
+			paused: true,
+			picking: false,
+			selectedLabel: undefined,
+		});
+		const pauseReply = await worker.message({ type: "SET_TAB_PAUSED", chromeTabId: 42, paused: false });
+		expect(pauseReply.result).toBe(true);
+		expect(worker.chrome.tabs.query).not.toHaveBeenCalled();
+	});
+
+	it("resolves navigate via tabs.onUpdated complete event without polling tabs.get", async () => {
+		const worker = workerFixture();
+		const onUpdated = worker.chrome.tabs.onUpdated.addListener.mock.calls[0]?.[0] as (
+			id: number,
+			change: Record<string, unknown>,
+			tab: Record<string, unknown>,
+		) => void;
+		worker.chrome.tabs.get.mockClear();
+		worker.sendCommand.mockImplementationOnce(async () => {
+			onUpdated(42, { status: "loading" }, { id: 42, status: "loading" });
+			onUpdated(42, { status: "complete" }, { id: 42, status: "complete" });
+			return { frameId: "main" };
+		});
+		const result = await worker.execute({
+			method: "navigate",
+			params: { chromeTabId: 42, url: "https://fast.test/" },
+		});
+		expect(result).toEqual({ frameId: "main" });
+		expect(worker.chrome.tabs.get).not.toHaveBeenCalled();
+	});
+
+	it("rejects create_tab when the loading tab is closed before completion", async () => {
+		const worker = workerFixture();
+		const onRemoved = worker.chrome.tabs.onRemoved.addListener.mock.calls[0]?.[0] as (
+			id: number,
+		) => void;
+		worker.chrome.tabs.get.mockResolvedValue({ id: 99, url: "https://slow.test/", status: "loading", windowId: 1 });
+		const pending = worker.execute({
+			method: "create_tab",
+			params: { url: "https://slow.test/" },
+		});
+		await vi.waitFor(() => expect(worker.tabs.has(99)).toBe(true));
+		onRemoved(99);
+		await expect(pending).rejects.toThrow("Browser tab was closed");
+		expect(worker.tabs.has(99)).toBe(false);
+	});
+
+	it("ignores a complete event fired during debugger.attach before Page.navigate is dispatched", async () => {
+		const worker = workerFixture();
+		const onUpdated = worker.chrome.tabs.onUpdated.addListener.mock.calls[0]?.[0] as (
+			id: number,
+			change: Record<string, unknown>,
+			tab: Record<string, unknown>,
+		) => void;
+		worker.chrome.debugger.attach.mockImplementationOnce(async () => {
+			onUpdated(42, { status: "complete" }, { id: 42, status: "complete" });
+		});
+		let settled = false;
+		const nav = worker
+			.execute({
+				method: "navigate",
+				params: { chromeTabId: 42, url: "https://next.test/" },
+			})
+			.then((value) => {
+				settled = true;
+				return value;
+			});
+		await vi.waitFor(() => expect(worker.sendCommand).toHaveBeenCalledWith({ tabId: 42 }, "Page.navigate", { url: "https://next.test/" }));
+		await Promise.resolve();
+		expect(settled).toBe(false);
+		onUpdated(42, { status: "loading" }, { id: 42, status: "loading" });
+		onUpdated(42, { status: "complete" }, { id: 42, status: "complete" });
+		await nav;
+		expect(settled).toBe(true);
+	});
+
+	it("reconciles loading completion on reconnect even when URL and title are unchanged", async () => {
+		const worker = workerFixture();
+		worker.chrome.tabs.get.mockResolvedValueOnce({
+			id: 42,
+			url: "https://same.test/",
+			title: "Same",
+			status: "complete",
+		});
+		await worker.reconcileTabs(
+			[{ chromeTabId: 42, url: "https://same.test/", title: "Same", loading: true, paused: false }],
+			new Map(),
+		);
+		expect(worker.events).toContainEqual({
+			type: "tab_updated",
+			chromeTabId: 42,
+			url: "https://same.test/",
+			title: "Same",
+			loading: false,
+		});
+	});
+
+	it("preserves pending create_tab across full sync_tab_state but rejects if unpaired and re-paired", async () => {
+		const worker = workerFixture();
+		const onUpdated = worker.chrome.tabs.onUpdated.addListener.mock.calls[0]?.[0] as (
+			id: number,
+			change: Record<string, unknown>,
+			tab: Record<string, unknown>,
+		) => void;
+		worker.chrome.tabs.get.mockResolvedValue({ id: 99, url: "https://sync.test/", status: "loading", windowId: 1 });
+		const pending = worker.execute({
+			method: "create_tab",
+			params: { url: "https://sync.test/" },
+		});
+		await vi.waitFor(() => expect(worker.tabs.has(99)).toBe(true));
+		await worker.execute({
+			method: "sync_tab_state",
+			params: { activeSessionKey: "session-b", tabs: [{ chromeTabId: 42, paused: false }] },
+		});
+		onUpdated(99, { status: "complete" }, { id: 99, status: "complete" });
+		await expect(pending).resolves.toBe(99);
+
+		worker.chrome.tabs.create.mockResolvedValueOnce({ id: 100, url: "https://revoked.test/", status: "loading", windowId: 1 });
+		worker.chrome.tabs.get.mockResolvedValue({ id: 100, url: "https://revoked.test/", status: "loading", windowId: 1 });
+		const revoked = worker.execute({
+			method: "create_tab",
+			params: { url: "https://revoked.test/" },
+		});
+		await vi.waitFor(() => expect(worker.tabs.has(100)).toBe(true));
+		await worker.message({ type: "UNPAIR_TAB", chromeTabId: 100 });
+		await worker.message({ type: "PAIR_CURRENT_TAB", chromeTabId: 100 });
+		onUpdated(100, { status: "complete" }, { id: 100, status: "complete" });
+		await expect(revoked).rejects.toThrow("not shared with Apex");
+	});
+
+	it("preserves an unacknowledged local takeover pause across full sync_tab_state", async () => {
+		const worker = workerFixture();
+		worker.tabs.set(42, { paused: true });
+		await worker.execute({
+			method: "sync_tab_state",
+			params: { tabs: [{ chromeTabId: 42, paused: false }] },
+		});
+		expect(worker.tabs.get(42)?.paused).toBe(true);
+		await worker.execute({
+			method: "sync_tab_state",
+			params: { chromeTabId: 42, paused: false },
+		});
+		expect(worker.tabs.get(42)?.paused).toBe(false);
+	});
+
+	it("rejects close_tab when the tab is paused by the user", async () => {
+		const worker = workerFixture();
+		worker.tabs.set(42, { paused: true });
+		await expect(
+			worker.execute({
+				method: "close_tab",
+				params: { chromeTabId: 42 },
+			}),
+		).rejects.toThrow("Tab is paused by the user.");
+		expect(worker.tabs.has(42)).toBe(true);
 	});
 });

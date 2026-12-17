@@ -448,4 +448,59 @@ describe('PluginsPage bundled capability controls', () => {
     expect(s5.context.mcpSupportAlert).toBe('')
     expect(s5.context.mcpSupportNotice).toBe('')
   })
+
+  it('allows toggling bundled native skills and persists preferences by stable skill id', async () => {
+    const onSetSkillEnabled = vi.fn(async () => ({ ok: true, output: 'Skill disabled.' }))
+    const refresh = vi.fn(async () => undefined)
+    const orchestrate: SkillRecord = {
+      id: 'skill:bundled:orchestrate',
+      name: 'orchestrate',
+      description: 'Multi-model delegation.',
+      kind: 'skill',
+      location: 'bundled',
+      path: '/app/resources/skills/orchestrate/SKILL.md',
+      enabled: true,
+    }
+
+    await act(async () => {
+      root.render(<PluginsPage
+        harness="native" skills={[orchestrate]} warnings={[]} loading={false}
+        askUserEnabled={true} onSetAskUserEnabled={async () => undefined}
+        browserEnabled={true} onSetBrowserEnabled={async () => undefined}
+        computerUseEnabled={false} onSetComputerUseEnabled={async () => undefined} onOpenExternal={() => undefined}
+        onRefresh={refresh} onInstall={async () => ({ ok: true, output: '' })}
+        onInstallExtension={async () => ({ ok: true, output: '' })}
+        onSetMcpSupport={async () => ({ ok: true, output: '' })}
+        onConnectMcp={async () => ({ ok: true, output: '' })}
+        onSetMcpEnabled={async () => ({ ok: true, output: '' })}
+        onSetSkillEnabled={onSetSkillEnabled}
+      />)
+    })
+
+    expect(container.textContent).toContain('Bundled')
+    const filterButton = container.querySelector<HTMLButtonElement>('button[aria-label="Directory filter"]')
+    expect(filterButton).not.toBeNull()
+    await act(async () => { filterButton!.click(); await Promise.resolve() })
+    expect([...document.body.querySelectorAll('[role="option"]')].some((option) => option.textContent === 'Bundled')).toBe(true)
+    await act(async () => { filterButton!.click(); await Promise.resolve() })
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Disable orchestrate"]')
+    expect(toggle).not.toBeNull()
+    await act(async () => { toggle!.click(); await Promise.resolve() })
+
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    await act(async () => {
+      ;[...dialog.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Yes, disable')!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onSetSkillEnabled).toHaveBeenCalledWith({
+      skillId: 'skill:bundled:orchestrate',
+      skillPath: undefined,
+      scope: 'user',
+      projectPath: undefined,
+      enabled: false,
+    })
+    expect(refresh).toHaveBeenCalledOnce()
+  })
 })

@@ -70,7 +70,7 @@ export class SkillPreferencesStore {
     location: 'user' | 'project' | 'bundled' | 'system'
     projectPath?: string
   }): Promise<boolean> {
-    if (options.location === 'bundled' || options.location === 'system') return true
+    if (options.location === 'system') return true
     const prefs = await this.load()
     const key = normalizeSkillKey(options.skillId, options.skillPath)
     const idKey = options.skillId.trim()

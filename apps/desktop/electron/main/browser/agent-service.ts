@@ -302,6 +302,8 @@ export class AgentBrowserService {
 				type: "POP_OUT_COMPLETED",
 				chromeTabId: chromeTabId as number,
 			});
+			this.hydrateChromeTabSnapshot(tab);
+			this.reconcileDuplicateChromeTab(tab);
 			this.push();
 		}
 		return this.state().tabs.find((item) => item.tabId === id) ?? null;
@@ -704,6 +706,8 @@ export class AgentBrowserService {
 							type: "CHROME_TAB_BOUND",
 							chromeTabId: id as number,
 						});
+						this.hydrateChromeTabSnapshot(tab);
+						this.reconcileDuplicateChromeTab(tab);
 					}
 					this.push();
 					return {
@@ -804,7 +808,7 @@ export class AgentBrowserService {
 		sessionKey: string,
 		params: Record<string, unknown>,
 	): Promise<Record<string, unknown>> {
-		return this.withTab(sessionKey, params, async (tab, guest) => {
+		return this.withTab(sessionKey, params, async (tab, guest, navigationFulfilled) => {
 			if (tab.backend === "extension") {
 				const url =
 					params.url === undefined
@@ -827,11 +831,13 @@ export class AgentBrowserService {
 					!["back", "forward", "reload"].includes(action)
 				)
 					throw new TypeError("action must be back, forward, or reload");
-				await this.options.extensionBridge?.call("navigate", {
-					chromeTabId: tab.chromeTabId,
-					url,
-					action,
-				});
+				if (!navigationFulfilled) {
+					await this.options.extensionBridge?.call("navigate", {
+						chromeTabId: tab.chromeTabId,
+						url,
+						action,
+					});
+				}
 				return this.describe(tab, guest);
 			}
 			if (params.url !== undefined) {
@@ -1234,6 +1240,7 @@ export class AgentBrowserService {
 		action: (
 			tab: TabState,
 			guest: WebContents,
+			navigationFulfilled: boolean,
 		) => Promise<Record<string, unknown>>,
 	): Promise<Record<string, unknown>> {
 		this.requireOpen();
@@ -1272,12 +1279,17 @@ export class AgentBrowserService {
 		// Serialize actions per tab so concurrent tool calls cannot interleave input events.
 		const run = tab.serial.tail.then(async () => {
 			this.assertActionAuthority(tab, sessionKey, generation);
-			if (tab.backend === "extension" && typeof params.url === "string")
+			const navigationFulfilled =
+				tab.backend === "extension" &&
+				typeof params.url === "string" &&
 				await routeExtensionNavigation(
 					this.options.extensionBridge,
 					tab,
 					params.url,
-					() => this.push(),
+					() => {
+						this.reconcileDuplicateChromeTab(tab);
+						this.push();
+					},
 				);
 			this.assertActionAuthority(tab, sessionKey, generation);
 			// Routing may convert an extension tab to a webview. Announce its
@@ -1292,7 +1304,7 @@ export class AgentBrowserService {
 				throw new Error(ACTION_REVOKED_MESSAGE);
 			// Revocation after this point does not attempt to cancel an operation
 			// already using Electron's guest APIs; it may finish or fail naturally.
-			return action(tab, guest);
+			return action(tab, guest, navigationFulfilled);
 		});
 		tab.serial.tail = releaseQueueEventually(
 			run,
@@ -1443,6 +1455,32 @@ export class AgentBrowserService {
 		settleAttachWaiters(tab, new Error(ACTION_REVOKED_MESSAGE));
 	}
 
+	private hydrateChromeTabSnapshot(tab: TabState): void {
+		if (tab.chromeTabId === undefined) return;
+		const snapshot = this.options.extensionBridge?.getTabSnapshot?.(
+			tab.chromeTabId,
+		);
+		if (typeof snapshot?.url === "string" && snapshot.url) tab.url = snapshot.url;
+		if (typeof snapshot?.title === "string" && snapshot.title)
+			tab.title = snapshot.title;
+		if (snapshot?.paused === true) tab.paused = true;
+	}
+
+	private reconcileDuplicateChromeTab(tab: TabState): void {
+		if (tab.chromeTabId === undefined) return;
+		for (const other of [...this.tabs.values()]) {
+			if (other === tab || other.chromeTabId !== tab.chromeTabId || other.sessionKey !== tab.sessionKey) continue;
+			if (!tab.url && other.url) tab.url = other.url;
+			if (!tab.title && other.title) tab.title = other.title;
+			if (other.paused) tab.paused = true;
+			const wasActive = this.activeBySession.get(tab.sessionKey) === other.tabId;
+			other.chromeTabId = undefined;
+			other.pairedByUser = true;
+			this.removeTab(other);
+			if (wasActive) this.activeBySession.set(tab.sessionKey, tab.tabId);
+		}
+	}
+
 	private removeTab(tab: TabState): void {
 		if (tab.chromeTabId !== undefined && !tab.pairedByUser)
 			void this.options.extensionBridge
@@ -1524,7 +1562,19 @@ export class AgentBrowserService {
 	): Promise<Record<string, unknown>> {
 		const info = guest.isDestroyed()
 			? null
-			: await this.pageInfo(guest).catch(() => null);
+			: await this.pageInfo(guest).catch((error: unknown) => {
+					if (error instanceof Error && error.message.includes(PAUSED_MESSAGE))
+						throw error;
+					if (
+						error instanceof Error &&
+						error.message.includes("not shared with Apex")
+					) {
+						tab.pairedByUser = true;
+						this.removeTab(tab);
+						throw error;
+					}
+					return null;
+				});
 		tab.url = info?.url ?? tab.url;
 		tab.title = info?.title ?? tab.title;
 		this.push();

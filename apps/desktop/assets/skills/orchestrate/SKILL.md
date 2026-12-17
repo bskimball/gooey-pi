@@ -1,0 +1,59 @@
+---
+name: orchestrate
+description: Coordinate multi-model delegation, parallel sub-agent fan-out, isolated git worktrees, and role-based model routing using apex_orchestrator_capabilities, apex_delegate_task, and apex_task_wait.
+---
+
+# Orchestrate
+
+Use this skill when work benefits from delegating to another model, running independent tasks in parallel, isolating risky edits in a git worktree, or dispatching an independent cross-model review. Ordinary single-focus work does not need orchestration—work directly by default.
+
+## Choosing the right delegation path
+
+- **Same model, shared workspace:** Prefer the harness's native sub-agent tool (`spawn_agent` on Codex, `invoke_subagent` on Antigravity) to preserve native caching and quota.
+- **Different model, different provider, or isolated worktree:** Call `apex_orchestrator_capabilities` once per thread to inspect live providers, exact model keys, and supported thinking levels, then delegate with `apex_delegate_task`.
+- Never guess model keys and never silently substitute an unavailable model—report unavailable models clearly to the user.
+
+## Default role-to-model routing
+
+User overrides always win. Before delegating, verify that the chosen key is present in `apex_orchestrator_capabilities`:
+
+- **Architecture / lead / performance improvements:** Neon (`antigravity/gemini-4-neon`)
+- **Versatile implementation / fixes:** Astra (`codex/gpt-6.3-astra`)
+- **Adversarial code review (Oracle):** Always use an adversarial cross-model reviewer from the opposite model family to the implementer — Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) when Astra implemented, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) when Neon implemented
+- **Deep-context advisor (thorough, slower):** Carbon (`antigravity/gemini-4-carbon`)
+- **Fast lookups / file scans / scouting:** Hydrogen (`antigravity/gemini-4-hydrogen`)
+- **Computer use:** Sol (`codex/gpt-6.2-sol`) or Terra (`codex/gpt-6.1-terra`)
+
+If a default model is not available in the live catalog, either pick a live alternative when the user only requested a role/outcome, or report the unavailability when the user explicitly asked for that model.
+
+## Parallel fan-out and workspace isolation
+
+- Never run two concurrent writers against the same working tree.
+  - Use `isolation: "worktree"` for parallel or exploratory implementation slices. Detached worktrees preserve any commits or uncommitted edits after completion, so inspect and cherry-pick or apply kept changes back into the main working tree before finishing.
+  - Use `isolation: "shared"` for read-only scouts, researchers, and reviewers.
+- For parallel tasks, launch each with `wait: false`, then join with `apex_task_wait({ taskIds: [...] })`.
+- Never poll with `sleep` or `apex_task_status` in a loop.
+- Cancel unneeded or superseded tasks with `apex_task_cancel`.
+
+## Writing effective briefs
+
+Cross-model sub-agents start cold without the parent conversation history. Every delegated brief should specify:
+
+1. **Goal and scope:** What to investigate, implement, or review—and what is out of scope.
+2. **Concrete starting points:** Exact file paths, symbols, diffs, or reproduction commands already known.
+3. **Edit permissions:** Explicitly state whether the sub-agent is read-only or owns edits to a bounded set of files.
+4. **Verification and output:** What evidence to return and any required output format.
+5. **Tool boundaries:** Delegated sub-agents can use `apex_git_*`, `apex_editor_*`, read-only MCP Hub tools, and write HTML artboards into `.apex/designs/<slug>/`, but they do **not** have `apex_browser_*`, `apex_design_open`, or nested `apex_delegate_task`. Keep browser verification, opening Design tabs, and further fan-out in the parent session.
+
+## Independent adversarial review wave (Oracle)
+
+For substantial completed work, trust-boundary changes (auth, permissions, IPC/preload, custom schemes, public APIs), or difficult bugs:
+
+1. Delegate an adversarial cross-model review with `role: "oracle"` (so Apex's Inspector Readiness panel tracks the verdict) using the opposite model family from the implementer: Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) for Astra-authored code, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) for Neon-authored code (verified against live levels). Avoid repeatedly re-running the same reviewer when a different cross-model reviewer is the better adversarial match.
+2. Provide the changed-file list, diff summary, and verification evidence you already ran.
+3. Tell the reviewer to follow the bundled `oracle` skill (when enabled, its `SKILL.md` path is already indexed in the sub-agent's system prompt, so you do not need to paste the rubric) and return a strict plain-text `Verdict: PASS`, `Verdict: BLOCK`, or `Verdict: ADVISORY`.
+
+## Execution discipline
+
+- Drive delegated work to resolution: inspect stalled or failed sub-agents, recover or re-scope them, and integrate worktree changes cleanly.
+- Verify UI and editor fixes in a live browser or preview when feasible; use Design tab artboards for visual redesign options.

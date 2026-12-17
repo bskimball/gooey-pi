@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import * as Schema from 'effect/Schema'
 import { initialTransition, transition } from 'xstate'
 import { callMethod, probeBroker } from './extension-bridge-client'
 import { applySharedTabEvent, sanitizeBrowserElement } from './element-selection'
@@ -15,6 +16,7 @@ import {
 
 /** Matches desktop-link.ts: a lost command may already have run in Chrome, so callers must not blindly retry. */
 const UNKNOWN_OUTCOME = 'command outcome unknown. Do not retry automatically.'
+const decodeIdentity = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.NonEmptyString }))
 
 function isDestinationSync(method: string, params: Record<string, unknown>): boolean {
   return method === 'sync_tab_state'
@@ -52,7 +54,10 @@ export class ExtensionBrowserBridge {
   private context: () => Record<string, unknown> = () => ({})
   private readonly tabState = new Map<number, Record<string, unknown>>()
   private readonly remoteTabs = new Set<number>()
+  // Desktop tab records omit loading. Retain it only for the last remote snapshot.
+  private remoteLoading = new Map<number, boolean>()
   private readonly releasedTabs = new Set<number>()
+  private readonly pairingGeneration = new Map<number, number>()
   private polling: NodeJS.Timeout | null = null
   private refresh: Promise<void> | null = null
   private lifecycle: ExtensionBridgeSnapshot = initialTransition(extensionBridgeMachine)[0]
@@ -64,7 +69,12 @@ export class ExtensionBrowserBridge {
   }
 
   private send(event: ExtensionBridgeEvent): void {
+    const previousBase = this.lifecycle.context.remoteBase
     this.lifecycle = transition(extensionBridgeMachine, this.lifecycle, event)[0]
+    if (this.lifecycle.context.remoteBase !== previousBase) {
+      this.token = ''
+      this.remoteLoading.clear()
+    }
   }
 
   async startOrConnect(onlyKind?: 'vscode', base = 'http://127.0.0.1:29301'): Promise<void> {
@@ -98,39 +108,68 @@ export class ExtensionBrowserBridge {
     return this.refresh
   }
 
+  private async fetchRemoteState(base: string): Promise<Response> {
+    const acquireToken = async () => {
+      const hello = await fetch(`${base}/v1/extension/hello`, { signal: AbortSignal.timeout(500) })
+      if (!hello.ok) throw new Error('Broker identity unavailable')
+      this.token = decodeIdentity(await hello.json()).token
+    }
+    const read = () => fetch(`${base}/v1/extension/tab-state`, { headers: { Authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(500) })
+    if (!this.token) await acquireToken()
+    const response = await read()
+    if (response.status !== 401) return response
+    await response.body?.cancel()
+    this.token = ''
+    await acquireToken()
+    return read()
+  }
+
   private async readRemoteState(): Promise<void> {
+    const wasConnected = this.isConnected()
+    let tabsChanged = false
+    const emit = (event: Record<string, unknown>) => {
+      tabsChanged = true
+      this.emitEvent(event)
+    }
     try {
       const base = this.lifecycle.context.remoteBase
       if (!base) return
-      const hello = await fetch(`${base}/v1/extension/hello`, { signal: AbortSignal.timeout(500) })
-      const identity = (await hello.json()) as { token: string }
-      this.token = identity.token
-      const response = await fetch(`${base}/v1/extension/tab-state`, { headers: { Authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(500) })
+      const response = await this.fetchRemoteState(base)
       if (!response.ok) throw new Error('Broker state unavailable')
       const state = (await response.json()) as { connected: boolean; tabs: Record<string, unknown>[] }
       if (!isBridgeRemote(this.lifecycle)) return
       this.send({ type: state.connected ? 'REMOTE_CONNECTED' : 'REMOTE_DISCONNECTED' })
       const context = this.context()
       const ownTabs = Array.isArray(context.tabs) ? (context.tabs as Record<string, unknown>[]) : []
-      const sessions = new Set(ownTabs.map((tab) => tab.sessionFile))
-      sessions.add(context.activeSessionKey)
-      const seen = new Set<number>()
+      const sessions = new Set([context.activeSessionKey])
+      const remaining = new Map<number, Record<string, unknown>>()
+      for (const tab of ownTabs) {
+        sessions.add(tab.sessionFile)
+        if (typeof tab.chromeTabId === 'number') remaining.set(tab.chromeTabId, tab)
+      }
+      const loading = new Map<number, boolean>()
       for (const tab of state.tabs) {
         if (typeof tab.chromeTabId !== 'number' || !sessions.has(tab.sessionKey)) continue
-        seen.add(tab.chromeTabId)
-        const existing = ownTabs.find((item) => item.chromeTabId === tab.chromeTabId)
-        if (!existing) this.emitEvent({ ...tab, type: 'tab_paired' })
-        this.emitEvent({ ...tab, type: 'tab_updated' })
-        if (typeof tab.paused === 'boolean' && existing?.paused !== tab.paused) this.emitEvent({ ...tab, type: 'tab_pause_changed' })
-        this.emitSelectionSnapshot(tab, existing)
+        const existing = remaining.get(tab.chromeTabId)
+        remaining.delete(tab.chromeTabId)
+        if (typeof tab.loading === 'boolean') loading.set(tab.chromeTabId, tab.loading)
+        if (!existing || (typeof tab.sessionKey === 'string' && existing.sessionFile !== tab.sessionKey)) emit({ ...tab, type: 'tab_paired' })
+        else if (
+          (typeof tab.url === 'string' && tab.url !== existing.url) ||
+          (typeof tab.title === 'string' && tab.title !== existing.title) ||
+          (typeof tab.loading === 'boolean' && tab.loading !== (existing.loading ?? this.remoteLoading.get(tab.chromeTabId)))
+        ) {
+          emit({ ...tab, type: 'tab_updated' })
+        }
+        if (typeof tab.paused === 'boolean' && existing?.paused !== tab.paused) emit({ ...tab, type: 'tab_pause_changed' })
+        this.emitSelectionSnapshot(tab, existing, emit)
       }
-      for (const tab of ownTabs) {
-        if (typeof tab.chromeTabId === 'number' && !seen.has(tab.chromeTabId)) this.emitEvent({ ...tab, type: 'tab_closed' })
-      }
+      this.remoteLoading = loading
+      for (const tab of remaining.values()) emit({ ...tab, type: 'tab_closed' })
     } catch {
       this.send({ type: 'REMOTE_DISCONNECTED' })
     }
-    if (!isBridgeStopped(this.lifecycle)) this.changed()
+    if (!isBridgeStopped(this.lifecycle) && (tabsChanged || wasConnected !== this.isConnected())) this.changed()
   }
 
   async setActiveSession(sessionKey: string | null): Promise<void> {
@@ -205,14 +244,14 @@ export class ExtensionBrowserBridge {
     else delete previous.picking
   }
 
-  private emitSelectionSnapshot(tab: Record<string, unknown>, existing: Record<string, unknown> | undefined): void {
+  private emitSelectionSnapshot(tab: Record<string, unknown>, existing: Record<string, unknown> | undefined, emit: (event: Record<string, unknown>) => void): void {
     const picking = tab.picking === true
     if (picking !== (existing?.picking === true)) {
-      this.emitEvent({ type: 'tab_picking_changed', chromeTabId: tab.chromeTabId, sessionKey: tab.sessionKey, picking })
+      emit({ type: 'tab_picking_changed', chromeTabId: tab.chromeTabId, sessionKey: tab.sessionKey, picking })
     }
     const sameSelection = JSON.stringify(tab.selection ?? null) === JSON.stringify(existing?.selection ?? null)
     if (sameSelection) return
-    this.emitEvent({
+    emit({
       type: 'element_selected',
       chromeTabId: tab.chromeTabId,
       sessionKey: tab.sessionKey,
@@ -222,6 +261,11 @@ export class ExtensionBrowserBridge {
   }
 
   constructor(private readonly options: ExtensionBridgeOptions = {}) {}
+
+  getTabSnapshot(chromeTabId: number): Record<string, unknown> | undefined {
+    const record = this.tabState.get(chromeTabId)
+    return record ? { ...record } : undefined
+  }
 
   setContext(context: () => Record<string, unknown>): void {
     this.context = context
@@ -303,6 +347,8 @@ export class ExtensionBrowserBridge {
     this.token = ''
     this.tabState.clear()
     this.remoteTabs.clear()
+    this.releasedTabs.clear()
+    this.pairingGeneration.clear()
     const server = this.server
     this.server = null
     if (server)
@@ -316,7 +362,33 @@ export class ExtensionBrowserBridge {
     const remoteBase = this.lifecycle.context.remoteBase
     if (remoteBase) {
       const context = this.context()
-      return callMethod(method, params, this.token, remoteBase, sessionKey ?? (typeof context.activeSessionKey === 'string' ? context.activeSessionKey : undefined))
+      const ownerSession = sessionKey ?? (typeof context.activeSessionKey === 'string' ? context.activeSessionKey : undefined)
+      const result = await callMethod(method, params, this.token, remoteBase, ownerSession)
+      if (method === 'create_tab' && typeof result === 'number') {
+        this.tabState.delete(result)
+        let snapshot: Record<string, unknown> | undefined
+        let snapshotRead = false
+        try {
+          const response = await this.fetchRemoteState(remoteBase)
+          if (response.ok) {
+            const state = (await response.json()) as { tabs?: Record<string, unknown>[] }
+            snapshotRead = true
+            snapshot = state.tabs?.find((tab) => tab.chromeTabId === result)
+          }
+        } catch {
+          /* Transient snapshot failure; caller relies on describe() pause propagation. */
+        }
+        if (snapshotRead && !snapshot) {
+          throw new Error('This browser tab is not shared with Apex')
+        }
+        if (snapshot) {
+          if (typeof snapshot.sessionKey === 'string' && ownerSession && snapshot.sessionKey !== ownerSession) {
+            throw new Error('This browser tab is not shared with Apex')
+          }
+          this.tabState.set(result, { ...snapshot })
+        }
+      }
+      return result
     }
     if (method === 'release_tab' && typeof params.chromeTabId === 'number') {
       this.releasedTabs.add(params.chromeTabId)
@@ -352,15 +424,38 @@ export class ExtensionBrowserBridge {
       }
     }
     let result: unknown
+    const targetTabId = typeof params.chromeTabId === 'number' ? params.chromeTabId : undefined
+    const beforePairing = targetTabId !== undefined ? (this.pairingGeneration.get(targetTabId) ?? 0) : 0
     try {
       result = await this.sendCommand(method, params)
     } catch (error) {
       pausedRollback?.()
+      if (
+        targetTabId !== undefined &&
+        error instanceof Error &&
+        error.message.includes('not shared with Apex') &&
+        (this.pairingGeneration.get(targetTabId) ?? 0) === beforePairing
+      ) {
+        this.releasedTabs.add(targetTabId)
+        this.tabState.delete(targetTabId)
+        this.remoteTabs.delete(targetTabId)
+      }
       throw error
     }
     if (method === 'create_tab' && typeof result === 'number') {
+      const ownerSession = sessionKey ?? this.context().activeSessionKey
+      const existing = this.tabState.get(result)
+      if (this.releasedTabs.has(result) || (existing?.sessionKey && ownerSession && existing.sessionKey !== ownerSession)) {
+        throw new Error('This browser tab is not shared with Apex')
+      }
       if (remote) this.remoteTabs.add(result)
-      this.tabState.set(result, { chromeTabId: result, sessionKey: sessionKey ?? this.context().activeSessionKey, url: params.url, paused: false })
+      this.tabState.set(result, {
+        ...existing,
+        chromeTabId: result,
+        sessionKey: ownerSession,
+        url: existing?.url ?? params.url,
+        paused: existing?.paused ?? false,
+      })
     }
     if (method === 'close_tab' && typeof params.chromeTabId === 'number') {
       this.tabState.delete(params.chromeTabId)
@@ -495,9 +590,17 @@ export class ExtensionBrowserBridge {
           }
           const previous = this.tabState.get(body.chromeTabId)
           // Popup pairing has no caller identity. Unregistered shared tabs
-          // belong to the most recently active session across both apps.
-          body.sessionKey = previous?.sessionKey ?? body.sessionKey ?? this.destination().activeSessionKey
-          if (body.type === 'tab_paired') this.releasedTabs.delete(body.chromeTabId)
+          // belong to the most recently active session across both apps; early
+          // create_tab events wait for create_tab to bind the initiating session.
+          const resolvedSession =
+            previous?.sessionKey ??
+            body.sessionKey ??
+            (body.type === 'tab_paired' ? this.destination().activeSessionKey : undefined)
+          if (resolvedSession !== undefined) body.sessionKey = resolvedSession
+          if (body.type === 'tab_paired') {
+            this.releasedTabs.delete(body.chromeTabId)
+            this.pairingGeneration.set(body.chromeTabId, (this.pairingGeneration.get(body.chromeTabId) ?? 0) + 1)
+          }
           if (body.type === 'tab_closed' || body.type === 'tab_unpaired') {
             this.releasedTabs.add(body.chromeTabId)
             this.tabState.delete(body.chromeTabId)

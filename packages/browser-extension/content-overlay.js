@@ -52,15 +52,15 @@ button:disabled { opacity: .5; cursor: default; }
 @media (prefers-reduced-motion: reduce) { .pill { animation: none; } button { transition: none; } }
 `;
 
-// "The Apex Fang" mark, mirrored from PiMark in src/components/ui.tsx.
+// Mirrored from PiMark in packages/ui/src/ui.tsx.
 const MARK_PATHS = [
 	[
 		"currentColor",
-		"M50 8 C60 24 74 51 86 81 C87.6 85 84 88.8 80 86.8 L67 80 C61 68 55.5 64 50 64 C44.5 64 39 68 33 80 L20 86.8 C16 88.8 12.4 85 14 81 C26 51 40 24 50 8 Z M50 27 C45 37 40.5 46 37.5 54.5 C45 49.5 55 49.5 62.5 54.5 C59.5 46 55 37 50 27 Z",
+		"M3 114C10 77 35 33 78 7C73 63 91 88 125 114H87C71 96 63 76 59 52C44 68 35 89 31 114Z",
 	],
 	[
 		"#38bdf8",
-		"M27 89 C37 78 46 76 54 81.5 C60.5 85.8 66.5 84.5 73 79.5 C66.5 90 56.5 92.5 47 87.8 C39.5 84 33.5 85.2 27 89 Z",
+		"M3 110Q29 70 63 82Q96 93 121 74Q102 107 68 101C43 95 30 94 3 110Z",
 	],
 ];
 
@@ -68,15 +68,20 @@ function createMark() {
 	const ns = "http://www.w3.org/2000/svg";
 	const svg = document.createElementNS(ns, "svg");
 	svg.setAttribute("class", "mark");
-	svg.setAttribute("viewBox", "0 0 100 100");
+	svg.setAttribute("viewBox", "0 0 128 128");
 	svg.setAttribute("aria-hidden", "true");
 	for (const [fill, d] of MARK_PATHS) {
 		const path = document.createElementNS(ns, "path");
 		path.setAttribute("fill", fill);
-		path.setAttribute("fill-rule", "evenodd");
 		path.setAttribute("d", d);
 		svg.append(path);
 	}
+	const dot = document.createElementNS(ns, "circle");
+	dot.setAttribute("cx", "100");
+	dot.setAttribute("cy", "57");
+	dot.setAttribute("r", "7.2");
+	dot.setAttribute("fill", "#7dd3fc");
+	svg.append(dot);
 	return svg;
 }
 
@@ -85,9 +90,11 @@ window.addEventListener(
 	"DOMContentLoaded",
 	() => {
 		let tabState = null;
+		let renderedState = null;
 		let pollTimer = null;
 		let refreshTimer = null;
 		let parts = null;
+		let takeoverRefreshInstalled = false;
 
 		const send = async (message) => {
 			const response = await chrome.runtime.sendMessage(message);
@@ -137,9 +144,19 @@ window.addEventListener(
 				pillHost?.remove();
 				pillHost = null;
 				parts = null;
+				renderedState = null;
 				return;
 			}
 			if (!pillHost) mount();
+			if (
+				renderedState &&
+				renderedState.paused === tabState.paused &&
+				renderedState.picking === tabState.picking &&
+				renderedState.selectedLabel === tabState.selectedLabel
+			) {
+				return;
+			}
+			renderedState = { ...tabState };
 			const { pill, status, toggle, pick } = parts;
 			pill.classList.toggle("paused", tabState.paused);
 			status.data = tabState.selectedLabel
@@ -166,30 +183,63 @@ window.addEventListener(
 			);
 		};
 
+		const onTakeoverRefresh = (event) => {
+			if (
+				event.isTrusted &&
+				tabState &&
+				!tabState.paused &&
+				!event.composedPath().includes(pillHost)
+			) {
+				scheduleRefresh();
+			}
+		};
+
+		const syncTakeoverRefreshListeners = (shared) => {
+			if (shared === takeoverRefreshInstalled) return;
+			takeoverRefreshInstalled = shared;
+			for (const type of ["mousedown", "keydown"]) {
+				if (shared) {
+					window.addEventListener(type, onTakeoverRefresh, {
+						capture: true,
+						passive: true,
+					});
+				} else {
+					window.removeEventListener(type, onTakeoverRefresh, {
+						capture: true,
+					});
+				}
+			}
+		};
+
 		const refresh = async () => {
 			try {
-				const state = await send({ type: "GET_STATE" });
-				const tab = state?.tabs?.find(
-					(item) => item.chromeTabId === state.senderTabId,
-				);
+				const state = await send({ type: "GET_TAB_STATE" });
+				const tab =
+					state && typeof state === "object" && "tabs" in state
+						? state.tabs?.find((item) => item.chromeTabId === state.senderTabId)
+						: state;
 				tabState = tab
 					? {
 							paused: tab.paused === true,
 							picking: tab.picking === true,
 							selectedLabel:
-								typeof tab.selectedLabel === "string" ? tab.selectedLabel : undefined,
+								typeof tab.selectedLabel === "string"
+									? tab.selectedLabel
+									: undefined,
 						}
 					: null;
+				syncTakeoverRefreshListeners(tabState !== null);
 				syncPicking(tabState?.picking === true);
 			} catch {
 				tabState = null;
+				syncTakeoverRefreshListeners(false);
 				syncPicking(false);
 			}
 			render();
-			// Desktop-side pause changes only reach the worker, so poll while this tab is shared and on screen.
+			// Worker pushes APEX_TAB_STATE_CHANGED on transitions; keep a low-frequency recovery timer while visible.
 			clearTimeout(pollTimer);
 			if (tabState && document.visibilityState === "visible")
-				pollTimer = setTimeout(refresh, 2000);
+				pollTimer = setTimeout(refresh, 15000);
 		};
 
 		const scheduleRefresh = () => {
@@ -201,37 +251,67 @@ window.addEventListener(
 		let hover = null;
 		let locked = null;
 		let selected = null;
+		let pendingHoverTarget = null;
+		let hoverFrame = 0;
+		let trackFrame = 0;
+		let lastHoverGeometry = null;
+		let lastLockedGeometry = null;
 		let onPick = null;
 		let onActivate = null;
 		let onMove = null;
 		let onTrack = null;
+		let onEscape = null;
 
-		function place(box, element) {
-			const rect = element.getBoundingClientRect();
+		function applyBoxRect(box, rect, previous) {
 			if (rect.width < 1 && rect.height < 1) {
-				box.style.display = "none";
-				return;
+				if (previous?.visible !== false) box.style.display = "none";
+				return { visible: false };
+			}
+			const left = rect.left - 2;
+			const top = rect.top - 2;
+			const width = rect.width;
+			const height = rect.height;
+			if (
+				previous &&
+				previous.visible &&
+				previous.left === left &&
+				previous.top === top &&
+				previous.width === width &&
+				previous.height === height
+			) {
+				return previous;
 			}
 			box.style.display = "block";
-			box.style.left = `${rect.left - 2}px`;
-			box.style.top = `${rect.top - 2}px`;
-			box.style.width = `${rect.width}px`;
-			box.style.height = `${rect.height}px`;
+			box.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+			box.style.width = `${width}px`;
+			box.style.height = `${height}px`;
+			return { visible: true, left, top, width, height };
 		}
 
-		function lockSelection(element) {
+		function placeLocked(element, rect = element.getBoundingClientRect()) {
+			if (!locked) return;
+			lastLockedGeometry = applyBoxRect(locked, rect, lastLockedGeometry);
+		}
+
+		function lockSelection(element, rect) {
 			selected = element;
 			if (!locked) {
 				locked = document.createElement("div");
 				locked.style.cssText =
-					"position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #c2410c;background:rgba(194,65,12,.18);border-radius:2px;";
+					"position:fixed;left:0;top:0;z-index:2147483646;pointer-events:none;border:2px solid #c2410c;background:rgba(194,65,12,.18);border-radius:2px;will-change:transform;";
 				document.documentElement.append(locked);
+				lastLockedGeometry = null;
 			}
-			place(locked, element);
+			placeLocked(element, rect);
 		}
 
 		function clearLocked() {
 			selected = null;
+			lastLockedGeometry = null;
+			if (trackFrame) {
+				cancelAnimationFrame(trackFrame);
+				trackFrame = 0;
+			}
 			locked?.remove();
 			locked = null;
 		}
@@ -269,8 +349,7 @@ window.addEventListener(
 			return parts.join(" > ").slice(0, 1024);
 		}
 
-		function capture(element) {
-			const rect = element.getBoundingClientRect();
+		function capture(element, rect = element.getBoundingClientRect()) {
 			const file = element.getAttribute("data-source-file");
 			const line = element.getAttribute("data-source-line");
 			const component = element.getAttribute("data-source-component");
@@ -318,6 +397,16 @@ window.addEventListener(
 					document.removeEventListener("mousemove", onMove, true);
 					onMove = null;
 				}
+				if (onEscape) {
+					document.removeEventListener("keydown", onEscape, true);
+					onEscape = null;
+				}
+				if (hoverFrame) {
+					cancelAnimationFrame(hoverFrame);
+					hoverFrame = 0;
+				}
+				pendingHoverTarget = null;
+				lastHoverGeometry = null;
 				hover?.remove();
 				hover = null;
 				clearLocked();
@@ -330,8 +419,9 @@ window.addEventListener(
 			}
 			hover = document.createElement("div");
 			hover.style.cssText =
-				"position:fixed;z-index:2147483646;pointer-events:none;display:none;border:2px solid #2488ff;background:rgba(36,136,255,.14);border-radius:2px;";
+				"position:fixed;left:0;top:0;z-index:2147483646;pointer-events:none;display:none;border:2px solid #2488ff;background:rgba(36,136,255,.14);border-radius:2px;will-change:transform;";
 			document.documentElement.append(hover);
+			lastHoverGeometry = null;
 			onPick = (event) => {
 				// pointerdown, not click: a page that cancels mousedown never emits click.
 				if (
@@ -347,8 +437,12 @@ window.addEventListener(
 				if (!target || target === hover || target === locked) return;
 				event.preventDefault();
 				event.stopPropagation();
-				lockSelection(target);
-				if (hover) hover.style.display = "none";
+				const rect = target.getBoundingClientRect();
+				lockSelection(target, rect);
+				if (hover) {
+					hover.style.display = "none";
+					lastHoverGeometry = { visible: false };
+				}
 				const activation = new AbortController();
 				document.addEventListener("click", (click) => { click.preventDefault(); click.stopImmediatePropagation(); activation.abort(); }, { capture: true, signal: activation.signal });
 				document.addEventListener("pointerup", () => setTimeout(() => activation.abort(), 0), { once: true, capture: true, signal: activation.signal });
@@ -356,44 +450,61 @@ window.addEventListener(
 				void send({
 					type: "ELEMENT_SELECTED",
 					capturedUrl: location.href,
-					element: capture(target),
+					element: capture(target, rect),
 				}).finally(clearLocked).then(refresh, refresh);
 			};
 			onMove = (event) => {
 				if (!hover) return;
 				const target = event.target;
-				if (
+				pendingHoverTarget =
 					!target ||
 					target.nodeType !== 1 ||
 					target === hover ||
+					target === locked ||
 					(pillHost && event.composedPath?.().includes(pillHost))
-				) {
-					hover.style.display = "none";
-					return;
-				}
-				const rect = target.getBoundingClientRect();
-				hover.style.display = "block";
-				hover.style.left = `${rect.left - 2}px`;
-				hover.style.top = `${rect.top - 2}px`;
-				hover.style.width = `${rect.width}px`;
-				hover.style.height = `${rect.height}px`;
+						? null
+						: target;
+				if (hoverFrame) return;
+				hoverFrame = requestAnimationFrame(() => {
+					hoverFrame = 0;
+					if (!hover) return;
+					if (!pendingHoverTarget?.isConnected) {
+						if (lastHoverGeometry?.visible !== false) hover.style.display = "none";
+						lastHoverGeometry = { visible: false };
+						return;
+					}
+					const rect = pendingHoverTarget.getBoundingClientRect();
+					lastHoverGeometry = applyBoxRect(hover, rect, lastHoverGeometry);
+				});
 			};
 			onActivate = (event) => {
 				if (!event.isTrusted || event.composedPath?.().includes(pillHost)) return;
 				event.preventDefault();
 				event.stopImmediatePropagation();
 			};
+			onEscape = (event) => {
+				if (!picking || event.key !== "Escape") return;
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				syncPicking(false);
+				void send({ type: "SET_TAB_PICKING", picking: false }).then(refresh, refresh);
+			};
 			document.addEventListener("click", onActivate, true);
 			document.addEventListener("auxclick", onActivate, true);
 			document.addEventListener("dblclick", onActivate, true);
 			document.addEventListener("mousemove", onMove, true);
 			document.addEventListener("pointerdown", onPick, true);
+			document.addEventListener("keydown", onEscape, true);
 			onTrack = () => {
-				if (!selected?.isConnected) {
-					clearLocked();
-					return;
-				}
-				place(locked, selected);
+				if (trackFrame || !selected) return;
+				trackFrame = requestAnimationFrame(() => {
+					trackFrame = 0;
+					if (!selected?.isConnected) {
+						clearLocked();
+						return;
+					}
+					placeLocked(selected);
+				});
 			};
 			window.addEventListener("scroll", onTrack, true);
 			window.addEventListener("resize", onTrack);
@@ -413,29 +524,6 @@ window.addEventListener(
 					button.disabled = false;
 		}
 
-		// A page interaction pauses the agent; reflect that without waiting for the poll.
-		for (const type of ["mousedown", "keydown"]) {
-			window.addEventListener(
-				type,
-				(event) => {
-					if (
-						event.isTrusted &&
-						tabState &&
-						!tabState.paused &&
-						!event.composedPath().includes(pillHost)
-					)
-						scheduleRefresh();
-				},
-				{ capture: true, passive: true },
-			);
-		}
-		document.addEventListener("keydown", (event) => {
-			if (!picking || event.key !== "Escape") return;
-			event.preventDefault();
-			event.stopImmediatePropagation();
-			syncPicking(false);
-			void send({ type: "SET_TAB_PICKING", picking: false }).then(refresh, refresh);
-		}, true);
 		document.addEventListener("visibilitychange", () => {
 			if (document.visibilityState === "visible") void refresh();
 		});

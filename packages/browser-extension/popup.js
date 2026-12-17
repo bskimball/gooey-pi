@@ -49,8 +49,6 @@ async function run(message) {
   for (const id of ['share', 'pause']) $(id).disabled = true
   try {
     await send({ ...message, chromeTabId: tab.id })
-    // The tab's status pill mirrors pairing; nudge it instead of waiting for its next check.
-    void chrome.tabs.sendMessage(tab.id, { type: 'APEX_TAB_STATE_CHANGED' }).catch(() => undefined)
   } catch (error) {
     $('error').textContent = error.message
   }
@@ -60,6 +58,9 @@ async function run(message) {
 $('share').addEventListener('click', () => { void run(shared ? { type: 'UNPAIR_TAB' } : { type: 'PAIR_CURRENT_TAB' }) })
 $('pause').addEventListener('click', () => { void run({ type: 'SET_TAB_PAUSED', paused: !(shared?.paused === true) }) })
 
-void chrome.tabs.query({ active: true, currentWindow: true })
-  .then(([active]) => { tab = active || null; return refresh() })
+void Promise.all([
+  chrome.tabs.query({ active: true, currentWindow: true }),
+  send({ type: 'GET_STATE' }),
+])
+  .then(([[active], state]) => { tab = active || null; render(state) })
   .catch((error) => { $('error').textContent = error.message })

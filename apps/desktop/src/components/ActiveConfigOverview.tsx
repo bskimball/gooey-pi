@@ -1,23 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import {
-  APEX_THINKING_LABELS,
-  type ApexModelDescriptor,
-  type ApexProviderDescriptor,
-  type ApexThinkingLevel,
-  type HarnessId,
-  type RuntimeInfo,
-} from '@/types/api'
-import {
-  fusionModelIdentity,
-  PI_BEHAVIOR_MODE_OPTIONS,
-  PI_HYDRA_TIER_OPTIONS,
-  type PiBehaviorMode,
-  type PiFusionModelChoice,
-  type PiFusionPair,
-  type PiHydraTier,
-} from '@/lib/harness'
+import { APEX_THINKING_LABELS, type ApexModelDescriptor, type ApexProviderDescriptor, type ApexThinkingLevel, type HarnessId, type RuntimeInfo } from '@/types/api'
+import { fusionModelIdentity, PI_BEHAVIOR_MODE_OPTIONS, PI_HYDRA_TIER_OPTIONS, type PiBehaviorMode, type PiFusionModelChoice, type PiFusionPair, type PiHydraTier } from '@/lib/harness'
 import { isNativeModelKey } from '@/lib/native-engine'
 import { useInstantMotion } from './ContentMotion'
 import { ModelPicker } from './ModelPicker'
@@ -292,13 +277,27 @@ const styles = stylex.create({
 })
 
 const EFFORT_HINTS: Record<ApexThinkingLevel, string> = {
-  off: 'No reasoning', minimal: 'Fastest replies', low: 'Faster replies', medium: 'Balanced',
-  high: 'Deeper reasoning', xhigh: 'More thorough', max: 'Most thorough',
+  off: 'No reasoning',
+  minimal: 'Fastest replies',
+  low: 'Faster replies',
+  medium: 'Balanced',
+  high: 'Deeper reasoning',
+  xhigh: 'More thorough',
+  max: 'Most thorough',
 }
 
-function EffortDetents({ levels, effort, onChange, disabled, instant }: {
-  levels: ApexThinkingLevel[]; effort: ApexThinkingLevel; onChange(value: ApexThinkingLevel): void;
-  disabled?: boolean; instant: boolean
+function EffortDetents({
+  levels,
+  effort,
+  onChange,
+  disabled,
+  instant,
+}: {
+  levels: ApexThinkingLevel[]
+  effort: ApexThinkingLevel
+  onChange(value: ApexThinkingLevel): void
+  disabled?: boolean
+  instant: boolean
 }) {
   const id = useId()
   const track = useRef<HTMLDivElement>(null)
@@ -306,7 +305,7 @@ function EffortDetents({ levels, effort, onChange, disabled, instant }: {
   const scrub = (x: number) => {
     const bounds = track.current?.getBoundingClientRect()
     if (!drag.current || !bounds?.width || disabled) return
-    const index = Math.max(0, Math.min(levels.length - 1, Math.floor((x - bounds.left) / bounds.width * levels.length)))
+    const index = Math.max(0, Math.min(levels.length - 1, Math.floor(((x - bounds.left) / bounds.width) * levels.length)))
     if (index !== drag.current.index) {
       drag.current.index = index
       onChange(levels[index])
@@ -319,26 +318,51 @@ function EffortDetents({ levels, effort, onChange, disabled, instant }: {
         <span {...stylex.props(styles.label)}>Reasoning effort</span>
         <strong {...stylex.props(styles.value)}>{THINKING_LABELS[effort]}</strong>
       </div>
-      <div ref={track} role="radiogroup" aria-label="Reasoning effort" aria-describedby={id} {...stylex.props(styles.effortTrack)}
+      <div
+        ref={track}
+        role="radiogroup"
+        aria-label="Reasoning effort"
+        aria-describedby={id}
+        {...stylex.props(styles.effortTrack)}
         onPointerDown={(event) => {
           if (disabled || event.button !== 0 || drag.current) return
           drag.current = { pointer: event.pointerId, index: levels.indexOf(effort) }
           event.currentTarget.setPointerCapture(event.pointerId)
           scrub(event.clientX)
         }}
-        onPointerMove={(event) => { if (drag.current?.pointer === event.pointerId) scrub(event.clientX) }}
-        onLostPointerCapture={() => { drag.current = null }}
+        onPointerMove={(event) => {
+          if (drag.current?.pointer === event.pointerId) scrub(event.clientX)
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null
+        }}
       >
         <span aria-hidden="true" {...stylex.props(styles.rail)} />
         {levels.map((level, index) => (
-          <button key={level} type="button" role="radio" aria-label={THINKING_LABELS[level]} title={THINKING_LABELS[level]}
-            aria-checked={level === effort} tabIndex={index === Math.max(0, levels.indexOf(effort)) ? 0 : -1}
-            disabled={disabled} {...stylex.props(styles.detent)}
-            onClick={() => { if (effort !== level) onChange(level) }}
+          <button
+            key={level}
+            type="button"
+            role="radio"
+            aria-label={THINKING_LABELS[level]}
+            title={THINKING_LABELS[level]}
+            aria-checked={level === effort}
+            tabIndex={index === Math.max(0, levels.indexOf(effort)) ? 0 : -1}
+            disabled={disabled}
+            {...stylex.props(styles.detent)}
+            onClick={() => {
+              if (effort !== level) onChange(level)
+            }}
             onKeyDown={(event) => {
-              const next = event.key === 'Home' ? 0 : event.key === 'End' ? levels.length - 1
-                : event.key === 'ArrowLeft' ? (index + levels.length - 1) % levels.length
-                : event.key === 'ArrowRight' ? (index + 1) % levels.length : undefined
+              const next =
+                event.key === 'Home'
+                  ? 0
+                  : event.key === 'End'
+                    ? levels.length - 1
+                    : event.key === 'ArrowLeft'
+                      ? (index + levels.length - 1) % levels.length
+                      : event.key === 'ArrowRight'
+                        ? (index + 1) % levels.length
+                        : undefined
               if (next === undefined) return
               event.preventDefault()
               if (levels[next] !== effort) onChange(levels[next])
@@ -346,8 +370,7 @@ function EffortDetents({ levels, effort, onChange, disabled, instant }: {
             }}
           >
             <span {...stylex.props(styles.tick)} />
-            {level === effort && <motion.div {...stylex.props(styles.thumb)} layoutId={instant ? undefined : `${id}-thumb`}
-              transition={{ type: 'spring', stiffness: 540, damping: 42 }} />}
+            {level === effort && <motion.div {...stylex.props(styles.thumb)} layoutId={instant ? undefined : `${id}-thumb`} transition={{ type: 'spring', stiffness: 540, damping: 42 }} />}
           </button>
         ))}
       </div>
@@ -368,11 +391,7 @@ function positionDockMenu(trigger: HTMLButtonElement) {
   trigger.parentElement?.style.setProperty('--overview-gap', distance + 'px')
 }
 
-function resolveModel(
-  key: string,
-  modelsByProvider: ReadonlyMap<string, ApexModelDescriptor[]>,
-  providers: ApexProviderDescriptor[],
-): { label: string; providerLabel?: string } {
+function resolveModel(key: string, modelsByProvider: ReadonlyMap<string, ApexModelDescriptor[]>, providers: ApexProviderDescriptor[]): { label: string; providerLabel?: string } {
   if (!key) return { label: 'No model selected' }
   for (const [providerId, list] of modelsByProvider) {
     const found = list.find((candidate) => candidate.key === key)
@@ -417,7 +436,10 @@ export function ActiveConfigOverview({
   providers,
   executingModel,
   fast,
-  reasoningLevels, onModelChange, onEffortChange, disabled,
+  reasoningLevels,
+  onModelChange,
+  onEffortChange,
+  disabled,
   onOpenSettings,
 }: ActiveConfigOverviewProps) {
   const [menu, setMenu] = useState<'setup' | 'effort' | null>(null)
@@ -455,36 +477,18 @@ export function ActiveConfigOverview({
 
   const nativeModel = isNativeModelKey(model)
   const showMode = harness === 'pi' && !conversationOnly && !nativeModel
-  const modeOption = useMemo(
-    () => PI_BEHAVIOR_MODE_OPTIONS.find((option) => option.value === mode),
-    [mode],
-  )
-  const hydraOption = useMemo(
-    () => (hydraTier !== 'off' ? PI_HYDRA_TIER_OPTIONS.find((option) => option.value === hydraTier) : undefined),
-    [hydraTier],
-  )
-  const activeModel = useMemo(
-    () => resolveModel(model, modelsByProvider, providers),
-    [model, modelsByProvider, providers],
-  )
-  const leadModel = useMemo(
-    () => (fusionPair ? resolveFusionChoice(fusionPair.lead, modelsByProvider, providers) : null),
-    [fusionPair, modelsByProvider, providers],
-  )
-  const sidekickModel = useMemo(
-    () => (fusionPair ? resolveFusionChoice(fusionPair.sidekick, modelsByProvider, providers) : null),
-    [fusionPair, modelsByProvider, providers],
-  )
+  const modeOption = useMemo(() => PI_BEHAVIOR_MODE_OPTIONS.find((option) => option.value === mode), [mode])
+  const hydraOption = useMemo(() => (hydraTier !== 'off' ? PI_HYDRA_TIER_OPTIONS.find((option) => option.value === hydraTier) : undefined), [hydraTier])
+  const activeModel = useMemo(() => resolveModel(model, modelsByProvider, providers), [model, modelsByProvider, providers])
+  const leadModel = useMemo(() => (fusionPair ? resolveFusionChoice(fusionPair.lead, modelsByProvider, providers) : null), [fusionPair, modelsByProvider, providers])
+  const sidekickModel = useMemo(() => (fusionPair ? resolveFusionChoice(fusionPair.sidekick, modelsByProvider, providers) : null), [fusionPair, modelsByProvider, providers])
 
   const showHydraTier = showMode && (mode === 'hydra' || (mode === 'utopia' && hydraTier !== 'off'))
   const hydraTierShort = hydraTier === 'off' ? undefined : hydraTier.charAt(0).toUpperCase() + hydraTier.slice(1)
-  const modeSummary = showMode
-    ? (showHydraTier && hydraTierShort ? `${modeOption?.label ?? mode} · ${hydraTierShort}` : (modeOption?.label ?? mode))
-    : undefined
+  const modeSummary = showMode ? (showHydraTier && hydraTierShort ? `${modeOption?.label ?? mode} · ${hydraTierShort}` : (modeOption?.label ?? mode)) : undefined
 
-  const modelSummary = showMode && mode === 'fusion'
-    ? (leadModel && sidekickModel ? `${leadModel.label} + ${sidekickModel.label}` : 'Pair not reported')
-    : `${activeModel.label} · ${THINKING_LABELS[effort]}`
+  const modelSummary =
+    showMode && mode === 'fusion' ? (leadModel && sidekickModel ? `${leadModel.label} + ${sidekickModel.label}` : 'Pair not reported') : `${activeModel.label} · ${THINKING_LABELS[effort]}`
 
   const tooltipText = modeSummary ? `${modeSummary} — ${modelSummary}` : modelSummary
 
@@ -498,27 +502,38 @@ export function ActiveConfigOverview({
   if (!showMode && !model) return null
 
   return (
-    <div onPointerDownCapture={(event) => { insidePress.current = event.nativeEvent }} className={`active-config-overview ${stylex.props(styles.root, directPicker && styles.dockRoot).className ?? ''}`}>
-      {showSetup && <button
-        ref={triggerRef}
-        type="button"
-        className={`active-config-overview__trigger ${stylex.props(styles.trigger, dock && styles.dockTrigger, directPicker && styles.modeTrigger, open && styles.triggerOpen).className ?? ''}`}
-        aria-label="Active mode and models"
-        aria-description={tooltipText}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? popoverId : undefined}
-        title={tooltipText}
-        onClick={(event) => {
-          if (dock) positionDockMenu(event.currentTarget)
-          setMenu(open ? null : 'setup')
-        }}
-      >
-        {modeSummary && <span {...stylex.props(directPicker ? styles.model : styles.mode)}>{modeSummary}</span>}
-        {modeSummary && !directPicker && <span {...stylex.props(styles.sep)} aria-hidden="true">·</span>}
-        {!directPicker && <span {...stylex.props(styles.model)}>{modelSummary}</span>}
-        {dock && <CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} />}
-      </button>}
+    <div
+      onPointerDownCapture={(event) => {
+        insidePress.current = event.nativeEvent
+      }}
+      className={`active-config-overview ${stylex.props(styles.root, directPicker && styles.dockRoot).className ?? ''}`}
+    >
+      {showSetup && (
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`active-config-overview__trigger ${stylex.props(styles.trigger, dock && styles.dockTrigger, directPicker && styles.modeTrigger, open && styles.triggerOpen).className ?? ''}`}
+          aria-label="Active mode and models"
+          aria-description={tooltipText}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? popoverId : undefined}
+          title={tooltipText}
+          onClick={(event) => {
+            if (dock) positionDockMenu(event.currentTarget)
+            setMenu(open ? null : 'setup')
+          }}
+        >
+          {modeSummary && <span {...stylex.props(directPicker ? styles.model : styles.mode)}>{modeSummary}</span>}
+          {modeSummary && !directPicker && (
+            <span {...stylex.props(styles.sep)} aria-hidden="true">
+              ·
+            </span>
+          )}
+          {!directPicker && <span {...stylex.props(styles.model)}>{modelSummary}</span>}
+          {dock && <CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} />}
+        </button>
+      )}
       {directPicker && (
         <>
           <ModelPicker
@@ -588,9 +603,8 @@ export function ActiveConfigOverview({
                       return
                     }
                     const count = reasoningLevels.length
-                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1
-                      : event.key === 'ArrowUp' ? (index + count - 1) % count
-                      : event.key === 'ArrowDown' ? (index + 1) % count : undefined
+                    const next =
+                      event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : event.key === 'ArrowUp' ? (index + count - 1) % count : event.key === 'ArrowDown' ? (index + 1) % count : undefined
                     if (next === undefined) return
                     event.preventDefault()
                     event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
@@ -635,9 +649,7 @@ export function ActiveConfigOverview({
                 <div {...stylex.props(styles.row)}>
                   <div {...stylex.props(styles.labelRow)}>
                     <span {...stylex.props(styles.label)}>Mode</span>
-                    {showHydraTier && hydraTierShort ? (
-                      <span {...stylex.props(styles.pill)}>Hydra: {hydraTierShort}</span>
-                    ) : null}
+                    {showHydraTier && hydraTierShort ? <span {...stylex.props(styles.pill)}>Hydra: {hydraTierShort}</span> : null}
                   </div>
                   <span {...stylex.props(styles.value)}>{modeOption?.label ?? mode}</span>
                   {modeOption?.detail ? <span {...stylex.props(styles.meta)}>{modeOption.detail}</span> : null}
@@ -652,12 +664,16 @@ export function ActiveConfigOverview({
                       <div {...stylex.props(styles.row)}>
                         <span {...stylex.props(styles.label)}>Lead model</span>
                         <span {...stylex.props(styles.value)}>{leadModel.label}</span>
-                        <span {...stylex.props(styles.meta)}>{leadModel.providerLabel} · Thinking: {leadModel.thinkingLabel}</span>
+                        <span {...stylex.props(styles.meta)}>
+                          {leadModel.providerLabel} · Thinking: {leadModel.thinkingLabel}
+                        </span>
                       </div>
                       <div {...stylex.props(styles.row, styles.rowDivider)}>
                         <span {...stylex.props(styles.label)}>Sidekick model</span>
                         <span {...stylex.props(styles.value)}>{sidekickModel.label}</span>
-                        <span {...stylex.props(styles.meta)}>{sidekickModel.providerLabel} · Thinking: {sidekickModel.thinkingLabel}</span>
+                        <span {...stylex.props(styles.meta)}>
+                          {sidekickModel.providerLabel} · Thinking: {sidekickModel.thinkingLabel}
+                        </span>
                       </div>
                     </>
                   ) : (
@@ -670,8 +686,11 @@ export function ActiveConfigOverview({
               ) : (
                 <div {...stylex.props(styles.row, showMode && styles.rowDivider)}>
                   <span {...stylex.props(styles.label)}>Model</span>
-                  {onModelChange ? <ModelPicker value={model} modelsByProvider={modelsByProvider} providers={providers}
-                    disabled={disabled} onChange={onModelChange} /> : <span {...stylex.props(styles.value)}>{activeModel.label}</span>}
+                  {onModelChange ? (
+                    <ModelPicker value={model} modelsByProvider={modelsByProvider} providers={providers} disabled={disabled} onChange={onModelChange} />
+                  ) : (
+                    <span {...stylex.props(styles.value)}>{activeModel.label}</span>
+                  )}
                   {onEffortChange && reasoningLevels && reasoningLevels.length > 1 ? (
                     <EffortDetents levels={reasoningLevels} effort={effort} onChange={onEffortChange} disabled={disabled} instant={skipMotion} />
                   ) : (

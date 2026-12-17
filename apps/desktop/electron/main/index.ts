@@ -62,6 +62,7 @@ import { ActivityCoordinatorService, buildCoordinatorInstructions, linkSpaceSess
 import { BackgroundJobBridge } from "./background-jobs";
 import { DesktopUiBridge } from "./desktop-ui-bridge";
 import { isNativeSessionFile } from "./native-harnesses/session-store";
+import { listNativeBundledSkillRecords, resolveEnabledNativeBundledSkills } from "./native-harnesses/bundled-skills";
 import {
 	configureGooeyPiAgentMessageSigning,
 	loadOrCreateGooeyPiAgentMessageKey,
@@ -1074,21 +1075,12 @@ async function bootstrap(): Promise<void> {
 			settings.get().browserAskForDownloads,
 		),
 	);
-	const scheduleSkillPath = app.isPackaged
-		? join(process.resourcesPath, "skills", "apex-schedules")
-		: join(resolveDesktopAppRoot(app.getAppPath()), "assets", "skills", "apex-schedules");
-	const browserSkillPath = app.isPackaged
-		? join(process.resourcesPath, "skills", "apex-browser")
-		: join(resolveDesktopAppRoot(app.getAppPath()), "assets", "skills", "apex-browser");
-	const computerUseSkillPath = app.isPackaged
-		? join(process.resourcesPath, "skills", "gooeypi-computer-use", "SKILL.md")
-		: join(
-				resolveDesktopAppRoot(app.getAppPath()),
-				"assets",
-				"skills",
-				"gooeypi-computer-use",
-				"SKILL.md",
-			);
+	const bundledSkillsRoot = app.isPackaged
+		? join(process.resourcesPath, "skills")
+		: join(resolveDesktopAppRoot(app.getAppPath()), "assets", "skills");
+	const scheduleSkillPath = join(bundledSkillsRoot, "apex-schedules");
+	const browserSkillPath = join(bundledSkillsRoot, "apex-browser");
+	const computerUseSkillPath = join(bundledSkillsRoot, "gooeypi-computer-use", "SKILL.md");
 	const extensionPathContext = {
 		isPackaged: app.isPackaged,
 		appPath: app.getAppPath(),
@@ -1185,6 +1177,7 @@ async function bootstrap(): Promise<void> {
 		{
 			harness: "native",
 			skillPreferences,
+			builtInSkills: () => listNativeBundledSkillRecords(bundledSkillsRoot),
 		},
 	);
 	const piScheduledRuns = new ScheduledRunExecutor(
@@ -1378,6 +1371,7 @@ async function bootstrap(): Promise<void> {
 		},
 		sessionStorePath: join(userDataPath, "native-sessions.json"),
 		appVersion: app.getVersion(),
+		resolveBundledSkills: (cwd) => resolveEnabledNativeBundledSkills(bundledSkillsRoot, skillPreferences, cwd),
 	});
 	nativeHarnessesInstance.setWorkspaceUseProvider((cwd, owner, retireIfIdle) =>
 		repositoryUseGate.beginWorkspaceUse(cwd, owner, retireIfIdle),
