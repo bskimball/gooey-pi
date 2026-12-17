@@ -68,12 +68,14 @@ export function ContextUsageRing({
   contextUsage,
   sessionUsage,
   layout = false,
+  layoutDependency,
   layoutTransition,
   xstyle,
 }: {
   contextUsage?: ApexContextUsage | null
   sessionUsage?: SessionUsage | null
   layout?: 'position' | false
+  layoutDependency?: unknown
   layoutTransition?: Transition
   xstyle?: stylex.StyleXStyles
 }) {
@@ -84,6 +86,7 @@ export function ContextUsageRing({
   return (
     <motion.span
       layout={layout}
+      layoutDependency={layoutDependency}
       transition={layoutTransition ? { layout: layoutTransition } : undefined}
       className={`context-usage-dial ${dialStyle.className}`}
       role="meter"

@@ -35,6 +35,7 @@ export function SummaryPlan({ todos }: { todos: SessionSummary['todos'] }) {
   const current = [...todos.filter((todo) => todo.status === 'in_progress'), ...todos.filter((todo) => todo.status === 'blocked')]
   const compact = current.length ? current.slice(0, 3) : todos.filter((todo) => todo.status === 'pending').slice(0, 1)
   const visible = expanded ? todos : compact
+  const rowLayout = JSON.stringify(visible.map(({ id }) => id))
   const done = todos.filter((todo) => todo.status === 'completed').length
   const total = todos.filter((todo) => todo.status !== 'cancelled').length
 
@@ -55,6 +56,7 @@ export function SummaryPlan({ todos }: { todos: SessionSummary['todos'] }) {
         key={todo.id}
         role="listitem"
         layout={instant ? false : 'position'}
+        layoutDependency={rowLayout}
         className={[`is-${todo.status === 'in_progress' ? 'current' : todo.status === 'cancelled' ? 'stale' : todo.status}`, stylex.props(styles.row).className].join(' ')}
         aria-label={`${todo.content}, ${todo.status.replace('_', ' ')}${todo.note ? `, ${todo.note}` : ''}`}
         title={todo.status === 'blocked' || todo.status === 'cancelled' ? todo.status : undefined}

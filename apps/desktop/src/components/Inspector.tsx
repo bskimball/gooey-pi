@@ -156,7 +156,7 @@ function SlidePane({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivEl
 	);
 }
 
-/** Memoized so streaming transcript updates (which this component no longer consumes outside the Summary tab) do not re-render the inspector shell. */
+/** App supplies a stable transcript snapshot for Overview and Agents between tool or turn updates. */
 export const Inspector = memo(function Inspector(props: InspectorProps) {
 	const { editorFileRequest, onEditorFileRequestHandled, project, harness, cwd } = props;
 	const editor = useActorRef(editorPanelMachine);

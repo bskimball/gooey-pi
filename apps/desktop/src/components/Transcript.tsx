@@ -177,7 +177,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
     {!hidden && !loading && !isPinned && visibleMessages.length > 0 ? (
       <LatestOutput live={live} newOutput={newOutput} latest={visibleMessages.at(-1)} showTools={showTools} showReasoning={showReasoning} onJump={scrollToBottom} />
     ) : null}
-    {!hidden && !loading ? <TurnMinimap messages={groupedMessages} hiddenCount={hiddenCount} scrollRef={scrollRef} onRevealOlder={showEarlier} /> : null}
+    {!hidden && !loading ? <TurnMinimap messages={groupedMessages} hiddenCount={hiddenCount} pinned={isPinned} live={live} scrollRef={scrollRef} onRevealOlder={showEarlier} /> : null}
     {!hidden && !loading && !sessionActions && !externalScrollRef ? <TurnNavigator scrollRef={scrollRef} active={active} /> : null}
     {!hidden && showPinnedChanges && git.files.length ? <div className={`transcript-changes-pin ${stylex.props(workbenchStyles.transcriptChangesPin, transcriptStyles.transcriptChangesPin).className ?? ""}`}><ChangesCard git={git} onOpenChanges={onOpenChanges} /></div> : null}
   </SubagentContext.Provider></WorkspaceImageContext.Provider></BrowserReferenceContext.Provider>

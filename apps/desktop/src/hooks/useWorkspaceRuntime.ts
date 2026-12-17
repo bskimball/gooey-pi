@@ -120,6 +120,15 @@ export function useWorkspaceRuntime({
     cwd: workspaceCwd(initialProject, initialSession),
     sessionFile: initialSession?.filePath,
   })
+  // A task refresh can start after even a fast selection read has completed.
+  // Share the original disk snapshot once, never the live or parked transcript.
+  const selectionRead = useRef<typeof activeRead.current>(null)
+  const takeSelectionRead = useCallback((filePath: string) => {
+    const read = selectionRead.current
+    if (read?.load.sessionFile !== filePath || read.load.generation !== workspaceGeneration || workspaceGeneration !== workspaceRef.current.generation) return
+    selectionRead.current = null
+    return read.promise
+  }, [workspaceGeneration])
   const pendingAgentEventsRef = useRef<PendingAgentEvent[]>([])
   const lastTranscriptReadWorkspaceRef = useRef<{ generation: number; sessionFile: string } | null>(null)
   const lastObservedCatalogRef = useRef<{ generation: number; filePath: string; updatedAt: string; syncRevision?: number } | null>(null)
@@ -245,6 +254,7 @@ export function useWorkspaceRuntime({
       read: () => {
         const promise = restoredHistory ?? bridge.sessions.read(selected.sessionFile!)
         activeRead.current = { load: pendingLoad, promise }
+        selectionRead.current = admittedLoad && !restoredHistory ? activeRead.current : null
         return promise
       },
       isCurrent: () => loadActor.getSnapshot().context.load === pendingLoad
@@ -308,6 +318,7 @@ export function useWorkspaceRuntime({
   }, [])
 
   const activateWorkspace = useCallback((project?: ProjectRecord, session?: SessionRecord, nextRuntime?: RuntimeInfo) => {
+    selectionRead.current = null
     const outgoing = runtimeRef.current
     const previous = workspaceRef.current
     if (bridge && outgoing && (outgoing.isStreaming || outgoing.isCompacting)) {
@@ -690,6 +701,7 @@ export function useWorkspaceRuntime({
   return {
     messages,
     setMessages,
+    takeSelectionRead,
     pendingQueuedPrompts,
     queuePrompt,
     removeQueuedPrompt,

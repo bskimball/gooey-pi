@@ -400,6 +400,7 @@ export class QuotaMonitorService {
   private readonly observations = new Map<OfficialProvider, Observation>()
   private lifecycle: SnapshotFrom<typeof quotaLifecycleMachine>
   private timer?: ReturnType<typeof setInterval>
+  private initialPoll?: ReturnType<typeof setTimeout>
   private readonly shutdown = new AbortController()
   private historyLoaded = false
 
@@ -430,6 +431,9 @@ export class QuotaMonitorService {
 
   refresh(): Promise<QuotaOverview> {
     if (this.lifecycle.matches('disposed')) return Promise.resolve(this.getOverview())
+    // An explicit refresh during startup also satisfies the first scheduled poll.
+    clearTimeout(this.initialPoll)
+    this.initialPoll = undefined
     const { pending } = this.lifecycle.context
     if (pending) return pending
     this.advance({ type: 'START' })
@@ -482,19 +486,26 @@ export class QuotaMonitorService {
     }
   }
 
-  start(): void {
+  start(initialDelayMs = 0): void {
     if (this.timer || this.lifecycle.matches('disposed')) return
     const poll = () => {
       void this.refresh().catch(() => undefined)
     }
     this.timer = setInterval(poll, 15 * MINUTE_MS)
     this.timer.unref()
-    poll()
+    if (initialDelayMs > 0) {
+      this.initialPoll = setTimeout(poll, initialDelayMs)
+      this.initialPoll.unref()
+    } else {
+      poll()
+    }
   }
 
   dispose(): void {
     if (this.lifecycle.matches('disposed')) return
     this.advance({ type: 'DISPOSE' })
+    clearTimeout(this.initialPoll)
+    this.initialPoll = undefined
     clearInterval(this.timer)
     this.timer = undefined
     this.listeners.clear()

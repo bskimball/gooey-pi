@@ -56,7 +56,7 @@ const CURSOR_IDLE_MS = 3_500;
  * tear down the guest). Tabs driven through the browser extension have no
  * guest here.
  */
-export function AgentBrowserLayer(props: AgentBrowserLayerProps) {
+export const AgentBrowserLayer = memo(function AgentBrowserLayer(props: AgentBrowserLayerProps) {
 	const { popup } = useContext(InspectorWindowContext);
 	const [moved, setMoved] = useState<ReadonlySet<string>>(() => new Set());
 	const activeId = props.visibleTabId;
@@ -77,7 +77,7 @@ export function AgentBrowserLayer(props: AgentBrowserLayerProps) {
 			popup.document.body,
 		)}
 	</>;
-}
+});
 
 function GuestLayer({
 	tabs,

@@ -25,6 +25,18 @@ describe('streaming Markdown rendering', () => {
     delete globalThis.IS_REACT_ACT_ENVIRONMENT
   })
 
+  it.each([true, false])('filters raw HTML and URLs while retaining GFM across blocks (streaming=%s)', (streaming) => {
+    const text = ['first', 'middle', 'tail'].map((label) =>
+      `~~${label}~~ <em>plain</em> [bad](javascript:alert) [local](file:///tmp/example)`,
+    ).join('\n\n')
+    act(() => root.render(createElement(MarkdownText, { text, streaming })))
+    expect(container.querySelector('em')).toBeNull()
+    expect(container.textContent).not.toContain('<em>')
+    expect(container.innerHTML).not.toContain('javascript:')
+    expect(Array.from(container.querySelectorAll('del'), (node) => node.textContent)).toEqual(['first', 'middle', 'tail'])
+    expect(Array.from(container.querySelectorAll('a'), (node) => node.href)).toEqual(Array(3).fill('file:///tmp/example'))
+  })
+
   it('throttles newline-heavy updates without starving the latest snapshot', () => {
     const render = (text: string, streaming = true) => act(() => root.render(createElement(MarkdownText, { text, streaming })))
     render('Start')

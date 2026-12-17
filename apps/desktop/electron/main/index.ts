@@ -158,7 +158,7 @@ let quotaService: QuotaMonitorService | null = null;
 let store: JsonStateStore | null = null;
 let automation: AutomationService | null = null;
 let agentScheduleBridges: AgentScheduleBridge[] = [];
-let extensionBrowserBridge: ExtensionBrowserBridge | null = null;
+let stopExtensionBrowserBridge: (() => Promise<void>) | undefined;
 let agentBrowser: AgentBrowserService | null = null;
 let agentBrowserBridge: AgentBrowserBridge | null = null;
 let editorBridge: EditorBridgeServer | null = null;
@@ -920,8 +920,6 @@ async function bootstrap(): Promise<void> {
 	const discovery = new HarnessDiscoveryService(
 		() => stateStore.getSettings().runtimePaths,
 	);
-	const initialHarnesses = await discovery.refresh();
-	await reconcileActiveHarness(stateStore, initialHarnesses);
 	if (isShutdownStarted(shutdown)) return;
 	const piExecutable = () => discovery.executable("pi");
 	// Pi likewise has no live-CLI overlay; its catalog is JSONL-only.
@@ -948,7 +946,9 @@ async function bootstrap(): Promise<void> {
 		new Set(stateStore.getSettings().piDisabledProviders);
 	const piDisabledModels = () =>
 		new Set(stateStore.getSettings().piDisabledModels);
-	const piCatalog = new PiModelCatalogService(piExecutable);
+	const piCatalog = new PiModelCatalogService(piExecutable, {
+		discoveredPi: () => discovery.snapshot().pi,
+	});
 	const piManager = new AgentRpcManager(
 		piExecutable,
 		(cwd) => piProjects.authorizeCwd(cwd),
@@ -1102,7 +1102,7 @@ async function bootstrap(): Promise<void> {
 	const collaborationExtensionPath = extensionPathFor("pi", "collaboration");
 	const piFastModeExtensionPath = extensionPathFor("pi", "piFastMode");
 	const computerUseSkill = async () => {
-		const status = await cuaDriver.status();
+		const enabled = stateStore.getSettings().computerUseEnabled;
 		return {
 			id: "gooeypi-computer-use",
 			name: "Computer Use | TryCUA",
@@ -1111,12 +1111,8 @@ async function bootstrap(): Promise<void> {
 			kind: "extension" as const,
 			location: "system" as const,
 			path: computerUseSkillPath,
-			enabled: stateStore.getSettings().computerUseEnabled,
-			availability: {
-				available: status.available,
-				detail: status.detail,
-				actionUrl: status.available ? undefined : status.installUrl,
-			},
+			enabled,
+			availability: await cuaDriver.skillAvailability(enabled),
 		};
 	};
 	// Pi runtimes inject the
@@ -1204,7 +1200,6 @@ async function bootstrap(): Promise<void> {
 		run: (task) => scheduledRunsFor(task.harness).run(task),
 	});
 	automation = schedules;
-	await schedules.start();
 	const piScheduleBridge = new AgentScheduleBridge({
 		service: schedules,
 		harness: "pi",
@@ -1237,8 +1232,6 @@ async function bootstrap(): Promise<void> {
 		},
 	});
 	const extensionBridge = new ExtensionBrowserBridge();
-	await extensionBridge.startOrConnect('vscode');
-	extensionBrowserBridge = extensionBridge;
 	const browserService = new AgentBrowserService({
 		extensionBridge,
 		describeSession: describeDesktopSession(piSessions),
@@ -1548,7 +1541,7 @@ async function bootstrap(): Promise<void> {
 		version: app.getVersion(),
 		platform: process.platform,
 		homeDir: homedir(),
-		harnesses: initialHarnesses,
+		harnesses: discovery.snapshot(),
 	};
 	const updates = new UpdateService(getAutoUpdater(), {
 		enabled: app.isPackaged,
@@ -1563,9 +1556,31 @@ async function bootstrap(): Promise<void> {
 		return { meta: structuredClone(meta), settings: currentSettings };
 	};
 	trustedRendererUrl = resolveRendererUrl();
+	const discoveryReady = discovery.refresh().then(async (harnesses) => {
+		if (isShutdownStarted(shutdown)) return;
+		await reconcileActiveHarness(stateStore, harnesses);
+		meta.harnesses = harnesses;
+	});
+	const extensionReady = extensionBridge.startOrConnect("vscode");
+	// A broker probe can still open a listener after shutdown has begun.
+	const stopExtension = () => extensionBridge.stop();
+	stopExtensionBrowserBridge = () => extensionReady.then(stopExtension, stopExtension);
+	const startupReady = Promise.all([
+		discoveryReady,
+		extensionReady,
+		localEditorBridge.start(),
+	]).then(async () => {
+		if (isShutdownStarted(shutdown)) return;
+		// Missed schedules and session watches can start agents without renderer IPC.
+		await schedules.start();
+		if (!isShutdownStarted(shutdown)) watches.start();
+	});
+	let startup: { discoveryReady: Promise<void>; ready: Promise<void> } | undefined =
+		{ discoveryReady, ready: startupReady };
 	ipc = registerIpc(
 		{
 			meta,
+			get startup() { return startup; },
 			refreshHarnesses,
 			projects: piProjects,
 			checkouts,
@@ -1635,7 +1650,6 @@ async function bootstrap(): Promise<void> {
 		}));
 		notification.show();
 	});
-	watches.start();
 	// Runtime and native catalog events share one trusted renderer forwarding path.
 	const trustedRuntimeRenderer = () => {
 		const renderer = mainWindow?.webContents;
@@ -1652,7 +1666,6 @@ async function bootstrap(): Promise<void> {
 	localEditorBridge.onAsk((event) => requestWindow("activation", () => {
 		trustedRuntimeRenderer()?.send("editor-bridge:ask", event);
 	}));
-	await localEditorBridge.start();
 	const forwardAgentEvent = (envelope: ApexEventEnvelope): void => {
 		trustedRuntimeRenderer()?.send("agent:event", envelope);
 	};
@@ -1693,13 +1706,15 @@ async function bootstrap(): Promise<void> {
 		),
 	});
 	backgroundMode.start();
-	const window = await ensureWindow();
+	const [window] = await Promise.all([ensureWindow(), startupReady]);
+	startup = undefined;
+	if (isShutdownStarted(shutdown)) return;
 	if (packagedSmokeMarkerFile) {
 		await runPackagedSmoke(window, packagedSmokeMarkerFile);
 		return;
 	}
 	updates.start();
-	quota.start();
+	quota.start(2_500);
 }
 
 /**
@@ -1882,7 +1897,7 @@ app.on("before-quit", (event) => {
 		...agentScheduleBridges.map((bridge) => bridge.stop()),
 		editorBridge?.stop() ?? Promise.resolve(),
 		agentBrowserBridge?.stop() ?? Promise.resolve(),
-		extensionBrowserBridge?.stop() ?? Promise.resolve(),
+		stopExtensionBrowserBridge?.() ?? Promise.resolve(),
 		agentCollaborationBridge?.stop() ?? Promise.resolve(),
 		backgroundJobBridge?.stop() ?? Promise.resolve(),
 		desktopUiBridge?.stop() ?? Promise.resolve(),

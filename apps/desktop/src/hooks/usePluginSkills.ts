@@ -4,6 +4,7 @@ import type { HarnessId, PluginWarning, ApexApi, SkillRecord } from '@/types/api
 
 interface UsePluginSkillsOptions {
   bridge: ApexApi | null
+  ready?: boolean
   harness: HarnessId
   scope?: string
   generation: number
@@ -11,7 +12,7 @@ interface UsePluginSkillsOptions {
   reportError(error: unknown): void
 }
 
-export function usePluginSkills({ bridge, harness, scope, generation, initialSkills, reportError }: UsePluginSkillsOptions) {
+export function usePluginSkills({ bridge, ready = true, harness, scope, generation, initialSkills, reportError }: UsePluginSkillsOptions) {
   const [skills, setSkills] = useState(initialSkills)
   const [warnings, setWarnings] = useState<PluginWarning[]>([])
   const [loading, setLoading] = useState(false)
@@ -25,7 +26,7 @@ export function usePluginSkills({ bridge, harness, scope, generation, initialSki
   })
 
   const load = useCallback(async (requestedScope: string | undefined, requestedHarness: HarnessId, showLoading = false) => {
-    if (!bridge) return
+    if (!bridge || !ready) return
     const requestedKey = `${requestedHarness}:${requestedScope ?? ''}`
     const request = requestGuardRef.current.begin(generationRef.current, requestedKey)
     if (showLoading) setLoading(true)
@@ -40,7 +41,7 @@ export function usePluginSkills({ bridge, harness, scope, generation, initialSki
     } finally {
       if (showLoading && requestGuardRef.current.isCurrent(request, generationRef.current, scopeRef.current)) setLoading(false)
     }
-  }, [bridge, reportError])
+  }, [bridge, ready, reportError])
 
   useEffect(() => {
     setLoading(false)

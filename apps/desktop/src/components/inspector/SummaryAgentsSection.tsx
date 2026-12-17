@@ -104,6 +104,8 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
   const shownFinished = finished.slice(0, FINISHED_LIMIT)
   const hiddenFinished = finished.length - shownFinished.length
   if (!specialists.length) return null
+  const liveLayout = JSON.stringify(live.map(({ id }) => id))
+  const finishedLayout = JSON.stringify([live.length, finishedCollapsed, hiddenFinished, shownFinished.map(({ id }) => id)])
 
   const enter = (index: number): Transition => (skipMotion ? { duration: 0 } : { duration: 0.18, ease: EASE_OUT, delay: Math.min(index, 8) * 0.025 })
   const instant = instantToggle || skipMotion
@@ -114,6 +116,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
       type="button"
       key={specialist.id}
       layout={skipMotion ? false : 'position'}
+      layoutDependency={liveLayout}
       className={`is-${specialist.status}`}
       title={specialistStatusLabel[specialist.status]}
       onClick={() => onOpenSpecialist(specialist.id)}
@@ -143,6 +146,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
       role="listitem"
       key={item.key}
       layout={spatial}
+      layoutDependency={finishedLayout}
       className={finishedCollapsed
         ? `summary-agent-item ${stylex.props(inspectorStyles.summaryAgentStackItem, instant && styles.instantTransition).className ?? ''}`
         : `summary-agent-item ${item.rowClassName ?? ''}`}
@@ -157,6 +161,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
     >
       <motion.span
         layout={spatial}
+        layoutDependency={finishedLayout}
         transition={{ layout: disclosure }}
         aria-hidden="true"
         className={`summary-agent-token ${item.className} ${stylex.props(inspectorStyles.summaryAgentToken).className ?? ''}`}

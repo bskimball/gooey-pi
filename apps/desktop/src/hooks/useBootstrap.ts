@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { createCatalogQueryClient, projectCatalogKey, sessionCatalogKey } from './useSidebarCatalog'
 import { errorMessage } from '@/lib/errors'
@@ -156,7 +156,12 @@ export function useBootstrap({
 }: UseBootstrapOptions) {
   const [localQueryClient] = useState(createCatalogQueryClient)
   const queryClient = suppliedQueryClient ?? localQueryClient
-  const [catalogLoading, setCatalogLoading] = useState(Boolean(bridge))
+  // Each switch has a distinct request even when switching back before a load finishes.
+  // Keep global subscriptions mounted after the first catalog settles.
+  const catalogKey = useMemo(() => sessionCatalogKey(harness), [harness])
+  const [loadedCatalog, setLoadedCatalog] = useState<typeof catalogKey>()
+  const startupReady = !bridge || loadedCatalog !== undefined
+  const catalogLoading = Boolean(bridge && (!ready || loadedCatalog !== catalogKey))
   const [meta, setMeta] = useState<AppMeta | null>(null)
   const [initialized, setInitialized] = useState(!bridge)
   const previousHarnessRef = useRef(harness)
@@ -188,16 +193,15 @@ export function useBootstrap({
     let cancelled = false
     const startupGeneration = workspaceRef.current.generation
     const startedAt = performance.now()
-    setCatalogLoading(true)
     const projectsRequest = queryClient.fetchQuery({
       queryKey: projectCatalogKey(harness), staleTime: 0,
       queryFn: () => bridge.projects.list(harness),
     })
     const sessionsRequest = queryClient.fetchQuery({
-      queryKey: sessionCatalogKey(harness), staleTime: 0,
+      queryKey: catalogKey, staleTime: 0,
       queryFn: async () => {
         const records = await bridge.sessions.list(undefined, true, harness)
-        return mergeSessionCatalog(queryClient.getQueryData<SessionRecord[]>(sessionCatalogKey(harness)) ?? [],
+        return mergeSessionCatalog(queryClient.getQueryData<SessionRecord[]>(catalogKey) ?? [],
           records.map((record) => record.status === 'waiting' ? { ...record, unread: true } : record),
           workspaceRef.current.sessionFile, new Map(), 0, sessionHasOpenExtensionUi)
       },
@@ -244,10 +248,10 @@ export function useBootstrap({
       if (projectResult.status === 'rejected') reportError(projectResult.reason)
       if (sessionResult.status === 'rejected') reportError(sessionResult.reason)
       const nextProjects = queryClient.getQueryData<ProjectRecord[]>(projectCatalogKey(harness)) ?? []
-      const nextSessions = queryClient.getQueryData<SessionRecord[]>(sessionCatalogKey(harness)) ?? []
+      const nextSessions = queryClient.getQueryData<SessionRecord[]>(catalogKey) ?? []
       setSessions((current) => mergeSessionCatalog(current, nextSessions, workspaceRef.current.sessionFile,
         new Map(), 0, sessionHasOpenExtensionUi))
-      setCatalogLoading(false)
+      setLoadedCatalog(catalogKey)
       performance.measure('apex:catalog-ready', { start: startedAt })
 
       let selectedGeneration: number | undefined
@@ -280,6 +284,7 @@ export function useBootstrap({
     activateWorkspace,
     attachRuntime,
     bridge,
+    catalogKey,
     harness,
     onHarnessSwitch,
     pendingSessionRef,
@@ -353,5 +358,5 @@ export function useBootstrap({
     }
   }, [bridge, harness, initialized, queryClient, ready, reportError, sessionHasOpenExtensionUi, setSessions, workspaceRef])
 
-  return { meta, initialized, catalogLoading, refreshHarnesses }
+  return { meta, initialized, startupReady, catalogLoading, refreshHarnesses }
 }

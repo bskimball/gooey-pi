@@ -1647,6 +1647,7 @@ export const Composer = memo(function Composer({
 							<motion.button
 								type="button"
 								layout={instant ? false : "position"}
+								layoutDependency={`${dictation.state}:${busy}`}
 								transition={{ layout: slideTransition }}
 								{...stylex.props(styles.actionSize, styles.cancelDictation)}
 								aria-label="Cancel dictation"
@@ -1661,12 +1662,14 @@ export const Composer = memo(function Composer({
 								contextUsage={contextUsage}
 								sessionUsage={sessionUsage}
 								layout={instant ? false : "position"}
+								layoutDependency={`${dictation.state}:${busy}`}
 								layoutTransition={slideTransition}
 							/>
 						)}
 						<motion.button
 							type="button"
 							layout={instant ? false : "position"}
+							layoutDependency={`${dictation.state}:${busy}`}
 							transition={{ layout: slideTransition }}
 							{...stylex.props(styles.actionSize, styles.dictation, dictation.state === 'recording' && styles.recording)}
 							aria-label={
@@ -1729,6 +1732,7 @@ export const Composer = memo(function Composer({
 							<motion.button
 								type="button"
 								layout={instant ? false : "position"}
+								layoutDependency={`${dictation.state}:${busy}`}
 								transition={{ layout: slideTransition, scale: { duration: 0.11, ease: "easeOut" } }}
 								whileTap={instant ? undefined : { scale: 0.96 }}
 								{...stylex.props(styles.actionSize, styles.send)}

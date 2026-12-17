@@ -50,6 +50,8 @@ function promptPreview(message: TranscriptMessage) {
 interface Props {
   messages: TranscriptMessage[]
   hiddenCount: number
+  pinned?: boolean
+  live?: boolean
   scrollRef: RefObject<HTMLDivElement | null>
   onRevealOlder(messageIndex: number): void
 }
@@ -59,6 +61,7 @@ function isPrompt(message: TranscriptMessage) {
 }
 
 function sameMinimap(prev: Props, next: Props) {
+  if (prev.pinned !== next.pinned || prev.live !== next.live) return false
   if (prev.scrollRef !== next.scrollRef || prev.onRevealOlder !== next.onRevealOlder || prev.hiddenCount !== next.hiddenCount) return false
   if (prev.messages === next.messages) return true
   if (prev.messages.length !== next.messages.length || prev.messages[prev.hiddenCount]?.id !== next.messages[next.hiddenCount]?.id) return false
@@ -66,7 +69,7 @@ function sameMinimap(prev: Props, next: Props) {
   return prev.messages.every((message, i) => message === next.messages[i] || (!isPrompt(message) && !isPrompt(next.messages[i])))
 }
 
-export const TurnMinimap = memo(function TurnMinimap({ messages, hiddenCount, scrollRef, onRevealOlder }: Props) {
+export const TurnMinimap = memo(function TurnMinimap({ messages, hiddenCount, pinned, live, scrollRef, onRevealOlder }: Props) {
   const turns = useMemo(() => {
     const result: Turn[] = []
     messages.forEach((message, i) => {
@@ -76,14 +79,14 @@ export const TurnMinimap = memo(function TurnMinimap({ messages, hiddenCount, sc
     })
     return result
   }, [messages, hiddenCount])
-  return turns.length < 2 ? null : <TickRail turns={turns} scrollRef={scrollRef} onRevealOlder={onRevealOlder} firstMessageId={messages[hiddenCount]?.id} />
+  return turns.length < 2 ? null : <TickRail turns={turns} following={Boolean(live && pinned)} scrollRef={scrollRef} onRevealOlder={onRevealOlder} firstMessageId={messages[hiddenCount]?.id} />
 }, sameMinimap)
 
-function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Props, 'scrollRef' | 'onRevealOlder'> & { turns: Turn[]; firstMessageId?: string }) {
+function TickRail({ turns, following, scrollRef, onRevealOlder, firstMessageId }: Pick<Props, 'scrollRef' | 'onRevealOlder'> & { turns: Turn[]; following: boolean; firstMessageId?: string }) {
   const instant = useInstantMotion()
   const railRef = useRef<HTMLDivElement>(null)
   const tooltipId = useId()
-  const [current, setCurrent] = useState(0)
+  const [current, setCurrent] = useState(following ? turns.length - 1 : 0)
   const [hovered, setHovered] = useState<number | null>(null)
   const [focused, setFocused] = useState<number | null>(null)
   const [previewTop, setPreviewTop] = useState<number | null>(null)
@@ -97,6 +100,12 @@ function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Prop
   const pendingIndex = pending && pending.index - hiddenTurns
 
   useEffect(() => {
+    // Transcript detects scrollback and unpins. Until then even scroll events from
+    // auto-follow point to the last turn, so neither scroll nor resize needs a scan.
+    if (following) {
+      setCurrent(turns.length - 1)
+      return
+    }
     const scroller = scrollRef.current
     if (!scroller) return
     let frame = 0
@@ -120,7 +129,7 @@ function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Prop
       scroller.removeEventListener('scroll', schedule)
       cancelAnimationFrame(frame)
     }
-  }, [scrollRef, hiddenTurns, startsWithPrompt, turns.length, firstMessageId])
+  }, [following, scrollRef, hiddenTurns, startsWithPrompt, turns.length, firstMessageId])
 
   useEffect(() => {
     const scroller = scrollRef.current
@@ -136,9 +145,16 @@ function TickRail({ turns, scrollRef, onRevealOlder, firstMessageId }: Pick<Prop
     const rail = railRef.current
     const button = rail?.children[current]
     if (!rail || !(button instanceof HTMLElement) || rail.contains(document.activeElement) || rail.matches(':hover')) return
+    const height = rail.clientHeight
+    if (rail.scrollHeight <= height) return
     // Move only the rail; scrollIntoView here would also scroll the conversation pane.
-    if (button.offsetTop < rail.scrollTop) rail.scrollTop = button.offsetTop
-    else if (button.offsetTop + button.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = button.offsetTop + button.offsetHeight - rail.clientHeight
+    const top = button.offsetTop
+    const scrollTop = rail.scrollTop
+    if (top < scrollTop) rail.scrollTop = top
+    else {
+      const bottom = top + button.offsetHeight
+      if (bottom > scrollTop + height) rail.scrollTop = bottom - height
+    }
   }, [current])
 
   function positionPreview() {

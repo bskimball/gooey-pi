@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useRef, useMemo, useId } from 'react'
+import { memo, lazy, Suspense, useState, useEffect, useRef, useMemo, useId } from 'react'
 import * as stylex from '@stylexjs/stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as railStyles } from 'apex-ui/styles/rail.stylex'
@@ -30,7 +30,7 @@ interface AppRailProps {
   platform?: NodeJS.Platform
 }
 
-export function AppRail({ view, vscodeProject, vscodeLinked, activeProjectScriptKind, onRunProjectScript, onStopProjectScript, terminalOpen = false, onToggleTerminal, onOpenInVsCode, sidebarOpen, onToggleSidebar, voiceOpen, onToggleVoice, onNavigate, platform = 'darwin' }: AppRailProps) {
+export const AppRail = memo(function AppRail({ view, vscodeProject, vscodeLinked, activeProjectScriptKind, onRunProjectScript, onStopProjectScript, terminalOpen = false, onToggleTerminal, onOpenInVsCode, sidebarOpen, onToggleSidebar, voiceOpen, onToggleVoice, onNavigate, platform = 'darwin' }: AppRailProps) {
   const { t } = useI18n()
   const sidebarShortcut = shortcutLabel(platform, ['Primary', 'B'])
   const terminalShortcut = shortcutLabel(platform, ['Primary', 'J'])
@@ -116,4 +116,4 @@ export function AppRail({ view, vscodeProject, vscodeLinked, activeProjectScript
       </div>
     </nav>
   )
-}
+})

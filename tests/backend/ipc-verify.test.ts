@@ -809,6 +809,54 @@ describe('registerIpc verify gate', () => {
     registration.dispose()
   })
 
+  it('waits for discovery before metadata, settings and Pi reads, and for bridges before agent work', async () => {
+    let discover!: () => void
+    let finish!: () => void
+    const discoveryReady = new Promise<void>((resolve) => { discover = resolve })
+    const ready = new Promise<void>((resolve) => { finish = resolve })
+    stubs.startup = { discoveryReady, ready }
+    const settings = vi.fn(() => ({ activeHarness: 'pi' }))
+    const catalog = vi.fn(() => 'catalog')
+    const plugins = vi.fn(() => 'plugins')
+    const agents = vi.fn(() => [])
+    const refresh = vi.fn()
+    stubs.settings = { get: settings }
+    stubs.catalog = { catalog }
+    stubs.plugins = { list: plugins }
+    stubs.agents = { list: agents }
+    stubs.refreshHarnesses = refresh
+    stubs.quota = { getOverview: () => 'overview' }
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const invoke = (channel: string) => handlers.get(channel)!(event)
+    const reads = ['app:get-meta', 'settings:get', 'providers:catalog', 'plugins:list'].map(invoke)
+    const work = ['agent:list', 'app:refresh-harnesses'].map(invoke)
+    expect(invoke('quota:get-overview')).toBe('overview')
+    await expect(Promise.race([registration.whenRendererReady, Promise.resolve('pending')])).resolves.toBe('pending')
+    for (const call of [settings, catalog, plugins, agents, refresh]) expect(call).not.toHaveBeenCalled()
+    stubs.meta = { version: 'discovered' }
+    discover()
+    expect(await Promise.all(reads)).toEqual([stubs.meta, { activeHarness: 'pi' }, 'catalog', 'plugins'])
+    await registration.whenRendererReady
+    expect(agents).not.toHaveBeenCalled()
+    finish()
+    await Promise.all(work)
+    expect(agents).toHaveBeenCalledOnce()
+    expect(refresh).toHaveBeenCalledOnce()
+    registration.dispose()
+  })
+
+  it('rechecks authorization before completing an early packaged smoke invoke', async () => {
+    stubs.startup = { discoveryReady: Promise.resolve(), ready: Promise.resolve() }
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const meta = handlers.get('app:get-meta')!(event)
+    registration.revoke(event.sender.id)
+    await expect(meta).rejects.toThrow('IPC sender is not authorized')
+    await expect(Promise.race([registration.whenRendererReady, Promise.resolve('pending')])).resolves.toBe('pending')
+    registration.dispose()
+  })
+
   it('reports renderer readiness once the trusted renderer completes its bootstrap invoke', async () => {
     const event = fakeEvent()
     let ready = false

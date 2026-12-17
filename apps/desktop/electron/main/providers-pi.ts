@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { APEX_THINKING_LEVELS, type ApexModelDescriptor, type ApexThinkingLevel } from '../../src/types/api'
 import { CliModelCatalogService, validateModelEntry, type CliModelCatalogOptions } from './model-catalog-cli'
-import { killProcessTree, prepareExecutableSpawn, waitForProcessExit } from './process-utils'
+import { killProcessTree, prepareExecutableSpawn, waitForProcessExit, type ExecutableSource } from './process-utils'
 
 export { MAX_CATALOG_PROVIDERS } from './model-catalog-cli'
 
@@ -195,7 +195,9 @@ function runModelProbe(executable: string, options: { timeoutMs: number; maxOutp
   })
 }
 
-export type PiModelCatalogOptions = CliModelCatalogOptions
+export interface PiModelCatalogOptions extends CliModelCatalogOptions {
+  discoveredPi?: () => { path: string | null; version: string | null }
+}
 
 /**
  * Model catalog service for the pi harness, backed by the short-lived
@@ -212,14 +214,30 @@ export type PiModelCatalogOptions = CliModelCatalogOptions
 export class PiModelCatalogService extends CliModelCatalogService {
   protected readonly harnessLabel = 'Pi'
   protected readonly notInstalledWarning = PI_NOT_INSTALLED_WARNING
+  private readonly discoveredPi?: PiModelCatalogOptions['discoveredPi']
+
+  constructor(executable: ExecutableSource, options: PiModelCatalogOptions = {}) {
+    super(executable, options)
+    this.discoveredPi = options.discoveredPi
+  }
 
   /** The CLI prints a bare semver such as `0.84.1`. */
   protected parseVersion(stdout: string): string | null {
     return stdout.match(/^v?([0-9][0-9A-Za-z.+-]{0,63})$/)?.[1] ?? null
   }
 
+  protected override knownVersion(executable: string): string | null {
+    const discovered = this.discoveredPi?.()
+    if (!discovered?.path || discovered.path !== executable || !discovered.version) return null
+    return discovered.version
+  }
+
   protected override catalogFingerprint(): string {
-    return readPiCatalogFingerprint()
+    const discovered = this.discoveredPi?.()
+    const fingerprint = readPiCatalogFingerprint()
+    const version = discovered?.version && this.parseVersion(discovered.version)
+    if (!discovered?.path || !version) return fingerprint
+    return `${discovered.path}|${version}|${fingerprint}`
   }
 
   protected async fetchModelEntries(executable: string): Promise<unknown[]> {

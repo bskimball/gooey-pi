@@ -3,8 +3,15 @@ import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as markdownStyles } from 'apex-ui/styles/markdown.stylex'
 import { Children, cloneElement, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import type { Components, ExtraProps, UrlTransform } from 'react-markdown'
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import { defaultUrlTransform } from 'react-markdown'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
+import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
+import { urlAttributes } from 'html-url-attributes'
+import { unified } from 'unified'
+import { visit } from 'unist-util-visit'
+import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
+import remarkRehype from 'remark-rehype'
 import { openExternalUrl } from '@/lib/desktop-actions'
 import { HtmlFence } from './HtmlFence'
 import { ProjectPreview } from './ProjectPreview'
@@ -57,8 +64,6 @@ const markdownUrlTransform: UrlTransform = (url, key, node) => {
   }
   return defaultUrlTransform(url)
 }
-
-const markdownPlugins = [remarkGfm]
 
 /**
  * Each block resolves its own base direction from its first strong character.
@@ -157,10 +162,42 @@ function createMarkdownEdges(isFirst: boolean, isLast: boolean) {
   }
 }
 
-const markdownRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(true, true)]
-const frozenFirstRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(true, false)]
-const frozenMiddleRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(false, false)]
-const activeTailRehypePlugins = [markdownImageGalleries, markdownTableColumns, createMarkdownEdges(false, true)]
+function createMarkdownProcessor(first: boolean, last: boolean) {
+  return unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    // Keep raw nodes through gallery grouping as react-markdown does, then drop them before JSX.
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use([markdownImageGalleries, markdownTableColumns, createMarkdownEdges(first, last)])
+    .freeze()
+}
+
+const fullProcessor = createMarkdownProcessor(true, true)
+const frozenFirstProcessor = createMarkdownProcessor(true, false)
+const frozenMiddleProcessor = createMarkdownProcessor(false, false)
+const activeTailProcessor = createMarkdownProcessor(false, true)
+
+function renderMarkdown(text: string, processor: typeof fullProcessor) {
+  const tree = processor.runSync(processor.parse(text))
+  // Match react-markdown's skipHtml and URL policy for every supported HTML attribute.
+  visit(tree, (node, index, parent) => {
+    if (node.type === 'raw' && parent && index !== undefined) {
+      parent.children.splice(index, 1)
+      return index
+    }
+    if (node.type !== 'element') return
+    for (const key of Object.keys(node.properties)) {
+      if (!Object.hasOwn(urlAttributes, key)) continue
+      const tags = urlAttributes[key]
+      if (tags === null || tags?.includes(node.tagName)) {
+        node.properties[key] = markdownUrlTransform(String(node.properties[key] || ''), key, node)
+      }
+    }
+  })
+  return toJsxRuntime(tree, {
+    Fragment, jsx, jsxs, components: markdownComponents, ignoreInvalidStyle: true, passKeys: true, passNode: true,
+  })
+}
 
 type MarkdownBlockTag = 'p' | 'blockquote' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'ul' | 'ol' | 'li' | 'pre' | 'table' | 'td' | 'th' | 'hr' | 'strong'
 
@@ -354,17 +391,7 @@ export function advanceStreamingParse(
 }
 
 const FrozenMarkdownBlock = memo(function FrozenMarkdownBlock({ block, isFirst }: { block: string; isFirst: boolean }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={markdownPlugins}
-      rehypePlugins={isFirst ? frozenFirstRehypePlugins : frozenMiddleRehypePlugins}
-      skipHtml
-      urlTransform={markdownUrlTransform}
-      components={markdownComponents}
-    >
-      {block}
-    </ReactMarkdown>
-  )
+  return renderMarkdown(block, isFirst ? frozenFirstProcessor : frozenMiddleProcessor)
 })
 
 /** Render model-authored Markdown without enabling raw HTML or remote images. */
@@ -424,17 +451,7 @@ const CommittedMarkdown = memo(function CommittedMarkdown({ text, streaming, var
   // unparsed suffix as a sibling block makes punctuation and partial words
   // jump onto separate lines while tokens are still arriving.
   const activeMarkdown = useMemo(
-    () => (
-      <ReactMarkdown
-        remarkPlugins={markdownPlugins}
-        rehypePlugins={hasFrozenBlocks ? activeTailRehypePlugins : markdownRehypePlugins}
-        skipHtml
-        urlTransform={markdownUrlTransform}
-        components={markdownComponents}
-      >
-        {activeText}
-      </ReactMarkdown>
-    ),
+    () => renderMarkdown(activeText, hasFrozenBlocks ? activeTailProcessor : fullProcessor),
     [activeText, hasFrozenBlocks],
   )
   const applied = stylex.props(

@@ -234,12 +234,18 @@ export abstract class CliModelCatalogService implements ModelCatalogProvider {
     return catalog
   }
 
+  /** Optional pre-probed CLI version for `executable` (avoids spawning a duplicate `--version` probe). */
+  protected knownVersion(_executable: string): string | null { return null }
+
   /**
    * Probes `<cli> --version`. Only a successful probe is cached: a transient
    * failure answers 'unknown' for this call and retries on the next catalog
    * refresh.
    */
   private async resolveVersion(executable: string): Promise<string> {
+    const known = this.knownVersion(executable)
+    const prevalidated = known ? this.parseVersion(known.trim()) : null
+    if (prevalidated) return prevalidated
     if (this.cachedVersion?.executable === executable) return this.cachedVersion.value
     let version: string | null = null
     try {

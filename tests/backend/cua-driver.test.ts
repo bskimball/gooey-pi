@@ -22,12 +22,24 @@ describe('cuaDriverExecutableCandidates', () => {
 })
 
 describe('CuaDriverService', () => {
+  it('skips PATH checks and probes for disabled skills but verifies an enable request', async () => {
+    const access = vi.fn(async () => undefined)
+    const probe = vi.fn(async () => '0.19.0')
+    const service = new CuaDriverService({ access, probe })
+    await expect(service.skillAvailability(false)).resolves.toBeUndefined()
+    expect(access).not.toHaveBeenCalled()
+    expect(probe).not.toHaveBeenCalled()
+    await expect(service.requireAvailable()).resolves.toMatchObject({ available: true })
+    expect(probe).toHaveBeenCalledOnce()
+  })
+
   it('reports an actionable unavailable state when no runnable driver is found', async () => {
     const service = new CuaDriverService({
       platform: 'linux', home: '/home/test', environment: { PATH: '/missing' },
       access: vi.fn(async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) }),
     })
     await expect(service.status()).resolves.toMatchObject({ available: false, path: null, installUrl: CUA_DRIVER_INSTALL_URL })
+    await expect(service.skillAvailability(true)).resolves.toMatchObject({ available: false, actionUrl: CUA_DRIVER_INSTALL_URL })
     await expect(service.requireAvailable()).rejects.toThrow('Install Cua Driver')
   })
 

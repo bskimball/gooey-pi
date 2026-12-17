@@ -126,6 +126,17 @@ export class CuaDriverService {
 
   executable(): string | null { return this.lastAvailablePath }
 
+  async skillAvailability(enabled: boolean) {
+    // Unknown availability keeps the toggle actionable. Enabling calls requireAvailable().
+    if (!enabled) return undefined
+    const status = await this.status()
+    return {
+      available: status.available,
+      detail: status.detail,
+      actionUrl: status.available ? undefined : status.installUrl,
+    }
+  }
+
   async requireAvailable(): Promise<CuaDriverStatus> {
     const status = await this.status()
     if (!status.available || !status.path) throw new Error(`${status.detail} ${status.installUrl}`)

@@ -25,10 +25,14 @@ function tempDir(): string {
  * proves the request was written. Happy-path bodies write their frames and
  * rely on the probe's settle cleanup to terminate the child.
  */
-function fakePi(body: string): string {
+function fakePi(body: string, versionLog?: string): string {
   const executable = join(tempDir(), 'fake-pi.cjs')
   writeFileSync(executable, `#!/usr/bin/env node
-if (process.argv[2] === '--version') { process.stdout.write('0.84.1\\n'); process.exit(0) }
+if (process.argv[2] === '--version') {
+  ${versionLog ? `require('node:fs').appendFileSync(${JSON.stringify(versionLog)}, 'x')` : ''}
+  process.stdout.write('0.84.1\\n')
+  process.exit(0)
+}
 const expectedArgs = ['--mode', 'rpc', '--no-session', '--offline', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-tools']
 if (process.argv.slice(2).join('\0') !== expectedArgs.join('\0')) { process.exit(2) }
 if (process.cwd() === require('node:os').tmpdir()) { process.exit(5) }
@@ -60,13 +64,13 @@ ${body}
 }
 
 /** Fake pi that answers the probe with the given data, preceded by the noise lines a real pi stream may carry. */
-function fakePiWithCatalog(payload: unknown): string {
+function fakePiWithCatalog(payload: unknown, versionLog?: string): string {
   return fakePi(`
 process.stdout.write('pi startup noise, not json\\n')
 process.stdout.write(JSON.stringify({ type: 'event', name: 'unrelated' }) + '\\n')
 process.stdout.write(JSON.stringify({ type: 'response', id: '2', command: 'other', success: true }) + '\\n')
 process.stdout.write(JSON.stringify({ type: 'response', id: '1', command: 'get_available_models', success: true, data: ${JSON.stringify(payload)} }) + '\\n')
-`)
+`, versionLog)
 }
 
 const sampleCatalog = {
@@ -99,6 +103,20 @@ function piModel(provider: string, id: string): Record<string, unknown> {
 }
 
 describe('Pi model catalog service', () => {
+  it('reuses only a validated discovery version for the current executable', async () => {
+    const versionLog = join(tempDir(), 'versions')
+    const executable = fakePiWithCatalog(sampleCatalog, versionLog)
+    const snapshot = { path: executable, version: 'v1.2.3' }
+    const service = new PiModelCatalogService(executable, { discoveredPi: () => snapshot })
+    expect((await service.catalog()).apexVersion).toBe('1.2.3')
+    snapshot.version = '1.2.4'
+    expect((await service.catalog()).apexVersion).toBe('1.2.4')
+    expect(existsSync(versionLog)).toBe(false)
+    snapshot.path = 'another-pi'
+    expect((await service.catalog()).apexVersion).toBe('0.84.1')
+    expect(readFileSync(versionLog, 'utf8')).toBe('x')
+  })
+
   it('invalidates the unavailable cache when discovery finds an executable', async () => {
     let executable: string | null = null
     const service = new PiModelCatalogService(() => executable)

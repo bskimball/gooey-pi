@@ -1,7 +1,20 @@
+// @vitest-environment jsdom
+
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import App from '../../apps/desktop/src/App'
+import { AppRail } from '../../apps/desktop/src/components/AppRail'
+import { TitleToolbar } from '../../apps/desktop/src/components/TitleToolbar'
+import { TranscriptHeader } from '../../apps/desktop/src/components/TranscriptHeader'
+import { SessionControls } from '../../apps/desktop/src/components/SessionControls'
+import { AgentBrowserLayer } from '../../apps/desktop/src/components/AgentBrowserLayer'
+import { Composer } from '../../apps/desktop/src/components/Composer'
+import * as runtime from '../../apps/desktop/src/hooks/useWorkspaceRuntime'
+import { DEFAULT_SETTINGS, SAMPLE_PROJECTS, SAMPLE_SESSIONS } from '../../apps/desktop/src/lib/data'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PendingAgentEvent } from '../../apps/desktop/src/app/agent-events'
 import { createScopedRequestGuard } from '../../apps/desktop/src/app/scoped-request'
-import { areSidebarPropsEqual, boundedSidebarSessions, indexSidebarSessions, type SidebarProps } from '../../apps/desktop/src/components/Sidebar'
+import { Sidebar, areSidebarPropsEqual, boundedSidebarSessions, indexSidebarSessions, type SidebarProps } from '../../apps/desktop/src/components/Sidebar'
 import { applyApexEvent, createApexEventBuffer, createSteerAcceptedEvent, createSteerPickupEvent, replayApexEvents, resetTranscriptIdsForTests, type ApexEventReplayStats } from '../../apps/desktop/src/lib/events'
 import { reconcileTranscripts } from '../../apps/desktop/src/app/transcript-reconcile'
 import { createSidebarActionProxy } from '../../apps/desktop/src/hooks/useSidebarActions'
@@ -9,7 +22,7 @@ import { mergeSessionCatalog } from '../../apps/desktop/src/hooks/useBootstrap'
 import { shouldRefreshGitOnSessionTransition } from '../../apps/desktop/src/lib/workspace'
 import type { ProjectRecord, SessionRecord, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
-Object.defineProperty(globalThis, 'self', { value: globalThis })
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
 afterEach(() => vi.restoreAllMocks())
 const { admitAgentEvent, eventsForWorkspace } = await import('../../apps/desktop/src/app/agent-events')
 
@@ -93,6 +106,114 @@ const sidebarProps = (onNewSession: () => void): SidebarProps => ({
   onClose: () => undefined,
   onRenameSession: async () => undefined,
   onArchiveSession: async () => undefined,
+})
+
+describe('App streaming isolation', () => {
+  it('loads the selected workspace once and skips shell renders for text and thinking frames', async () => {
+    const { Inspector } = await import('../../apps/desktop/src/components/Inspector')
+    const { TaskWorkflowDialogs } = await import('../../apps/desktop/src/components/TaskWorkflowDialogs')
+    await import('../../apps/desktop/src/components/Transcript')
+    const components = { AppRail, TitleToolbar, TranscriptHeader, SessionControls, Sidebar, Composer, Inspector, AgentBrowserLayer, TaskWorkflowDialogs }
+    const renders = Object.entries(components).map(([name, component]) => ({
+      name, spy: vi.spyOn(component as unknown as { type: () => unknown }, 'type'),
+    }))
+    const workspace = vi.spyOn(runtime, 'useWorkspaceRuntime')
+    const project = SAMPLE_PROJECTS[0]
+    const session = SAMPLE_SESSIONS[0]
+    let resolveCatalog!: (sessions: SessionRecord[]) => void
+    const catalog = new Promise<SessionRecord[]>(resolve => { resolveCatalog = resolve })
+    const subscribe = () => () => {}
+    const changes = new Set<(change: { harness: string }) => void>()
+    const empty = async () => []
+    const settings = { ...DEFAULT_SETTINGS, activeHarness: 'pi', inspectorOpen: true, sidebarOpen: true }
+    const bridge = {
+      app: { getMeta: async () => ({ platform: 'linux', harnesses: { pi: {}, native: {} } }), onOpenSettings: subscribe, setTitleBarTheme: async () => true },
+      settings: { get: async () => settings, update: async () => settings },
+      projects: { list: async () => [project], listWorktrees: empty },
+      sessions: {
+        list: vi.fn(async (_path, _archived, harness) => harness === 'pi' ? catalog : []),
+        onChanged(listener: (change: { harness: string }) => void) {
+          changes.add(listener)
+          return () => changes.delete(listener)
+        },
+        read: vi.fn(empty), listFinishedTasks: vi.fn(empty), listRunReceipts: empty,
+        getSideConversation: async () => null, listSideConversations: empty,
+      },
+      agent: { list: empty, onEvent: subscribe },
+      providers: { catalog: async () => ({ providers: [], models: [] }) },
+      schedules: { list: empty, onChanged: subscribe },
+      backgroundJobs: { list: empty, onEvent: subscribe },
+      plugins: { list: vi.fn(async () => ({ skills: [], warnings: [] })) },
+      handoffs: { list: vi.fn(empty), onChanged: subscribe },
+      editorBridge: { getState: vi.fn(async () => ({ connected: false, matchingWindow: null, windows: [] })), onStateChanged: subscribe, onAsk: subscribe },
+      specialists: { track: vi.fn(async () => ({})), onChanged: subscribe },
+      browser: { state: async () => ({ tabs: [] }), onChanged: subscribe, onActivity: subscribe, onPointer: subscribe, setActiveSession: vi.fn(async () => true) },
+      updates: { getState: async () => ({ phase: 'idle' }), onChanged: subscribe },
+      git: { status: async () => ({ isRepo: false, files: [] }) },
+      pets: { list: empty },
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.stubGlobal('apex', bridge)
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(createElement(App)))
+      await act(async () => vi.advanceTimersByTimeAsync(500))
+      const listedHarnesses = () => bridge.sessions.list.mock.calls.map(call => call[2])
+      expect(listedHarnesses()).toEqual(['pi'])
+      expect(bridge.plugins.list).not.toHaveBeenCalled()
+      await act(async () => resolveCatalog([session]))
+      expect(bridge.plugins.list).toHaveBeenCalledExactlyOnceWith(project.primaryFolder, 'pi')
+      expect(bridge.browser.setActiveSession).toHaveBeenCalledExactlyOnceWith(session.filePath)
+      expect(bridge.editorBridge.getState).toHaveBeenCalledExactlyOnceWith(project.primaryFolder)
+      expect(bridge.specialists.track).toHaveBeenCalledExactlyOnceWith([session.filePath])
+      expect(bridge.handoffs.list).toHaveBeenCalledTimes(1)
+      expect(bridge.sessions.listFinishedTasks).toHaveBeenCalledTimes(1)
+      expect(bridge.sessions.read).toHaveBeenCalledExactlyOnceWith(session.filePath)
+
+      expect(listedHarnesses()).toEqual(['pi'])
+      await act(async () => vi.advanceTimersByTimeAsync(150))
+      expect(listedHarnesses()).toEqual(['pi', 'native'])
+      await act(async () => {
+        changes.forEach(listener => listener({ harness: 'native' }))
+        await vi.advanceTimersByTimeAsync(150)
+      })
+      expect(listedHarnesses()).toEqual(['pi', 'native', 'native'])
+      expect(bridge.sessions.read).toHaveBeenCalledTimes(2)
+
+      const { setMessages } = workspace.mock.results.at(-1)!.value as ReturnType<typeof runtime.useWorkspaceRuntime>
+      await act(async () => setMessages(transcript()))
+      for (const { name, spy } of renders) {
+        expect(spy, name).toHaveBeenCalled()
+        spy.mockClear()
+      }
+      const before = workspace.mock.calls.length
+      for (const event of [delta('hello'), { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'plan' } }]) {
+        await act(async () => setMessages(messages => applyApexEvent(messages, event)))
+      }
+      expect(workspace.mock.calls.length).toBeGreaterThanOrEqual(before + 2)
+      expect(renders.filter(({ spy }) => spy.mock.calls.length).map(({ name }) => name)).toEqual([])
+
+      const inspector = renders.find(({ name }) => name === 'Inspector')!.spy
+      await act(async () => setMessages(messages => applyApexEvent(messages, { type: 'tool_execution_start', toolCallId: 't', toolName: 'Read' })))
+      expect(inspector).toHaveBeenCalled()
+      inspector.mockClear()
+      await act(async () => setMessages(messages => applyApexEvent(messages, delta('after tool'))))
+      expect(inspector).not.toHaveBeenCalled()
+      await act(async () => setMessages(messages => applyApexEvent(messages, { type: 'tool_execution_end', toolCallId: 't', toolName: 'Read', result: 'done' })))
+      expect(inspector).toHaveBeenCalled()
+      inspector.mockClear()
+      await act(async () => setMessages(messages => applyApexEvent(messages, { type: 'agent_end' })))
+      expect(inspector).toHaveBeenCalled()
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('Sidebar memoization and scale bounds', () => {

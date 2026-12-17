@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import type { ReactNode, RefObject } from 'react'
+import { memo, type ReactNode, type RefObject } from 'react'
 import { TurnNavigator } from './transcript/turn-navigator'
 
 const styles = stylex.create({
@@ -16,7 +16,7 @@ const styles = stylex.create({
   currentTurn: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden' },
 })
 
-export function TranscriptHeader({ scrollRef, active, loading, children }: {
+export const TranscriptHeader = memo(function TranscriptHeader({ scrollRef, active, loading, children }: {
   scrollRef: RefObject<HTMLDivElement | null>
   active: boolean
   loading?: boolean
@@ -30,4 +30,4 @@ export function TranscriptHeader({ scrollRef, active, loading, children }: {
       </div>
     </div>
   )
-}
+})

@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectRecord, SessionRecord } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
@@ -112,7 +112,7 @@ const filters = [
 ] as const
 const noAttention = {}
 
-export function SessionControls({ projects, sessions, activeSessionId, liveBySession, specialistRosters, clearedAttention = noAttention, platform, onNewSession, onSelectSession }: SessionControlsProps) {
+export const SessionControls = memo(function SessionControls({ projects, sessions, activeSessionId, liveBySession, specialistRosters, clearedAttention = noAttention, platform, onNewSession, onSelectSession }: SessionControlsProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | SessionGroup>('all')
@@ -279,4 +279,4 @@ export function SessionControls({ projects, sessions, activeSessionId, liveBySes
       </IconButton>
     </div>
   )
-}
+})

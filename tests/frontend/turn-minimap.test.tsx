@@ -15,6 +15,67 @@ const prompt = (id: string, text: string): TranscriptMessage => ({ id, role: 'us
 const marker = (i: number): TranscriptMessage => ({ ...prompt(`read-${i}`, 'Read by agent'), kind: 'steer-read-marker' })
 
 describe('turn minimap', () => {
+  it('pins once per live resize without measuring prompts until scrollback or settlement', () => {
+    const container = document.createElement('main')
+    const root = createRoot(container)
+    const observers = new Set<ResizeObserverCallback>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.classList.contains('transcript__inner')) observers.add(this.callback)
+      }
+      disconnect() { observers.delete(this.callback) }
+    })
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    const resize = () => act(() => {
+      for (const callback of observers) callback([], {} as ResizeObserver)
+      vi.advanceTimersToNextFrame()
+    })
+    const messages = [prompt('one', 'First'), prompt('two', 'Second')]
+    // Isolate the minimap from the separate sticky TurnNavigator's prompt measurements.
+    const externalScrollRef = { current: null }
+    const render = (text: string, streaming = true) => act(() => {
+      root.render(<Transcript {...props} externalScrollRef={externalScrollRef} messages={[...messages, { id: 'answer', role: 'assistant', streaming, parts: [{ type: 'text', text }] }]} />)
+    })
+    try {
+      render('A')
+      const scroller = container.querySelector<HTMLDivElement>('.transcript')!
+      const height = vi.fn(() => 800)
+      Object.defineProperties(scroller, { scrollHeight: { get: height }, clientHeight: { value: 200 } })
+      const measure = vi.spyOn(scroller.querySelectorAll('.message--user')[1], 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 90))
+      const current = () => container.querySelector('nav [aria-current]')?.getAttribute('aria-label')
+      render('AB')
+      resize()
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      expect(height).toHaveBeenCalledTimes(1)
+      expect(scroller.scrollTop).toBe(600)
+      expect(current()).toContain('Second')
+      expect(measure).not.toHaveBeenCalled()
+
+      const scroll = (top: number) => act(() => {
+        scroller.scrollTop = top
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      scroll(250)
+      resize()
+      expect(current()).toContain('First')
+      expect(measure).toHaveBeenCalled()
+      scroll(600)
+      measure.mockClear()
+      resize()
+      expect(current()).toContain('Second')
+      expect(measure).not.toHaveBeenCalled()
+      render('Done', false)
+      resize()
+      expect(measure).toHaveBeenCalled()
+      expect(current()).toContain('First')
+    } finally {
+      act(() => root.unmount())
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('skips settled prompts while streaming but refreshes edits and replacements at the same index', async () => {
     const container = document.createElement('main')
     const root = createRoot(container)

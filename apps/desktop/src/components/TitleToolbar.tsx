@@ -10,7 +10,7 @@ import { MorphInline, useInstantMotion } from './ContentMotion'
 import { IconButton } from './ui'
 import type { ProjectRecord, WorkspaceView } from '@/types/api'
 import { useI18n, type MessageKey } from '@/lib/i18n'
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 
 const styles = stylex.create({
   back: { display: 'inline-flex', flexShrink: 0, marginInlineStart: -8 },
@@ -67,7 +67,7 @@ interface TitleToolbarProps {
   platform?: NodeJS.Platform
 }
 
-export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onThemeChange, onBackToSession, platform = 'darwin' }: TitleToolbarProps) {
+export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onThemeChange, onBackToSession, platform = 'darwin' }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
   const branch = gitBranch ?? project?.gitBranch
@@ -116,4 +116,4 @@ export function TitleToolbar({ project, sessionTitle, gitBranch, view, instant =
       </div>
     </header>
   )
-}
+})

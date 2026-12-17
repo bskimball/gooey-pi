@@ -2,7 +2,7 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { AnimatePresence } from 'motion/react'
-import { useEffect, type ReactNode } from 'react'
+import { memo, useEffect, type ReactNode } from 'react'
 import { useMachine } from '@xstate/react'
 import * as stylex from '@stylexjs/stylex'
 import type { FinishReview, RunHistoricalContent } from '@/types/api'
@@ -161,11 +161,11 @@ function TaskWorkflowDialogBody({ dialog, workflow }: { dialog: NonNullable<Work
   </Modal>
 }
 
-export function TaskWorkflowDialogs({ workflow }: { workflow: Workflow }) {
+export const TaskWorkflowDialogs = memo(function TaskWorkflowDialogs({ workflow }: { workflow: Workflow }) {
   const { dialog } = workflow
   return (
     <AnimatePresence initial={false}>
       {dialog ? <TaskWorkflowDialogBody key={dialog.kind} dialog={dialog} workflow={workflow} /> : null}
     </AnimatePresence>
   )
-}
+})

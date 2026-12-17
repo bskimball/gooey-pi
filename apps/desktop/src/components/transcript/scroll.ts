@@ -16,6 +16,7 @@ export function useTranscriptScroll(
   const previousCountRef = useRef(0)
   const previousStreamingRef = useRef(false)
   const pinnedToBottomRef = useRef(true)
+  const observedScroller = useRef<HTMLDivElement | null>(null)
   const lastScrollTopRef = useRef(0)
   const lastBottomRef = useRef(-1)
   const [pausedAt, setPausedAt] = useState<{ lastId?: string; live: boolean } | null>(null)
@@ -51,14 +52,14 @@ export function useTranscriptScroll(
       lastBottomRef.current = -1
       setPausedAt(null)
     }
-    // Re-pin on any message update while pinned, including post-turn disk reconciliation
-    // after streaming has already settled and message count is unchanged.
-    if (firstLoad || live || previousStreamingRef.current || messages.length > previousCountRef.current || pinnedToBottomRef.current) pinToBottom()
+    // During streaming let ResizeObserver pin once after layout, including delayed
+    // Markdown commits. Keep synchronous first load, fallback and disk reconciliation.
+    if (firstLoad || !live || observedScroller.current !== scrollRef.current) pinToBottom()
     if (previousStreamingRef.current && !streaming) setAnnouncement(`${workingName} response complete.`)
     else if (!previousStreamingRef.current && streaming) setAnnouncement(`${workingName} is working.`)
     previousStreamingRef.current = streaming
     previousCountRef.current = messages.length
-  }, [live, messages, pinToBottom, streaming, workingName])
+  }, [live, messages, pinToBottom, scrollRef, streaming, workingName])
 
   useLayoutEffect(() => {
     // Removing “Jump to latest” clamps scrollTop. Record the new bottom before
@@ -74,8 +75,12 @@ export function useTranscriptScroll(
     const observer = new ResizeObserver(pinToBottom)
     observer.observe(scroller)
     const inner = scroller.querySelector('.transcript__inner')
-    if (inner) observer.observe(inner)
+    if (inner) {
+      observer.observe(inner)
+      observedScroller.current = scroller
+    }
     return () => {
+      observedScroller.current = null
       observer.disconnect()
     }
   }, [pinToBottom, scrollRef])
@@ -84,6 +89,8 @@ export function useTranscriptScroll(
     const scroller = scrollRef.current
     if (!scroller) return
     const top = scroller.scrollTop
+    // A scroll event from our own pin cannot unpin or resume following.
+    if (pinnedToBottomRef.current && top === lastScrollTopRef.current) return
     const atBottom = scroller.scrollHeight - top - scroller.clientHeight <= BOTTOM_SLOP
     if (atBottom && !pinnedToBottomRef.current) {
       pinnedToBottomRef.current = true

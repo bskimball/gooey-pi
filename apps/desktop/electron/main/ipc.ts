@@ -82,6 +82,7 @@ const decodeCoordinatorOptions = S.decodeUnknownSync(S.UndefinedOr(S.Struct({
 
 interface Services {
 	meta: AppMeta;
+	startup?: { discoveryReady: Promise<void>; ready: Promise<void> };
 	refreshHarnesses(): Promise<{
 		meta: AppMeta;
 		settings: ReturnType<SettingsService["get"]>;
@@ -291,17 +292,36 @@ export function registerIpc(
 	});
 
 	const verify = (event: IpcEvent): void => {
-		const trustedFrame =
-			event.senderFrame === event.sender.mainFrame &&
-			isTrustedRendererUrl(event.senderFrame.url, expectedRendererUrl) &&
-			isTrustedRendererUrl(event.sender.getURL(), expectedRendererUrl);
 		if (
 			closed ||
 			!authorized.has(event.sender.id) ||
 			event.sender.isDestroyed() ||
-			!trustedFrame
+			!event.senderFrame
 		)
 			throw new Error("IPC sender is not authorized");
+		const trustedFrame =
+			event.senderFrame === event.sender.mainFrame &&
+			isTrustedRendererUrl(event.senderFrame.url, expectedRendererUrl) &&
+			isTrustedRendererUrl(event.sender.getURL(), expectedRendererUrl);
+		if (!trustedFrame)
+			throw new Error("IPC sender is not authorized");
+	};
+	// Local catalog reads and quota don't use discovered executables. Other
+	// invokes can start agents indirectly (e.g. via handoffs or schedules).
+	const startupBarrier = (channel: string) => {
+		if (!services.startup || channel.startsWith("quota:")) return;
+		switch (channel) {
+			case "projects:list":
+			case "sessions:list":
+				return;
+			case "app:get-meta":
+			case "settings:get":
+			case "providers:catalog":
+			case "plugins:list":
+				return services.startup.discoveryReady;
+			default:
+				return services.startup.ready;
+		}
 	};
 	const handle = (
 		channel: string,
@@ -313,6 +333,14 @@ export function registerIpc(
 		ipcMain.removeHandler(channel);
 		ipcMain.handle(channel, (event, ...args) => {
 			verify(event);
+			const barrier = startupBarrier(channel);
+			if (barrier) {
+				return barrier.then(() => {
+					// A navigation or shutdown may have revoked the original frame.
+					verify(event);
+					return listener(event, ...args);
+				});
+			}
 			return listener(event, ...args);
 		});
 		invokeChannels.push(channel);

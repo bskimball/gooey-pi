@@ -225,6 +225,41 @@ describe('Codex banked resets', () => {
 })
 
 describe('QuotaMonitorService', () => {
+  it('delays only the first automatic poll and cancels pending timers on disposal', async () => {
+    const f = await fixture()
+    vi.useFakeTimers()
+    try {
+      const service = f.create()
+      const refresh = vi.spyOn(service, 'refresh').mockResolvedValue(service.getOverview())
+      service.start(2500)
+      service.start()
+      vi.advanceTimersByTime(2499)
+      expect(refresh).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(refresh).toHaveBeenCalledOnce()
+      vi.advanceTimersByTime(15 * 60_000)
+      expect(refresh).toHaveBeenCalledTimes(2)
+      service.dispose()
+      const other = f.create()
+      other.start(2500)
+      other.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('allows an immediate overview and manual refresh during the startup delay', async () => {
+    const f = await fixture()
+    const service = f.create()
+    service.start(60_000)
+    expect(service.getOverview().refreshing).toBe(false)
+    const result = service.refresh()
+    expect(service.getOverview().refreshing).toBe(true)
+    await result
+    expect(f.execAgy).toHaveBeenCalledOnce()
+  })
+
   it('parses native provider quota and makes only the two allowlisted HTTP requests', async () => {
     const f = await fixture()
     await f.auth()

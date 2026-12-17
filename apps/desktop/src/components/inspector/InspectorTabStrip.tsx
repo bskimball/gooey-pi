@@ -2,7 +2,8 @@ import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { inspectorTabMarker, styles } from 'apex-ui/styles/inspector.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { useStableCallback } from '@/hooks/useStableCallback'
 import type { InspectorTab } from '@/types/api'
 import { X } from '../icons'
 import { InspectorWindowContext } from '../InspectorWindow'
@@ -98,7 +99,7 @@ interface TabStripProps {
   onClose(tab: InspectorTab): void
 }
 
-function TabSlot({ children, instant, ref, onClose }: { children: ReactNode; instant: boolean; ref?: Ref<HTMLDivElement>; onClose?: () => void }) {
+function TabSlot({ children, instant, layoutDependency, ref, onClose }: { children: ReactNode; instant: boolean; layoutDependency: string; ref?: Ref<HTMLDivElement>; onClose?: () => void }) {
   const present = useIsPresent()
   return (
     <motion.div
@@ -108,6 +109,7 @@ function TabSlot({ children, instant, ref, onClose }: { children: ReactNode; ins
       inert={!present}
       aria-hidden={!present || undefined}
       layout={instant ? false : 'position'}
+      layoutDependency={layoutDependency}
       initial={instant ? false : { opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={instant ? undefined : { opacity: 0, scale: 0.95, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
@@ -123,7 +125,23 @@ function TabSlot({ children, instant, ref, onClose }: { children: ReactNode; ins
   )
 }
 
-export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, instant, instantIndicator, onSelect, onClose }: TabStripProps) {
+// Inspector recreates handlers and counts on each message. Keep event handlers current
+// while letting the projected tab subtree skip renders with identical visible inputs.
+export const InspectorTabStrip = memo(function InspectorTabStrip(props: TabStripProps) {
+  const onSelect = useStableCallback(props.onSelect)
+  const onClose = useStableCallback(props.onClose)
+  return <TabStripContent {...props} onSelect={onSelect} onClose={onClose} />
+})
+
+function sameTabStrip(a: TabStripProps, b: TabStripProps) {
+  return a.activeTab === b.activeTab && a.browserActive === b.browserActive &&
+    a.instant === b.instant && a.instantIndicator === b.instantIndicator &&
+    a.onSelect === b.onSelect && a.onClose === b.onClose &&
+    a.openTabs.length === b.openTabs.length && a.openTabs.every((id, i) => id === b.openTabs[i]) &&
+    inspectorTabs.every(({ id }) => a.counts[id] === b.counts[id])
+}
+
+const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, counts, browserActive, instant, instantIndicator, onSelect, onClose }: TabStripProps) {
   const { popup } = useContext(InspectorWindowContext)
   const indicatorId = useId()
   const list = useRef<HTMLDivElement>(null)
@@ -156,6 +174,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
 
   const unopened = inspectorTabs.filter(({ id }) => !openTabs.includes(id))
   const compact = openTabs.length >= 5
+  const tabLayout = `${activeTab}:${openTabs.map((id) => `${id}=${counts[id] ?? 0}`).join(',')}`
   const tabs = openTabs.map((id, index) => {
     const tab = inspectorTabs.find((entry) => entry.id === id)
     if (!tab) return null
@@ -165,7 +184,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
       onClose(id)
     }
     return (
-      <TabSlot key={id} instant={instant} onClose={close ? () => close(false) : undefined}>
+      <TabSlot key={id} instant={instant} layoutDependency={tabLayout} onClose={close ? () => close(false) : undefined}>
         <button
           id={`inspector-tab-${id}`}
           type="button"
@@ -201,7 +220,7 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
           {counts[id] ? <span className={`inspector__tab-count ${stylex.props(styles.inspectorTabCount, styles.inspectorTabBadge).className ?? ''}`}>{counts[id]}</span> : null}
         </button>
         {close ? <IconButton label={`Close ${tab.label} tab`} size="small" xstyle={[styles.inspectorTabClose, compact ? tabStripStyles.tabCloseCompact : tabStripStyles.tabClose, selected && styles.inspectorTabCloseActive]} onClick={(event) => close(event.detail === 0 && lastInput.current === 'keyboard')}><X size={12} /></IconButton> : null}
-        {selected ? <motion.span layoutId={indicatorId} {...stylex.props(styles.inspectorTabIndicator)} transition={instantIndicator ? { duration: 0 } : tabTransition} /> : null}
+        {selected ? <motion.span layoutId={indicatorId} layoutDependency={tabLayout} {...stylex.props(styles.inspectorTabIndicator)} transition={instantIndicator ? { duration: 0 } : tabTransition} /> : null}
       </TabSlot>
     )
   })
@@ -255,4 +274,4 @@ export function InspectorTabStrip({ openTabs, activeTab, counts, browserActive, 
       ) : null}
     </div>
   )
-}
+}, sameTabStrip)
