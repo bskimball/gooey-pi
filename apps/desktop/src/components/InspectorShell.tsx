@@ -1,14 +1,13 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
-import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex'
 import { motion, useAnimationControls, useReducedMotion } from 'motion/react'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { InspectorWindowContext, InspectorWindowMount } from './InspectorWindow'
 import { useFocusTrap } from './ui'
 
-const INSPECTOR_WIDTH = 'var(--inspector-width, clamp(340px, 42vw, 410px))'
+const INSPECTOR_WIDTH = 'var(--inspector-width, clamp(280px, 36vw, 400px))'
 const DOCKED_TRANSITION: { duration: number; ease: [number, number, number, number] } = { duration: 0.22, ease: [0.32, 0.72, 0, 1] }
 const INSTANT_TRANSITION = { duration: 0 } as const
 
@@ -178,7 +177,7 @@ export function InspectorShell({
     >
       <motion.aside
         ref={inspectorRef}
-        className={`inspector ${stylex.props(inspectorStyles.inspector, !popup && [responsiveStyles.inspector, responsiveLayoutStyles.inspector], isHidden && inspectorStyles.inspectorHidden).className ?? ''}`}
+        className={`inspector ${stylex.props(inspectorStyles.inspector, overlay && !popup && responsiveStyles.inspector, isHidden && inspectorStyles.inspectorHidden).className ?? ''}`}
         hidden={isHidden}
         inert={!visible}
         aria-hidden={!visible || undefined}

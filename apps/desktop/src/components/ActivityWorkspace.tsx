@@ -1,7 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
-import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex'
 import { useContext } from 'react'
@@ -23,7 +22,7 @@ interface ActivityWorkspaceProps {
   maxWidth: number
   defaultWidth: number
   expanded: boolean
-  onWidthChange(value: number): void
+  onWidthChange(value?: number): void
   onToggleExpanded(): void
   onClose(): void
   children(renderInspector: (content: ReactNode) => ReactNode): ReactNode
@@ -35,13 +34,13 @@ export function ActivityWorkspace({ rowRef, inspectorVisible, instant = false, c
   const { popup } = useContext(InspectorWindowContext)
   const renderInspector = (content: ReactNode) => (
     <>
-      {inspectorVisible && !popup && !compact ? <ResizeHandle orientation="vertical" label="Resize inspector" value={width} min={INSPECTOR_MIN} max={maxWidth} defaultValue={defaultWidth} onChange={onWidthChange} /> : null}
       <InspectorShell visible={inspectorVisible} instant={instant} overlay={compact && !popup} onClose={onClose} label="Space details">
+        {inspectorVisible && !popup ? <ResizeHandle orientation="vertical" inspector label="Resize inspector" value={width} min={INSPECTOR_MIN} max={maxWidth} defaultValue={defaultWidth} onChange={onWidthChange} onReset={() => onWidthChange()} /> : null}
         <div className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs], styles.header).className ?? ''}`}>
           <strong>Space details</strong>
           <span className={`inspector__tab-spacer ${stylex.props(inspectorStyles.inspectorTabSpacer).className ?? ''}`} />
           <InspectorWindowButton />
-          {!compact && !popup ? (
+          {!popup ? (
             <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label={expanded ? 'Restore inspector width' : 'Expand inspector'} onClick={onToggleExpanded}>
               {expanded ? <ArrowsInSimple size={16} /> : <ArrowsOutSimple size={16} />}
             </IconButton>
@@ -55,11 +54,11 @@ export function ActivityWorkspace({ rowRef, inspectorVisible, instant = false, c
         <div className={`inspector__body ${stylex.props(inspectorStyles.inspectorBody).className ?? ''}`}>{content}</div>
       </InspectorShell>
       <AnimatePresence initial={false}>
-        {inspectorVisible && !popup ? (
+        {inspectorVisible && compact && !popup ? (
           <motion.button
             key="inspector-scrim"
             type="button"
-            className={`panel-scrim panel-scrim--inspector ${stylex.props(overlaysStyles.panelScrim, [responsiveStyles.panelScrim, responsiveLayoutStyles.panelScrim], responsiveStyles.panelScrimInspector).className ?? ''}`}
+            className={`panel-scrim panel-scrim--inspector ${stylex.props(responsiveStyles.panelScrim, responsiveStyles.panelScrimInspector).className ?? ''}`}
             aria-label="Close inspector"
             onClick={onClose}
             initial={instant ? false : { opacity: 0 }}

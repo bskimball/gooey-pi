@@ -235,6 +235,8 @@ describe('Task review workflows', () => {
     sessions.list.mockResolvedValue([{ ...parentSession, projectPath: '/parent-checkout' }, forkSession, sideSession])
     await act(async () => root.render(<WorkflowHarness />))
     await clickWorkflow('Side conversation')
+    // Let the composer finish restoring focus before selecting text in the new session.
+    await act(async () => { await new Promise(requestAnimationFrame) })
     const answer = container.querySelector('.context-excerpt p')!
     const range = document.createRange(); range.setStart(answer.firstChild!, 5); range.setEnd(answer.firstChild!, 13)
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range)
@@ -535,10 +537,7 @@ describe('ChangesPanel status states', () => {
     function Harness({ rowWidth }: { rowWidth: number }) {
       const layout = usePanelLayout({
         sidebarOpen: true,
-        setSidebarOpen: vi.fn(),
         inspectorOpen: true,
-        setInspectorOpen: vi.fn(),
-        closeSmallestPanels: vi.fn(),
         terminalOpen: false,
         view: 'session',
       })
@@ -560,7 +559,7 @@ describe('ChangesPanel status states', () => {
     })
     expect(latestWidth).toBeGreaterThanOrEqual(INSPECTOR_MIN)
     expect(latestWidth).toBeLessThanOrEqual(INSPECTOR_DEFAULT)
-    expect(latestWidth).toBe(348)
+    expect(latestWidth).toBe(320)
 
     await act(async () => root.unmount())
     root = createRoot(container)

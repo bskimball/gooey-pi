@@ -330,11 +330,11 @@ body:not([class*='vscode-']) .button--primary:enabled {
 .activity-line--compaction .activity-tool__summary { min-height: 32px; padding-inline: 10px; }
 /* Give disclosure icons the press feedback of compact buttons without moving the row or its hit target. */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  :root:not(.reduce-motion) :where(button[aria-expanded], .sidebar__destinations > button) > svg {
+  :root:not(.reduce-motion) :where(button[aria-expanded], .app-rail button) > svg {
     transition: scale 120ms var(--ease-out), transform 160ms var(--ease-out), color var(--fast);
   }
-  :root:not(.reduce-motion) :where(button[aria-expanded], .sidebar__destinations > button):enabled:hover > svg { scale: 1.06; }
-  :root:not(.reduce-motion) :where(button[aria-expanded], .sidebar__destinations > button):enabled:active:not(:focus-visible) > svg { scale: .94; }
+  :root:not(.reduce-motion) :where(button[aria-expanded], .app-rail button):enabled:hover > svg { scale: 1.06; }
+  :root:not(.reduce-motion) :where(button[aria-expanded], .app-rail button):enabled:active:not(:focus-visible) > svg { scale: .94; }
 }
 /* Astryx owns the scroll track and slide wrappers. Each preview fills one snap stop. */
 .chat-image-carousel [aria-roledescription="carousel"] > [role="group"] { width: 100%; }

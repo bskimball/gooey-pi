@@ -23,8 +23,8 @@ afterEach(() => {
 })
 
 describe('app keyboard shortcuts lifecycle', () => {
-  it('auto-closes the sidebar on entering the smallest breakpoint but still allows toggling it', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 721 })
+  it('folds the sidebar when space runs out and still allows keyboard toggling', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
@@ -42,7 +42,7 @@ describe('app keyboard shortcuts lifecycle', () => {
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', metaKey: true })) })
     expect(container.querySelector('.sidebar')).not.toBeNull()
 
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 721 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
     await act(async () => { window.dispatchEvent(new Event('resize')) })
     expect(container.querySelector('.sidebar')).not.toBeNull()
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 720 })

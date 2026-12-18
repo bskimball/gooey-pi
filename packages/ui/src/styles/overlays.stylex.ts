@@ -355,7 +355,6 @@ export const styles = stylex.create({
     "color": "var(--text-tertiary)",
     "fontSize": "var(--fs-micro)",
   },
-  "panelScrim": { "display": "none" },
   "spin": {
     "animationName": spinAnimation,
     "animationDuration": ".9s",

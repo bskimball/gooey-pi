@@ -88,26 +88,14 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
   }
   const persistPanel = (patch: Partial<typeof DEFAULT_SETTINGS>) => { void getDeps().settingsState.updateSettings(patch) }
   const toggleSidebar = () => {
-    const { settingsState, layout } = getDeps()
-    const next = !(settingsState.sidebarOpen && !layout.sidebarSuppressed)
-    layout.setSmallestSidebarAllowed(next)
-    layout.compactRestoreRef.current = null
-    if (layout.compactLayout && !layout.inspectorDetached && next && settingsState.inspectorOpen) {
-      layout.setSmallestInspectorAllowed(false)
-      settingsState.setInspectorOpen(false)
-    }
-    persistPanel({ sidebarOpen: next })
+    const { layout } = getDeps()
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(!layout.sidebarVisible)
+    else persistPanel({ sidebarOpen: !layout.sidebarVisible })
   }
   const toggleInspector = () => {
-    const { settingsState, layout } = getDeps()
-    const next = !(settingsState.inspectorOpen && !layout.inspectorSuppressed)
-    layout.setSmallestInspectorAllowed(next)
-    layout.compactRestoreRef.current = null
-    if (layout.compactLayout && next && settingsState.sidebarOpen) {
-      layout.setSmallestSidebarAllowed(false)
-      settingsState.setSidebarOpen(false)
-    }
-    persistPanel({ inspectorOpen: next })
+    const { layout } = getDeps()
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
+    persistPanel({ inspectorOpen: !layout.inspectorVisible })
   }
   const toggleTerminal = async () => {
     const { settingsState, activeProject, reportError } = getDeps()
@@ -124,8 +112,8 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     setSessions?.((items) => items.map((item) => item.id === target.id ? { ...item, unread: false } : item))
   }
   const selectProject = async (project: ProjectRecord) => {
-    const { layout, settingsState, sessions, workspace, setView, reportError } = getDeps()
-    if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    const { layout, sessions, workspace, setView, reportError } = getDeps()
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     if (workspace.workspaceRef.current.project?.id === project.id) { acknowledgeSession(); setView('session'); return }
     const session = sessions.find((candidate) => candidate.role !== 'coordinator' && !candidate.archived && projectContainsPath(project, candidate.projectPath))
     if (session) acknowledgeSession(session)
@@ -137,7 +125,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
   const selectSession = async (session: SessionRecord) => {
     const { layout, settingsState, projects, workspace, setView, onSwitchHarnessForSession, reportError } = getDeps()
     if (session.role === 'coordinator') { reportError('Coordinator sessions cannot be opened as chats.'); return }
-    if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     acknowledgeSession(session)
     const sessionHarness = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
     if (sessionHarness !== settingsState.settings.activeHarness) {
@@ -163,7 +151,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
       return
     }
     if (!bridge) return
-    if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     const project = findProjectForSession(projects, session)
     if (!project) { reportError('This session is not contained by an available project.'); return }
     try {
@@ -186,11 +174,11 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     }
   }
   const newSession = (requestedProject?: ProjectRecord) => {
-    const { bridge, initialized, layout, settingsState, activeProject, workspace, setSessions, setView, setPaletteOpen, reportError } = getDeps()
+    const { bridge, initialized, layout, activeProject, workspace, setSessions, setView, setPaletteOpen, reportError } = getDeps()
     if (!initialized) return
     const project = newSessionProject(requestedProject, workspace.workspaceRef.current.project, activeProject)
     if (!project) return
-    if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     clearComposerDraft(`${project.id}:new`)
     const generation = workspace.activateWorkspace(project)
     if (!bridge) workspace.setMessages([])
@@ -211,8 +199,8 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     })
   }
   const navigate = (nextView: WorkspaceView) => {
-    const { layout, settingsState, setView, setPaletteOpen } = getDeps()
-    if (layout.compactLayout) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    const { layout, setView, setPaletteOpen } = getDeps()
+    if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     if (nextView === 'session') acknowledgeSession()
     setView(nextView); setPaletteOpen(false)
   }
@@ -839,9 +827,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
   }
   const openInspectorTab = (tab: InspectorTab) => {
     const { layout, settingsState } = getDeps()
-    // A tab shortcut is an explicit open, just like pressing the inspector toggle.
-    if (layout.compactLayout && !layout.inspectorDetached) layout.setSmallestInspectorAllowed(true)
-    if (layout.compactLayout && !layout.inspectorDetached && settingsState.sidebarOpen) { layout.setSmallestSidebarAllowed(false); settingsState.setSidebarOpen(false) }
+    if (layout.sidebarOverlay && !layout.inspectorDetached) layout.setSidebarDrawerOpen(false)
     settingsState.selectInspectorTab(tab)
     if (!settingsState.inspectorOpen) persistPanel({ inspectorOpen: true })
   }

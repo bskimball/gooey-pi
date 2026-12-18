@@ -38,9 +38,9 @@ export interface UseAgentDesktopUiOptions {
   setInspectorTab(tab: InspectorTab): void
   setInspectorOpen(open: boolean): void
   setInspectorExpanded(expanded: boolean): void
-  setSmallestInspectorAllowed(allowed: boolean): void
+  needsSidebarOverlay(withInspector: boolean): boolean
+  setSidebarDrawerOpen(open: boolean): void
   setSidebarOpen(open: boolean): void
-  setSmallestSidebarAllowed(allowed: boolean): void
   setTerminalOpen(open: boolean): void
   openSettingsSection(section: SettingsSection): void
   setToast(message: string): void
@@ -137,14 +137,12 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
         current.setInspectorTab(command.inspectorTab)
         if (command.inspectorOpen === undefined) {
           nextInspectorOpen = true
-          current.setSmallestInspectorAllowed(true)
           current.setInspectorOpen(true)
         }
       }
 
       if (command.inspectorOpen !== undefined) {
         nextInspectorOpen = command.inspectorOpen
-        current.setSmallestInspectorAllowed(command.inspectorOpen)
         current.setInspectorOpen(command.inspectorOpen)
       }
 
@@ -153,14 +151,15 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
         current.setInspectorExpanded(command.inspectorExpanded)
       }
 
+      const overlay = current.needsSidebarOverlay(nextInspectorOpen)
       if (command.sidebarOpen !== undefined) {
         nextSidebarOpen = command.sidebarOpen
-        current.setSmallestSidebarAllowed(command.sidebarOpen)
-        current.setSidebarOpen(command.sidebarOpen)
-      } else if (nextInspectorOpen && current.compactLayout && !current.inspectorDetached && nextSidebarOpen) {
+        if (overlay) current.setSidebarDrawerOpen(nextSidebarOpen)
+        else current.setSidebarOpen(nextSidebarOpen)
+        if (nextSidebarOpen && current.compactLayout && !current.inspectorDetached) nextInspectorOpen = false
+      } else if (overlay && nextInspectorOpen && !current.inspectorDetached) {
         nextSidebarOpen = false
-        current.setSmallestSidebarAllowed(false)
-        current.setSidebarOpen(false)
+        current.setSidebarDrawerOpen(false)
       }
 
       if (command.terminalOpen !== undefined) {

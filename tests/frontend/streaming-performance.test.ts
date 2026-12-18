@@ -99,7 +99,6 @@ const sidebarProps = (onNewSession: () => void): SidebarProps => ({
   activeView: 'projects',
   onSelectProject: () => undefined,
   onSelectSession: () => undefined,
-  onNavigate: () => undefined,
   onNewSession,
   onAddProject: () => undefined,
   onRemoveProject: () => undefined,

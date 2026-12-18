@@ -1,22 +1,19 @@
-import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import * as stylex from '@stylexjs/stylex'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
-  Archive, Stack, CalendarDots, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, Folder, FolderPlus,
-  FunnelSimple, Gauge, Lightning, MagnifyingGlass, NotePencil, Package, PushPin, Robot, SidebarLeft, Trash, X,
+  Archive, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, FolderPlus,
+  FunnelSimple, Lightning, MagnifyingGlass, NotePencil, PushPin, Robot, SidebarLeft, Trash, X,
 } from './icons'
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useIsPresent, type Variants } from 'motion/react'
 import { PROJECT_SORT_MODES, type HarnessId, type ProjectRecord, type ProjectSortMode, type RuntimeOwnerView, type SessionRecord, type SideConversation, type SpecialistRosterEntry, type WorkspaceView } from '@/types/api'
 import { formatRelative } from '@/lib/data'
 import { HARNESS_PRODUCT_NAMES } from '@/lib/harness'
 import { compareByLastUserMessage, sessionGroup, sessionNeedsAttention, sidebarLibrary } from '@/lib/session-discovery'
-import { useHandoffAttentionCount } from './handoffs/HandoffHub'
 import { navigateSidebar } from './sidebar-navigation'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
@@ -32,26 +29,10 @@ import { SidebarSubagents, sidebarSubagentRows } from './SidebarSubagents'
 
 const sidebarLayoutStyles = stylex.create({
   titleActions: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flexGrow: 1, justifyContent: 'flex-end' },
-  inlineTitleActions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 },
-  collapsedTitlebar: { height: 0, flexBasis: 0, overflow: 'hidden' },
-  topPrimary: { paddingTop: 8 },
-  searchRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
+  heading: { fontSize: 15, fontWeight: 620, paddingLeft: 4 },
+  macClearance: { flexBasis: 38, flexShrink: 0 },
   searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
-  instantDestination: { '::before': { transition: 'none' } },
-  nativeDestinations: {
-    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-    '::before': { width: 'calc((100% - 4px) / 4)' },
-  },
-  quotaSelected: { '--i': '4' },
-  navCountUrgent: {
-    color: 'var(--warning)',
-    backgroundColor: 'var(--warning-soft)',
-    borderTopColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
-    borderRightColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
-    borderBottomColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
-    borderLeftColor: 'color-mix(in srgb, var(--warning) 30%, transparent)',
-  },
   windowsOverlayTitlebar: { columnGap: 2 },
   projectToggle: {
     display: 'flex', alignItems: 'center', gap: 7, width: '100%', minHeight: 32,
@@ -105,8 +86,7 @@ export interface SidebarProps {
   activeSessionId?: string
   activeView: WorkspaceView
   activeHarness?: HarnessId
-  activityAlertCount?: number
-  activityAlertUrgent?: boolean
+  sessionControls?: ReactNode
   clearedAttention?: Record<string, string>
   /** Live phase and pending questions keyed by session file path; running means live or stored status. */
   liveBySession?: SessionLiveMap
@@ -117,7 +97,6 @@ export interface SidebarProps {
   onOpenSpecialist?(session: SessionRecord, specialistId: string): void
   onSelectProject(project: ProjectRecord): void
   onSelectSession(session: SessionRecord): void
-  onNavigate(view: WorkspaceView): void
   onNewSession(project?: ProjectRecord): void
   onAddProject(): void
   onRemoveProject(project: ProjectRecord): void
@@ -229,15 +208,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNavigate, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
-  const handoffAttentionCount = useHandoffAttentionCount()
-  const totalActivityCount = activityAlertCount + handoffAttentionCount
-  const totalActivityUrgent = activityAlertUrgent || handoffAttentionCount > 0
-  const activityLabel = [
-    activityAlertCount > 0 && `${activityAlertCount} unread Chief of Staff ${activityAlertCount === 1 ? 'alert' : 'alerts'}`,
-    handoffAttentionCount > 0 && `${handoffAttentionCount} pending ${handoffAttentionCount === 1 ? 'handoff' : 'handoffs'}`,
-  ].filter(Boolean).join(', ')
-
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', sessionControls, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -401,7 +372,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
         ref={sidebarRef}
         onKeyDown={(event) => navigateSidebar(event, searchRef.current, clearSearch)}
         inert={!isPresent}
-        className={`sidebar ${stylex.props(sidebarStyles.sidebar, [responsiveStyles.sidebar, responsiveLayoutStyles.sidebar]).className ?? ""}`}
+        className={`sidebar ${stylex.props(sidebarStyles.sidebar, overlay && responsiveStyles.sidebar).className ?? ""}`}
         aria-label="Project and session navigation"
         tabIndex={overlay ? -1 : undefined}
         initial={skipEnter ? false : { x: -16, opacity: 0 }}
@@ -413,67 +384,26 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
           : { x: SIDEBAR_DOCK_TRANSITION, opacity: SIDEBAR_OPACITY_TRANSITION }}
       >
       <span className="ink-bloom" aria-hidden="true" />
-      {(() => {
-        const showNewSession = activeView !== 'session' && projects.length > 0
-        const collapseTitlebar = !overlay && platform !== 'darwin'
-        const newSessionButton = showNewSession ? (
-          <IconButton className={stylex.props(baseStyles.noDrag).className} label={`New session (${shortcutLabel(platform, ['Primary', 'N'])})`} onClick={() => onNewSession()}><NotePencil size={16} /></IconButton>
-        ) : null
-        return (
-          <>
-            <div className={`sidebar__titlebar drag-region ${stylex.props(baseStyles.dragRegion, sidebarStyles.sidebarTitlebar, overlay && platform === 'win32' && sidebarLayoutStyles.windowsOverlayTitlebar, collapseTitlebar && sidebarLayoutStyles.collapsedTitlebar).className ?? ""}`}>
-              <div className={`traffic-light-clearance ${stylex.props(workbenchStyles.trafficLightClearance).className ?? ""}`} aria-hidden="true" />
-              {/* Compact navigation also provides a close button within its focus trap. */}
-              {overlay ? <IconButton className={`sidebar__toggle no-drag ${stylex.props(baseStyles.noDrag).className}`}  label={`Hide sidebar (${sidebarShortcut})`} onClick={onClose}><SidebarLeft size={16} /></IconButton> : null}
-              {!collapseTitlebar ? (
-                <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.titleActions).className ?? ''}`}>
-                  {newSessionButton}
-                </div>
-              ) : null}
-            </div>
-
-            <nav className={`sidebar__primary ${stylex.props(sidebarStyles.sidebarPrimary, collapseTitlebar && sidebarLayoutStyles.topPrimary).className ?? ""}`} aria-label="Primary">
-              <div {...stylex.props(sidebarLayoutStyles.searchRow)}>
-                <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch, sidebarLayoutStyles.searchField).className ?? ""}`}>
-                  <MagnifyingGlass size={13} />
-                  <TextInput id="session-search" ref={searchRef} value={query}
-                    size="sm" label="Search projects and sessions" isLabelHidden
-                    containerXstyle={sidebarLayoutStyles.searchField} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
-                    onChange={(value) => { setQuery(value); setSearchLimits({}) }}
-                    placeholder="Search projects and sessions" aria-label="Search projects and sessions"
-                    aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
-                  {query ? <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton> : null}
-                </div>
-                {collapseTitlebar && newSessionButton ? (
-                  <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.inlineTitleActions).className ?? ''}`}>
-                    {newSessionButton}
-                  </div>
-                ) : null}
-              </div>
-              <div className={`sidebar__destinations ${stylex.props(sidebarStyles.sidebarDestinations, activeHarness === 'native' && sidebarLayoutStyles.nativeDestinations, skipEnter && sidebarLayoutStyles.instantDestination, activeHarness !== 'native' && activeView === 'quota' && sidebarLayoutStyles.quotaSelected).className ?? ""}`}>
-                <button type="button" title={t('nav.projects')} aria-current={activeView === 'projects' ? 'page' : undefined} className={`${activeView === 'projects' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('projects')}><Folder size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.projects')}</span></button>
-                <button type="button" title={t('nav.activity')} aria-current={activeView === 'activity' ? 'page' : undefined} className={`${activeView === 'activity' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('activity')}>
-                  <Stack size={16} />
-                  {totalActivityCount > 0 ? (
-                    <span
-                      className={`nav-count ${totalActivityUrgent ? 'nav-count--urgent' : ''} ${stylex.props(sidebarStyles.navCount, totalActivityUrgent && sidebarLayoutStyles.navCountUrgent).className ?? ""}`}
-                      aria-label={activityLabel}
-                    >
-                      {totalActivityCount > 99 ? '99+' : totalActivityCount}
-                    </span>
-                  ) : null}
-                  <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.activity')}</span>
-                </button>
-                {activeHarness !== 'native' ? (
-                  <button type="button" title={t('nav.scheduled')} aria-current={activeView === 'scheduled' ? 'page' : undefined} className={`${activeView === 'scheduled' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('scheduled')}><CalendarDots size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.scheduled')}</span></button>
-                ) : null}
-                <button type="button" title={activeHarness === 'native' ? 'Skills & MCP' : t('nav.capabilities')} aria-current={activeView === 'plugins' ? 'page' : undefined} className={`${activeView === 'plugins' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('plugins')}><Package size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{activeHarness === 'native' ? 'Skills & MCP' : t('nav.capabilities')}</span></button>
-                <button type="button" title={t('nav.quota')} aria-current={activeView === 'quota' ? 'page' : undefined} className={`${activeView === 'quota' ? 'is-active' : ''} ${stylex.props(sidebarStyles.destinationButton).className ?? ""}`} onClick={() => onNavigate('quota')}><Gauge size={16} /><span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{t('nav.quota')}</span></button>
-              </div>
-            </nav>
-          </>
-        )
-      })()}
+      <div className={`sidebar__titlebar drag-region ${stylex.props(baseStyles.dragRegion, sidebarStyles.sidebarTitlebar, overlay && platform === 'win32' && sidebarLayoutStyles.windowsOverlayTitlebar).className ?? ''}`}>
+        {platform === 'darwin' && <div className={`traffic-light-clearance ${stylex.props(sidebarLayoutStyles.macClearance).className ?? ''}`} aria-hidden="true" />}
+        {overlay && <IconButton className={`sidebar__toggle no-drag ${stylex.props(baseStyles.noDrag).className}`} label={`Hide sidebar (${sidebarShortcut})`} onClick={onClose}><SidebarLeft size={16} /></IconButton>}
+        <strong {...stylex.props(sidebarLayoutStyles.heading)}>{t('nav.sessions')}</strong>
+        <div className={`sidebar__title-actions ${stylex.props(sidebarLayoutStyles.titleActions).className ?? ''}`}>
+          {sessionControls}
+        </div>
+      </div>
+      <div className={`sidebar__primary ${stylex.props(sidebarStyles.sidebarPrimary).className ?? ''}`}>
+        <div className={`sidebar-search ${stylex.props(sidebarStyles.sidebarSearch, sidebarLayoutStyles.searchField).className ?? ""}`}>
+          <MagnifyingGlass size={13} />
+          <TextInput id="session-search" ref={searchRef} value={query}
+            size="sm" label="Search projects and sessions" isLabelHidden
+            containerXstyle={sidebarLayoutStyles.searchField} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
+            onChange={(value) => { setQuery(value); setSearchLimits({}) }}
+            placeholder="Search projects or chats" aria-label="Search projects and sessions"
+            aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
+          {query ? <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton> : null}
+        </div>
+      </div>
 
       <motion.div ref={scrollRef} layoutScroll className={`sidebar__scroll scroll-area ${stylex.props(baseStyles.scrollArea, sidebarStyles.sidebarScroll).className ?? ""}`}>
         {normalized ? null : (
@@ -702,8 +632,7 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.activeSessionId === next.activeSessionId
     && previous.activeView === next.activeView
     && previous.activeHarness === next.activeHarness
-    && previous.activityAlertCount === next.activityAlertCount
-    && previous.activityAlertUrgent === next.activityAlertUrgent
+    && previous.sessionControls === next.sessionControls
     && previous.clearedAttention === next.clearedAttention
     && previous.liveBySession === next.liveBySession
     && previous.specialistRosters === next.specialistRosters
@@ -711,7 +640,6 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.onOpenSpecialist === next.onOpenSpecialist
     && previous.onSelectProject === next.onSelectProject
     && previous.onSelectSession === next.onSelectSession
-    && previous.onNavigate === next.onNavigate
     && previous.onNewSession === next.onNewSession
     && previous.onAddProject === next.onAddProject
     && previous.onRemoveProject === next.onRemoveProject

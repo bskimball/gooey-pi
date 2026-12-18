@@ -104,7 +104,7 @@ describe('sidebar sub-agent rows', () => {
         projects={[project]} sessions={[lead, session('other')]} activeProjectId="project" activeSessionId="lead" activeView="session"
         specialistRosters={{ [lead.filePath]: [agent('task_1', 'running', { model: 'anthropic/claude-haiku-5-5' }), agent('task_2', 'done')] }}
         openSpecialistId="task_2" onOpenSpecialist={onOpenSpecialist}
-        onSelectProject={noop} onSelectSession={noop} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
+        onSelectProject={noop} onSelectSession={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
         onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
       />,
     ))
@@ -132,7 +132,7 @@ describe('sidebar sub-agent rows', () => {
           [empty.filePath]: [agent('task_3', 'done')],
         }}
         onOpenSpecialist={noop}
-        onSelectProject={noop} onSelectSession={onSelectSession} onNavigate={noop} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
+        onSelectProject={noop} onSelectSession={onSelectSession} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
         onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
       />,
     ))
@@ -160,7 +160,7 @@ describe('sidebar sub-agent rows', () => {
 describe('sidebar status with live sub-agents', () => {
   const props = {
     projects: [project], activeView: 'session', clearedAttention: {},
-    onSelectProject: noop, onSelectSession: noop, onNavigate: noop, onNewSession: noop, onAddProject: noop, onRemoveProject: noop,
+    onSelectProject: noop, onSelectSession: noop, onNewSession: noop, onAddProject: noop, onRemoveProject: noop,
     onClose: noop, onRenameSession: async () => undefined, onArchiveSession: async () => undefined,
   } satisfies Omit<SidebarProps, 'sessions'>
   const workingDot = '.session-row__trail > span[aria-hidden="true"]:empty'

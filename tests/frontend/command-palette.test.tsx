@@ -135,7 +135,7 @@ describe.each<HarnessId>(['pi'])('command palette for %s', (harness) => {
     expect(document.body.textContent).toContain(`Unattended ${HARNESS_SHORT_NAMES[harness]} work`)
 
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('.sidebar__primary button[title="Projects"]')!.click()
+      container.querySelector<HTMLButtonElement>('.app-rail button[title="Projects"]')!.click()
     })
     await waitFor(() => [...document.body.querySelectorAll('h1')].find((heading) => heading.textContent === 'Projects'))
 

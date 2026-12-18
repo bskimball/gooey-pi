@@ -37,6 +37,8 @@ describe('DesktopPet', () => {
     await act(async () => root.render(<DesktopPet {...props} />))
     const pet = container.querySelector<HTMLElement>('.desktop-pet')!
     expect(pet.style.getPropertyValue('--pet-surface-width')).toBe('40px')
+    expect(parseFloat(pet.style.top)).toBeGreaterThan(360)
+    expect(parseFloat(pet.style.top) + 60).toBeLessThan(window.innerHeight - 46)
     expect(localStorage.getItem('gooeypi:pet-position')).toBeNull()
     act(() => pet.querySelector('.desktop-pet__drag-target')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })))
     expect(pet.style.getPropertyValue('--pet-surface-width')).toBe('112px')

@@ -6,6 +6,7 @@ type MessageValues = Record<string, string | number>
 
 const englishCatalog = {
   'common.reload': 'Reload Apex',
+  'nav.sessions': 'Sessions',
   'nav.projects': 'Projects',
   'nav.activity': 'Activity',
   'nav.scheduled': 'Scheduled',
@@ -67,6 +68,7 @@ export type MessageKey = keyof typeof englishCatalog
 export type ResolvedLocale = 'en' | 'zh-CN'
 
 const simplifiedChineseCatalog: Partial<Record<MessageKey, Message>> = {
+  'nav.sessions': '会话',
   'nav.projects': '项目',
   'nav.activity': '动态',
   'nav.scheduled': '定时任务',

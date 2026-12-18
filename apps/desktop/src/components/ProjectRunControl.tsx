@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { CaretDown, Check, Play, Square } from './icons'
-import { IconButton } from './ui'
+import { ApexButton, IconButton } from './ui'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { availableProjectScripts, resolveSelectedProjectScript } from '@/lib/project-scripts'
 import type { DiscoveredProjectScript, ProjectRecord } from '@/types/api'
@@ -101,14 +101,12 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
   return (
     <div ref={rootRef} className={`project-run-control ${stylex.props(workbenchStyles.projectRunControl).className ?? ''}`}>
       <div className={[`project-run-split ${running ? 'is-running' : ''}`, stylex.props(workbenchStyles.projectRunSplit, running && workbenchStyles.projectRunSplitIsRunning).className].filter(Boolean).join(' ')}>
-        <IconButton
-          xstyle={[workbenchStyles.projectRunSplitPrimary]}
+        <ApexButton compact variant="quiet"
           title={running ? 'Stop project' : (selected ? `Run ${selected.name} (${selected.command})` : 'Run project')}
           className="project-run-split__primary"
-          label={running ? 'Stop project script' : (selected ? `Run ${selected.name}` : 'Run project')}
+          aria-label={running ? 'Stop project script' : (selected ? `Run ${selected.name}` : 'Run project')}
           onClick={runPrimary}
-        >
-          <AnimatePresence mode="popLayout" initial={false}>
+          icon={<AnimatePresence mode="popLayout" initial={false}>
             <motion.span
               key={running ? 'stop' : 'run'}
               style={{ display: 'inline-flex' }}
@@ -119,8 +117,8 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
             >
               {running ? <Square size={16} fill="currentColor" /> : <Play size={16} />}
             </motion.span>
-          </AnimatePresence>
-        </IconButton>
+          </AnimatePresence>}
+        >{running ? 'Stop' : 'Run'}</ApexButton>
         {hasMenu ? (
           <IconButton
             xstyle={[workbenchStyles.projectRunSplitMenu]}

@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HandoffDialog, HandoffList } from '../../apps/desktop/src/components/handoffs/Handoffs'
-import { Sidebar } from '../../apps/desktop/src/components/Sidebar'
+import { AppRail } from '../../apps/desktop/src/components/AppRail'
 import { HandoffCards, HandoffHub, useHandoffs } from '../../apps/desktop/src/components/handoffs/HandoffHub'
 import type { HandoffApi, HandoffDestination, HandoffEndpoint, HandoffRecord } from '../../apps/desktop/src/types/api'
 
@@ -204,21 +204,7 @@ describe('Handoff attention', () => {
     const noop = vi.fn()
     const { list, changed, notify } = await renderHub(
       [],
-      <Sidebar
-        projects={[]}
-        sessions={[]}
-        activeView="session"
-        activityAlertCount={2}
-        onSelectProject={noop}
-        onSelectSession={noop}
-        onNavigate={noop}
-        onNewSession={noop}
-        onAddProject={noop}
-        onRemoveProject={noop}
-        onClose={noop}
-        onRenameSession={noop}
-        onArchiveSession={noop}
-      />,
+      <AppRail view="session" activityAlertCount={2} onNavigate={noop} />,
     )
     const badge = () => container.querySelector('.nav-count')!
     expect(badge().getAttribute('aria-label')).toBe('2 unread Chief of Staff alerts')

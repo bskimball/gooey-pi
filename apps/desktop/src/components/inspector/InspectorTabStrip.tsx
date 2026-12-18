@@ -2,7 +2,7 @@ import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { inspectorTabMarker, styles } from 'apex-ui/styles/inspector.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import type { InspectorTab } from '@/types/api'
 import { X } from '../icons'
@@ -101,6 +101,7 @@ interface TabStripProps {
 
 function TabSlot({ children, instant, layoutDependency, ref, onClose }: { children: ReactNode; instant: boolean; layoutDependency: string; ref?: Ref<HTMLDivElement>; onClose?: () => void }) {
   const present = useIsPresent()
+  if (!present && instant) return null
   return (
     <motion.div
       {...stylex.props(styles.inspectorTabSlot, inspectorTabMarker)}
@@ -145,6 +146,21 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
   const { popup } = useContext(InspectorWindowContext)
   const indicatorId = useId()
   const list = useRef<HTMLDivElement>(null)
+  const group = useRef<HTMLDivElement>(null)
+  const [capacity, setCapacity] = useState(inspectorTabs.length)
+  useLayoutEffect(() => {
+    const node = group.current
+    if (!node) return
+    // Keep the selection and its close target reachable even in the smallest drawer.
+    const measure = () => {
+      if (!node.clientWidth) return
+      setCapacity(Math.max(1, Math.floor((node.clientWidth - 24) / 44)))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [popup])
   const lastInput = useRef<FocusMode>('keyboard')
   const focusAfterChange = useRef<FocusMode | null>(null)
   // Track the active input modality so DropdownMenu's synthetic pointer clicks
@@ -172,10 +188,13 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
     focusTab(list.current?.querySelector<HTMLButtonElement>(`#inspector-tab-${activeTab}`) ?? null, mode)
   }, [activeTab, openTabs])
 
-  const unopened = inspectorTabs.filter(({ id }) => !openTabs.includes(id))
-  const compact = openTabs.length >= 5
+  const visible = openTabs.slice(0, capacity)
+  if (!visible.includes(activeTab)) visible[visible.length - 1] = activeTab
+  const available = inspectorTabs.filter(({ id }) => !visible.includes(id))
+  const compact = visible.length >= 3
   const tabLayout = `${activeTab}:${openTabs.map((id) => `${id}=${counts[id] ?? 0}`).join(',')}`
-  const tabs = openTabs.map((id, index) => {
+  const tabs = visible.map((id) => {
+    const index = openTabs.indexOf(id)
     const tab = inspectorTabs.find((entry) => entry.id === id)
     if (!tab) return null
     const selected = id === activeTab
@@ -226,16 +245,17 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
   })
 
   return (
-    <div {...stylex.props(styles.inspectorTabGroup)}>
+    <div ref={group} {...stylex.props(styles.inspectorTabGroup)}>
       <div
         ref={list}
         role="tablist"
         aria-label="Inspector views"
-        {...stylex.props(styles.inspectorTabList, tabs.length === 3 && styles.inspectorThreeTabs, tabs.length === 4 && styles.inspectorFourTabs, tabs.length >= 5 && styles.inspectorManyTabs)}
+        {...stylex.props(styles.inspectorTabList, tabs.length === 2 && styles.inspectorTwoTabs, tabs.length === 3 && styles.inspectorThreeTabs, tabs.length === 4 && styles.inspectorFourTabs, tabs.length >= 5 && styles.inspectorManyTabs)}
       >
-        {instant ? tabs : <AnimatePresence initial={false} mode="popLayout">{tabs}</AnimatePresence>}
+        {/* Keep button nodes mounted when a pointer press ends keyboard navigation. */}
+        <AnimatePresence initial={false} mode="popLayout">{tabs}</AnimatePresence>
       </div>
-      {unopened.length > 0 ? (
+      {available.length > 0 ? (
         <DropdownMenu
           key={popup ? 'detached' : 'docked'}
           presentation="popover"
@@ -258,7 +278,7 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
               </svg>
             </IconButton>
           )}
-          items={unopened.map(({ id, label, Icon }) => ({
+          items={available.map(({ id, label, Icon }) => ({
             id,
             label,
             icon: <Icon size={16} aria-hidden="true" />,

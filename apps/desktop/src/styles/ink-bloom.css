@@ -1,23 +1,6 @@
 /* The shell panels already establish stacking contexts. Clip only the artwork, never
    their interactive children, focus outlines, or popovers. */
 @layer apex-overrides {
-  .title-toolbar__appearance {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  :root[data-theme='dark'] .title-toolbar__appearance .theme-night,
-  :root:not([data-theme='dark']) .title-toolbar__appearance .theme-day {
-    display: none;
-  }
-
-  @media (max-width: 720px) {
-    .title-toolbar__appearance {
-      display: none;
-    }
-  }
-
   .ink-bloom {
     position: absolute;
     inset: 0;

@@ -1,3 +1,4 @@
+import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { AnimatePresence, motion } from 'motion/react'
@@ -25,11 +26,12 @@ const styles = stylex.create({
   },
   picker: { position: 'relative' },
   popover: {
-    position: 'absolute',
-    zIndex: 30,
-    right: 0,
-    top: 'calc(100% + 4px)',
-    width: 'min(380px, calc(100cqi - 88px))',
+    position: 'fixed',
+    inset: 'auto',
+    margin: 0,
+    transformOrigin: 'top center',
+    width: 'min(380px, calc(100vw - 24px))',
+    color: 'var(--text)',
     maxHeight: 'min(460px, 60vh)',
     display: 'flex',
     flexDirection: 'column',
@@ -123,6 +125,24 @@ export const SessionControls = memo(function SessionControls({ projects, session
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
+  const popoverRef = useRef<HTMLDivElement>(null)
+
+  // Use the top layer so history can extend beyond the sidebar without leaving its focus trap.
+  useLayoutEffect(() => {
+    const popover = popoverRef.current
+    const trigger = triggerRef.current
+    if (!open || !popover || !trigger) return
+    if (popover.showPopover && !popover.matches(':popover-open')) popover.showPopover()
+    const position = () => {
+      const rect = trigger.getBoundingClientRect()
+      popover.style.top = `${rect.bottom + 4}px`
+      popover.style.left = `${Math.max(12, Math.min(rect.right - popover.offsetWidth, window.innerWidth - popover.offsetWidth - 12))}px`
+    }
+    position()
+    window.addEventListener('resize', position)
+    return () => window.removeEventListener('resize', position)
+  }, [open])
+
   // Index and sort only while open. A live tool update or keystroke shouldn't re-sort the catalog.
   const history = useMemo(() => {
     if (!open) return []
@@ -160,7 +180,9 @@ export const SessionControls = memo(function SessionControls({ projects, session
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !isOverlayOpen()) {
+        // The enclosing sidebar also dismisses on Escape at document capture.
         event.preventDefault()
+        event.stopPropagation()
         if (searchRef.current?.value) {
           setQuery('')
           searchRef.current.focus()
@@ -171,16 +193,16 @@ export const SessionControls = memo(function SessionControls({ projects, session
       }
     }
     document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
     return () => {
       cancelAnimationFrame(frame)
       document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])
 
   return (
-    <div {...stylex.props(styles.root)}>
+    <div {...stylex.props(baseStyles.noDrag, styles.root)}>
       <div ref={rootRef} {...stylex.props(styles.picker)}>
         <IconButton ref={triggerRef} label="Session history" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={(event) => {
           setKeyboard(event.detail === 0)
@@ -192,7 +214,7 @@ export const SessionControls = memo(function SessionControls({ projects, session
         </IconButton>
         <AnimatePresence initial={false}>
         {open ? (
-          <motion.div id={listId} role="dialog" aria-label="Session history" className={stylex.props(styles.popover).className ?? ''} style={{ transformOrigin: 'top right' }} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -3 }} animate={{ opacity: 1, scale: 1, y: 0, transition: skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.10, ease: [0.2, 0, 0, 1] } }}>
+          <motion.div ref={popoverRef} popover="manual" id={listId} role="dialog" aria-label="Session history" className={stylex.props(styles.popover).className ?? ''} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -3 }} animate={{ opacity: 1, scale: 1, y: 0, transition: skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.10, ease: [0.2, 0, 0, 1] } }}>
             <div {...stylex.props(styles.search)}>
               <MagnifyingGlass size={14} aria-hidden="true" />
               <TextInput ref={searchRef} label="Search session history" isLabelHidden aria-label="Search session history"

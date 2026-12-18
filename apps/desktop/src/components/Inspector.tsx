@@ -111,6 +111,7 @@ export interface InspectorProps extends EditorActions {
 	onRevealPath(path: string): void;
 	onGrantProject(): Promise<void> | void;
 	overlay?: boolean;
+	resizeHandle?: ReactNode;
 	visible?: boolean;
 	instantShell?: boolean;
 	onShellMotionComplete?(): void;
@@ -226,6 +227,7 @@ const InspectorContent = memo(function InspectorContent({
 	onRevealPath,
 	onGrantProject,
 	overlay = false,
+	resizeHandle,
 	visible = true,
 	instantShell = false,
 	onShellMotionComplete,
@@ -331,6 +333,7 @@ const InspectorContent = memo(function InspectorContent({
 	);
 	return (
 		<InspectorShell visible={visible} overlay={overlay} onClose={onClose} label="Session inspector" instant={instantShell} onMotionStart={startShellMotion} onMotionComplete={completeShellMotion} viewportRef={setShellViewport}>
+			{resizeHandle}
 			<div
 				className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs]).className ?? ""}`}
 			>
@@ -348,7 +351,7 @@ const InspectorContent = memo(function InspectorContent({
 					onClose={closeTab}
 				/>
 				<InspectorWindowButton />
-				{onToggleExpanded && !overlay ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label={expanded ? "Restore inspector width" : "Expand inspector"} onClick={onToggleExpanded}>{expanded ? <ArrowsInSimple size={16} /> : <ArrowsOutSimple size={16} />}</IconButton> : null}
+				{onToggleExpanded ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label={expanded ? "Restore inspector width" : "Expand inspector"} onClick={onToggleExpanded}>{expanded ? <ArrowsInSimple size={16} /> : <ArrowsOutSimple size={16} />}</IconButton> : null}
 				{overlay ? <IconButton xstyle={inspectorStyles.inspectorHeaderButton} label="Close inspector" onClick={onClose}>
 					<SidebarRight size={16} />
 				</IconButton> : null}

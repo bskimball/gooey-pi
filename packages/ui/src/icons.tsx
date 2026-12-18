@@ -24,6 +24,9 @@ import { CaretDown as PhCaretDown } from '@phosphor-icons/react/dist/csr/CaretDo
 import { CaretRight as PhCaretRight } from '@phosphor-icons/react/dist/csr/CaretRight'
 import { ChatCircle as PhChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle'
 import { ChatCircleDots as PhChatCircleDots } from '@phosphor-icons/react/dist/csr/ChatCircleDots'
+import { Folders as PhFolders } from '@phosphor-icons/react/dist/csr/Folders'
+import { Pulse as PhPulse } from '@phosphor-icons/react/dist/csr/Pulse'
+import { Chats as PhChats } from '@phosphor-icons/react/dist/csr/Chats'
 import { ChatCircleText as PhChatCircleText } from '@phosphor-icons/react/dist/csr/ChatCircleText'
 import { Check as PhCheck } from '@phosphor-icons/react/dist/csr/Check'
 import { CheckCircle as PhCheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle'
@@ -159,6 +162,9 @@ export const CaretDown = /*#__PURE__*/ createPhosphorIcon(PhCaretDown, 'caret-do
 export const CaretRight = /*#__PURE__*/ createPhosphorIcon(PhCaretRight, 'caret-right')
 export const ChatCircle = /*#__PURE__*/ createPhosphorIcon(PhChatCircle, 'chat-circle')
 export const ChatCircleDots = /*#__PURE__*/ createPhosphorIcon(PhChatCircleDots, 'chat-circle-dots')
+export const Folders = /*#__PURE__*/ createPhosphorIcon(PhFolders, 'folders')
+export const Pulse = /*#__PURE__*/ createPhosphorIcon(PhPulse, 'pulse')
+export const Chats = /*#__PURE__*/ createPhosphorIcon(PhChats, 'chats')
 export const ChatCircleText = /*#__PURE__*/ createPhosphorIcon(PhChatCircleText, 'chat-circle-text')
 export const Check = /*#__PURE__*/ createPhosphorIcon(PhCheck, 'check')
 export const CheckCircle = /*#__PURE__*/ createPhosphorIcon(PhCheckCircle, 'check-circle')

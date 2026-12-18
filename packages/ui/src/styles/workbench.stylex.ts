@@ -37,7 +37,7 @@ export const styles = stylex.create({
     "paddingTop": 0,
     "paddingInlineEnd": "17px",
     "paddingBottom": 0,
-    "paddingLeft": "17px",
+    "paddingInlineStart": "17px",
     "borderBottomWidth": "1px",
     "borderBottomStyle": "solid",
     "borderBottomColor": "var(--edge)",
@@ -740,6 +740,14 @@ export const styles = stylex.create({
     "zIndex": 31,
     "alignSelf": "stretch",
     "WebkitAppRegion": "no-drag"
+  },
+  inspectorHandle: {
+    position: 'absolute', top: 0, bottom: 0, left: -4, width: 9,
+    marginInlineStart: 0, marginInlineEnd: 0, display: 'grid', placeItems: 'center', WebkitAppRegion: 'no-drag',
+  },
+  inspectorGrip: {
+    width: 4, height: 34, borderRadius: 4, backgroundColor: 'var(--text-tertiary)',
+    boxShadow: '0 0 0 2px var(--sidebar)', opacity: 0.72,
   },
   "resizeHandleHorizontal": {
     "width": "100%",

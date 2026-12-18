@@ -39,9 +39,7 @@ function createHarness(overrides: Partial<UseAgentDesktopUiOptions> = {}) {
   const setInspectorTab = vi.fn()
   const setInspectorOpen = vi.fn()
   const setInspectorExpanded = vi.fn()
-  const setSmallestInspectorAllowed = vi.fn()
   const setSidebarOpen = vi.fn()
-  const setSmallestSidebarAllowed = vi.fn()
   const setTerminalOpen = vi.fn()
   const openSettingsSection = vi.fn()
   const setToast = vi.fn()
@@ -58,14 +56,14 @@ function createHarness(overrides: Partial<UseAgentDesktopUiOptions> = {}) {
     sidebarOpen: true,
     terminalOpen: false,
     compactLayout: false,
+    needsSidebarOverlay: () => false,
+    setSidebarDrawerOpen: vi.fn(),
     inspectorDetached: false,
     navigate,
     setInspectorTab,
     setInspectorOpen,
     setInspectorExpanded,
-    setSmallestInspectorAllowed,
     setSidebarOpen,
-    setSmallestSidebarAllowed,
     setTerminalOpen,
     openSettingsSection,
     setToast,
@@ -98,9 +96,7 @@ function createHarness(overrides: Partial<UseAgentDesktopUiOptions> = {}) {
       setInspectorTab,
       setInspectorOpen,
       setInspectorExpanded,
-      setSmallestInspectorAllowed,
       setSidebarOpen,
-      setSmallestSidebarAllowed,
       setTerminalOpen,
       openSettingsSection,
       setToast,
@@ -138,6 +134,13 @@ describe('useAgentDesktopUi', () => {
         terminalOpen: true,
       },
     })
+  })
+
+  it('folds the session list without overwriting the docked preference when opening a narrow inspector', () => {
+    const { emit, responses, mocks } = createHarness({ compactLayout: true, needsSidebarOverlay: open => open })
+    emit({ requestId: 'fold', sessionFile: '/sessions/active.jsonl', action: 'set', inspectorOpen: true })
+    expect(mocks.setSidebarOpen).not.toHaveBeenCalled()
+    expect(responses[0].layout).toMatchObject({ sidebarOpen: false, inspectorOpen: true })
   })
 
   it('ignores set commands from a background session', () => {

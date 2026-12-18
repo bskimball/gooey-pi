@@ -5,15 +5,21 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
-import { ArrowLeft, GitBranch, Moon, SidebarRight, Sun } from './icons'
+import { ArrowLeft, GitBranch, SidebarLeft, SidebarRight } from './icons'
 import { MorphInline, useInstantMotion } from './ContentMotion'
 import { IconButton } from './ui'
-import type { ProjectRecord, WorkspaceView } from '@/types/api'
+import { ProjectTools, type ProjectToolsProps } from './ProjectTools'
+import { shortcutLabel } from '@/lib/platform-shortcuts'
+import type { HarnessId, WorkspaceView } from '@/types/api'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import { memo, type ReactNode } from 'react'
 
 const styles = stylex.create({
-  back: { display: 'inline-flex', flexShrink: 0, marginInlineStart: -8 },
+  toolbar: { containerType: 'inline-size', columnGap: { default: 8, '@media (max-width: 560px)': 2 } },
+  macClearance: { paddingInlineStart: 46 },
+  identity: { overflow: 'hidden' },
+  active: { color: 'var(--apex)', backgroundColor: 'var(--surface-selected)' },
+  back: { display: 'inline-flex', flexShrink: 0 },
   backLabel: { display: { default: 'inline', '@media (max-width: 560px)': 'none' } },
   divider: { width: 1, height: 16, flexShrink: 0, backgroundColor: 'var(--edge)' },
   branchBadge: {
@@ -48,8 +54,11 @@ const viewTitles: Record<Exclude<WorkspaceView, 'session'>, MessageKey> = {
   projects: 'nav.projects', activity: 'nav.activity', scheduled: 'nav.scheduled', quota: 'nav.quota', plugins: 'nav.capabilities', settings: 'nav.settings',
 }
 
-interface TitleToolbarProps {
-  project?: ProjectRecord
+interface TitleToolbarProps extends ProjectToolsProps {
+  activeHarness?: HarnessId
+  sidebarOpen?: boolean
+  onToggleSidebar?(): void
+  sessionControls?: ReactNode
   /** Title of the open session, shown after the project name. */
   sessionTitle?: string
   instant?: boolean
@@ -61,19 +70,22 @@ interface TitleToolbarProps {
   sessionActions?: ReactNode
   inspectorOpen?: boolean
   inspectorDetached?: boolean
-  onThemeChange?(theme: 'dark' | 'light'): void
   onToggleInspector?(): void
   onBackToSession?(): void
-  platform?: NodeJS.Platform
 }
 
-export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onThemeChange, onBackToSession, platform = 'darwin' }: TitleToolbarProps) {
+export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
   const branch = gitBranch ?? project?.gitBranch
   return (
-    <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
+    <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, styles.toolbar, platform === 'darwin' && !sidebarOpen && styles.macClearance, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
       <span className="ink-bloom" aria-hidden="true" />
+      {onToggleSidebar && (
+        <IconButton xstyle={sidebarOpen && styles.active} className={`${stylex.props(baseStyles.noDrag).className} ${sidebarOpen ? 'is-active' : ''}`}
+          label={`${sidebarOpen ? 'Hide' : 'Show'} sidebar (${shortcutLabel(platform, ['Primary', 'B'])})`}
+          aria-pressed={sidebarOpen} onClick={onToggleSidebar}><SidebarLeft size={18} /></IconButton>
+      )}
       {view !== 'session' && onBackToSession ? (
         <>
           <span {...stylex.props(baseStyles.noDrag, styles.back)} title={sessionTitle ? `${t('nav.backToSession')}: ${sessionTitle}` : t('nav.backToSession')}>
@@ -93,8 +105,8 @@ export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, 
           <span {...stylex.props(styles.divider)} aria-hidden="true" />
         </>
       ) : null}
-      <div className={`title-toolbar__identity ${stylex.props(workbenchStyles.titleToolbarIdentity, [responsiveStyles.titleToolbarIdentity, responsiveLayoutStyles.titleToolbarIdentity]).className ?? ""}`}>
-        <strong>{view === 'session' ? project?.name ?? productName : t(viewTitles[view])}</strong>
+      <div className={`title-toolbar__identity ${stylex.props(workbenchStyles.titleToolbarIdentity, styles.identity, [responsiveStyles.titleToolbarIdentity, responsiveLayoutStyles.titleToolbarIdentity]).className ?? ""}`}>
+        <strong>{view === 'session' ? project?.name ?? productName : view === 'plugins' && activeHarness === 'native' ? 'Skills & MCP' : t(viewTitles[view])}</strong>
         {sessionTitle && view === 'session' ? (
           <>
             <span className={`title-toolbar__separator ${stylex.props(styles.separator).className ?? ''}`} aria-hidden="true">/</span>
@@ -105,13 +117,8 @@ export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, 
       </div>
       <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
         {view === 'session' ? sessionActions : null}
-        {view === 'session' && onThemeChange && (
-          <span className="title-toolbar__appearance">
-            <IconButton label={t('appearance.switchTheme')} onClick={() => onThemeChange(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')}>
-              <Sun className="theme-day" size={16} /><Moon className="theme-night" size={16} />
-            </IconButton>
-          </span>
-        )}
+        {sessionControls}
+        {view === 'session' && <ProjectTools {...tools} project={project} platform={platform} />}
         {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}
       </div>
     </header>

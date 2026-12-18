@@ -62,21 +62,18 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
     if (target.id === selected.id && remaining[0]) setSelected(remaining[0])
     setNotice(`Archived ${target.title} in memory`)
   }
+  const sessionControls = <SessionControls
+    projects={empty ? [] : [project]}
+    sessions={empty ? [] : storySessions}
+    specialistRosters={specialistRosters}
+    activeSessionId={selected.id}
+    platform="win32"
+    onNewSession={addSampleSession}
+    onSelectSession={setSelected}
+  />
   return (
     <div className="app-shell" style={{ display: 'flex', height: 720, maxWidth: narrow ? 440 : 1440, position: 'relative', overflow: 'hidden' }}>
-      <AppRail
-        platform="win32"
-        view={view}
-        sidebarOpen={sidebar}
-        onToggleSidebar={() => setSidebar(!sidebar)}
-        voiceOpen={false}
-        onToggleVoice={() => setNotice('Voice belongs to the workspace pages inventory.')}
-        onNavigate={setView}
-        terminalOpen={terminal}
-        onToggleTerminal={() => setTerminal(!terminal)}
-        vscodeProject={project}
-        onOpenInVsCode={() => setNotice('Editor handoff captured locally.')}
-      />
+      <AppRail platform="win32" view={view} onNavigate={setView} />
       {sidebar && (
         <div style={{ width, flexShrink: 0 }}>
           <Sidebar
@@ -90,7 +87,7 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
             onOpenSpecialist={(_, id) => setNotice(`Selected ${id}`)}
             onSelectProject={() => setView('session')}
             onSelectSession={setSelected}
-            onNavigate={setView}
+            sessionControls={sessionControls}
             onNewSession={addSampleSession}
             onAddProject={() => setNotice('Project picker requested')}
             onRemoveProject={() => setNotice('Project removal captured')}
@@ -104,23 +101,18 @@ function Workspace({ narrow = false, loading = false, empty = false }: { narrow?
       {sidebar && !narrow && <ResizeHandle orientation="vertical" label="Resize sidebar" value={width} min={220} max={400} defaultValue={280} onChange={setWidth} />}
       <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <TitleToolbar
+          sidebarOpen={sidebar}
+          onToggleSidebar={() => setSidebar(!sidebar)}
+          sessionControls={sidebar ? null : sessionControls}
+          terminalOpen={terminal}
+          onToggleTerminal={() => setTerminal(!terminal)}
+          onOpenInVsCode={() => setNotice('Editor handoff captured locally.')}
           project={empty ? undefined : project}
           sessionTitle={selected.title}
           view={view}
           onBackToSession={() => setView('session')}
           inspectorOpen={inspector}
           onToggleInspector={() => setInspector(!inspector)}
-          sessionActions={
-            <SessionControls
-              projects={empty ? [] : [project]}
-              sessions={empty ? [] : storySessions}
-              specialistRosters={specialistRosters}
-              activeSessionId={selected.id}
-              platform="win32"
-              onNewSession={addSampleSession}
-              onSelectSession={setSelected}
-            />
-          }
         />
         <RuntimeOwnerNotice owner={{ app: 'vscode', label: 'VS Code · Atlas', sessions: [selected.filePath] }} />
         <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
@@ -274,7 +266,7 @@ function ActivityLayout() {
         maxWidth={650}
         defaultWidth={360}
         expanded={expanded}
-        onWidthChange={setWidth}
+        onWidthChange={(next = 360) => setWidth(next)}
         onToggleExpanded={() => setExpanded(!expanded)}
         onClose={() => setOpen(false)}
       >

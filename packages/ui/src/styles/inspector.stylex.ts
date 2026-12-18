@@ -35,11 +35,11 @@ export const styles = stylex.create({
     "container": "inspector / inline-size",
     "position": "relative",
     "zIndex": 10,
-    "width": "var(--inspector-width, clamp(340px, 42vw, 410px))",
-    "minWidth": "340px",
+    "width": "var(--inspector-width, clamp(280px, 36vw, 400px))",
+    "minWidth": "280px",
     "flexGrow": 0,
     "flexShrink": 0,
-    "flexBasis": "var(--inspector-width, clamp(340px, 42vw, 410px))",
+    "flexBasis": "var(--inspector-width, clamp(280px, 36vw, 400px))",
     "display": "flex",
     "flexDirection": "column",
     "boxShadow": "inset 1px 0 var(--edge-highlight)",
@@ -97,8 +97,12 @@ export const styles = stylex.create({
   },
   // Keep labels before icons in a short strip. With more tabs, switch to
   // icons when there isn't room for both the labels and their close targets.
+  inspectorTwoTabs: {
+    '--inspector-label': { default: 'block', '@container inspector-tabs (width < 16em)': 'none' },
+  },
   inspectorThreeTabs: {
-    '--inspector-icon': { default: 'block', '@container inspector-tabs (width < 27em)': 'none' },
+    '--inspector-label': { default: 'block', '@container inspector-tabs (width < 20em)': 'none' },
+    '--inspector-icon': { default: 'block', '@container inspector-tabs (20em <= width < 27em)': 'none' },
     '--inspector-badge': { default: 'grid', '@container inspector-tabs (width < 32em)': 'none' },
   },
   inspectorFourTabs: {

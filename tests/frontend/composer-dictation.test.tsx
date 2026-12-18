@@ -135,11 +135,16 @@ describe('composer dictation controls', () => {
     container.remove()
   })
 
-  it('places an idle microphone before Send', () => {
+  it('places realtime voice beside the idle microphone before Send', () => {
     vi.mocked(useDictation).mockReturnValue({ state: 'idle', start, finish, cancel })
-    act(() => root.render(<Composer {...composerProps()} />))
+    const onToggleVoice = vi.fn()
+    act(() => root.render(<Composer {...composerProps()} voiceOpen={false} onToggleVoice={onToggleVoice} />))
     const actions = container.querySelector('.composer__actions')!
-    expect([...actions.children].map((element) => element.getAttribute('aria-label'))).toEqual(['Context usage', 'Start dictation', 'Send message'])
+    expect([...actions.children].map((element) => element.getAttribute('aria-label'))).toEqual(['Context usage', 'Open realtime voice', 'Start dictation', 'Send message'])
+    act(() => actions.querySelector<HTMLButtonElement>('[aria-label="Open realtime voice"]')!.click())
+    expect(onToggleVoice).toHaveBeenCalledOnce()
+    act(() => root.render(<Composer {...composerProps()} voiceOpen onToggleVoice={onToggleVoice} />))
+    expect(actions.querySelector('[aria-label="Close realtime voice"]')?.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('turns context into cancel and the microphone into stop while recording', () => {

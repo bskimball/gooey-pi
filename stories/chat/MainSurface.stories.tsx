@@ -94,6 +94,7 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
     setSpecialist(id)
     openInspector('specialists')
   }
+  const sessionControls = <SessionControls projects={[project]} sessions={storySessions} activeSessionId={selected.id} platform="win32" onNewSession={noop} onSelectSession={setSelected} />
   return (
     <div style={{ height: '100vh', minHeight: 640 }}>
       <div
@@ -102,19 +103,7 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
         data-platform="win32"
         data-ready="true"
       >
-        <AppRail
-          platform="win32"
-          view={view}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
-          voiceOpen={false}
-          onToggleVoice={noop}
-          onNavigate={setView}
-          terminalOpen={false}
-          onToggleTerminal={noop}
-          vscodeProject={project}
-          onOpenInVsCode={noop}
-        />
+        <AppRail platform="win32" view={view} onNavigate={setView} />
         {sidebarOpen ? (
           <Sidebar
             projects={[project]}
@@ -127,7 +116,7 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
             onOpenSpecialist={(_, id) => openSpecialist(id)}
             onSelectProject={() => setView('session')}
             onSelectSession={setSelected}
-            onNavigate={setView}
+            sessionControls={sessionControls}
             onNewSession={noop}
             onAddProject={noop}
             onRemoveProject={noop}
@@ -153,6 +142,12 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
         ) : null}
         <div className={`workbench ${stylex.props(workbenchStyles.workbench).className ?? ''}`}>
           <TitleToolbar
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
+            sessionControls={sidebarOpen ? null : sessionControls}
+            terminalOpen={false}
+            onToggleTerminal={noop}
+            onOpenInVsCode={noop}
             project={project}
             sessionTitle={selected.title}
             gitBranch={git.branch}
@@ -167,7 +162,6 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
                 <main className={`conversation-pane ${stylex.props(workbenchStyles.conversationPane, [responsiveStyles.conversationPane, responsiveLayoutStyles.conversationPane]).className ?? ''}`}>
                   <Transcript
                     key={selected.id}
-                    sessionActions={<SessionControls projects={[project]} sessions={storySessions} activeSessionId={selected.id} platform="win32" onNewSession={noop} onSelectSession={setSelected} />}
                     messages={messages}
                     git={git}
                     cwd={project.path}
@@ -182,6 +176,8 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
                     className={`conversation-bottom-dock ${stylex.props(workbenchStyles.conversationBottomDock, [responsiveStyles.conversationBottomDock, responsiveLayoutStyles.conversationBottomDock]).className ?? ''}`}
                   >
                     <Composer
+                      voiceOpen={false}
+                      onToggleVoice={noop}
                       busy={streaming}
                       model={selectedModel}
                       effort="medium"
@@ -213,8 +209,8 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
                   </div>
                 </main>
               </div>
-              {inspectorOpen ? <ResizeHandle orientation="vertical" label="Resize inspector" value={inspectorWidth} min={320} max={640} defaultValue={400} onChange={setInspectorWidth} /> : null}
               <Inspector
+                resizeHandle={inspectorOpen ? <ResizeHandle inspector orientation="vertical" label="Resize inspector" value={inspectorWidth} min={280} max={640} defaultValue={400} onChange={setInspectorWidth} /> : null}
                 visible={inspectorOpen}
                 activeTab={tab}
                 onTabChange={setTab}

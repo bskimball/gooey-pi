@@ -65,8 +65,9 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
   const [saved] = useState(savedPosition)
   const [placed, setPlaced] = useState(Boolean(saved))
   const [position, setPosition] = useState(() => constrained(saved ?? defaultPosition(), initialSurfaceHeight, surfaceWidth))
-  const inRail = defaultToRail && !placed && !voiceActive
-  const displayed = inRail ? { x: 5, y: 112 } : position
+  // Park above Settings only when the rail has space below its destinations.
+  const inRail = defaultToRail && !placed && !voiceActive && window.innerHeight >= 500
+  const displayed = inRail ? { x: 5, y: window.innerHeight - 126 } : position
   const displayedSize = inRail ? 32 : avatarSize
   const [surfaceHeight, setSurfaceHeight] = useState(initialSurfaceHeight)
   const [petSnapshot, sendPet, petActor] = useMachine(desktopPetMachine)

@@ -1,3 +1,4 @@
+import { styles as voiceStyles } from 'apex-ui/styles/voice.stylex'
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
@@ -102,6 +103,7 @@ import {
 	Image as ImageIcon,
 	Lightning,
 	Microphone,
+	Waveform,
 	Paperclip,
 	Plus,
 	Square,
@@ -157,6 +159,8 @@ interface ComposerProps {
 	executingModel?: RuntimeInfo["executingModel"] | null;
 	/** Primary action for Enter; Ctrl/Cmd+Enter selects the opposite action. */
 	messageEnterAction?: MessageEnterAction;
+	voiceOpen?: boolean;
+	onToggleVoice?(): void;
 	voice?: ApexApi["voice"] | null;
 	transcriptionProvider?: VoiceTranscriptionProvider;
 	skills: SkillRecord[];
@@ -271,6 +275,8 @@ export const Composer = memo(function Composer({
 	onChangePermissionMode,
 	imageInputSupported,
 	messageEnterAction = DEFAULT_MESSAGE_ENTER_ACTION,
+	voiceOpen,
+	onToggleVoice,
 	voice,
 	transcriptionProvider = "openai-live",
 	skills,
@@ -1665,6 +1671,16 @@ export const Composer = memo(function Composer({
 								layoutDependency={`${dictation.state}:${busy}`}
 								layoutTransition={slideTransition}
 							/>
+						)}
+						{onToggleVoice && (
+							<IconButton
+								label={voiceOpen ? "Close realtime voice" : "Open realtime voice"}
+								aria-pressed={voiceOpen}
+								className={voiceOpen ? `is-active voice-toggle--active ${stylex.props(voiceStyles.voiceToggleActive).className}` : ""}
+								onClick={onToggleVoice}
+							>
+								<Waveform size={16} />
+							</IconButton>
 						)}
 						<motion.button
 							type="button"

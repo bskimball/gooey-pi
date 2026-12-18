@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ActivityCoordinator } from '../../apps/desktop/src/components/activity/ActivityCoordinator'
 import { SpacesPage } from '../../apps/desktop/src/components/activity/SpacesPage'
 import { WatchStrip } from '../../apps/desktop/src/components/activity/WatchStrip'
-import { Sidebar, areSidebarPropsEqual, type SidebarProps } from '../../apps/desktop/src/components/Sidebar'
+import { AppRail } from '../../apps/desktop/src/components/AppRail'
 import { useCoordinatorAlerts, type CoordinatorAlertsState } from '../../apps/desktop/src/hooks/useCoordinatorAlerts'
 import type { ToastInput } from '../../apps/desktop/src/hooks/useToast'
 import { I18nProvider } from '../../apps/desktop/src/lib/i18n'
@@ -578,7 +578,7 @@ describe('SpacesPage watched threads inspector and unread scope badges', () => {
   })
 })
 
-describe('useCoordinatorAlerts routing and Sidebar unread badge', () => {
+describe('useCoordinatorAlerts routing and rail unread badge', () => {
   it('routes alerts per (a)/(b)/(c)/(d) rules, handles onOpenAlert, and clears unread when scope becomes visible', async () => {
     let alertListener: ((event: CoordinatorAlertEvent) => void) | null = null
     let openAlertListener: ((payload: CoordinatorOpenAlertPayload) => void) | null = null
@@ -728,27 +728,8 @@ describe('useCoordinatorAlerts routing and Sidebar unread badge', () => {
     }
   })
 
-  it('renders Sidebar activity alert badge with normal and urgent tints and updates memo comparator', async () => {
-    const baseProps: SidebarProps = {
-      projects: [baseProject],
-      sessions: [],
-      activeView: 'session',
-      activityAlertCount: 0,
-      activityAlertUrgent: false,
-      onSelectProject: vi.fn(),
-      onSelectSession: vi.fn(),
-      onNavigate: vi.fn(),
-      onNewSession: vi.fn(),
-      onAddProject: vi.fn(),
-      onRemoveProject: vi.fn(),
-      onClose: vi.fn(),
-      onRenameSession: vi.fn(async () => {}),
-      onArchiveSession: vi.fn(async () => {}),
-    }
-
-    expect(areSidebarPropsEqual(baseProps, { ...baseProps, activityAlertCount: 1 })).toBe(false)
-    expect(areSidebarPropsEqual({ ...baseProps, activityAlertCount: 1 }, { ...baseProps, activityAlertCount: 1, activityAlertUrgent: true })).toBe(false)
-
+  it('updates the rail activity badge for normal and urgent alerts', async () => {
+    const baseProps = { view: 'session' as const, onNavigate: vi.fn() }
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
@@ -756,7 +737,7 @@ describe('useCoordinatorAlerts routing and Sidebar unread badge', () => {
       await act(async () =>
         root.render(
           <I18nProvider preference="en">
-            <Sidebar {...baseProps} activityAlertCount={3} activityAlertUrgent={false} />
+            <AppRail {...baseProps} activityAlertCount={3} activityAlertUrgent={false} />
           </I18nProvider>,
         ),
       )
@@ -767,7 +748,7 @@ describe('useCoordinatorAlerts routing and Sidebar unread badge', () => {
       await act(async () =>
         root.render(
           <I18nProvider preference="en">
-            <Sidebar {...baseProps} activityAlertCount={3} activityAlertUrgent />
+            <AppRail {...baseProps} activityAlertCount={3} activityAlertUrgent />
           </I18nProvider>,
         ),
       )

@@ -23,6 +23,7 @@ describe('sidebar resizing', () => {
     act(() => root.unmount())
     container.remove()
     window.localStorage.removeItem('prime-work.sidebar-width')
+    for (const name of ['inspector', 'browser', 'inspector-drawer']) window.localStorage.removeItem('prime-work.' + name + '-width')
     vi.unstubAllGlobals()
   })
 
@@ -77,13 +78,55 @@ describe('sidebar resizing', () => {
     expect(document.body.classList.contains('is-resizing-vertical')).toBe(false)
   })
 
+  it('folds the sidebar first and preserves separate dock, browser and drawer widths through temporary bounds', () => {
+    let layout!: ReturnType<typeof usePanelLayout>
+    function Probe({ browser }: { browser: boolean }) {
+      layout = usePanelLayout({
+        sidebarOpen: true, inspectorOpen: true, terminalOpen: false,
+        inspectorTab: browser ? 'browser' : 'files', view: 'session',
+      })
+      return null
+    }
+    const resize = (width: number) => {
+      vi.stubGlobal('innerWidth', width)
+      act(() => window.dispatchEvent(new Event('resize')))
+    }
+    resize(1440)
+    act(() => root.render(<Probe browser={false} />))
+    expect(layout.sidebarVisible).toBe(true)
+    act(() => layout.setInspectorWidth(510))
+    resize(900)
+    expect(layout.sidebarVisible).toBe(false)
+    expect(layout.compactLayout).toBe(false)
+    expect(layout.inspectorWidth).toBe(390)
+    resize(720)
+    expect(layout.compactLayout).toBe(true)
+    act(() => layout.setInspectorWidth(410))
+    resize(420)
+    expect(layout.inspectorWidth).toBe(314)
+    resize(365) // The minimum 420px window at 115% zoom
+    expect(layout.inspectorWidth).toBe(299)
+    resize(720)
+    expect(layout.inspectorWidth).toBe(410)
+    act(() => layout.setSidebarDrawerOpen(true))
+    expect(layout.inspectorVisible).toBe(false)
+    resize(1440)
+    expect(layout.sidebarVisible).toBe(true)
+    expect(layout.inspectorWidth).toBe(510)
+    act(() => root.render(<Probe browser />))
+    act(() => layout.setInspectorWidth(465))
+    act(() => root.render(<Probe browser={false} />))
+    expect(layout.inspectorWidth).toBe(510)
+    act(() => layout.setInspectorWidth())
+    expect(layout.inspectorWidth).toBe(400)
+    expect(window.localStorage.getItem('prime-work.inspector-width')).toBeNull()
+    expect(window.localStorage.getItem('prime-work.browser-width')).toBe('465')
+  })
+
   function LayoutHarness() {
     const layout = usePanelLayout({
       sidebarOpen: true,
-      setSidebarOpen: vi.fn(),
       inspectorOpen: false,
-      setInspectorOpen: vi.fn(),
-      closeSmallestPanels: vi.fn(),
       terminalOpen: false,
       view: 'session',
     })
@@ -100,7 +143,7 @@ describe('sidebar resizing', () => {
     window.localStorage.setItem('prime-work.sidebar-width', saved)
     renderLayout()
     expect(container.querySelector('output')?.textContent).toBe(String(expected))
-    expect(window.localStorage.getItem('prime-work.sidebar-width')).toBe(String(expected))
+    expect(window.localStorage.getItem('prime-work.sidebar-width')).toBe(saved)
   })
 
   it('persists changes across remounts and clamps to resized window bounds', () => {
@@ -116,6 +159,6 @@ describe('sidebar resizing', () => {
     vi.stubGlobal('innerWidth', 800)
     act(() => window.dispatchEvent(new Event('resize')))
     expect(container.querySelector('output')?.textContent).toBe('320')
-    expect(window.localStorage.getItem('prime-work.sidebar-width')).toBe('320')
+    expect(window.localStorage.getItem('prime-work.sidebar-width')).toBe('360')
   })
 })

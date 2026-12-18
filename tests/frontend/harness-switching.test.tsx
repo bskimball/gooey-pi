@@ -4,6 +4,7 @@ import { act, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PiModeControl } from '../../apps/desktop/src/components/PiModeControl'
+import { AppRail } from '../../apps/desktop/src/components/AppRail'
 import { areSidebarPropsEqual, Sidebar } from '../../apps/desktop/src/components/Sidebar'
 import { useAgentEvents } from '../../apps/desktop/src/hooks/useAgentEvents'
 import { useBootstrap } from '../../apps/desktop/src/hooks/useBootstrap'
@@ -609,7 +610,6 @@ describe('sidebar brand header', () => {
           activeHarness="pi"
           onSelectProject={noop}
           onSelectSession={noop}
-          onNavigate={noop}
           onNewSession={noop}
           onAddProject={noop}
           onRemoveProject={noop}
@@ -627,8 +627,7 @@ describe('sidebar brand header', () => {
     expect(container.querySelector('.sidebar__brand')).toBeNull()
     expect(container.querySelector('.brand-switcher__trigger')).toBeNull()
     expect(container.querySelector('[role="menu"]')).toBeNull()
-    expect([...container.querySelectorAll('nav.sidebar__primary button span')].map((item) => item.textContent)).toContain('Scheduled')
-    expect(container.textContent).toContain('Capabilities')
+    expect(container.querySelector('.sidebar__destinations')).toBeNull()
   })
 })
 
@@ -1480,7 +1479,7 @@ describe('harness settings surfaces', () => {
     }
 
     await act(async () => {
-      root.render(<Sidebar {...baseProps} activeHarness="pi" />)
+      root.render(<><Sidebar {...baseProps} activeHarness="pi" /><AppRail view="session" activeHarness="pi" onNavigate={baseProps.onNavigate} /></>)
     })
 
     expect(container.querySelector('[title="Scheduled"]')).not.toBeNull()
@@ -1489,9 +1488,10 @@ describe('harness settings surfaces', () => {
     expect(container.querySelector('[aria-label="Workspace harness"]')).toBeNull()
 
     await act(async () => {
-      root.render(<Sidebar {...baseProps} activeHarness="native" />)
+      root.render(<><Sidebar {...baseProps} activeHarness="native" /><AppRail view="session" activeHarness="native" onNavigate={baseProps.onNavigate} /></>)
     })
 
+    expect(container.querySelector('.app-rail [title="Skills & MCP"]')).not.toBeNull()
     expect(container.querySelector('[title="Scheduled"]')).toBeNull()
     expect(container.querySelector('[title="Capabilities"]')).toBeNull()
     expect(container.querySelector('[title="Projects"]')).not.toBeNull()

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '../../apps/desktop/src/components/Sidebar'
 import { AppRail } from '../../apps/desktop/src/components/AppRail'
+import { SessionControls } from '../../apps/desktop/src/components/SessionControls'
 import { TitleToolbar } from '../../apps/desktop/src/components/TitleToolbar'
 import type { ProjectRecord, SessionRecord } from '../../apps/desktop/src/types/api'
 
@@ -38,62 +39,98 @@ const noop = () => undefined
 
 describe('sidebar chrome', () => {
   it('keeps one Windows menu in the rail with the sidebar open or closed', async () => {
-    const toolbar = (sidebarOpen: boolean) => <AppRail onNavigate={noop} view="session" platform="win32" sidebarOpen={sidebarOpen} onToggleSidebar={noop} voiceOpen={false} onToggleVoice={noop} />
+    const toolbar = (sidebarOpen: boolean) => <>
+      <AppRail onNavigate={noop} view="session" platform="win32" />
+      <TitleToolbar view="session" platform="win32" sidebarOpen={sidebarOpen} onToggleSidebar={noop} />
+    </>
     await act(async () => root.render(toolbar(true)))
     await vi.waitFor(() => expect(container.querySelectorAll('[aria-label="Application menu"]')).toHaveLength(1))
     await act(async () => root.render(toolbar(false)))
-    await vi.waitFor(() => {
-      const buttons = [...container.querySelectorAll<HTMLButtonElement>('.app-rail__top button')]
-      expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Application menu', 'Show sidebar (Ctrl+B)'])
-    })
+    const labels = [...container.querySelectorAll('.app-rail button')].map(button => button.getAttribute('aria-label'))
+    expect(labels).toEqual(['Application menu', 'Sessions', 'Projects', 'Activity', 'Scheduled', 'Capabilities', 'Quota', 'Settings (Ctrl+,)'])
+    expect(container.querySelector('.title-toolbar [aria-label="Show sidebar (Ctrl+B)"]')).not.toBeNull()
     expect(container.querySelectorAll('.app-rail__top .pi-mark')).toHaveLength(1)
-    expect(container.querySelector('.app-rail__bottom button:last-child')?.getAttribute('aria-label')).toBe('Settings (Ctrl+,)')
   })
 
-  it('routes global actions through the rail and keeps identity in the toolbar', async () => {
+  it('keeps navigation in the rail and moves session controls with sidebar visibility', async () => {
     const onNavigate = vi.fn()
-    const onToggleVoice = vi.fn()
     const onToggleTerminal = vi.fn()
     const onOpenInVsCode = vi.fn()
     const onToggleSidebar = vi.fn()
-    await act(async () => {
-      root.render(<>
-        <Sidebar
-          projects={[project]} sessions={[session]} activeProjectId={project.id} activeView="session" platform="linux"
-          onSelectProject={noop} onSelectSession={noop} onNavigate={onNavigate} onNewSession={noop} onAddProject={noop} onRemoveProject={noop}
-          onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
-        />
-        <TitleToolbar project={project} view="session" platform="linux" onToggleInspector={noop} />
-        <AppRail onNavigate={onNavigate} vscodeProject={project} terminalOpen onToggleTerminal={onToggleTerminal} onOpenInVsCode={onOpenInVsCode} view="session" sidebarOpen platform="linux" onToggleSidebar={onToggleSidebar} voiceOpen={false} onToggleVoice={onToggleVoice} />
-      </>)
-    })
-
-    const sidebar = container.querySelector('.sidebar')!
-    expect(sidebar.querySelector('.sidebar__footer')).toBeNull()
-    expect(sidebar.querySelector('.sidebar__toggle')).toBeNull()
-    expect(container.querySelector('.sidebar-update')).toBeNull()
-    expect([...container.querySelectorAll('.title-toolbar button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Toggle inspector'])
-    expect(container.querySelector('.sidebar__brand')).toBeNull()
-    expect(sidebar.querySelector('.pi-welcome-mark, .pi-mark')).toBeNull()
-    const toolbar = container.querySelector('.app-rail')!
-    expect(toolbar.querySelector('.pi-mark')?.getAttribute('aria-label')).toBe('Apex')
-    const settings = toolbar.querySelector<HTMLButtonElement>('[aria-label="Settings (Ctrl+,)"]')!
-    expect(settings).not.toBeNull()
-    expect(settings.previousElementSibling?.getAttribute('aria-label')).toBe('Open realtime voice')
-    expect(settings.nextElementSibling).toBeNull()
-    expect(toolbar.querySelector('[aria-label*="realtime voice"]')?.getAttribute('aria-pressed')).toBe('false')
+    const onNewSession = vi.fn()
+    const controls = <SessionControls projects={[project]} sessions={[session]} platform="linux" onNewSession={onNewSession} onSelectSession={noop} />
+    const render = (sidebarOpen: boolean) => act(async () => root.render(<>
+      <AppRail onNavigate={onNavigate} view="session" platform="linux" />
+      {sidebarOpen && <Sidebar
+        projects={[project]} sessions={[session]} activeProjectId={project.id} activeView="session" platform="linux"
+        onSelectProject={noop} onSelectSession={noop} sessionControls={controls} onNewSession={onNewSession} onAddProject={noop} onRemoveProject={noop}
+        onClose={noop} onRenameSession={async () => undefined} onArchiveSession={async () => undefined}
+      />}
+      <TitleToolbar project={project} view="session" platform="linux" onToggleInspector={noop}
+        terminalOpen onToggleTerminal={onToggleTerminal} onOpenInVsCode={onOpenInVsCode}
+        sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} sessionControls={sidebarOpen ? null : controls} />
+    </>))
+    await render(true)
+    const toolbar = container.querySelector('.title-toolbar')!
+    const rail = container.querySelector('.app-rail')!
+    expect(rail.querySelector('[aria-current="page"]')?.getAttribute('aria-label')).toBe('Sessions')
+    expect(container.querySelector('.sidebar__titlebar strong')?.textContent).toBe('Sessions')
+    expect(container.querySelector('.sidebar__titlebar [aria-label="Session history"]')).not.toBeNull()
+    expect(toolbar.querySelector('[aria-label="Session history"]')).toBeNull()
     expect(toolbar.querySelector('[aria-label^="Toggle terminal"]')?.getAttribute('aria-pressed')).toBe('true')
-    expect(toolbar.querySelector('[aria-label*="in VS Code"]')).not.toBeNull()
-    await act(async () => settings.click())
-    await act(async () => toolbar.querySelector<HTMLButtonElement>('[aria-label="Open realtime voice"]')!.click())
-    await act(async () => toolbar.querySelector<HTMLButtonElement>('[aria-label^="Toggle terminal"]')!.click())
-    await act(async () => toolbar.querySelector<HTMLButtonElement>('[aria-label*="in VS Code"]')!.click())
-    await act(async () => toolbar.querySelector<HTMLButtonElement>('[aria-label="Hide sidebar (Ctrl+B)"]')!.click())
+    await act(async () => {
+      rail.querySelector<HTMLButtonElement>('[aria-label="Settings (Ctrl+,)"]')!.click()
+      toolbar.querySelector<HTMLButtonElement>('[aria-label^="Toggle terminal"]')!.click()
+      toolbar.querySelector<HTMLButtonElement>('[aria-label*="in VS Code"]')!.click()
+      toolbar.querySelector<HTMLButtonElement>('[aria-label="Hide sidebar (Ctrl+B)"]')!.click()
+    })
     expect(onNavigate).toHaveBeenCalledWith('settings')
-    expect(onToggleVoice).toHaveBeenCalledOnce()
     expect(onToggleTerminal).toHaveBeenCalledOnce()
     expect(onOpenInVsCode).toHaveBeenCalledWith('/project')
     expect(onToggleSidebar).toHaveBeenCalledOnce()
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    await render(false)
+    expect(toolbar.querySelector('[aria-label="Session history"]')).not.toBeNull()
+    await act(async () => toolbar.querySelector<HTMLButtonElement>('[aria-label="New session (Ctrl+N)"]')!.click())
+    expect(onNewSession).toHaveBeenCalledOnce()
+  })
+
+  it('omits Run from both layouts when the project has no scripts', async () => {
+    const onRun = vi.fn()
+    await act(async () => root.render(
+      <TitleToolbar project={project} view="session" onRunProjectScript={onRun} onStopProjectScript={noop} />
+    ))
+    expect(container.querySelector('.project-run-control, [aria-label="Project tools"], [aria-label^="Run "]')).toBeNull()
+    expect(onRun).not.toHaveBeenCalled()
+  })
+
+  it('runs a project script and stops the active script', async () => {
+    const onRun = vi.fn()
+    const onStop = vi.fn()
+    const target = { ...project, discoveredScripts: [{ name: 'dev', command: 'npm run dev' }] }
+    const render = (active?: 'run') => act(async () => root.render(
+      <TitleToolbar project={target} view="session" onRunProjectScript={onRun} onStopProjectScript={onStop} activeProjectScriptKind={active} />
+    ))
+    await render()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Run dev"]')!.click())
+    expect(onRun).toHaveBeenCalledWith({ label: 'dev', command: 'npm run dev' })
+    await render('run')
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Stop project script"]')!.click())
+    expect(onStop).toHaveBeenCalledOnce()
+  })
+
+  it('offers each discovered script in the project tools menu', async () => {
+    const onRun = vi.fn()
+    const target = { ...project, discoveredScripts: [{ name: 'dev', command: 'npm run dev' }, { name: 'test', command: 'npm test' }] }
+    await act(async () => root.render(
+      <TitleToolbar project={target} view="session" onRunProjectScript={onRun} onStopProjectScript={noop} onToggleTerminal={noop} />
+    ))
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Project tools"]')!
+    await act(async () => trigger.click())
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    const menu = document.getElementById(trigger.getAttribute('aria-controls')!)!
+    const options = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(options.map(item => item.textContent)).toEqual(['Run dev', 'Run test', expect.stringContaining('Toggle terminal')])
+    await act(async () => options[1].click())
+    expect(onRun).toHaveBeenCalledWith({ label: 'test', command: 'npm test' })
   })
 })

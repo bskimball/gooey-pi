@@ -7,6 +7,8 @@ type Orientation = 'vertical' | 'horizontal'
 
 interface ResizeHandleProps {
   orientation: Orientation
+  inspector?: boolean
+  onReset?(): void
   edge?: 'start' | 'end'
   cssVariable?: string
   scopeSelector?: string
@@ -20,7 +22,7 @@ interface ResizeHandleProps {
 
 const clamp = (value: number, min: number, max: number) => Math.round(Math.min(Math.max(min, max), Math.max(min, value)))
 
-export function ResizeHandle({ orientation, edge = 'start', cssVariable = orientation === 'vertical' ? '--inspector-width' : '--terminal-height', scopeSelector = '.session-workspace', label, value, min, max, defaultValue, onChange }: ResizeHandleProps) {
+export function ResizeHandle({ orientation, inspector = false, onReset, edge = 'start', cssVariable = orientation === 'vertical' ? '--inspector-width' : '--terminal-height', scopeSelector = '.session-workspace', label, value, min, max, defaultValue, onChange }: ResizeHandleProps) {
   const cleanupRef = useRef<(() => void) | null>(null)
   const safeMax = Math.max(min, max)
   const direction = edge === 'end' ? 1 : -1
@@ -32,7 +34,7 @@ export function ResizeHandle({ orientation, edge = 'start', cssVariable = orient
     const step = event.shiftKey ? 48 : 12
     let next: number | undefined
     if (event.key === 'Home') next = min
-    if (event.key === 'End') next = safeMax
+    if (event.key === 'End') next = max
     if (orientation === 'vertical' && event.key === 'ArrowLeft') next = value - direction * step
     if (orientation === 'vertical' && event.key === 'ArrowRight') next = value + direction * step
     if (orientation === 'horizontal' && event.key === 'ArrowUp') next = value - direction * step
@@ -83,18 +85,18 @@ export function ResizeHandle({ orientation, edge = 'start', cssVariable = orient
 
   return (
     <div
-      className={[`resize-handle resize-handle--${orientation}${edge === 'end' ? ' resize-handle--end' : ''}`, stylex.props(workbenchStyles.resizeHandle, ((orientation === "vertical")) && workbenchStyles.resizeHandleVertical, ((orientation === "horizontal")) && workbenchStyles.resizeHandleHorizontal, edge === 'end' && orientation === 'vertical' && workbenchStyles.resizeHandleVerticalEnd).className].filter(Boolean).join(' ')}
+      className={[`resize-handle resize-handle--${orientation}${edge === 'end' ? ' resize-handle--end' : ''}`, stylex.props(workbenchStyles.resizeHandle, ((orientation === "vertical")) && workbenchStyles.resizeHandleVertical, ((orientation === "horizontal")) && workbenchStyles.resizeHandleHorizontal, edge === 'end' && orientation === 'vertical' && workbenchStyles.resizeHandleVerticalEnd, inspector && workbenchStyles.inspectorHandle).className].filter(Boolean).join(' ')}
       role="separator"
       aria-label={label}
       aria-orientation={orientation}
       aria-valuemin={min}
-      aria-valuemax={safeMax}
+      aria-valuemax={Math.max(safeMax, value)}
       aria-valuenow={Math.round(value)}
       tabIndex={0}
       title={`${label} · double-click to reset`}
-      onDoubleClick={() => onChange(clamp(defaultValue, min, safeMax))}
+      onDoubleClick={onReset ?? (() => onChange(clamp(defaultValue, min, safeMax)))}
       onKeyDown={handleKeyDown}
       onPointerDown={beginDrag}
-    ><span aria-hidden="true" /></div>
+    ><span aria-hidden="true" />{inspector && <i aria-hidden="true" {...stylex.props(workbenchStyles.inspectorGrip)} />}</div>
   )
 }

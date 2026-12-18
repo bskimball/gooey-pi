@@ -15,14 +15,6 @@ export const styles = stylex.create({
       }
     }
   },
-  "panelScrim": {
-    "display": {
-      "default": "none",
-      "@media (max-width: 980px)": {
-        "default": "block"
-      }
-    }
-  },
   "conversationPane": {
     "minWidth": {
       "default": "360px",
@@ -98,41 +90,6 @@ export const styles = stylex.create({
       }
     }
   },
-  "inspector": {
-    "position": {
-      "default": "relative",
-      "@media (max-width: 980px)": {
-        "default": "fixed"
-      }
-    },
-    "zIndex": {
-      "default": 10,
-      "@media (max-width: 980px)": {
-        "default": 80
-      }
-    },
-    "width": {
-      "default": "var(--inspector-width, clamp(340px, 42vw, 410px))",
-      "@media (max-width: 980px)": {
-        "default": "min(620px, calc(100vw - 50px))"
-      },
-      "@media (max-width: 720px)": {
-        "default": "calc(100vw - 50px)"
-      }
-    },
-    "minWidth": {
-      "default": "340px",
-      "@media (max-width: 980px)": {
-        "default": 0
-      }
-    },
-    "flexBasis": {
-      "default": "var(--inspector-width, clamp(340px, 42vw, 410px))",
-      "@media (max-width: 980px)": {
-        "default": "auto"
-      }
-    }
-  },
   "inspectorTabs": {
     "height": {
       "default": "43px",
@@ -144,32 +101,6 @@ export const styles = stylex.create({
       "default": "12px",
       "@media (max-width: 720px)": {
         "default": "6px"
-      }
-    }
-  },
-  "sidebar": {
-    "position": {
-      "default": "relative",
-      "@media (max-width: 980px)": {
-        "default": "fixed"
-      }
-    },
-    "height": {
-      "default": "100%",
-      "@media (max-width: 980px)": {
-        "default": "auto"
-      }
-    },
-    "width": {
-      "default": "var(--sidebar-width, 252px)",
-      "@media (max-width: 980px)": {
-        "default": "min(268px, calc(100vw - 50px))"
-      }
-    },
-    "flexBasis": {
-      "default": "var(--sidebar-width, 252px)",
-      "@media (max-width: 980px)": {
-        "default": "min(268px, calc(100vw - 50px))"
       }
     }
   },

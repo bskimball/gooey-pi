@@ -20,7 +20,7 @@ export const TranscriptHeader = memo(function TranscriptHeader({ scrollRef, acti
   scrollRef: RefObject<HTMLDivElement | null>
   active: boolean
   loading?: boolean
-  children: ReactNode
+  children?: ReactNode
 }) {
   return (
     <div {...stylex.props(styles.header)}>
