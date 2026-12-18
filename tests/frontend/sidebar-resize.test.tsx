@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ResizeHandle } from '../../apps/desktop/src/components/ResizeHandle'
-import { SIDEBAR_DEFAULT, usePanelLayout } from '../../apps/desktop/src/hooks/usePanelLayout'
+import { inspectorBounds, SIDEBAR_DEFAULT, usePanelLayout } from '../../apps/desktop/src/hooks/usePanelLayout'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -32,6 +32,15 @@ describe('sidebar resizing', () => {
     if (!node) throw new Error('Missing resize separator')
     return node
   }
+
+  it('preserves initial widths and drawer limits while allowing a wider maximized dock', () => {
+    for (const browser of [true, false]) {
+      const normal = inspectorBounds(1600, false, browser)
+      expect(normal.max).toBe(800)
+      expect(inspectorBounds(1600, false, browser, true)).toEqual({ ...normal, max: 1240 })
+      expect(inspectorBounds(640, true, browser, true)).toEqual(inspectorBounds(640, true, browser))
+    }
+  })
 
   it('grows toward the end edge with ArrowRight and resets on double-click', () => {
     const onChange = vi.fn()

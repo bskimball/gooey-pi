@@ -673,6 +673,15 @@ async function createWindow(): Promise<BrowserWindow | null> {
 	mainWindow = window;
 	const renderer = window.webContents;
 	const rendererId = renderer.id;
+	const syncWindowMode = () => {
+		if (window.isDestroyed() || renderer.isDestroyed() || !isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl)) return;
+		renderer.send(window.isMaximized() || window.isFullScreen() ? "app:window-maximized" : "app:window-restored");
+	};
+	window.on("maximize", syncWindowMode);
+	window.on("unmaximize", syncWindowMode);
+	window.on("enter-full-screen", syncWindowMode);
+	window.on("leave-full-screen", syncWindowMode);
+	renderer.on("did-finish-load", syncWindowMode);
 	hardenRenderer(window);
 	enableInspectorWindow(window, (child) => hardenRenderer(child, () => "about:blank"), keepTestWindowsHidden);
 	renderer.on("before-input-event", (event, input) => {

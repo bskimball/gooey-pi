@@ -70,6 +70,16 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 	});
 }
 
+// The window can already be maximized when the renderer subscribes after a reload.
+let maximized = false;
+const windowModeListeners = new Set<(value: boolean) => void>();
+function setWindowMode(value: boolean) {
+	maximized = value;
+	for (const listener of windowModeListeners) listener(value);
+}
+subscribeSignal("app:window-maximized", () => setWindowMode(true));
+subscribeSignal("app:window-restored", () => setWindowMode(false));
+
 let nextCoordinatorOpen = 0;
 
 const api: ApexApi = {
@@ -103,6 +113,12 @@ const api: ApexApi = {
 		popupMenu: (menu, x, y) => invoke("app:popup-menu", menu, x, y),
 		setTitleBarTheme: (theme) => invoke("app:set-title-bar-theme", theme),
 		prepareInspectorWindow: () => invoke("app:prepare-inspector-window"),
+		onWindowMaximizedChange: (callback) => {
+			if (typeof callback !== "function") throw new TypeError("callback must be a function");
+			callback(maximized);
+			windowModeListeners.add(callback);
+			return () => { windowModeListeners.delete(callback); };
+		},
 		onOpenSettings: (callback) =>
 			subscribeSignal("app:open-settings", callback),
 		pathForFile: (file) => {

@@ -1484,6 +1484,8 @@ export interface ApexApi {
     popupMenu(menu: ApplicationMenuName, x: number, y: number): Promise<boolean>
     prepareInspectorWindow(): Promise<string>
     setTitleBarTheme(theme: Exclude<ThemeMode, 'system'>): Promise<boolean>
+    /** Reports the current and subsequent maximized or full-screen state. */
+    onWindowMaximizedChange?(callback: (maximized: boolean) => void): () => void
     onOpenSettings(callback: () => void): () => void
     /** Absolute path of a dropped or picked file; empty for clipboard data that never existed on disk. */ pathForFile(file: File): string
   }

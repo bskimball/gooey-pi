@@ -2851,6 +2851,35 @@ test.describe('Prime Work desktop smoke', () => {
     await assertFits()
   })
 
+  test('widens the inspector range when maximized or full screen and restores the saved width', async () => {
+    await page.getByRole('button', { name: /^New session/ }).first().click()
+    await page.getByRole('tab', { name: 'Overview' }).click()
+    const handle = page.getByRole('separator', { name: 'Resize inspector' })
+    await expect(handle).toBeVisible()
+    // Hidden test windows have no window manager. Keep the workspace identical across modes.
+    const mode = (state: 'maximize' | 'unmaximize' | 'enter-full-screen' | 'leave-full-screen') =>
+      app!.evaluate(({ BrowserWindow }, event) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        win.isMaximized = () => event === 'maximize'
+        win.isFullScreen = () => event === 'enter-full-screen'
+        win.emit(event)
+      }, state)
+    const row = await page.locator('.session-workspace').evaluate((el) => el.clientWidth)
+    const normal = Math.min(Math.floor(row / 2), row - 460)
+    await expect(handle).toHaveAttribute('aria-valuemax', String(normal))
+    await mode('maximize')
+    await expect(handle).toHaveAttribute('aria-valuemax', String(row - 360))
+    await handle.press('End')
+    const width = () => page.locator('.inspector').evaluate((el) => el.clientWidth)
+    await expect.poll(width).toBeGreaterThan(normal)
+    await mode('unmaximize')
+    await expect.poll(width).toBeLessThanOrEqual(normal)
+    await mode('enter-full-screen')
+    await expect.poll(width).toBeGreaterThan(normal)
+    await mode('leave-full-screen')
+    await expect(handle).toHaveAttribute('aria-valuemax', String(normal))
+  })
+
   test('resizes the inspector horizontally and terminal vertically', async () => {
     await page.getByRole('button', { name: /^New session/ }).first().click()
     await page.getByRole('tab', { name: 'Overview' }).click()

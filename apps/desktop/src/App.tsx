@@ -375,6 +375,7 @@ export default function App() {
   const inspectorWindow = useInspectorWindow(bridge?.app, settingsState.inspectorOpen ? inspectorTitle : null, restoreInspector, reportError)
   const inspectorDetached = Boolean(inspectorWindow.popup)
   const layout = usePanelLayout({
+    onWindowMaximizedChange: bridge?.app.onWindowMaximizedChange,
     inspectorDetached,
     sidebarOpen: settingsState.sidebarOpen,
     inspectorOpen: settingsState.inspectorOpen, inspectorTab: settingsState.inspectorTab,

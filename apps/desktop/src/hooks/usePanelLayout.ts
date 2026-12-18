@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { InspectorTab, WorkspaceView } from '@/types/api'
+import type { ApexApi, InspectorTab, WorkspaceView } from '@/types/api'
 
 export const INSPECTOR_MIN = 280
 export const INSPECTOR_DEFAULT = 400
@@ -30,24 +30,25 @@ function usePreferredWidth(key: string) {
   return [preferred, save] as const
 }
 
-export function inspectorBounds(row: number, drawer: boolean, browser: boolean) {
+export function inspectorBounds(row: number, drawer: boolean, browser: boolean, maximized = false) {
   // At the minimum window size, interface scaling can leave less than 336 CSS pixels.
   // Reduce the exposed margin before taking away the drawer’s drag range.
   const margin = clamp(row - INSPECTOR_MIN - 32, 16, 56)
-  const max = drawer
-    ? Math.min(480, row - margin)
-    : Math.min(Math.floor(row / 2), row - CHAT_MIN)
+  const normalMax = Math.min(Math.floor(row / 2), row - CHAT_MIN)
+  const expanded = Math.max(INSPECTOR_MIN, row - (drawer ? 12 : 360))
+  const max = drawer ? Math.min(480, row - margin) : maximized ? expanded : normalMax
   const initial = drawer
     ? Math.min(360, Math.round(row * 0.46))
-    : browser ? max : clamp(Math.round(row * 0.36), 320, INSPECTOR_DEFAULT)
+    : browser ? normalMax : clamp(Math.round(row * 0.36), 320, INSPECTOR_DEFAULT)
   return {
     max: Math.max(INSPECTOR_MIN, max),
     initial: clamp(initial, INSPECTOR_MIN, max),
-    expanded: Math.max(INSPECTOR_MIN, row - (drawer ? 12 : 360)),
+    expanded,
   }
 }
 
 interface UsePanelLayoutOptions {
+  onWindowMaximizedChange?: ApexApi['app']['onWindowMaximizedChange']
   sidebarOpen: boolean
   inspectorOpen: boolean
   inspectorDetached?: boolean
@@ -56,7 +57,9 @@ interface UsePanelLayoutOptions {
   view: WorkspaceView
 }
 
-export function usePanelLayout({ sidebarOpen, inspectorOpen, inspectorDetached = false, inspectorTab, terminalOpen, view }: UsePanelLayoutOptions) {
+export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspectorOpen, inspectorDetached = false, inspectorTab, terminalOpen, view }: UsePanelLayoutOptions) {
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => onWindowMaximizedChange?.(setMaximized), [onWindowMaximizedChange])
   const [viewport, setViewport] = useState(() => window.innerWidth)
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false)
   const [inspectorExpanded, setInspectorExpanded] = useState(false)
@@ -116,7 +119,7 @@ export function usePanelLayout({ sidebarOpen, inspectorOpen, inspectorDetached =
   const browserSelected = view === 'session' && inspectorTab === 'browser'
   const [preferred, saveWidth] = compactLayout ? drawer : browserSelected ? browser : dock
   const room = compactLayout ? space : rowWidth || space - (sidebarVisible && !sidebarOverlay ? sidebarWidth + SIDEBAR_DIVIDER : 0)
-  const bounds = inspectorBounds(room, compactLayout, browserSelected)
+  const bounds = inspectorBounds(room, compactLayout, browserSelected, maximized)
   const setInspectorWidth = useCallback((width?: number) => {
     setInspectorExpanded(false)
     saveWidth(width)
