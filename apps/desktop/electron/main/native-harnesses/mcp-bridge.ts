@@ -234,7 +234,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     const maxWaitSec = MAX_BLOCKING_WAIT_SEC[scope.engine]
     const boundedWait = (seconds?: number) => Math.min(seconds ?? DEFAULT_WAIT_SEC, maxWaitSec)
     tools.push(tool('apex_orchestrator_capabilities', 'List live providers and models for delegation.', noArgs, () => orchestrator.capabilities(), READ_ONLY))
-    tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise task role like Reviewer, Scout, Oracle, or Builder (never "Sub-Agent").`, delegationArgs, (input, signal) => {
+    tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise Title-Cased task role like Auth Diff Review, IPC Audit, Codebase Scout, or Test Builder (never "Sub-Agent").`, delegationArgs, (input, signal) => {
       if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Parent thread is not bound yet.')
       return orchestrator.delegate(scope, { ...input, timeoutSec: boundedWait(input.timeoutSec) }, signal)
     }, SAFE_ACTION))

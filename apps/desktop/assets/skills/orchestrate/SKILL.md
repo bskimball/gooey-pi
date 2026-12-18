@@ -49,7 +49,7 @@ Cross-model sub-agents start cold without the parent conversation history. Every
 
 For substantial completed work, trust-boundary changes (auth, permissions, IPC/preload, custom schemes, public APIs), or difficult bugs:
 
-1. Delegate an adversarial cross-model review with `role: "oracle"` (so Apex's Inspector Readiness panel tracks the verdict) using the opposite model family from the implementer: Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) for Astra-authored code, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) for Neon-authored code (verified against live levels). Avoid repeatedly re-running the same reviewer when a different cross-model reviewer is the better adversarial match.
+1. Delegate an adversarial cross-model review with a concise, Title-Cased, task-specific `role` containing "Review" or "Audit" (for example, `"Auth Diff Review"`, `"IPC Security Audit"`, or `"Code Review"`, so Apex's UI reflects the task and the Inspector Readiness panel tracks the verdict) using the opposite model family from the implementer: Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) for Astra-authored code, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) for Neon-authored code (verified against live levels). Avoid repeatedly re-running the same reviewer when a different cross-model reviewer is the better adversarial match.
 2. Provide the changed-file list, diff summary, and verification evidence you already ran.
 3. Tell the reviewer to follow the bundled `oracle` skill (when enabled, its `SKILL.md` path is already indexed in the sub-agent's system prompt, so you do not need to paste the rubric) and return a strict plain-text `Verdict: PASS`, `Verdict: BLOCK`, or `Verdict: ADVISORY`.
 

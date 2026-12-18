@@ -91,7 +91,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(widgets[1]).toMatchObject({
       id: 'call-sync-2',
       taskId: 'ntask-2',
-      agent: 'machinist',
+      agent: 'Machinist',
       model: 'codex/gpt-6.3-astra',
       mission: 'Write unit tests for native delegation',
       status: 'done',
@@ -261,7 +261,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(running).toHaveLength(1)
     expect(running[0]).toMatchObject({
       id: 'codex-sub-1',
-      agent: 'reviewer',
+      agent: 'Reviewer',
       model: 'gpt-6.3-astra',
       mission: 'Check error handling in native-records.ts',
       status: 'running',
@@ -329,7 +329,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(running).toHaveLength(1)
     expect(running[0]).toMatchObject({
       id: 'agy-sub-1',
-      agent: 'explore',
+      agent: 'Explore',
       mission: 'Map native harness files and event flow',
       status: 'running',
     })
@@ -350,7 +350,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(done).toHaveLength(1)
     expect(done[0]).toMatchObject({
       id: 'agy-sub-1',
-      agent: 'explore',
+      agent: 'Explore',
       status: 'done',
       finalReport: 'Mapped 4 native harness files.',
     })
@@ -361,7 +361,7 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     })
     expect(extractPiSessionWidgets(doneMessages).specialists[0]).toMatchObject({
       id: 'agy-sub-1',
-      agent: 'explore',
+      agent: 'Explore',
       status: 'done',
     })
   })
@@ -506,6 +506,58 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
     expect(readiness.lastEditIndex).toBe(0)
     expect(readiness.checks).toEqual([{ kind: 'test', outcome: 'passed', changesSince: 0 }])
     expect(readiness.reviews).toEqual([{ agent: 'oracle', verdict: 'PASS', changesSince: 0 }])
+  })
+
+  it('capitalizes lowercase oracle roles and tracks task-specific review roles in Readiness', () => {
+    const selectReadiness = createReadinessSelector()
+    const legacyOracle = [
+      message('m-legacy', [
+        {
+          type: 'toolCall',
+          id: 'rev-legacy',
+          name: 'apex_delegate_task',
+          args: { role: 'oracle', task: 'Review diff', wait: true },
+        },
+        {
+          type: 'toolResult',
+          name: 'apex_delegate_task',
+          text: JSON.stringify({ taskId: 'ntask_legacy', status: 'done', role: 'oracle', report: 'Verdict: PASS' }),
+        },
+      ]),
+    ]
+    expect(extractPiSessionWidgets(legacyOracle).specialists[0]?.agent).toBe('Oracle')
+
+    const taskSpecific: TranscriptMessage[] = [
+      { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Review auth diff' }] },
+      message('a1', [
+        {
+          type: 'toolCall',
+          id: 'rev-auth',
+          name: 'mcp__apex__apex_delegate_task',
+          args: { role: 'Auth Diff Review', task: 'Review auth changes', wait: false },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({ taskId: 'ntask_auth123', status: 'running', role: 'Auth Diff Review' }),
+        },
+        {
+          type: 'toolCall',
+          id: 'wait-auth',
+          name: 'mcp__apex__apex_task_wait',
+          args: { taskIds: ['ntask_auth123'] },
+        },
+        {
+          type: 'toolResult',
+          name: 'mcp__apex__apex_task_wait',
+          text: JSON.stringify({ settled: [{ taskId: 'ntask_auth123', status: 'done', report: 'Verdict: ADVISORY' }] }),
+        },
+      ]),
+    ]
+    expect(extractPiSessionWidgets(taskSpecific).specialists[0]?.agent).toBe('Auth Diff Review')
+    expect(selectReadiness(taskSpecific).reviews).toEqual([
+      { agent: 'oracle', label: 'Auth Diff Review', verdict: 'ADVISORY', changesSince: 0 },
+    ])
   })
 
   it('extracts inline edit diffs and readable previews for Codex fileChange and Antigravity file edits', () => {

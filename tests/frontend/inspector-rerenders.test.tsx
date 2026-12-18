@@ -803,6 +803,11 @@ describe('SummaryPanel readiness', () => {
     expectFailureRow('Oracle review · Needs re-review · prior BLOCK (1 later change)', 'stale')
   })
 
+  it('displays a task-specific review label when provided', async () => {
+    await renderReadiness({ lastEditIndex: -1, checks: [], reviews: [{ agent: 'oracle', label: 'Auth Diff Review', verdict: 'PASS', changesSince: 0 }] })
+    expect(container.querySelector('.readiness-list')?.textContent).toContain('Auth Diff Review · Verdict PASS')
+  })
+
   it('scopes the empty readiness message to the task', async () => {
     await renderReadiness({ lastEditIndex: -1, checks: [], reviews: [] })
     expect(container.querySelector('.readiness-list')?.textContent).toContain('No checks detected for this task')

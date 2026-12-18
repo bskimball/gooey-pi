@@ -50,7 +50,7 @@ When recommending a simpler alternative, name the risk it removes and the behavi
 
 ## Reporting format
 
-Lead with `Verdict: PASS`, `Verdict: BLOCK`, or `Verdict: ADVISORY` on its own line in plain text—no bold (`**...**`) or heading (`#`) prefix, because Apex's Inspector Readiness panel matches the exact line start when you are invoked with `role: "oracle"`. Cite specific files, symbols, commands, or evidence, and structure the report as:
+Lead with `Verdict: PASS`, `Verdict: BLOCK`, or `Verdict: ADVISORY` on its own line in plain text—no bold (`**...**`) or heading (`#`) prefix, because Apex's Inspector Readiness panel matches the exact line start for review and audit roles. Cite specific files, symbols, commands, or evidence, and structure the report as:
 
 ```markdown
 Verdict: PASS | BLOCK | ADVISORY
@@ -63,4 +63,4 @@ Verdict: PASS | BLOCK | ADVISORY
 
 ## Note for delegating parents
 
-When dispatching an Oracle review via `apex_delegate_task`, set `role: "oracle"`, pass the changed files, diff summary, and verification results, and instruct the reviewer to follow this `oracle` skill.
+When dispatching an Oracle review via `apex_delegate_task`, set `role` to a concise, Title-Cased, task-specific review name containing "Review" or "Audit" (for example, `"Auth Diff Review"`, `"IPC Security Audit"`, or `"Code Review"` rather than bare `"oracle"`) so Apex's UI shows what is being reviewed and the Inspector Readiness panel tracks the verdict. Pass the changed files, diff summary, and verification results, and instruct the reviewer to follow this `oracle` skill.

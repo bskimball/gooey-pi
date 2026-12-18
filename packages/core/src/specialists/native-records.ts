@@ -86,13 +86,17 @@ function modelCodename(rawModel: string | undefined): string | undefined {
   return bare
 }
 
-function cleanDelegatedRole(role: string): string | undefined {
+export function cleanDelegatedRole(role: string): string | undefined {
   const cleaned = role
     .replace(/\b(?:sub[-\s]?agent|subagent)\b/gi, '')
     .replace(/\s+/g, ' ')
     .replace(/^[-·:\s]+|[-·:\s]+$/g, '')
     .trim()
-  return cleaned || undefined
+  if (!cleaned) return undefined
+  if (cleaned !== cleaned.toLowerCase()) return cleaned
+  return cleaned
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b[a-z]/g, (char) => char.toUpperCase())
 }
 
 function deriveDelegatedAgentName(
@@ -350,11 +354,11 @@ export function handleNativeSubagentToolCall(
   if (toolName === 'collab_agent' || toolName === 'spawn_agent' || toolName === 'spawnAgent') {
     const result = ctx.getPairedResult(index, true)
     const finalResult = result && !result.streaming ? result : undefined
-    const agent =
+    const rawAgent =
       nonEmptyString(args?.role) ??
       nonEmptyString(args?.agent) ??
-      nonEmptyString(args?.nickname) ??
-      'Codex sub-agent'
+      nonEmptyString(args?.nickname)
+    const agent = (rawAgent ? cleanDelegatedRole(rawAgent) : undefined) ?? 'Codex sub-agent'
     const fullPrompt =
       nonEmptyString(args?.prompt) ??
       nonEmptyString(args?.task) ??
@@ -396,13 +400,13 @@ export function handleNativeSubagentToolCall(
   if (toolName === 'antigravity_subagent' || toolName === 'start_subagent') {
     const result = ctx.getPairedResult(index, true)
     const finalResult = result && !result.streaming ? result : undefined
-    const agent =
+    const rawAgent =
       nonEmptyString(args?.role) ??
       nonEmptyString(args?.subagent_type) ??
       nonEmptyString(args?.agent_type) ??
       nonEmptyString(args?.subagent) ??
-      nonEmptyString(args?.title) ??
-      'Antigravity sub-agent'
+      nonEmptyString(args?.title)
+    const agent = (rawAgent ? cleanDelegatedRole(rawAgent) : undefined) ?? 'Antigravity sub-agent'
     const fullPrompt =
       nonEmptyString(args?.task) ??
       nonEmptyString(args?.prompt) ??

@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { arrivalMotionProps, collapseMotionProps, MorphInline, prefersInstantMotion, useInstantMotion } from '../ContentMotion'
 import { createContext, memo, useContext, useId, useState } from 'react'
 import type { PiSpecialistSummary } from '../inspector/session-summary'
-import { normalizeNativeToolName } from '@/lib/specialist-records'
+import { cleanDelegatedRole, normalizeNativeToolName } from '@/lib/specialist-records'
 import { isLiveSpecialist, shortModelName, specialistOutcome, workerDetails, type SpecialistStatus } from '@/lib/specialist-status'
 import { ArrowUpRight, CaretRight } from '../icons'
 import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
@@ -261,11 +261,8 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const specialist = (part.id ? specialists.find((candidate) => candidate.launchCallId === part.id) : undefined)
     ?? (instanceId && !result?.isError ? specialists.find((candidate) => candidate.instanceId === instanceId) : undefined)
     ?? (handleMatches.length === 1 && (!instanceId || !handleMatches[0]?.instanceId) ? handleMatches[0] : undefined)
-  const rawFallbackRole = (text(args.role) ?? text(args.subagent_type) ?? text(args.agent_type))
-    ?.replace(/\b(?:sub[-\s]?agent|subagent)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .replace(/^[-·:\s]+|[-·:\s]+$/g, '')
-    .trim()
+  const rawRoleInput = text(args.role) ?? text(args.subagent_type) ?? text(args.agent_type)
+  const rawFallbackRole = rawRoleInput ? cleanDelegatedRole(rawRoleInput) : undefined
   const nativeRole = specialist?.agent ?? (rawFallbackRole ? `Agent · ${rawFallbackRole}` : undefined)
   const roles = effectiveName === 'task_chain'
     ? steps.map((step) => text(step?.agent)!)

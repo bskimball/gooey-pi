@@ -1,5 +1,5 @@
 import { setup, transition, type SnapshotFrom } from 'xstate'
-import { normalizeNativeToolName } from '@/lib/specialist-records'
+import { cleanDelegatedRole, normalizeNativeToolName } from '@/lib/specialist-records'
 import type { MessagePart, TranscriptMessage } from '@/types/api'
 
 export type CheckKind = 'test' | 'lint' | 'typecheck' | 'build' | 'format'
@@ -16,6 +16,7 @@ export interface Check {
 
 export interface Review {
   agent: ReviewAgent
+  label?: string
   verdict: string
   changesSince: number
 }
@@ -93,8 +94,17 @@ const VERDICT_TOOLS = new Set([
   'async-task-settled',
 ])
 const RELEVANT_TOOLS = new Set([...SHELL_TOOLS, ...FILE_MUTATING_TOOLS, ...TASK_TOOLS, 'codemode', 'shipping'])
-const REVIEW_AGENTS: readonly string[] = ['oracle', 'inspector']
+const REVIEW_AGENTS: readonly ReviewAgent[] = ['oracle', 'inspector']
+const INSPECTOR_ROLE = /\binspector\b/i
+const ORACLE_REVIEW_ROLE = /\b(?:oracle|review(?:er)?|audit(?:or)?)\b/i
 const WRITER_AGENTS = new Set(['machinist', 'artisan', 'stevedore', 'scribe', 'picasso'])
+
+function reviewAgentFor(role: string | undefined): ReviewAgent | undefined {
+  if (!role) return undefined
+  if (INSPECTOR_ROLE.test(role)) return 'inspector'
+  if (ORACLE_REVIEW_ROLE.test(role)) return 'oracle'
+  return undefined
+}
 const VERDICT = /^(?:outcome|verdict)\s*[:-]\s*(BLOCK|BLOCKED|PASS|ADVISORY|FAIL)\b/im
 const RECEIPT = /\b(?:started|reused)\s+task_\d+\b|^\s*(?:lifecycle|status|state)\s*:\s*running\b/im
 
@@ -374,10 +384,10 @@ function settledWorkerIds(name: string, result: ToolResultPart | undefined): str
 }
 
 function agentsOf(name: string, args: Record<string, unknown> | undefined, workerAgents: ReadonlyMap<string, string>, result: ToolResultPart | undefined): string[] {
-  if (typeof args?.agent === 'string') return [args.agent.toLowerCase()]
-  if (typeof args?.role === 'string') return [args.role.toLowerCase()]
-  if (typeof args?.subagent_type === 'string') return [args.subagent_type.toLowerCase()]
-  if (typeof args?.agent_type === 'string') return [args.agent_type.toLowerCase()]
+  if (typeof args?.agent === 'string') return [args.agent.trim()]
+  if (typeof args?.role === 'string') return [args.role.trim()]
+  if (typeof args?.subagent_type === 'string') return [args.subagent_type.trim()]
+  if (typeof args?.agent_type === 'string') return [args.agent_type.trim()]
   if (typeof args?.id === 'string') return [workerAgents.get(args.id)].filter((agent): agent is string => agent !== undefined)
   if (typeof args?.taskId === 'string') return [workerAgents.get(args.taskId)].filter((agent): agent is string => agent !== undefined)
   if (Array.isArray(args?.ids) || Array.isArray(args?.taskIds) || name === 'async task settled' || name === 'async-task-settled') {
@@ -388,7 +398,7 @@ function agentsOf(name: string, args: Record<string, unknown> | undefined, worke
   if (!Array.isArray(args?.steps)) return []
   return args.steps.flatMap((step: unknown) => {
     const agent = step && typeof step === 'object' ? (step as Record<string, unknown>).agent : undefined
-    return typeof agent === 'string' ? [agent.toLowerCase()] : []
+    return typeof agent === 'string' ? [agent.trim()] : []
   })
 }
 
@@ -397,7 +407,7 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
   const taskBoundaries = new Set(boundaries)
   const changeIndexes: number[] = []
   const latestChecks = new Map<CheckKind, { state: SnapshotFrom<typeof checkMachine>; index: number }>()
-  const latestReviews = new Map<ReviewAgent, { verdict: string; index: number }>()
+  const latestReviews = new Map<ReviewAgent, { verdict: string; index: number; label?: string }>()
   const workerAgents = new Map<string, string>()
 
   const reset = () => {
@@ -469,12 +479,13 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
               : undefined
       if ((name === 'task_start' || name === 'apex_delegate_task') && startedRole && found) {
         const started = receiptWorkerId(found.part) ?? /\b(?:started|reused)\s+((?:n)?task_\d+)\b/i.exec(found.part.text)?.[1]
-        if (started !== undefined) workerAgents.set(started, startedRole.toLowerCase())
+        if (started !== undefined) workerAgents.set(started, startedRole.trim())
       }
       const agents = agentsOf(name, args, workerAgents, found?.part)
-      if (agents.some((agent) => WRITER_AGENTS.has(agent))) changeIndexes.push(found?.index ?? index)
-      const agent = agents[0]
-      if (VERDICT_TOOLS.has(name) && agent && REVIEW_AGENTS.includes(agent) && found && !found.part.streaming && !RECEIPT.test(found.part.text)) {
+      if (agents.some((agent) => WRITER_AGENTS.has(agent.toLowerCase()))) changeIndexes.push(found?.index ?? index)
+      const reviewRole = agents.find((agent) => reviewAgentFor(agent) !== undefined)
+      const reviewAgent = reviewAgentFor(reviewRole)
+      if (VERDICT_TOOLS.has(name) && reviewAgent && found && !found.part.streaming && !RECEIPT.test(found.part.text)) {
         const payload = parseJsonPayload(found.part)
         const settledText = typeof payload?.report === 'string'
           ? payload.report
@@ -485,7 +496,11 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
                 .join('\n')
             : found.part.text
         const verdict = VERDICT.exec(withoutQuotedText(settledText))?.[1]
-        if (verdict) latestReviews.set(agent as ReviewAgent, { verdict: verdict.toUpperCase(), index })
+        if (verdict) {
+          const rawLabel = reviewRole ? cleanDelegatedRole(reviewRole) : undefined
+          const label = rawLabel && !REVIEW_AGENTS.includes(rawLabel.toLowerCase() as ReviewAgent) ? rawLabel : undefined
+          latestReviews.set(reviewAgent, { verdict: verdict.toUpperCase(), index, ...(label ? { label } : {}) })
+        }
       }
     }
   }
@@ -497,8 +512,8 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
       return latest ? [{ kind, outcome: latest.state.value as CheckOutcome, changesSince: changesAfter(latest.index) }] : []
     }),
     reviews: REVIEW_AGENTS.flatMap((agent) => {
-      const latest = latestReviews.get(agent as ReviewAgent)
-      return latest ? [{ agent: agent as ReviewAgent, verdict: latest.verdict, changesSince: changesAfter(latest.index) }] : []
+      const latest = latestReviews.get(agent)
+      return latest ? [{ agent, ...(latest.label ? { label: latest.label } : {}), verdict: latest.verdict, changesSince: changesAfter(latest.index) }] : []
     }),
     lastEditIndex: changeIndexes.length ? Math.max(...changeIndexes) : -1,
   }

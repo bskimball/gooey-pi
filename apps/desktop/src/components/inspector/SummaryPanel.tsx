@@ -84,7 +84,7 @@ export const SummaryPanel = memo(function SummaryPanel({ summary, readiness, run
         })}
         {readiness.reviews.map((review) => {
           const { mark, className, text } = reviewState(review)
-          return <div key={review.agent} className={className}><StatusMark state={mark} size={14} /><span>{REVIEW_LABELS[review.agent]} · {text}</span></div>
+          return <div key={review.agent} className={className}><StatusMark state={mark} size={14} /><span>{review.label ?? REVIEW_LABELS[review.agent]} · {text}</span></div>
         })}
         <div className={git.files.length ? 'is-current' : ''}><span className={`status-mark-spacer ${stylex.props(inspectorStyles.statusMarkSpacer).className ?? ""}`} aria-hidden="true" /><span>{deliveryLine(git)}</span></div>
         <div><span className={`status-mark-spacer ${stylex.props(inspectorStyles.statusMarkSpacer).className ?? ""}`} aria-hidden="true" /><span>{toolCount} tool {toolCount === 1 ? 'call' : 'calls'} recorded</span></div>
