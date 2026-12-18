@@ -33,7 +33,7 @@ describe('SettingsService.update', () => {
     expect(service.get()).toMatchObject({
       editorAutocomplete: true,
       composerAutocomplete: true,
-      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'antigravity/gemini-4-hydrogen' },
+      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'antigravity/gemini-helium' },
     })
     await service.update({
       editorAutocomplete: false,

@@ -1370,7 +1370,7 @@ export interface EditorAutocompleteModels {
 
 export const DEFAULT_EDITOR_AUTOCOMPLETE_MODELS: Readonly<EditorAutocompleteModels> = {
   codex: 'codex/gpt-6.1-terra',
-  antigravity: 'antigravity/gemini-4-hydrogen',
+  antigravity: 'antigravity/gemini-helium',
 }
 
 export interface ComposerAutocompleteContextTurn {

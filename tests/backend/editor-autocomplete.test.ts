@@ -71,7 +71,7 @@ describe('editor autocomplete', () => {
   it('uses the configured model keys, provider defaults and opt-out', async () => {
     const { service, settings, options } = fixture()
     expect(resolveAutocompleteModel('codex-app-server', settings)).toBe('codex/gpt-6.1-terra')
-    expect(resolveAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/gemini-4-hydrogen')
+    expect(resolveAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/gemini-helium')
     settings.editorAutocompleteModels = { codex: 'codex/foo', antigravity: 'antigravity/bar' }
     expect(resolveAutocompleteModel('codex-app-server', settings)).toBe('codex/foo')
     expect(resolveAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/bar')
@@ -113,9 +113,9 @@ describe('editor autocomplete', () => {
       }))
       const second = manager.completeEditor({ ...request, engine: 'antigravity-acp' })
       finish(await prompted(2))
-      expect(await second).toEqual({ engine: 'antigravity-acp', model: 'antigravity/gemini-4-hydrogen', text: '42' })
+      expect(await second).toEqual({ engine: 'antigravity-acp', model: 'antigravity/gemini-helium', text: '42' })
       expect(client.startSession).toHaveBeenCalledWith(expect.objectContaining({
-        cwd: '/authorized/repo', model: 'gemini-4-hydrogen', thinkingLevel: 'low', mcpServers: [],
+        cwd: '/authorized/repo', model: 'gemini-helium', thinkingLevel: 'low', mcpServers: [],
         systemPromptAppend: expect.stringContaining('inline code autocomplete'),
       }))
       const draft = manager.completeComposer({ ...composer, engine: 'antigravity-acp' })
@@ -396,7 +396,7 @@ describe('editor autocomplete', () => {
     await service.dispose()
   })
 
-  it('accepts Hydrogen completions stopped by max_tokens', async () => {
+  it('accepts Helium completions stopped by max_tokens', async () => {
     const { service, delta, emit, prompted } = fixture()
     const result = service.complete({ ...request, engine: 'antigravity-acp' })
     const id = await prompted()
@@ -411,7 +411,7 @@ describe('Composer autocomplete', () => {
   it('shares model overrides and defaults but has its own opt-out', async () => {
     const { settings, service, options } = fixture()
     settings.editorAutocomplete = false
-    expect(resolveComposerAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/gemini-4-hydrogen')
+    expect(resolveComposerAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/gemini-helium')
     settings.editorAutocompleteModels.codex = ' codex/custom '
     expect(resolveComposerAutocompleteModel(request.engine, settings)).toBe('codex/custom')
     settings.composerAutocomplete = false

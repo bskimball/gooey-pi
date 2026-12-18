@@ -21,7 +21,7 @@ User overrides always win. Before delegating, verify that the chosen key is pres
 - **Versatile implementation / fixes:** Astra (`codex/gpt-6.3-astra`)
 - **Adversarial code review (Oracle):** Always use an adversarial cross-model reviewer from the opposite model family to the implementer — Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) when Astra implemented, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) when Neon implemented
 - **Deep-context advisor (thorough, slower):** Carbon (`antigravity/gemini-4-carbon`)
-- **Fast lookups / file scans / scouting:** Hydrogen (`antigravity/gemini-4-hydrogen`)
+- **Fast lookups / file scans / scouting:** Helium (`antigravity/gemini-helium`)
 - **Computer use:** Sol (`codex/gpt-6.2-sol`) or Terra (`codex/gpt-6.1-terra`)
 
 If a default model is not available in the live catalog, either pick a live alternative when the user only requested a role/outcome, or report the unavailability when the user explicitly asked for that model.

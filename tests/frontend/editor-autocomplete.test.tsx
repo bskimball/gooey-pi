@@ -576,7 +576,7 @@ describe('EditorPanel type-ahead integration', () => {
     expect(view.state.sliceDoc()).toMatch(/^\s+gree/)
   })
 
-  it('shows Terra for Codex and Hydrogen for Antigravity, and toggles via onToggleEditorAutocomplete', async () => {
+  it('shows Terra for Codex and Helium for Antigravity, and toggles via onToggleEditorAutocomplete', async () => {
     const onToggle = vi.fn()
     const { rerender } = await renderPanel({ enabled: true, engine: 'codex-app-server', onToggle })
 
@@ -591,9 +591,9 @@ describe('EditorPanel type-ahead integration', () => {
 
     await rerender(true, 'antigravity-acp')
     const agyToggle = findToggleButton()
-    expect(agyToggle.textContent?.trim()).toBe('Hydrogen')
+    expect(agyToggle.textContent?.trim()).toBe('Helium')
     expect(agyToggle.getAttribute('aria-pressed')).toBe('true')
-    expect(agyToggle.title).toContain('Antigravity · Hydrogen')
+    expect(agyToggle.title).toContain('Antigravity · Helium')
 
     await rerender(false, 'antigravity-acp')
     const offToggle = findToggleButton()

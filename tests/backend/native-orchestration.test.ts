@@ -103,7 +103,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   ]) expect(parent).toContain(phrase)
   for (const removed of [
     'Default role routing', 'antigravity/gemini-4-neon', 'codex/gpt-6.3-astra',
-    'antigravity/gemini-4-carbon', 'antigravity/gemini-4-hydrogen', 'codex/gpt-6.2-sol', 'codex/gpt-6.1-terra',
+    'antigravity/gemini-4-carbon', 'antigravity/gemini-helium', 'antigravity/gemini-4-hydrogen', 'codex/gpt-6.2-sol', 'codex/gpt-6.1-terra',
   ]) expect(parent).not.toContain(removed)
 
   const subagent = buildNativeOrchestrationInstructions(engine, { isSubagent: true, bundledSkills })
@@ -114,6 +114,8 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   // Role routing, Oracle review rubric, and show-me visual guide live in the bundled SKILL.md files.
   const orchestrateDoc = readFileSync(join(skillsRoot, 'orchestrate', 'SKILL.md'), 'utf8')
   expect(orchestrateDoc).toContain('antigravity/gemini-4-neon')
+  expect(orchestrateDoc).toContain('antigravity/gemini-helium')
+  expect(orchestrateDoc).not.toContain('antigravity/gemini-4-hydrogen')
   expect(orchestrateDoc).toContain('codex/gpt-6.3-astra')
   expect(orchestrateDoc).toContain('role: "oracle"')
   const oracleDoc = readFileSync(join(skillsRoot, 'oracle', 'SKILL.md'), 'utf8')
