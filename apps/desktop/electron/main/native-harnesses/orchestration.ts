@@ -53,8 +53,8 @@ export function buildNativeOrchestrationInstructions(
     return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
-  return `${computerUse}${shell}Work directly by default. Same model, shared: prefer ${codex ? 'spawn_agent' : 'start_subagent'}.
-Other models/worktrees: apex_orchestrator_capabilities first (once per thread). Use live keys only. Report unavailable models, never substitute. apex_delegate_task takes model, task, role, thinking (live levels), isolation (shared/worktree), wait (default true).
+  return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${codex ? 'spawn_agent' : 'invoke_subagent/define_subagent/start_subagent'}).
+Before delegating: apex_orchestrator_capabilities first (once per thread). Use live keys only. Report unavailable models, never substitute. apex_delegate_task takes model, task, role, thinking (live levels), isolation (shared/worktree), wait (default true).
 Parallel: wait:false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel unused: apex_task_cancel.
 Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}

@@ -94,6 +94,8 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32', bundledSkills })
   expect(Buffer.byteLength(parent)).toBeLessThan(1800)
   for (const phrase of [
+    'Always use apex_delegate_task for sub-agents',
+    engine === 'codex-app-server' ? 'never spawn_agent' : 'never invoke_subagent/define_subagent/start_subagent',
     'apex_orchestrator_capabilities', 'live keys',
     'Drive tasks to resolution', 'recover stalled subagents', 'live browser or dev:inspect', 'Design tab artboards for UI redesign options',
     `Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`,
@@ -101,6 +103,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
     '- oracle:',
     '- show-me:',
   ]) expect(parent).toContain(phrase)
+  expect(parent).not.toContain('Same model, shared: prefer')
   for (const removed of [
     'Default role routing', 'antigravity/gemini-4-neon', 'codex/gpt-6.3-astra',
     'antigravity/gemini-4-carbon', 'antigravity/gemini-helium', 'antigravity/gemini-4-hydrogen', 'codex/gpt-6.2-sol', 'codex/gpt-6.1-terra',
@@ -113,6 +116,8 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
 
   // Role routing, Oracle review rubric, and show-me visual guide live in the bundled SKILL.md files.
   const orchestrateDoc = readFileSync(join(skillsRoot, 'orchestrate', 'SKILL.md'), 'utf8')
+  expect(orchestrateDoc).toContain('Always use Apex sub-agents (`apex_delegate_task`)')
+  expect(orchestrateDoc).not.toContain('Prefer the harness\'s native sub-agent tool')
   expect(orchestrateDoc).toContain('antigravity/gemini-4-neon')
   expect(orchestrateDoc).toContain('antigravity/gemini-helium')
   expect(orchestrateDoc).not.toContain('antigravity/gemini-4-hydrogen')

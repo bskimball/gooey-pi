@@ -9,8 +9,8 @@ Use this skill when work benefits from delegating to another model, running inde
 
 ## Choosing the right delegation path
 
-- **Same model, shared workspace:** Prefer the harness's native sub-agent tool (`spawn_agent` on Codex, `invoke_subagent` on Antigravity) to preserve native caching and quota.
-- **Different model, different provider, or isolated worktree:** Call `apex_orchestrator_capabilities` once per thread to inspect live providers, exact model keys, and supported thinking levels, then delegate with `apex_delegate_task`.
+- **Always use Apex sub-agents (`apex_delegate_task`):** Do not use the harness's internal sub-agent tools (`spawn_agent` on Codex, `invoke_subagent` / `define_subagent` / `start_subagent` on Antigravity), even for same-model shared-workspace delegation, so every sub-agent is tracked, steerable, and cancellable in Apex.
+- Call `apex_orchestrator_capabilities` once per thread to inspect live providers, exact model keys, and supported thinking levels, then delegate with `apex_delegate_task`.
 - Never guess model keys and never silently substitute an unavailable model—report unavailable models clearly to the user.
 
 ## Default role-to-model routing
@@ -37,7 +37,7 @@ If a default model is not available in the live catalog, either pick a live alte
 
 ## Writing effective briefs
 
-Cross-model sub-agents start cold without the parent conversation history. Every delegated brief should specify:
+Delegated sub-agents start cold without the parent conversation history. Every delegated brief should specify:
 
 1. **Goal and scope:** What to investigate, implement, or review—and what is out of scope.
 2. **Concrete starting points:** Exact file paths, symbols, diffs, or reproduction commands already known.
