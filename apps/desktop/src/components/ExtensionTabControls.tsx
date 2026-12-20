@@ -10,15 +10,18 @@ import { ApexButton, IconButton } from './ui'
 import * as stylex from '@stylexjs/stylex'
 
 const pillStyles = stylex.create({
-  root: { minWidth: 0, maxWidth: 'min(100%, 420px)', height: 28, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 3px 0 9px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 'var(--radius-md)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-subtle)', fontSize: 'var(--fs-meta)', flex: '0 0 auto' },
+  root: { minWidth: 0, maxWidth: 'min(100%, 360px)', height: 28, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 3px 0 9px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 'var(--radius-md)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-subtle)', fontSize: 'var(--fs-meta)', flex: '0 0 auto' },
   dot: { flex: '0 0 6px', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--success)' },
+  selectingDot: { backgroundColor: 'var(--apex)' },
   pausedDot: { backgroundColor: 'var(--warning)' },
   label: { minWidth: 0, maxWidth: 220, overflow: 'hidden', color: 'var(--text)', fontWeight: 550, textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   host: { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', color: 'var(--text-tertiary)', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   state: { flex: '0 0 auto', paddingBlock: 1, paddingInline: 6, borderRadius: 999, color: 'var(--success)', backgroundColor: 'var(--success-soft)', fontSize: 'var(--fs-micro)', fontWeight: 600 },
+  badge: { display: 'inline-flex', alignItems: 'center', gap: 5, paddingBlock: 3, paddingInline: 7 },
   pausedState: { color: 'var(--warning)', backgroundColor: 'var(--warning-soft)' },
   selectingState: { color: 'var(--apex)', backgroundColor: 'var(--apex-soft)' },
   selection: { minWidth: 0, maxWidth: 140, overflow: 'hidden', color: 'var(--text)', fontWeight: 550, textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  rowButton: { flex: '0 0 28px', width: 28, height: 28, borderRadius: 'var(--radius-sm)' },
   button: { position: 'relative', flex: '0 0 20px', width: 22, height: 22, display: 'grid', placeItems: 'center', padding: 0, borderRadius: '50%', color: { default: 'var(--text-tertiary)', ':hover': 'var(--text)' }, backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' }, transition: 'color var(--fast), background-color var(--fast)', '::after': { content: '""', position: 'absolute', inset: '-5px -2px' } },
 })
 
@@ -30,11 +33,11 @@ export function tabHost(tab: AgentBrowserTabRecord): string {
   }
 }
 
-function tabTitle(tab: AgentBrowserTabRecord): string {
+export function tabTitle(tab: AgentBrowserTabRecord): string {
   return tab.title || tabHost(tab) || 'Browser tab'
 }
 
-function selectionLabel(element: BrowserAnnotationElement): string {
+export function selectionLabel(element: BrowserAnnotationElement): string {
   return element.component || annotationElementLabel(element)
 }
 
@@ -122,43 +125,74 @@ export function ExtensionTabCard({ tab, extension }: { tab: AgentBrowserTabRecor
   )
 }
 
-/** Composer context bar entry for the active thread's extension-backed tab. */
-export function ExtensionTabPill({ tab, extension }: { tab: AgentBrowserTabRecord; extension: ExtensionTabControls }) {
-  const paused = tab.paused === true
+function tabState(tab: AgentBrowserTabRecord) {
+  return tab.picking ? 'Selecting' : tab.paused ? 'Paused' : tab.active ? 'Active' : 'Shared'
+}
+
+export function TabDot({ tab }: { tab: AgentBrowserTabRecord }) {
+  const state = tabState(tab)
+  return <span {...stylex.props(pillStyles.dot, state === 'Paused' && pillStyles.pausedDot, state === 'Selecting' && pillStyles.selectingDot)} title={state} aria-hidden="true" />
+}
+
+export function TabStatus({ tab, withDot = false }: { tab: AgentBrowserTabRecord; withDot?: boolean }) {
+  const state = tabState(tab)
+  return (
+    <span {...stylex.props(pillStyles.state, withDot && pillStyles.badge, state === 'Paused' && pillStyles.pausedState, state === 'Selecting' && pillStyles.selectingState)}>
+      {withDot && <TabDot tab={tab} />}
+      {state}
+    </span>
+  )
+}
+
+type TabProps = { tab: AgentBrowserTabRecord; extension: ExtensionTabControls }
+
+export function TabActions({ tab, extension, compact = false }: TabProps & { compact?: boolean }) {
   const label = tabTitle(tab)
+  const paused = tab.paused === true
+  const offline = extension.status?.connected === false
+  const size = compact ? 11 : 15
+  const action = paused ? 'Resume' : 'Pause'
+  return (
+    <>
+      <IconButton
+        size="small"
+        xstyle={compact ? pillStyles.button : pillStyles.rowButton}
+        label={`${action} agent in ${label}`}
+        title={`${action} agent`}
+        disabled={offline}
+        onClick={() => extension.setPaused(tab, !paused)}
+      >
+        {paused ? <Play size={size} weight="fill" /> : <Pause size={size} weight="fill" />}
+      </IconButton>
+      <IconButton
+        size="small"
+        xstyle={compact ? pillStyles.button : pillStyles.rowButton}
+        label={`Focus ${label} in browser`}
+        title="Focus in browser"
+        disabled={offline}
+        onClick={() => extension.focus(tab)}
+      >
+        <ArrowSquareOut size={size} />
+      </IconButton>
+    </>
+  )
+}
+
+export function ExtensionTabPill({ tab, extension }: TabProps) {
+  const label = tabTitle(tab)
+  const host = tabHost(tab)
   return (
     <div {...stylex.props(pillStyles.root)} data-testid="composer-extension-tab-pill">
-      <span {...stylex.props(pillStyles.dot, paused && pillStyles.pausedDot)} aria-hidden="true" />
-      <span {...stylex.props(pillStyles.label)} title={tab.url}>
-        {label}
-      </span>
-      {tabHost(tab) && tabHost(tab) !== label ? <span {...stylex.props(pillStyles.host)}>{tabHost(tab)}</span> : null}
-      <span {...stylex.props(pillStyles.state, paused && pillStyles.pausedState, tab.picking && pillStyles.selectingState)}>{tab.picking ? 'Selecting' : paused ? 'Paused' : tab.active ? 'Active' : 'Shared'}</span>
+      <TabDot tab={tab} />
+      <span {...stylex.props(pillStyles.label)} title={tab.url}>{label}</span>
+      {host && host !== label ? <span {...stylex.props(pillStyles.host)}>{host}</span> : null}
+      <TabStatus tab={tab} />
       {tab.selection ? (
         <span {...stylex.props(pillStyles.selection)} title={tab.selection.selector}>
           {selectionLabel(tab.selection)}
         </span>
       ) : null}
-      <IconButton
-        size="small"
-        xstyle={pillStyles.button}
-        label={`${paused ? 'Resume' : 'Pause'} agent in ${label}`}
-        aria-label={`${paused ? 'Resume' : 'Pause'} agent in ${label}`}
-        title={paused ? 'Resume agent' : 'Pause agent'}
-        onClick={() => extension.setPaused(tab, !paused)}
-      >
-        {paused ? <Play size={11} weight="fill" /> : <Pause size={11} weight="fill" />}
-      </IconButton>
-      <IconButton
-        size="small"
-        xstyle={pillStyles.button}
-        label={`Focus ${label} in browser`}
-        aria-label={`Focus ${label} in browser`}
-        title="Focus in browser"
-        onClick={() => extension.focus(tab)}
-      >
-        <ArrowSquareOut size={11} />
-      </IconButton>
+      <TabActions tab={tab} extension={extension} compact />
     </div>
   )
 }

@@ -328,18 +328,122 @@ describe("Composer shared browser selection", () => {
 		};
 	}
 	const pills = () => container.querySelectorAll('[data-testid="composer-extension-tab-pill"]');
+	const summary = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-extension-tabs-summary"]');
+	const panel = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Shared browser tabs"]');
+	const toggleTabs = () => act(() => summary()!.click());
+	function tabRows() {
+		if (!panel()) toggleTabs();
+		return panel()!.querySelectorAll('[role="listitem"]');
+	}
 	const cards = () => container.querySelectorAll('.browser-selection-card');
 	const selectors = () => Array.from(container.querySelectorAll('.browser-selection-card code'), (node) => node.textContent);
+
+	it('groups two tabs and dismisses the open panel when only one remains', () => {
+		const props = multiTabProps('group');
+		renderComposer({ composerProps: props });
+		expect(pills()).toHaveLength(0);
+		expect(summary()?.textContent).toContain('2 Browser Tabs');
+		expect(summary()?.querySelector('[title="Selected elements"]')?.textContent).toBe('2');
+		expect(panel()).toBeNull();
+		toggleTabs();
+		expect(panel()?.parentElement).toBe(document.body);
+		expect(panel()?.textContent).toContain('Shared browser tabs (2)');
+		renderComposer({ composerProps: { ...props, extensionTabs: props.extensionTabs.slice(0, 1) } });
+		expect(panel()).toBeNull();
+		expect(summary()).toBeNull();
+		expect(pills()).toHaveLength(1);
+		expect(pills()[0].textContent).toContain('first');
+	});
+
+	it('opens below the summary when there is too little space above it', () => {
+		renderComposer({ composerProps: multiTabProps('below') });
+		vi.spyOn(summary()!, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 20, 200, 28));
+		toggleTabs();
+		expect(panel()?.style.top).toBe('57px');
+		expect(panel()?.style.bottom).toBe('');
+	});
+
+	it('closes from the header and returns focus to the summary', async () => {
+		renderComposer({ composerProps: multiTabProps('close') });
+		const trigger = summary()!;
+		toggleTabs();
+		const close = panel()!.querySelector<HTMLButtonElement>('[aria-label="Close shared browser tabs"]')!;
+		await act(async () => close.click());
+		expect(panel()).toBeNull();
+		expect(document.activeElement).toBe(trigger);
+	});
+
+	it('toggles the panel, dismisses outside, and restores trigger focus on Escape', async () => {
+		renderComposer({ composerProps: multiTabProps('dismiss') });
+		const trigger = summary()!;
+		vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(window.innerWidth - 90, 430, 80, 32));
+		toggleTabs();
+		expect(trigger.getAttribute('aria-expanded')).toBe('true');
+		expect(panel()?.style.bottom).toBe(`${window.innerHeight - 430 + 9}px`);
+		expect(parseFloat(panel()!.style.left) + parseFloat(panel()!.style.width)).toBeLessThan(window.innerWidth);
+		await act(async () => trigger.click());
+		expect(panel()).toBeNull();
+		toggleTabs();
+		await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
+		expect(panel()).toBeNull();
+		toggleTabs();
+		await act(async () => document.body.click());
+		expect(panel()).toBeNull();
+		toggleTabs();
+		expect(document.activeElement).toBe(panel());
+		await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+		expect(panel()).toBeNull();
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+		expect(document.activeElement).toBe(trigger);
+	});
+
+	it('keeps every tab accessible and tracks the attachment strip independently of list scrolling', () => {
+		const tabs = Array.from({ length: 18 }, (_, index) => ({
+			...composerProps.extensionTabs[0], tabId: String(index), title: `Tab ${index}`, active: index === 0, selection: undefined,
+		}));
+		renderComposer({ composerProps: { ...composerProps, extensionTabs: tabs } });
+		const trigger = summary()!;
+		const rect = vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 520, 200, 32));
+		toggleTabs();
+		expect(tabRows()).toHaveLength(18);
+		expect(tabRows()[17].textContent).toContain('Tab 17');
+		expect(panel()?.style.left).toBe('100px');
+		rect.mockClear().mockReturnValue(new DOMRect(-15, 520, 200, 32));
+		act(() => { panel()!.querySelector('[role="list"]')!.dispatchEvent(new Event('scroll')); });
+		expect(rect).not.toHaveBeenCalled();
+		act(() => { trigger.closest('[aria-label="Attachments"]')!.dispatchEvent(new Event('scroll')); });
+		expect(panel()?.style.left).toBe('10px');
+	});
+
+	it('routes pause and resume by tab and disables browser actions while disconnected', () => {
+		const props = multiTabProps('actions');
+		const [first, second] = props.extensionTabs;
+		const tabs = [{ ...first, paused: true }, { ...second, picking: true }];
+		const extension = { ...props.browserExtension, setPaused: vi.fn() };
+		renderComposer({ composerProps: { extensionTabs: tabs, browserExtension: extension } });
+		const rows = tabRows();
+		expect(rows[0].textContent).toContain('Paused');
+		expect(rows[1].textContent).toContain('Selecting');
+		expect(panel()?.textContent).toContain('1 paused');
+		act(() => rows[0].querySelector<HTMLButtonElement>('[aria-label="Resume agent in first"]')!.click());
+		act(() => rows[1].querySelector<HTMLButtonElement>('[aria-label="Pause agent in second"]')!.click());
+		expect(extension.setPaused.mock.calls).toEqual([[tabs[0], false], [tabs[1], true]]);
+		const status = { connected: false, extensionPath: '', bridgePort: null, activeSessionKey: null, pairedTabCount: 2 };
+		renderComposer({ composerProps: { extensionTabs: tabs, browserExtension: { ...extension, status } } });
+		expect(panel()?.querySelectorAll('[role="listitem"] button:disabled')).toHaveLength(4);
+	});
 
 	it('keeps same-URL tabs distinct and sends their previews after local annotations in tray order', async () => {
 		const props = multiTabProps('send');
 		const clearSelection = vi.fn(async () => true);
 		vi.stubGlobal('apex', { ...window.apex, browser: { clearSelection } });
 		const { onSend } = renderComposer({ composerProps: props, annotations: [annotation('local', { preview })] });
-		expect(pills()).toHaveLength(2);
-		expect(pills()[0].textContent).toContain('Active');
-		expect(pills()[1].textContent).toContain('Shared');
-		act(() => pills()[1].querySelector<HTMLButtonElement>('[aria-label="Focus second in browser"]')!.click());
+		const rows = tabRows();
+		expect(rows).toHaveLength(2);
+		expect(rows[0].textContent).toContain('Active');
+		expect(rows[1].textContent).toContain('Shared');
+		for (const row of rows) expect(row.textContent).toContain('example.com');
+		act(() => rows[1].querySelector<HTMLButtonElement>('[aria-label="Focus second in browser"]')!.click());
 		expect(props.browserExtension.focus).toHaveBeenCalledWith(props.extensionTabs[1]);
 		expect(selectors()).toEqual(['#local', '#first', '#second']);
 		await clickSend();
@@ -352,8 +456,9 @@ describe("Composer shared browser selection", () => {
 			['/sessions/pending.jsonl', 'send-second', 'second'],
 		]);
 		expect(selectors()).toEqual(['#local']);
-		expect(pills()).toHaveLength(2);
-		expect(container.querySelectorAll('[data-testid="composer-extension-tab-pill"] [title^="#"]')).toHaveLength(0);
+		expect(tabRows()).toHaveLength(2);
+		expect(panel()!.querySelectorAll('[title^="#"]')).toHaveLength(0);
+		expect(summary()?.querySelector('[title="Selected elements"]')).toBeNull();
 	});
 
 	it('removes one shared selection without dropping the other tab or local selection', async () => {
@@ -361,8 +466,8 @@ describe("Composer shared browser selection", () => {
 		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove annotation 2"]')!.click());
 		expect(onRemoveAnnotation).not.toHaveBeenCalled();
 		expect(selectors()).toEqual(['#local', '#second']);
-		expect(pills()[0].querySelector('[title="#first"]')).toBeNull();
-		expect(pills()[1].querySelector('[title="#second"]')).not.toBeNull();
+		expect(tabRows()[0].querySelector('[title="#first"]')).toBeNull();
+		expect(tabRows()[1].querySelector('[title="#second"]')).not.toBeNull();
 	});
 
 	it('clears every visible shared capture and requests local clearing', async () => {
@@ -372,7 +477,7 @@ describe("Composer shared browser selection", () => {
 		expect(onClearAnnotations).toHaveBeenCalledOnce();
 		renderComposer({ composerProps: props });
 		expect(cards()).toHaveLength(0);
-		expect(pills()).toHaveLength(2);
+		expect(tabRows()).toHaveLength(2);
 	});
 
 	it('clears a still-loading preview along with the ready selection', async () => {
@@ -393,7 +498,7 @@ describe("Composer shared browser selection", () => {
 			await new Promise((done) => setTimeout(done, 0));
 		});
 		expect(cards()).toHaveLength(0);
-		expect(pills()[1].querySelector('[title="#second"]')).toBeNull();
+		expect(tabRows()[1].querySelector('[title="#second"]')).toBeNull();
 		expect(clearSelection).toHaveBeenCalledWith(second.sessionFile, second.tabId, 'second');
 	});
 
@@ -405,7 +510,7 @@ describe("Composer shared browser selection", () => {
 		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove annotation 1"]')!.click());
 		expect(container.textContent).toContain('first: Clear failed');
 		expect(selectors()).toEqual(['#second']);
-		expect(pills()[1].querySelector('[title="#second"]')).not.toBeNull();
+		expect(tabRows()[1].querySelector('[title="#second"]')).not.toBeNull();
 		await clickSend();
 		expect(onSend.mock.calls[0][1]).toEqual([secondPreview]);
 		expect(container.textContent).toContain('first: Clear failed');
@@ -442,7 +547,8 @@ describe("Composer shared browser selection", () => {
 		await act(async () => reject(new Error('offline')));
 		expect(selectors()).toEqual(['#first', '#second']);
 		expect(container.querySelectorAll('.browser-selection-card img')).toHaveLength(2);
-		expect(container.querySelectorAll('[data-testid="composer-extension-tab-pill"] [title^="#"]')).toHaveLength(2);
+		toggleTabs();
+		expect(panel()!.querySelectorAll('[title^="#"]')).toHaveLength(2);
 	});
 
 	it('preserves a replacement selection and a newly shared tab when a previous send finishes', async () => {
@@ -459,7 +565,7 @@ describe("Composer shared browser selection", () => {
 		expect(selectors()).toEqual(['#replacement', '#third']);
 		await act(async () => resolve());
 		expect(selectors()).toEqual(['#replacement', '#third']);
-		expect(pills()).toHaveLength(3);
+		expect(tabRows()).toHaveLength(3);
 	});
 
 	it('matches sources and previews by capture through reordering and a failed preview', async () => {

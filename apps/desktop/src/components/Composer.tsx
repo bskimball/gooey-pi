@@ -90,7 +90,7 @@ import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./Compos
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
 import { NativeEngineDockChip, NativePermissionToggle, SessionHarnessChip } from "./NativeEngineControl";
-import { ExtensionTabPill } from "./ExtensionTabControls";
+import { ExtensionTabs } from "./ExtensionTabsPopover";
 import {
 	ArrowUp,
 	Brain,
@@ -1170,14 +1170,18 @@ export const Composer = memo(function Composer({
 				editorContext ||
 				terminalSelection?.text ||
 				(extensionTabs.length && browserExtension) ? (
-					<div {...stylex.props(styles.attachments)} aria-label="Attachments">
+					<div {...stylex.props(baseStyles.scrollArea, styles.attachments)} aria-label="Attachments">
 						{vscode && <VsCodeContextTray tray={vscode} />}
 						<EditorSelectionTray tray={editorContext} />
-						{browserExtension && extensionTabs.map((tab) => {
-							const key = shared.captureKeys.get(tab.tabId);
-							const showSelection = key && !pendingSharedCaptureKeys.has(key);
-							return <ExtensionTabPill key={tab.tabId} tab={showSelection ? tab : { ...tab, selection: undefined }} extension={browserExtension} />;
-						})}
+						{browserExtension && extensionTabs.length > 0 && (
+							<ExtensionTabs
+								extension={browserExtension}
+								tabs={extensionTabs.map((tab) => {
+									const key = shared.captureKeys.get(tab.tabId);
+									return key && !pendingSharedCaptureKeys.has(key) ? tab : { ...tab, selection: undefined };
+								})}
+							/>
+						)}
 						<AnimatePresence initial={false}>
 							{terminalSelection?.text ? (
 								<motion.div
