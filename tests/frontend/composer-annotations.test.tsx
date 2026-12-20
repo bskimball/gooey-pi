@@ -302,16 +302,223 @@ describe('Composer task context', () => {
 });
 
 describe("Composer shared browser selection", () => {
+	afterEach(() => { vi.unstubAllGlobals(); });
 	const preview: PromptImage = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
 	const composerProps = {
-		extensionTab: {
+		extensionTabs: [{
 			tabId: 'pending-tab', sessionFile: '/sessions/pending.jsonl', backend: 'extension' as const,
 			attached: false, active: true, canGoBack: false, canGoForward: false,
 			url: 'https://example.com/', title: 'Pending tab',
 			selection: { ...annotation('chrome').element, captureId: 'pending-capture', preview },
-		},
+		}],
 		browserExtension: { status: null, setPaused: vi.fn(), popOut: vi.fn(), focus: vi.fn() },
 	};
+
+	const secondPreview: PromptImage = { ...preview, data: 'iVBORw0KGgoAAA==' };
+	function multiTabProps(prefix: string) {
+		return {
+			...composerProps,
+			extensionTabs: ['first', 'second'].map((name, index) => ({
+				...composerProps.extensionTabs[0],
+				tabId: `${prefix}-${name}`,
+				title: name,
+				active: index === 0,
+				selection: { ...annotation(name).element, captureId: name, preview: index === 0 ? preview : secondPreview },
+			})),
+		};
+	}
+	const pills = () => container.querySelectorAll('[data-testid="composer-extension-tab-pill"]');
+	const cards = () => container.querySelectorAll('.browser-selection-card');
+	const selectors = () => Array.from(container.querySelectorAll('.browser-selection-card code'), (node) => node.textContent);
+
+	it('keeps same-URL tabs distinct and sends their previews after local annotations in tray order', async () => {
+		const props = multiTabProps('send');
+		const clearSelection = vi.fn(async () => true);
+		vi.stubGlobal('apex', { ...window.apex, browser: { clearSelection } });
+		const { onSend } = renderComposer({ composerProps: props, annotations: [annotation('local', { preview })] });
+		expect(pills()).toHaveLength(2);
+		expect(pills()[0].textContent).toContain('Active');
+		expect(pills()[1].textContent).toContain('Shared');
+		act(() => pills()[1].querySelector<HTMLButtonElement>('[aria-label="Focus second in browser"]')!.click());
+		expect(props.browserExtension.focus).toHaveBeenCalledWith(props.extensionTabs[1]);
+		expect(selectors()).toEqual(['#local', '#first', '#second']);
+		await clickSend();
+		const [prompt, images] = onSend.mock.calls[0];
+		expect(images).toEqual([preview, preview, secondPreview]);
+		expect(prompt).toContain('Browser tab: send-first\nImage attachment: 2');
+		expect(prompt).toContain('Browser tab: send-second\nImage attachment: 3');
+		expect(clearSelection.mock.calls).toEqual([
+			['/sessions/pending.jsonl', 'send-first', 'first'],
+			['/sessions/pending.jsonl', 'send-second', 'second'],
+		]);
+		expect(selectors()).toEqual(['#local']);
+		expect(pills()).toHaveLength(2);
+		expect(container.querySelectorAll('[data-testid="composer-extension-tab-pill"] [title^="#"]')).toHaveLength(0);
+	});
+
+	it('removes one shared selection without dropping the other tab or local selection', async () => {
+		const { onRemoveAnnotation } = renderComposer({ composerProps: multiTabProps('remove'), annotations: [annotation('local')] });
+		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove annotation 2"]')!.click());
+		expect(onRemoveAnnotation).not.toHaveBeenCalled();
+		expect(selectors()).toEqual(['#local', '#second']);
+		expect(pills()[0].querySelector('[title="#first"]')).toBeNull();
+		expect(pills()[1].querySelector('[title="#second"]')).not.toBeNull();
+	});
+
+	it('clears every visible shared capture and requests local clearing', async () => {
+		const props = multiTabProps('clear');
+		const { onClearAnnotations } = renderComposer({ composerProps: props, annotations: [annotation('local')] });
+		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove page annotations"]')!.click());
+		expect(onClearAnnotations).toHaveBeenCalledOnce();
+		renderComposer({ composerProps: props });
+		expect(cards()).toHaveLength(0);
+		expect(pills()).toHaveLength(2);
+	});
+
+	it('clears a still-loading preview along with the ready selection', async () => {
+		const props = multiTabProps('loading');
+		const [first, second] = props.extensionTabs;
+		let finish!: (image: PromptImage) => void;
+		const captureSelection = vi.fn(() => new Promise<PromptImage>((resolve) => { finish = resolve; }));
+		const clearSelection = vi.fn(async () => true);
+		vi.stubGlobal('apex', { ...window.apex, browser: { captureSelection, clearSelection } });
+		renderComposer({ composerProps: { ...props, extensionTabs: [
+			first, { ...second, selection: { ...second.selection, preview: undefined } },
+		] } });
+		expect(selectors()).toEqual(['#first']);
+		expect(container.textContent).toContain('Preparing element preview');
+		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove page annotations"]')!.click());
+		await act(async () => {
+			finish(secondPreview);
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		expect(cards()).toHaveLength(0);
+		expect(pills()[1].querySelector('[title="#second"]')).toBeNull();
+		expect(clearSelection).toHaveBeenCalledWith(second.sessionFile, second.tabId, 'second');
+	});
+
+	it('shows a clear failure for the affected tab and keeps the other selection usable', async () => {
+		const props = multiTabProps('clear-error');
+		const clearSelection = vi.fn().mockRejectedValueOnce(new Error('Clear failed')).mockResolvedValue(true);
+		vi.stubGlobal('apex', { ...window.apex, browser: { clearSelection } });
+		const { onSend } = renderComposer({ composerProps: props });
+		await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove annotation 1"]')!.click());
+		expect(container.textContent).toContain('first: Clear failed');
+		expect(selectors()).toEqual(['#second']);
+		expect(pills()[1].querySelector('[title="#second"]')).not.toBeNull();
+		await clickSend();
+		expect(onSend.mock.calls[0][1]).toEqual([secondPreview]);
+		expect(container.textContent).toContain('first: Clear failed');
+	});
+
+	it('consumes both captures when two queued sends on one busy tab finish in FIFO order', async () => {
+		const props = multiTabProps('fifo');
+		const [tab] = props.extensionTabs;
+		const finish: Array<() => void> = [];
+		const onSend = vi.fn(() => new Promise<void>((resolve) => { finish.push(resolve); }));
+		const clearSelection = vi.fn(async () => true);
+		vi.stubGlobal('apex', { ...window.apex, browser: { clearSelection } });
+		for (const captureId of ['c1', 'c2']) {
+			const selection = { ...annotation(captureId).element, captureId, preview };
+			renderComposer({ onSend, composerProps: { ...props, busy: true, extensionTabs: [{ ...tab, selection }] } });
+			expect(selectors()).toEqual(['#' + captureId]);
+			await pressKey('Enter');
+		}
+		expect(onSend).toHaveBeenCalledTimes(2);
+		await act(async () => finish[0]());
+		expect(clearSelection).toHaveBeenCalledWith(tab.sessionFile, tab.tabId, 'c1');
+		await act(async () => finish[1]());
+		expect(cards()).toHaveLength(0);
+		expect(pills()[0].querySelector('[title="#c2"]')).toBeNull();
+		expect(clearSelection).toHaveBeenCalledWith(tab.sessionFile, tab.tabId, 'c2');
+	});
+
+	it('restores all shared captures after a failed send', async () => {
+		let reject!: (error: Error) => void;
+		const onSend = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
+		renderComposer({ composerProps: multiTabProps('failed'), onSend });
+		await clickSend();
+		expect(cards()).toHaveLength(0);
+		await act(async () => reject(new Error('offline')));
+		expect(selectors()).toEqual(['#first', '#second']);
+		expect(container.querySelectorAll('.browser-selection-card img')).toHaveLength(2);
+		expect(container.querySelectorAll('[data-testid="composer-extension-tab-pill"] [title^="#"]')).toHaveLength(2);
+	});
+
+	it('preserves a replacement selection and a newly shared tab when a previous send finishes', async () => {
+		let resolve!: () => void;
+		const onSend = vi.fn(() => new Promise<void>((done) => { resolve = done; }));
+		const props = multiTabProps('flight');
+		renderComposer({ composerProps: props, onSend });
+		await clickSend();
+		expect(cards()).toHaveLength(0);
+		const [first, second] = props.extensionTabs;
+		const replacement = { ...second, selection: { ...annotation('replacement').element, captureId: 'new', preview } };
+		const third = { ...first, tabId: 'flight-third', selection: { ...annotation('third').element, captureId: 'third', preview } };
+		renderComposer({ onSend, composerProps: { ...props, extensionTabs: [first, replacement, third] } });
+		expect(selectors()).toEqual(['#replacement', '#third']);
+		await act(async () => resolve());
+		expect(selectors()).toEqual(['#replacement', '#third']);
+		expect(pills()).toHaveLength(3);
+	});
+
+	it('matches sources and previews by capture through reordering and a failed preview', async () => {
+		const props = multiTabProps('async');
+		const tabs = props.extensionTabs.map((tab) => ({
+			...tab,
+			selection: {
+				...tab.selection, preview: undefined,
+				sourceHint: { kind: 'explicit' as const, path: `${tab.title}.tsx` },
+			},
+		}));
+		let failFirst!: (error: Error) => void;
+		const first = new Promise<PromptImage>((_, reject) => { failFirst = reject; });
+		const captureSelection = vi.fn((_session: string, id: string) => id === 'async-first' ? first : Promise.resolve(secondPreview));
+		const resolveBrowserSource = vi.fn(async (_cwd: string, hint: { path: string }) => ({ kind: 'resolved', path: hint.path, evidence: 'explicit' }));
+		vi.stubGlobal('apex', { ...window.apex, browser: { captureSelection }, app: { resolveBrowserSource } });
+		const composerProps = { ...props, fileRoot: '/project', extensionTabs: tabs };
+		renderComposer({ composerProps });
+		expect(captureSelection).toHaveBeenCalledTimes(2);
+		expect(resolveBrowserSource).toHaveBeenCalledTimes(2);
+		await vi.waitFor(async () => {
+			await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+			expect(selectors()).toEqual(['#second']);
+		});
+		expect(container.textContent).toContain('Preparing element preview');
+		const { onSend } = renderComposer({ composerProps: { ...composerProps, extensionTabs: [...tabs].reverse() } });
+		await act(async () => {
+			failFirst(new Error('Preview unavailable'));
+			await first.catch(() => undefined);
+			await new Promise((done) => setTimeout(done, 0));
+		});
+		expect(captureSelection).toHaveBeenCalledTimes(2);
+		expect(container.textContent).toContain('Preview unavailable');
+		expect(selectors()).toEqual(['#second', '#first']);
+		await clickSend();
+		const [prompt, images] = onSend.mock.calls[0];
+		expect(images).toEqual([secondPreview]);
+		expect(prompt).toMatch(/Browser tab: async-second\nImage attachment: 1.*Source file: second.tsx.*Browser tab: async-first.*Source file: first.tsx/s);
+	});
+
+	it('focuses only for newly arrived captures, ignoring tab metadata and ordering changes', () => {
+		const props = multiTabProps('focus');
+		const [first, second] = props.extensionTabs;
+		renderComposer({ composerProps: { ...props, extensionTabs: [first] } });
+		act(() => composerTextarea().blur());
+		renderComposer({ composerProps: props });
+		expect(document.activeElement).toBe(composerTextarea());
+		act(() => composerTextarea().blur());
+		renderComposer({ composerProps: { ...props, extensionTabs: [second, { ...first, paused: true }] } });
+		expect(document.activeElement).not.toBe(composerTextarea());
+	});
+
+	it.each(['/compact', '!echo hello'])('keeps all selections out of %s', async (command) => {
+		const { onSend } = renderComposer({ composerProps: multiTabProps(command) });
+		await setDraft(command);
+		await clickSend();
+		expect(onSend).toHaveBeenCalledWith(command, [], 'queue');
+		expect(cards()).toHaveLength(2);
+	});
 
 	it('hides both previews and the pill selection during send, restores on failure and clears on retry', async () => {
 		let resolve!: () => void;
@@ -358,10 +565,24 @@ describe("Composer shared browser selection", () => {
 		expect(container.querySelectorAll('.browser-selection-card')).toHaveLength(1);
 	});
 
+	it('keeps both shared previews when the serialized frame exceeds 2 MiB', async () => {
+		const props = multiTabProps('frame');
+		for (const tab of props.extensionTabs) {
+			tab.selection.preview = { ...preview, data: 'A'.repeat(1024 * 1024) };
+		}
+		const { onSend } = renderComposer({ composerProps: props });
+		await setDraft('Compare these');
+		await clickSend();
+		expect(onSend).not.toHaveBeenCalled();
+		expect(container.textContent).toContain('too large to send');
+		expect(composerTextarea().value).toBe('Compare these');
+		expect(cards()).toHaveLength(2);
+	});
+
 	it('rejects more than eight combined local and Chrome images without clearing the draft or selections', async () => {
 		const annotations = Array.from({ length: 8 }, (_, index) => annotation(`local-${index}`, { preview }));
 		const { onSend, onClearAnnotations } = renderComposer({ annotations, composerProps: {
-			...composerProps, extensionTab: { ...composerProps.extensionTab, tabId: 'over-limit' },
+			...composerProps, extensionTabs: [{ ...composerProps.extensionTabs[0], tabId: 'over-limit' }],
 		} });
 		await setDraft('Too many images');
 		await clickSend();
@@ -380,12 +601,12 @@ describe("Composer shared browser selection", () => {
 		const clearSelection = vi.fn(async () => false);
 		Object.defineProperty(window, 'apex', { configurable: true, writable: true, value: { ...previous, browser: { ...previous?.browser, captureSelection, clearSelection } } });
 		try {
-			const { onSend } = renderComposer({ composerProps: { extensionTab: {
+			const { onSend } = renderComposer({ composerProps: { extensionTabs: [{
 				tabId: 'cached-preview', sessionFile: '/sessions/cached.jsonl', backend: 'extension',
 				attached: false, active: true, paused: true, canGoBack: false, canGoForward: false,
 				url: 'https://example.com/', title: 'Captured page',
 				selection: { ...annotation('cached').element, captureId: 'cached-capture', preview },
-			} } });
+			}] } });
 			expect(container.querySelector('.browser-selection-card img')).not.toBeNull();
 			expect(captureSelection).not.toHaveBeenCalled();
 			await setDraft('Update this selected element');
@@ -401,12 +622,12 @@ describe("Composer shared browser selection", () => {
 
 	it("attaches the selected container to a UI edit request without a screenshot", async () => {
 		const { onSend } = renderComposer({ composerProps: {
-			extensionTab: {
+			extensionTabs: [{
 				tabId: "shared", sessionFile: "/sessions/a.jsonl", backend: "extension",
 				attached: false, active: true, canGoBack: false, canGoForward: false,
 				url: "http://localhost:8317/management.html#/quota", title: "Quota Management",
 				selection: { ...annotation("quota").element, tagName: "article", component: "QuotaCard", text: "Weekly limit 55%" },
-			},
+			}],
 		} });
 		await setDraft("Make this container more compact");
 		await clickSend();
@@ -421,12 +642,12 @@ describe("Composer shared browser selection", () => {
 		expect(images).toEqual([]);
 		await act(async () => root.unmount());
 		root = createRoot(container);
-		renderComposer({ onSend, composerProps: { extensionTab: {
+		renderComposer({ onSend, composerProps: { extensionTabs: [{
 			tabId: "shared", sessionFile: "/sessions/a.jsonl", backend: "extension",
 			attached: false, active: true, canGoBack: false, canGoForward: false,
 			url: "http://localhost:8317/management.html#/quota", title: "Quota Management",
 			selection: { ...annotation("quota").element, tagName: "article", component: "QuotaCard", text: "Weekly limit 55%" },
-		} } });
+		}] } });
 		await setDraft("Now adjust the footer instead");
 		await clickSend();
 		expect(onSend.mock.calls[1][0]).toBe("Now adjust the footer instead");
@@ -1842,7 +2063,7 @@ describe("Composer extension tab pill", () => {
 			focus: vi.fn(),
 		};
 		renderComposer({
-			composerProps: { extensionTab: tab, browserExtension: extension },
+			composerProps: { extensionTabs: [tab], browserExtension: extension },
 		});
 
 		const pill = container.querySelector(
@@ -1870,7 +2091,7 @@ describe("Composer extension tab pill", () => {
 
 		renderComposer({
 			composerProps: {
-				extensionTab: { ...tab, paused: true },
+				extensionTabs: [{ ...tab, paused: true }],
 				browserExtension: extension,
 			},
 		});

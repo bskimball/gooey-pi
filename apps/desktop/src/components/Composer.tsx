@@ -177,8 +177,8 @@ interface ComposerProps {
 	onRemoveDesignPin?(id: string): void;
 	onClearDesignPins?(): void;
 	onFocusDesignPin?(pin: DesignPin): void;
-	/** The active thread's tab driven through the browser extension, with its pause and focus controls. */
-	extensionTab?: AgentBrowserTabRecord;
+	/** Browser extension tabs shared with the active thread. */
+	extensionTabs?: readonly AgentBrowserTabRecord[];
 	browserExtension?: ExtensionTabControls;
 	focusSignal?: number;
 	onRevealBrowserReference?(reference: BrowserReference): void;
@@ -289,7 +289,7 @@ export const Composer = memo(function Composer({
 	onRemoveDesignPin = noop,
 	onClearDesignPins = noop,
 	onFocusDesignPin,
-	extensionTab,
+	extensionTabs = [],
 	browserExtension,
 	focusSignal = 0,
 	onRevealBrowserReference,
@@ -483,19 +483,29 @@ export const Composer = memo(function Composer({
 	const submittingRef = useRef(false); // single-flight guard until the admitting prop re-renders
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const imageStatusId = useId();
-	const { annotation: sharedSelection, captureKey: sharedCaptureKey, consume: consumeSharedSelection, processing: processingSelection, error: selectionError } = useSharedBrowserSelection(extensionTab, fileRoot);
+	const shared = useSharedBrowserSelection(extensionTabs, fileRoot);
+	const processingSelection = shared.processing;
 	const [pendingAnnotationIds, setPendingAnnotationIds] = useState(() => new Set<string>());
 	const [pendingSharedCaptureKeys, setPendingSharedCaptureKeys] = useState(() => new Set<string>());
 	const localAnnotationsRef = useRef(annotations);
 	localAnnotationsRef.current = annotations;
 	const visibleAnnotations = annotations.filter((a) => !pendingAnnotationIds.has(a.id));
-	const visibleSharedSelection = sharedSelection && !pendingSharedCaptureKeys.has(sharedCaptureKey) ? sharedSelection : undefined;
-	const visibleSelections = visibleSharedSelection ? [...visibleAnnotations, visibleSharedSelection] : visibleAnnotations;
+	const visibleSharedSelections = shared.selections.filter(({ captureKey }) => !pendingSharedCaptureKeys.has(captureKey));
+	const visibleSelections = [...visibleAnnotations, ...visibleSharedSelections.map(({ annotation }) => annotation)];
+	// JSON-encoded capture keys escape newlines, so the separator is unambiguous.
+	const readyCaptureKeys = shared.selections.map(({ captureKey }) => captureKey).join("\n");
+	const previousCaptureKeys = useRef<Set<string> | null>(null);
 	useEffect(() => {
-		if (focusSignal || sharedSelection) textareaRef.current?.focus();
-	}, [focusSignal, sharedSelection?.id, sharedSelection?.element.captureId]);
-	const annotationsRef = useRef(visibleSelections);
-	annotationsRef.current = visibleSelections;
+		if (focusSignal) textareaRef.current?.focus();
+	}, [focusSignal]);
+	useEffect(() => {
+		const keys = readyCaptureKeys ? readyCaptureKeys.split("\n") : [];
+		if (keys.some((key) => !previousCaptureKeys.current?.has(key))) textareaRef.current?.focus();
+		previousCaptureKeys.current = new Set(keys);
+	}, [readyCaptureKeys]);
+	const selectionSnapshot = { visibleSelections, visibleAnnotations, visibleSharedSelections, consume: shared.consume, processingSelection };
+	const annotationsRef = useRef(selectionSnapshot);
+	annotationsRef.current = selectionSnapshot;
 	const designPinsRef = useRef(designPins);
 	designPinsRef.current = designPins;
 	const mountedRef = useRef(true);
@@ -756,7 +766,7 @@ export const Composer = memo(function Composer({
 		const currentExcerpts = excerpts;
 		const currentImages = imagesRef.current;
 		const currentUnsupportedFiles = unsupportedFilesRef.current;
-		const currentAnnotations = annotationsRef.current;
+		const { visibleSelections: currentAnnotations, visibleAnnotations: local, visibleSharedSelections: captures, consume, processingSelection } = annotationsRef.current;
 		const currentDesignPins = designPinsRef.current;
 		const currentTerminalContext = terminalSelection?.text ? terminalSelection : undefined;
 		const hasTerminalSelection = Boolean(currentTerminalContext?.text);
@@ -848,7 +858,7 @@ export const Composer = memo(function Composer({
 			return;
 		}
 		const annotationImages = commandDraft ? [] : currentAnnotations.flatMap((annotation) => annotation.preview ? [annotation.preview] : []);
-		if (processingSelection) {
+		if (!commandDraft && processingSelection) {
 			setAttachmentError("Wait for the element preview to finish before sending.");
 			return;
 		}
@@ -935,13 +945,8 @@ export const Composer = memo(function Composer({
 					.replaceAll(MODEL_ROUTING_END, "[model routing boundary omitted]")}\n\n${modelMentionNote}`
 			: promptWithCapabilities;
 		const sentAnnotations = commandDraft ? [] : currentAnnotations;
-		const sentLocalAnnotationIds = commandDraft ? [] : visibleAnnotations.map((a) => a.id);
-		const sentSharedCapture = visibleSharedSelection && !commandDraft && extensionTab ? {
-			tabId: extensionTab.tabId,
-			sessionFile: extensionTab.sessionFile,
-			captureKey: sharedCaptureKey,
-			captureId: extensionTab.selection?.captureId,
-		} : undefined;
+		const sentLocalAnnotationIds = commandDraft ? [] : local.map((a) => a.id);
+		const sentSharedCaptures = commandDraft ? [] : captures.map(({ tabId, captureKey }) => ({ tabId, captureKey }));
 		const sentDesignPins = commandDraft ? [] : currentDesignPins;
 		const promptWithDesignPins = appendDesignPinsToPrompt(
 			appendAnnotationsToPrompt(promptWithModelMentions, sentAnnotations, currentImages.length),
@@ -980,13 +985,13 @@ export const Composer = memo(function Composer({
 		setAttachmentError("");
 		setMenu(null);
 		if (sentLocalAnnotationIds.length) setPendingAnnotationIds((ids) => new Set([...ids, ...sentLocalAnnotationIds]));
-		if (sentSharedCapture) setPendingSharedCaptureKeys((keys) => new Set(keys).add(sentSharedCapture.captureKey));
+		if (sentSharedCaptures.length) setPendingSharedCaptureKeys((keys) => new Set([...keys, ...sentSharedCaptures.map(({ captureKey }) => captureKey)]));
 		try {
 			await onSend(promptWithContext, submittedImages, intent);
 			if (mountedRef.current && submittedValue.trim() && submittedRevision === recallRevision.current) {
 				lastSentRef.current = { text: submittedValue, sentAt: Date.now(), draftKey: draftKeyRef.current ?? "" };
 			}
-			if (sentSharedCapture) consumeSharedSelection(sentSharedCapture);
+			for (const { tabId, captureKey } of sentSharedCaptures) consume(tabId, captureKey);
 			if (draftKeyRef.current && mountedRef.current && !textareaRef.current?.value)
 				clearComposerDraft(draftKeyRef.current, true);
 			if (sentLocalAnnotationIds.length) {
@@ -1031,9 +1036,9 @@ export const Composer = memo(function Composer({
 					for (const id of sentLocalAnnotationIds) next.delete(id);
 					return next;
 				});
-				if (sentSharedCapture) setPendingSharedCaptureKeys((keys) => {
+				if (sentSharedCaptures.length) setPendingSharedCaptureKeys((keys) => {
 					const next = new Set(keys);
-					next.delete(sentSharedCapture.captureKey);
+					for (const { captureKey } of sentSharedCaptures) next.delete(captureKey);
 					return next;
 				});
 				textareaRef.current?.focus();
@@ -1141,20 +1146,38 @@ export const Composer = memo(function Composer({
 						</AnimatePresence>
 					</div>
 				) : null}
-				<BrowserSelectionTray annotations={visibleSelections} processing={processingSelection} error={selectionError} onClear={() => { onClearAnnotations(); if (visibleSharedSelection) consumeSharedSelection(); }} onRemove={(id) => { if (id === visibleSharedSelection?.id) consumeSharedSelection(); else onRemoveAnnotation(id); }} onReveal={onRevealBrowserReference} />
+				<BrowserSelectionTray
+					annotations={visibleSelections}
+					processing={processingSelection}
+					error={shared.error}
+					onClear={() => {
+						onClearAnnotations();
+						for (const [tabId, captureKey] of shared.captureKeys) {
+							if (!pendingSharedCaptureKeys.has(captureKey)) shared.consume(tabId, captureKey);
+						}
+					}}
+					onRemove={(id) => {
+						const selection = visibleSharedSelections.find(({ annotation }) => annotation.id === id);
+						if (selection) shared.consume(selection.tabId, selection.captureKey);
+						else onRemoveAnnotation(id);
+					}}
+					onReveal={onRevealBrowserReference}
+				/>
 				<DesignPinTray pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
 				{images.length ||
 				unsupportedFiles.length ||
 				vscode ||
 				editorContext ||
 				terminalSelection?.text ||
-				(extensionTab && browserExtension) ? (
+				(extensionTabs.length && browserExtension) ? (
 					<div {...stylex.props(styles.attachments)} aria-label="Attachments">
 						{vscode && <VsCodeContextTray tray={vscode} />}
 						<EditorSelectionTray tray={editorContext} />
-						{extensionTab && browserExtension ? (
-							<ExtensionTabPill tab={visibleSharedSelection || processingSelection ? extensionTab : { ...extensionTab, selection: undefined }} extension={browserExtension} />
-						) : null}
+						{browserExtension && extensionTabs.map((tab) => {
+							const key = shared.captureKeys.get(tab.tabId);
+							const showSelection = key && !pendingSharedCaptureKeys.has(key);
+							return <ExtensionTabPill key={tab.tabId} tab={showSelection ? tab : { ...tab, selection: undefined }} extension={browserExtension} />;
+						})}
 						<AnimatePresence initial={false}>
 							{terminalSelection?.text ? (
 								<motion.div

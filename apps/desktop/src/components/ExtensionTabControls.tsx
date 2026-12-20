@@ -10,7 +10,7 @@ import { ApexButton, IconButton } from './ui'
 import * as stylex from '@stylexjs/stylex'
 
 const pillStyles = stylex.create({
-  root: { minWidth: 0, maxWidth: '100%', height: 28, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 3px 0 9px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 'var(--radius-md)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-subtle)', fontSize: 'var(--fs-meta)', flex: '0 1 auto' },
+  root: { minWidth: 0, maxWidth: 'min(100%, 420px)', height: 28, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 3px 0 9px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 'var(--radius-md)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-subtle)', fontSize: 'var(--fs-meta)', flex: '0 0 auto' },
   dot: { flex: '0 0 6px', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--success)' },
   pausedDot: { backgroundColor: 'var(--warning)' },
   label: { minWidth: 0, maxWidth: 220, overflow: 'hidden', color: 'var(--text)', fontWeight: 550, textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
@@ -133,7 +133,7 @@ export function ExtensionTabPill({ tab, extension }: { tab: AgentBrowserTabRecor
         {label}
       </span>
       {tabHost(tab) && tabHost(tab) !== label ? <span {...stylex.props(pillStyles.host)}>{tabHost(tab)}</span> : null}
-      <span {...stylex.props(pillStyles.state, paused && pillStyles.pausedState, tab.picking && pillStyles.selectingState)}>{tab.picking ? 'Selecting' : paused ? 'Paused' : 'Active'}</span>
+      <span {...stylex.props(pillStyles.state, paused && pillStyles.pausedState, tab.picking && pillStyles.selectingState)}>{tab.picking ? 'Selecting' : paused ? 'Paused' : tab.active ? 'Active' : 'Shared'}</span>
       {tab.selection ? (
         <span {...stylex.props(pillStyles.selection)} title={tab.selection.selector}>
           {selectionLabel(tab.selection)}

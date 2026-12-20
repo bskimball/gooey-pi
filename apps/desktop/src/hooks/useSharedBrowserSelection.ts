@@ -1,62 +1,111 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useRef, useState } from 'react'
+import { QueryClient, skipToken, useQueries } from '@tanstack/react-query'
+import { useSelector } from '@xstate/react'
+import { assign, createActor, setup } from 'xstate'
 import { createAnnotation } from '@/lib/browser-annotations'
-import type { AgentBrowserTabRecord, BrowserAnnotation, BrowserSourceResult, PromptImage } from '@/types/api'
+import type { AgentBrowserTabRecord, BrowserSourceResult } from '@/types/api'
 
-// Composer remounts on thread switches; delivery state must outlive that instance.
-const consumedCaptures = new Map<string, string>()
+const MAX_CONSUMED_CAPTURES = 200
+type ConsumedCaptures = Map<string, { error?: string }>
 
-export function useSharedBrowserSelection(tab: AgentBrowserTabRecord | undefined, cwd: string | undefined) {
-  const element = tab?.selection
-  const captureKey = tab && element ? JSON.stringify([cwd, tab.sessionFile, tab.tabId, element.captureId ?? [element.selector, element.rect]]) : ''
-  const [, setDeliveryRevision] = useState(0)
-  const [resolved, setResolved] = useState<{ key: string; source: BrowserSourceResult }>()
-  const [capture, setCapture] = useState<{ key: string; preview?: PromptImage; error?: string }>()
-  const [clearError, setClearError] = useState<{ key: string; error: string }>()
-  const { kind, path, line } = element?.sourceHint ?? {}
-  const hint = useMemo(() => kind && path ? { kind, path, ...(line === undefined ? {} : { line }) } : undefined, [kind, path, line])
-  const sourceKey = JSON.stringify([cwd, hint])
-  const active = Boolean(tab && element && captureKey !== consumedCaptures.get(tab.tabId))
-  const captureSelection = typeof window.apex?.browser?.captureSelection === 'function' ? window.apex.browser.captureSelection : undefined
-  useEffect(() => {
-    const resolveSource = window.apex?.app?.resolveBrowserSource
-    if (!hint || !cwd || !resolveSource) return
-    let cancelled = false
-    void resolveSource(cwd, hint)?.then((source) => { if (!cancelled) setResolved({ key: sourceKey, source }) }, () => {})
-    return () => { cancelled = true }
-  }, [hint, cwd, sourceKey])
-  useEffect(() => {
-    if (!active || !tab || !element) return
-    setClearError(undefined)
-    if (!captureSelection || element.preview) return
-    let cancelled = false
-    void captureSelection(tab.sessionFile, tab.tabId, tab.url, element.selector)?.then(
-      (preview) => { if (!cancelled) setCapture({ key: captureKey, preview }) },
-      (err: unknown) => { if (!cancelled) setCapture({ key: captureKey, error: err instanceof Error ? err.message : String(err) }) },
-    )
-    return () => { cancelled = true }
-  }, [active, captureKey, captureSelection, tab?.sessionFile, tab?.tabId, tab?.url, element?.selector, element?.preview])
-  const processing = Boolean(active && captureSelection && !element?.preview && capture?.key !== captureKey)
-  const preview = element?.preview ?? (capture?.key === captureKey ? capture.preview : undefined)
-  const annotation: BrowserAnnotation | undefined = active && !processing && tab && element ? {
-    ...createAnnotation({
-      comment: '',
-      tabId: tab.tabId,
-      element, pageUrl: tab.url, pageTitle: tab.title,
-      source: resolved?.key === sourceKey ? resolved.source : { kind: 'unknown', reason: 'No workspace-validated source location is available. Locate the owning code using the selector, classes, text, and reported component; do not infer a file path from the component name alone.' },
-    }, `shared-${tab.tabId}`, 0),
-    ...(preview ? { preview } : {}),
-  } : undefined
-  return {
-    annotation, processing, error: (capture?.key === captureKey && !element?.preview ? capture.error : undefined) ?? (clearError?.key === captureKey ? clearError.error : undefined),
-    captureKey: active ? captureKey : '',
-    consume: (target?: { tabId: string; sessionFile: string; captureKey: string; captureId?: string }) => {
-      const submitted = target ?? (tab && { tabId: tab.tabId, sessionFile: tab.sessionFile, captureKey, captureId: element?.captureId })
-      if (!submitted) return
-      consumedCaptures.set(submitted.tabId, submitted.captureKey)
-      setDeliveryRevision((revision) => revision + 1)
-      void window.apex?.browser?.clearSelection?.(submitted.sessionFile, submitted.tabId, submitted.captureId)?.catch(
-        (err: unknown) => setClearError({ key: submitted.captureKey, error: err instanceof Error ? err.message : String(err) }),
-      )
+type DeliveryEvent =
+  | { type: 'consume'; captureKey: string }
+  | { type: 'clearFailed'; captureKey: string; error: string }
+
+// Composer remounts on thread switches. A send can finish after its composer unmounts.
+const deliveryMachine = setup({
+  types: { context: {} as { consumedCaptures: ConsumedCaptures }, events: {} as DeliveryEvent },
+}).createMachine({
+  context: { consumedCaptures: new Map() },
+  on: {
+    consume: {
+      actions: assign({
+        consumedCaptures: ({ context, event }) => {
+          const next = new Map(context.consumedCaptures).set(event.captureKey, {})
+          if (next.size > MAX_CONSUMED_CAPTURES) next.delete(next.keys().next().value!)
+          return next
+        },
+      }),
     },
+    clearFailed: {
+      guard: ({ context, event }) => context.consumedCaptures.has(event.captureKey),
+      actions: assign({
+        consumedCaptures: ({ context, event }) => new Map(context.consumedCaptures).set(event.captureKey, { error: event.error }),
+      }),
+    },
+  },
+})
+const delivery = createActor(deliveryMachine).start()
+
+const unknownSource: BrowserSourceResult = {
+  kind: 'unknown',
+  reason: 'No workspace-validated source location is available. Locate the owning code using the selector, classes, text, and reported component; do not infer a file path from the component name alone.',
+}
+
+export function useSharedBrowserSelection(tabs: readonly AgentBrowserTabRecord[], cwd: string | undefined) {
+  const consumed = useSelector(delivery, (state) => state.context.consumedCaptures)
+  const captures = tabs.flatMap((tab) => {
+    const element = tab.selection
+    if (!element) return []
+    const captureKey = JSON.stringify([cwd, tab.sessionFile, tab.tabId, element.captureId ?? [element.selector, element.rect]])
+    return [{ tab, element, captureKey }]
+  })
+  const latest = useRef(captures)
+  latest.current = captures
+  const active = captures.filter(({ captureKey }) => !consumed.has(captureKey))
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: {
+    networkMode: 'always', staleTime: Infinity, gcTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  } } }))
+  const resolveSource = window.apex?.app?.resolveBrowserSource
+  const captureSelection = typeof window.apex?.browser?.captureSelection === 'function' ? window.apex.browser.captureSelection : undefined
+  const sources = useQueries({
+    queries: active.map(({ element, captureKey }) => ({
+      queryKey: ['source', captureKey, element.sourceHint],
+      enabled: Boolean(cwd && element.sourceHint && resolveSource),
+      queryFn: () => cwd && element.sourceHint && resolveSource ? resolveSource(cwd, element.sourceHint) : unknownSource,
+    })),
+  }, client)
+  const previews = useQueries({
+    queries: active.map(({ tab, element, captureKey }) => ({
+      queryKey: ['preview', captureKey, tab.url, element.selector],
+      queryFn: captureSelection && !element.preview ? () => captureSelection(tab.sessionFile, tab.tabId, tab.url, element.selector) : skipToken,
+    })),
+  }, client)
+
+  const errors: string[] = []
+  for (const { tab, captureKey } of captures) {
+    const error = consumed.get(captureKey)?.error
+    if (error) errors.push(`${tab.title || tab.url}: ${error}`)
+  }
+  const selections = active.flatMap(({ tab, element, captureKey }, index) => {
+    const result = previews[index]
+    if (captureSelection && !element.preview && result.isPending) return []
+    if (!element.preview && result.error) errors.push(`${tab.title || tab.url}: ${result.error instanceof Error ? result.error.message : String(result.error)}`)
+    const annotation = createAnnotation({
+      comment: '', tabId: tab.tabId, element, pageUrl: tab.url, pageTitle: tab.title,
+      source: sources[index].data ?? unknownSource, preview: element.preview ?? result.data,
+    }, `shared-${tab.tabId}`, 0)
+    return [{ tabId: tab.tabId, captureKey, annotation }]
+  })
+
+  function consume(tabId: string, captureKey?: string) {
+    // Use the render that initiated the send for the IPC target. A newer selection
+    // may already have been removed by the time the earlier send succeeds.
+    const target = active.find((item) => item.tab.tabId === tabId && (!captureKey || item.captureKey === captureKey))
+    if (!target || delivery.getSnapshot().context.consumedCaptures.has(target.captureKey)) return
+    const { tab, element } = target
+    delivery.send({ type: 'consume', captureKey: target.captureKey })
+    const current = latest.current.find((item) => item.tab.tabId === tabId)
+    if (current?.captureKey !== target.captureKey && (!element.captureId || !current?.element.captureId)) return
+    void window.apex?.browser?.clearSelection?.(tab.sessionFile, tabId, element.captureId)?.catch((error: unknown) => {
+      delivery.send({ type: 'clearFailed', captureKey: target.captureKey, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
+
+  return {
+    selections, consume,
+    processing: active.length !== selections.length,
+    error: errors.join(' ') || undefined,
+    captureKeys: new Map(active.map(({ tab, captureKey }) => [tab.tabId, captureKey])),
   }
 }
