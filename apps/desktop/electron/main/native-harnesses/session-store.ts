@@ -18,6 +18,7 @@ const recordSchema = Schema.Struct({
   bindings: Schema.optional(Schema.Struct({
     'codex-app-server': Schema.optional(bindingSchema),
     'antigravity-acp': Schema.optional(bindingSchema),
+    'claude-agent-sdk': Schema.optional(bindingSchema),
   } satisfies Record<NativeExternalEngineId, unknown>)),
   cwd: Schema.NonEmptyString,
   nativeSessionId: Schema.NonEmptyString,

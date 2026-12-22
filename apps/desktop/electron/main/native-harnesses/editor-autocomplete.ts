@@ -3,6 +3,7 @@ import * as S from 'effect/Schema'
 import { assign, createActor, fromPromise, setup, toPromise, type ActorRefFrom } from 'xstate'
 import {
   DEFAULT_EDITOR_AUTOCOMPLETE_MODELS,
+  isAutocompleteProvider,
   type ApexEventEnvelope,
   type AppSettings,
   type ComposerAutocompleteRequest,
@@ -47,6 +48,7 @@ export function resolveComposerAutocompleteModel(engine: NativeExternalEngineId,
 
 function configuredModel(engine: NativeExternalEngineId, settings: Pick<Settings, 'editorAutocompleteModels'>) {
   const { provider } = NATIVE_ENGINES[engine]
+  if (!isAutocompleteProvider(provider)) return null
   return settings.editorAutocompleteModels[provider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[provider]
 }
 
@@ -360,7 +362,8 @@ export class EditorAutocompleteService {
         },
       }
     }
-    engine satisfies 'antigravity-acp'
+    // Never hand one provider's draft to another.
+    if (engine !== 'antigravity-acp') throw new Error(`${NATIVE_ENGINES[engine].name} has no type-ahead`)
     const client = this.antigravity ??= this.options.getAntigravityClient?.(cwd, this.onEvent) ?? new AntigravityAcpClient({
       cwd, onEvent: this.onEvent, clientVersion: this.options.appVersion, autoApprove: false, requestTimeoutMs: OPEN_TIMEOUT_MS,
     })

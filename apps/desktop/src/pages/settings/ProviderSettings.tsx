@@ -138,7 +138,7 @@ export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnab
       <div className={`settings-group__heading ${stylex.props(settingsStyles.settingsGroupHeading).className ?? ""}`}><h2>{agentName} catalogue</h2><div className={`provider-heading-actions ${stylex.props(settingsStyles.providerHeadingActions).className ?? ""}`}>{catalog && disabledCount < providerCount ? <ApexButton disabled={Boolean(busyProvider)} onClick={() => void disableAll()}>Hide all</ApexButton> : null}{disabledCount ? <ApexButton disabled={Boolean(busyProvider)} onClick={() => void enableAll()}>Show all</ApexButton> : null}<IconButton xstyle={[workbenchStyles.button]} className="button button--icon" label="Refresh providers" disabled={Boolean(busyProvider)} onClick={() => void run('refresh', onRefresh)}><ArrowsClockwise size={13} /></IconButton></div></div>
       <div className={`provider-catalog-summary ${stylex.props(settingsStyles.providerCatalogSummary).className ?? ""}`}><strong>{catalog ? `${providerCount.toLocaleString()} providers · ${modelCount.toLocaleString()} models` : 'Loading provider catalogue…'}</strong>{catalog ? <small>{`${availableModelCount.toLocaleString()} ${availableModelCount === 1 ? 'model' : 'models'} available`}</small> : null}</div>
       <div {...stylex.props(settingsStyles.providerCredentials)}>
-        <small>{harness === 'native' ? 'Credentials managed by the Codex and Antigravity CLIs' : 'Credentials managed by the pi CLI'}</small>
+        <small>{harness === 'native' ? 'Credentials managed by the Codex, Antigravity and Claude CLIs' : 'Credentials managed by the pi CLI'}</small>
         <ApexButton compact variant="quiet" icon={<ArrowSquareOut size={12} />} onClick={onOpenDocs}>Credential setup</ApexButton>
       </div>
       {catalog?.warning ? <Banner xstyle={[settingsStyles.providerCatalogWarning]} status="warning" role="status" className="provider-catalog-warning" title={catalog.warning} /> : null}
@@ -233,7 +233,7 @@ export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnab
 
 const PROVIDERS_PAGE_INTROS: Record<HarnessId, string> = {
   pi: 'Choose which providers and models appear in the model picker.',
-  native: 'Choose which Codex and Antigravity providers and models appear in the Native model picker.',
+  native: 'Choose which Codex, Antigravity and Claude providers and models appear in the Native model picker.',
 }
 
 interface AutocompleteModelOption {
@@ -376,6 +376,13 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
             description="Ask Antigravity to suggest your next message as part of each reply. Applies to new and resumed threads. Press Tab to edit or Escape to dismiss."
             checked={settings.antigravityPromptPredictions}
             onChange={(antigravityPromptPredictions) => { void onUpdate({ antigravityPromptPredictions }) }}
+          />
+          <h2>Claude</h2>
+          <SettingsToggle
+            label="Prompt predictions"
+            description="Ask Claude to suggest your next message after each reply. Uses additional tokens. Applies to new and resumed threads. Press Tab to edit or Escape to dismiss."
+            checked={settings.claudePromptPredictions}
+            onChange={(claudePromptPredictions) => { void onUpdate({ claudePromptPredictions }) }}
           />
         </section>
       ) : null}

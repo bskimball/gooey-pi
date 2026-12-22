@@ -60,6 +60,22 @@ export const NATIVE_ENGINES = {
     promptSettlesAtTurnEnd: true,
     defersOverflow: true,
   },
+  'claude-agent-sdk': {
+    provider: 'claude',
+    name: 'Claude',
+    label: 'Claude Agent SDK',
+    // Follows the user's plan, which may not include every model.
+    defaultModel: 'default',
+    modelVendors: ['claude', 'anthropic'],
+    modelIds: /^(?:claude|opus|sonnet|haiku|fable)/,
+    alwaysFast: false,
+    goalCommand: false,
+    nativeComputerUse: false,
+    windowsPowerShell: false,
+    subagentTools: 'Agent/Task',
+    promptSettlesAtTurnEnd: false,
+    defersOverflow: false,
+  },
 } as const satisfies Record<NativeExternalEngineId, NativeEngineDescriptor>
 
 export type NativeProviderId = (typeof NATIVE_ENGINES)[NativeExternalEngineId]['provider']

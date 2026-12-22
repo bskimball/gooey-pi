@@ -32,12 +32,13 @@ describe('native engine table', () => {
     expect(NATIVE_EXTERNAL_ENGINE_IDS.map((engine) => [engine, NATIVE_ENGINES[engine].provider])).toEqual([
       ['codex-app-server', 'codex'],
       ['antigravity-acp', 'antigravity'],
+      ['claude-agent-sdk', 'claude'],
     ])
     expect(DEFAULT_NATIVE_ENGINE).toBe('codex-app-server')
   })
 
   it('never guesses an engine for unknown IDs', () => {
-    for (const value of [undefined, null, '', 'codex', 'openai/gpt-6.3-astra', 'claude/opus', 'claude:1', 'native://claude/1', 'toString/x']) {
+    for (const value of [undefined, null, '', 'codex', 'openai/gpt-6.3-astra', 'cursor/auto', 'cursor:1', 'native://cursor/1', 'toString/x']) {
       expect(nativeEngineForModelKey(value)).toBeUndefined()
       expect(nativeEngineForRuntimeId(value)).toBeUndefined()
       expect(nativeEngineForSessionFile(value)).toBeUndefined()

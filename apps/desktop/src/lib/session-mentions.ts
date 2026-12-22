@@ -75,7 +75,7 @@ export function splitSessionRouting(value: string): SessionRoutingSplit {
 
 // Match the native store's canonical, single encodeURIComponent path segment.
 function isNativeSessionId(id: string): boolean {
-  const match = /^native:\/\/(?:codex|antigravity)\/([^/?#]+)$/.exec(id)
+  const match = /^native:\/\/(?:codex|antigravity|claude)\/([^/?#]+)$/.exec(id)
   if (!match) return false
   try {
     return encodeURIComponent(decodeURIComponent(match[1])) === match[1]

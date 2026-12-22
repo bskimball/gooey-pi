@@ -1830,6 +1830,7 @@ export const Composer = memo(function Composer({
 										}}
 									/>
 									<NativePermissionToggle
+										model={model}
 										mode={effectivePermissionMode}
 										disabled={Boolean(disabled || loading)}
 										onToggle={handlePermissionModeChange}

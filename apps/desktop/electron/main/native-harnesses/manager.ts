@@ -26,6 +26,7 @@ import type {
 } from 'apex-core/types/api'
 import { hydrateAntigravitySpilledOutputs, type AntigravityAcpClient } from './antigravity-acp'
 import { AntigravityDriver } from './antigravity-driver'
+import { ClaudeDriver, type ClaudeDriverOptions } from './claude-driver'
 import type { CodexAppServerClient } from './codex-app-server'
 import { CodexDriver } from './codex-driver'
 import { engineStatus, probeExecutable, type EngineDriverHost, type NativeEngineDriver } from './engine-driver'
@@ -79,6 +80,7 @@ export interface NativeHarnessManagerOptions {
   codexBackgroundCompaction?: () => boolean
   codexPromptPredictions?: () => boolean
   antigravityPromptPredictions?: () => boolean
+  claudePromptPredictions?: () => boolean
   /** Defaults to Full access, matching the native composer. */
   codexApprovalPolicy?: 'never' | 'on-request'
   /** Optional ceiling on the sandbox selected by the session permission mode. */
@@ -89,6 +91,8 @@ export interface NativeHarnessManagerOptions {
   antigravityClient?: AntigravityAcpClient
   resolveCodex?: () => string
   resolveAntigravity?: () => string
+  resolveClaude?: () => string
+  loadClaudeSdk?: ClaudeDriverOptions['loadSdk']
   resolveBundledSkills?: (cwd: string) => Promise<readonly NativeBundledSkillPromptEntry[]>
 }
 
@@ -204,6 +208,12 @@ export class NativeHarnessManager {
         autoApprove: options.antigravityAutoApprove,
         client: options.antigravityClient,
         resolve: options.resolveAntigravity,
+      }, host),
+      'claude-agent-sdk': new ClaudeDriver({
+        version: this.appVersion,
+        promptPredictions: options.claudePromptPredictions,
+        resolve: options.resolveClaude,
+        loadSdk: options.loadClaudeSdk,
       }, host),
     }
   }
@@ -623,6 +633,7 @@ export class NativeHarnessManager {
       engines: {
         'codex-app-server': engineStatus('codex-app-server', this.drivers['codex-app-server']),
         'antigravity-acp': engineStatus('antigravity-acp', this.drivers['antigravity-acp']),
+        'claude-agent-sdk': engineStatus('claude-agent-sdk', this.drivers['claude-agent-sdk']),
       },
     }
   }
@@ -706,6 +717,7 @@ export class NativeHarnessManager {
     const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
     const launch = (sessionId?: string) => driver.start({
       cwd, sessionId, model, thinking, fast: options.fast, permissionMode, instructions, tenant,
+      hubServers: mcpServers?.map(({ id }) => id),
       isSubagent: Boolean(isSubagent), predictions: !isSubagent && !coordinator, parentTurnId: options.parentTurnId,
       parentBackendId: parentRuntimeId && (this.projections.get(parentRuntimeId)?.backendId ?? parentRuntimeId),
     })
@@ -969,6 +981,8 @@ export class NativeHarnessManager {
       ]
       const engine = nativeEngineForRuntimeId(runtimeId)
       if (engine && NATIVE_ENGINES[engine].goalCommand) commands.push({ name: 'goal', description: `Set an autonomous goal objective for ${NATIVE_ENGINES[engine].name}` })
+      const own = engine ? this.drivers[engine].commands?.(this.projections.get(runtimeId)?.backendId ?? runtimeId) ?? [] : []
+      commands.push(...own.filter(({ name }) => !commands.some((command) => command.name === name)))
       return { type: 'response', command: 'get_commands', success: true, data: { commands: commands.map(command => ({ ...command, source: 'runtime' })) } }
     }
     if (commandType === 'get_state') {

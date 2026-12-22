@@ -24,6 +24,8 @@ export interface EngineLaunch {
   /** False for sub-agents and coordinators, which have no composer to predict for. */
   predictions: boolean
   tenant: ReturnType<ApexNativeMcpBridge['registerTenant']>
+  /** MCP servers the Apex hub offers, for engines that would also load them from their own config. */
+  hubServers?: readonly string[]
   parentTurnId?: string
   parentBackendId?: string
 }
@@ -73,6 +75,8 @@ export interface NativeEngineDriver {
   /** Backend history, for engines that can replay it. */
   readThread?(sessionId: string, cwd?: string): Promise<TranscriptMessage[]>
   computerUse?(backendId: string): Promise<NativeComputerUse>
+  /** Slash commands the engine runs itself, beyond the ones Apex provides. */
+  commands?(backendId: string): ReadonlyArray<{ name: string; description: string }>
   dispose(): Promise<void>
 }
 

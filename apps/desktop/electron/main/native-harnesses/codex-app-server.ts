@@ -168,7 +168,7 @@ function isSubagentThreadSummary(row: typeof threadSummary.Type): boolean {
   return false
 }
 const decodeSummary = S.decodeUnknownOption(threadSummary)
-const readOnlyApex = new Set([
+export const readOnlyApex: ReadonlySet<string> = new Set([
   'apex_read_thread', 'apex_mcp_list_servers', 'apex_mcp_search', 'apex_mcp_describe',
   'apex_task_status', 'apex_task_wait', 'apex_orchestrator_capabilities',
   'apex_editor_context', 'apex_editor_read', 'apex_editor_diagnostics', 'apex_git_status', 'apex_git_diff',

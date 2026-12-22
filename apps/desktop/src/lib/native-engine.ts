@@ -26,4 +26,5 @@ export function nativeEngineLabel(modelKey?: string | null) {
 export const PROMPT_PREDICTION_SETTINGS = {
   'codex-app-server': 'codexPromptPredictions',
   'antigravity-acp': 'antigravityPromptPredictions',
+  'claude-agent-sdk': 'claudePromptPredictions',
 } as const satisfies Record<NativeExternalEngineId, keyof AppSettings>

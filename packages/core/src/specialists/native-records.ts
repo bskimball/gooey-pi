@@ -114,6 +114,7 @@ function deriveDelegatedAgentName(
       lower === 'agent'
       || lower === 'codex'
       || lower === 'antigravity'
+      || lower === 'claude'
       || (codename !== undefined && lower === codename.toLowerCase())
     if (!isGenericModelName) return cleanedRole
     if (codename) return `Agent · ${codename}`
@@ -133,6 +134,7 @@ function deriveDelegatedAgentName(
   for (const hint of hints) {
     if (hint === 'antigravity' || hint.startsWith('antigravity/') || hint.includes('gemini')) return 'Agent · Antigravity'
     if (hint === 'codex' || hint.startsWith('codex/') || hint.includes('codex') || hint.includes('gpt-')) return 'Agent · Codex'
+    if (hint === 'claude' || hint.includes('claude')) return 'Agent · Claude'
   }
   return 'Agent'
 }

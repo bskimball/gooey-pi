@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ApexEventEnvelope } from 'apex-core/types/api'
+import type { ApexEventEnvelope, NativeExternalEngineId } from 'apex-core/types/api'
 import type { AntigravityAcpClient, AntigravityStartSessionOptions } from '../../apps/desktop/electron/main/native-harnesses/antigravity-acp'
 import type { CodexAppServerClient, ThreadOptions } from '../../apps/desktop/electron/main/native-harnesses/codex-app-server'
 import { NativeHarnessManager } from '../../apps/desktop/electron/main/native-harnesses/manager'
@@ -57,7 +57,7 @@ async function setup() {
   await bridge.start()
   cleanup.push(() => registry.dispose(), () => bridge.close())
   let tenantId = 0
-  const tenant = (engine: 'codex-app-server' | 'antigravity-acp' = 'codex-app-server') => {
+  const tenant = (engine: NativeExternalEngineId = 'codex-app-server') => {
     const { url, token } = bridge.registerTenant({ cwd, engine, runtimeId: 'codex:one', threadFile: `native://codex/${++tenantId}` })
     return rpc(url, `Bearer ${token}`)
   }
@@ -361,7 +361,7 @@ it.each(['abort', 'stop'])('starts a Codex child without nested tools and cascad
 })
 
   it('resolves shorthand model names to the exact catalog key, normalizes thinking, and rejects wrong-provider guesses', async () => {
-  const startChild = vi.fn(async ({ engine, model, thinking }: { engine: 'codex-app-server' | 'antigravity-acp'; model?: string; thinking?: string }) => ({
+  const startChild = vi.fn(async ({ engine, model, thinking }: { engine: NativeExternalEngineId; model?: string; thinking?: string }) => ({
     runtimeId: `${engine === 'codex-app-server' ? 'codex' : 'antigravity'}:child`,
     harness: 'native' as const,
     engine,

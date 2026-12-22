@@ -100,7 +100,7 @@ export type RuntimeHarnessId = (typeof HARNESS_IDS)[number]
 export type HarnessId = RuntimeHarnessId
 
 /** Described in `native-engines.ts`. Order is the order engines are listed and probed in. */
-export const NATIVE_EXTERNAL_ENGINE_IDS = ['codex-app-server', 'antigravity-acp'] as const
+export const NATIVE_EXTERNAL_ENGINE_IDS = ['codex-app-server', 'antigravity-acp', 'claude-agent-sdk'] as const
 export const NATIVE_ENGINE_IDS = ['pi', ...NATIVE_EXTERNAL_ENGINE_IDS] as const
 export type NativeEngineId = (typeof NATIVE_ENGINE_IDS)[number]
 export type NativeExternalEngineId = Exclude<NativeEngineId, 'pi'>
@@ -754,6 +754,7 @@ export interface AppSettings {
   codexBackgroundCompaction: boolean
   codexPromptPredictions: boolean
   antigravityPromptPredictions: boolean
+  claudePromptPredictions: boolean
   /** Inline ghost-text type-ahead in Apex's built-in Inspector code editor. */
   editorAutocomplete: boolean
   /** Suggest continuations at the end of a Composer draft. */
@@ -1374,6 +1375,10 @@ export const DEFAULT_EDITOR_AUTOCOMPLETE_MODELS: Readonly<EditorAutocompleteMode
   codex: 'codex/gpt-6.1-terra',
   antigravity: 'antigravity/gemini-helium',
 }
+
+/** Engines without an entry have no type-ahead. */
+export const isAutocompleteProvider = (provider: string): provider is keyof EditorAutocompleteModels =>
+  Object.hasOwn(DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, provider)
 
 export interface ComposerAutocompleteContextTurn {
   role: 'user' | 'assistant'

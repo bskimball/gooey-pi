@@ -24,7 +24,7 @@ import { usePluginOperation } from './pluginOperationMachine'
 
 const MCP_STDIO_HELP: Record<HarnessId, string> = {
   pi: 'Pi starts this stdio MCP server through the pi-mcp-adapter extension (pi install npm:pi-mcp-adapter) in each new session.',
-  native: 'Native harnesses load MCP servers configured in Codex or Antigravity.',
+  native: 'Native harnesses load MCP servers configured in Codex, Antigravity or Claude Code.',
 }
 
 type DirectoryTab = 'plugins' | 'skills'

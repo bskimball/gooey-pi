@@ -62,8 +62,8 @@ export interface NativeMcpServices {
 export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
 type TenantScope = NativeMcpTenant
 const DEFAULT_WAIT_SEC = 300
-// Antigravity's MCP client aborts tool calls after 3 minutes; Codex is configured below with tool_timeout_sec: 900.
-const MAX_BLOCKING_WAIT_SEC: Record<NativeMcpTenant['engine'], number> = { 'antigravity-acp': 150, 'codex-app-server': 840 }
+// Antigravity's MCP client aborts tool calls after 3 minutes; Codex and Claude are configured for 900 seconds.
+const MAX_BLOCKING_WAIT_SEC: Record<NativeMcpTenant['engine'], number> = { 'antigravity-acp': 150, 'codex-app-server': 840, 'claude-agent-sdk': 840 }
 const MAX_BODY = 4 * 1024 * 1024
 const MAX_TEXT = 64 * 1024
 const object = Schema.Record(Schema.String, Schema.Unknown)

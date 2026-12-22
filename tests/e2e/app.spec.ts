@@ -498,6 +498,7 @@ function hermeticEnvironment(home: string, piExecutable: string, cuaExecutable: 
     APEX_E2E_HIDE_WINDOWS: '1',
     PI_BINARY: piExecutable,
     CUA_DRIVER_PATH: cuaExecutable,
+    APEX_CLAUDE_BIN: join(home, 'claude-is-not-installed'),
   }
   for (const key of ['USER', 'LOGNAME', '__CF_USER_TEXT_ENCODING', 'DISPLAY', 'XAUTHORITY', 'SystemRoot', 'ComSpec']) if (process.env[key]) env[key] = process.env[key]
   return env

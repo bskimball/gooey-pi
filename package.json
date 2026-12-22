@@ -1,6 +1,6 @@
 {
 	"name": "gooeypi",
-	"version": "1.2.38",
+	"version": "1.2.39",
 	"private": true,
 	"workspaces": [
 		"apps/*",
@@ -69,6 +69,7 @@
 		"extract-zip": "npm:@electron-internal/extract-zip@1.0.5"
 	},
 	"devDependencies": {
+		"@anthropic-ai/claude-agent-sdk": "0.3.355",
 		"@astryxdesign/core": "^0.7.14",
 		"@codemirror/autocomplete": "^6.20.4",
 		"@codemirror/commands": "^6.11.2",

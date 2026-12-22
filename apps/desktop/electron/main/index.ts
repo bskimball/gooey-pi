@@ -1350,6 +1350,7 @@ async function bootstrap(): Promise<void> {
 		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
 		codexPromptPredictions: () => stateStore.getSettings().codexPromptPredictions,
 		antigravityPromptPredictions: () => stateStore.getSettings().antigravityPromptPredictions,
+		claudePromptPredictions: () => stateStore.getSettings().claudePromptPredictions,
 		authorizeCwd,
 		git,
 		mcpServices: {

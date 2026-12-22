@@ -7,7 +7,7 @@ import { lazy, Suspense, useCallback, useContext, useId, useEffect, useLayoutEff
 import { useStableCallback } from '@/hooks/useStableCallback'
 import { EDITOR_SELECTION_MAX_CHARS, type EditorSelectionContext } from '@/lib/editor-context'
 import { EXCERPT_LIMIT, useTaskWorkflowContext } from '@/lib/task-context'
-import { DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, type EditorAutocompleteModels, type EditorBridgeState, type HarnessId, type NativeExternalEngineId, type ProjectRecord } from '@/types/api'
+import { DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, isAutocompleteProvider, type EditorAutocompleteModels, type EditorBridgeState, type HarnessId, type NativeExternalEngineId, type ProjectRecord } from '@/types/api'
 import { InspectorWindowContext } from '../InspectorWindow'
 import { Code, DotsThree, FileCode, MagicWand } from '../icons'
 import { EditorFileSwitcher, VsCodeFiles, type LiveFiles } from './EditorFileSwitcher'
@@ -313,13 +313,14 @@ function FileEditor({
     }
     sendDiagnostics({ type: 'SCHEDULE', root: file.root, path: file.path, harness: file.harness })
   }, [diagnosticsReady, file.root, file.path, file.harness, revision, saveCount, linkedUpdatedAt, sendDiagnostics])
-  const autocompleteEnabled = editorAutocompleteEnabled ?? true
   const autocompleteEngine: NativeExternalEngineId = editorAutocompleteEngine ?? DEFAULT_NATIVE_ENGINE
   const autocompleteModels = editorAutocompleteModels ?? DEFAULT_EDITOR_AUTOCOMPLETE_MODELS
   const { name: engineLabel, provider: autocompleteProvider } = NATIVE_ENGINES[autocompleteEngine]
-  const configuredModelKey = autocompleteModels[autocompleteProvider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[autocompleteProvider]
+  const autocompleteSupported = isAutocompleteProvider(autocompleteProvider)
+  const autocompleteEnabled = autocompleteSupported && (editorAutocompleteEnabled ?? true)
+  const configuredModelKey = autocompleteSupported ? autocompleteModels[autocompleteProvider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[autocompleteProvider] : ''
   const modelShortName = autocompleteModelShortName(configuredModelKey)
-  const autocompleteTitle = autocompleteEnabled ? `Type-ahead on (${engineLabel} · ${modelShortName}). Click to pause.` : `Enable type-ahead (${engineLabel} · ${modelShortName})`
+  const autocompleteTitle = !autocompleteSupported ? `Type-ahead isn't available with ${engineLabel}` : autocompleteEnabled ? `Type-ahead on (${engineLabel} · ${modelShortName}). Click to pause.` : `Enable type-ahead (${engineLabel} · ${modelShortName})`
   const autocomplete = useMemo<CodeEditorAutocomplete>(
     () => ({
       enabled: autocompleteEnabled && !readOnly,

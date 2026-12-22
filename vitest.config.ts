@@ -18,6 +18,8 @@ export default defineConfig({
     include: ['tests/**/*.test.{ts,tsx}'],
     // Vitest 5 defaults clearMocks to true; suites assert on import-time mock calls.
     clearMocks: false,
+    // Unit tests must not find the developer's own Claude Code, or list its conversations.
+    env: { APEX_CLAUDE_BIN: 'claude-is-not-installed-in-tests' },
     coverage: {
       provider: 'v8',
       include: coverageInventory.includePatterns,

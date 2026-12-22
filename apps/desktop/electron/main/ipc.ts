@@ -1003,6 +1003,7 @@ export function registerIpc(
 				engines: {
 					"codex-app-server": engineStatus("codex-app-server"),
 					"antigravity-acp": engineStatus("antigravity-acp"),
+					"claude-agent-sdk": engineStatus("claude-agent-sdk"),
 				},
 			};
 		}

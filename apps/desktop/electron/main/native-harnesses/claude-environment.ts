@@ -1,0 +1,85 @@
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join, relative } from 'node:path'
+import * as S from 'effect/Schema'
+import type { SettingSource } from '@anthropic-ai/claude-agent-sdk'
+
+interface ClaudeLookupOptions {
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  homeDir?: string
+  cwd?: string
+}
+
+/** Markers of an enclosing Claude Code session. User configuration such as CLAUDE_CODE_USE_BEDROCK must survive. */
+const INHERITED_SESSION = /^(?:CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|ELECTRON_RUN_AS_NODE|CLAUDE_AGENT_SDK.*|CLAUDE_CODE_(?:ENTRYPOINT|EXECPATH|SSE_PORT|CHILD_.*|SESSION_.*|MESSAGING_.*|STARTER_.*))$/
+
+export function claudeEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && !INHERITED_SESSION.test(entry[0])))
+}
+
+function isInside(root: string, candidate: string): boolean {
+  const path = relative(root, candidate)
+  return path === '' || (!path.startsWith('..') && !isAbsolute(path))
+}
+
+/** npm and WinGet put a .cmd shim on PATH, which the SDK cannot spawn. The native binary sits next to it. */
+const WINDOWS_PACKAGES = [
+  ['node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'],
+  ['..', 'Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe', 'claude.exe'],
+]
+
+/** Finds the user's own Claude Code install. Apex never bundles or downloads one. */
+export function resolveClaudeExecutable(options: ClaudeLookupOptions = {}): string {
+  const env = options.env ?? process.env
+  const windows = (options.platform ?? process.platform) === 'win32'
+  const name = windows ? 'claude.exe' : 'claude'
+  const explicit = env.APEX_CLAUDE_BIN?.trim()
+  const directories = [
+    join(options.homeDir ?? homedir(), '.local', 'bin'),
+    ...(env.PATH ?? env.Path ?? '').split(delimiter).map((entry) => entry.trim()).filter((entry) => entry && isAbsolute(entry)),
+  ]
+  const candidates = explicit ? [explicit] : directories.flatMap((directory) => [
+    join(directory, name),
+    ...(windows ? WINDOWS_PACKAGES.map((segments) => join(directory, ...segments)) : []),
+  ])
+  let workspace: string | undefined
+  try { workspace = realpathSync(options.cwd ?? process.cwd()) } catch { /* An unreadable cwd cannot contain the binary. */ }
+  for (const candidate of candidates) {
+    if (!isAbsolute(candidate)) continue
+    try {
+      const resolved = realpathSync(candidate)
+      if (windows && !resolved.toLowerCase().endsWith('.exe')) continue
+      if ((workspace && isInside(workspace, resolved)) || !statSync(resolved).isFile()) continue
+      accessSync(resolved, constants.X_OK)
+      return resolved
+    } catch { /* Missing or not executable. */ }
+  }
+  throw new Error('Claude Code was not found. Install it, run `claude auth login`, or set APEX_CLAUDE_BIN to its absolute path.')
+}
+
+const decodeTrust = S.decodeUnknownOption(S.fromJsonString(S.Struct({
+  projects: S.optional(S.Record(S.String, S.Struct({ hasTrustDialogAccepted: S.optional(S.Boolean) }))),
+})))
+
+/**
+ * A folder's own settings can run hooks and pre-approve tools, so they load only where the user has
+ * already accepted Claude Code's trust prompt. The user's own settings always load.
+ */
+export function claudeSettingSources(cwd: string, options: ClaudeLookupOptions = {}): SettingSource[] {
+  const env = options.env ?? process.env
+  const windows = (options.platform ?? process.platform) === 'win32'
+  const key = (path: string) => {
+    const normalized = path.replaceAll('\\', '/').replace(/(.)\/+$/, '$1')
+    return windows ? normalized.toLowerCase() : normalized
+  }
+  let contents = ''
+  try { contents = readFileSync(join(env.CLAUDE_CONFIG_DIR?.trim() || options.homeDir || homedir(), '.claude.json'), 'utf8') } catch { /* Claude Code has never run. */ }
+  const decoded = decodeTrust(contents)
+  const projects = decoded._tag === 'Some' ? decoded.value.projects ?? {} : {}
+  const trusted = new Set(Object.entries(projects).filter(([, project]) => project.hasTrustDialogAccepted).map(([path]) => key(path)))
+  for (let path = cwd; ; path = dirname(path)) {
+    if (trusted.has(key(path))) return ['user', 'project', 'local']
+    if (dirname(path) === path) return ['user']
+  }
+}

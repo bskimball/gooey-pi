@@ -57,17 +57,21 @@ export function NativeEngineDockChip({ model, onClick }: { model?: string; onCli
 
 export function NativePermissionToggle({
   mode = 'full',
+  model,
   disabled = false,
   platform,
   onToggle,
 }: {
   mode?: NativePermissionMode
+  model?: string
   disabled?: boolean
   platform?: NodeJS.Platform
   onToggle(next: NativePermissionMode): void
 }) {
   const isSupervised = mode === 'supervised'
   const label = isSupervised ? 'Supervised' : 'Full access'
+  // Claude loads the user's own settings, whose allow rules are applied before Apex is asked.
+  const ownRules = engineForModelKey(model) === 'claude-agent-sdk' ? ', except those your Claude Code settings already allow' : ''
   const nextMode: NativePermissionMode = isSupervised ? 'full' : 'supervised'
   const resolvedPlatform = platform ?? detectRendererPlatform()
   const shortcut = `${shortcutLabel(resolvedPlatform, ['Primary', 'Shift'])}${resolvedPlatform === 'darwin' ? '' : '+'}A`
@@ -80,7 +84,7 @@ export function NativePermissionToggle({
       label={`Permission mode: ${label}`}
       title={
         isSupervised
-          ? `Supervised — asks before running actions (${shortcut} to switch)`
+          ? `Supervised — asks before running actions${ownRules} (${shortcut} to switch)`
           : `Full access — runs actions autonomously (${shortcut} to switch)`
       }
       icon={

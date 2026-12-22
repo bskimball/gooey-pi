@@ -42,6 +42,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   codexBackgroundCompaction: true,
   codexPromptPredictions: false,
   antigravityPromptPredictions: false,
+  claudePromptPredictions: false,
   editorAutocomplete: true,
   composerAutocomplete: true,
   editorAutocompleteModels: { ...DEFAULT_EDITOR_AUTOCOMPLETE_MODELS },

@@ -6,6 +6,7 @@ import { findHarnessExecutable, processFailureReason, runProcess, type Executabl
 import type { JsonStateStore } from './store'
 import { resolveCodexExecutable } from './native-harnesses/codex-app-server'
 import { resolveAgyExecutable } from './native-harnesses/antigravity-acp'
+import { resolveClaudeExecutable } from './native-harnesses/claude-environment'
 
 type RuntimePaths = { pi: string; native?: string }
 type HarnessProblem = NonNullable<HarnessStatus['problem']>
@@ -62,6 +63,7 @@ const emptyStatuses = (): Record<HarnessId, HarnessStatus> => ({
 const nativeExecutables: Record<NativeExternalEngineId, () => string> = {
   'codex-app-server': resolveCodexExecutable,
   'antigravity-acp': resolveAgyExecutable,
+  'claude-agent-sdk': () => resolveClaudeExecutable(),
 }
 
 function detectNative(): HarnessStatus {

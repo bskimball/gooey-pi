@@ -120,6 +120,7 @@ export class SettingsService {
       codexBackgroundCompaction: (value) => requireBoolean(value, 'codexBackgroundCompaction'),
       codexPromptPredictions: (value) => requireBoolean(value, 'codexPromptPredictions'),
       antigravityPromptPredictions: (value) => requireBoolean(value, 'antigravityPromptPredictions'),
+      claudePromptPredictions: (value) => requireBoolean(value, 'claudePromptPredictions'),
       composerAutocomplete: (value) => requireBoolean(value, 'composerAutocomplete'),
       editorAutocomplete: (value) => requireBoolean(value, 'editorAutocomplete'),
       editorFormatOnSave: (value) => requireBoolean(value, 'editorFormatOnSave'),
