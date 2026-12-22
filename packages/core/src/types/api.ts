@@ -1369,16 +1369,14 @@ export interface EditorBridgeState {
 export interface EditorAutocompleteModels {
   codex: string
   antigravity: string
+  claude: string
 }
 
 export const DEFAULT_EDITOR_AUTOCOMPLETE_MODELS: Readonly<EditorAutocompleteModels> = {
   codex: 'codex/gpt-6.1-terra',
   antigravity: 'antigravity/gemini-helium',
+  claude: 'claude/haiku',
 }
-
-/** Engines without an entry have no type-ahead. */
-export const isAutocompleteProvider = (provider: string): provider is keyof EditorAutocompleteModels =>
-  Object.hasOwn(DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, provider)
 
 export interface ComposerAutocompleteContextTurn {
   role: 'user' | 'assistant'

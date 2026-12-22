@@ -243,7 +243,7 @@ interface AutocompleteModelOption {
 
 function autocompleteModelOptions(
   catalog: ApexModelCatalog | null,
-  providerId: 'codex' | 'antigravity',
+  providerId: keyof typeof DEFAULT_EDITOR_AUTOCOMPLETE_MODELS,
   currentValue: string,
   fallback: string,
 ): AutocompleteModelOption[] {
@@ -352,6 +352,10 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
     () => autocompleteModelOptions(props.catalog, 'antigravity', models.antigravity, DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity),
     [props.catalog, models.antigravity],
   )
+  const claudeAutocompleteOptions = useMemo(
+    () => autocompleteModelOptions(props.catalog, 'claude', models.claude, DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.claude),
+    [props.catalog, models.claude],
+  )
   return (
     <>
       <header><h1>Providers</h1><p>{PROVIDERS_PAGE_INTROS[props.harness ?? 'pi']}</p></header>
@@ -436,6 +440,23 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
               editorAutocompleteModels: {
                 ...models,
                 antigravity: antigravity.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity,
+              },
+            })
+          }}
+        />
+        <EditorAutocompleteModelRow
+          id="editor-autocomplete-claude-model"
+          label="Claude type-ahead model"
+          description="Fast model used for Editor and Composer suggestions when Claude is active."
+          value={models.claude}
+          fallback={DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.claude}
+          disabled={!settings.editorAutocomplete && !settings.composerAutocomplete}
+          options={claudeAutocompleteOptions}
+          onCommit={(claude) => {
+            void onUpdate({
+              editorAutocompleteModels: {
+                ...models,
+                claude: claude.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.claude,
               },
             })
           }}

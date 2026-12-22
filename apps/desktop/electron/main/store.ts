@@ -323,7 +323,7 @@ function parseSettings(value: unknown): AppSettings {
   if (!isRecord(value)) return defaults
   const editorAutocompleteModels = defaults.editorAutocompleteModels
   if (isRecord(value.editorAutocompleteModels)) {
-    for (const provider of ['codex', 'antigravity'] as const) {
+    for (const provider of ['codex', 'antigravity', 'claude'] as const) {
       const model = decodeCompletionModel(value.editorAutocompleteModels[provider])
       if (model._tag === 'Some') editorAutocompleteModels[provider] = model.value
     }

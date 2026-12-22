@@ -23,7 +23,7 @@ const composer = { requestId: request.requestId, engine: request.engine, cwd: re
 const late = { runtimeId: 'late', cwd: request.cwd, harness: 'native', isStreaming: false } as const
 
 function fixture() {
-  const settings = { editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }
+  const settings = { editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '', claude: '' } }
   let sink: (envelope: ApexEventEnvelope) => void
   let count = 0
   const runtime = (provider: string): RuntimeInfo => ({
@@ -63,18 +63,32 @@ afterEach(() => vi.useRealTimers())
 
 describe('editor autocomplete', () => {
   it('removes the longest overlap across repeating prefixes and suffixes', () => {
-    expect(cleanCompletionText('ababacXababa', 'ababab', 'ababac')).toBe('acX')
-    expect(cleanCompletionText('a'.repeat(3999) + 'b', 'a'.repeat(4000), '')).toBe('b')
+    expect(cleanCompletionText('(.(.(;X(.(.(', '(.(.(.', '(.(.(;')).toBe('(;X')
+    expect(cleanCompletionText('-'.repeat(3999) + 'b', '-'.repeat(4000), '')).toBe('b')
     expect(cleanCompletionText('😀ok😀', 'x😀', '😀y')).toBe('ok')
+  })
+
+  it('ignores overlaps that start inside a word', () => {
+    expect(cleanCompletionText('n % 2 === 0', '  return ', '')).toBe('n % 2 === 0')
+    expect(cleanCompletionText('o()', 'const x = fo', '')).toBe('o()')
+    expect(cleanCompletionText('return n', '  return ', '')).toBe('n')
+    expect(cleanCompletionText('log(x)', 'console.lo', '')).toBe('g(x)')
+    expect(cleanCompletionText('Name()', 'getUserNa', '')).toBe('me()')
+    // Falls back to the shorter overlap when the longest one splits a word.
+    expect(cleanCompletionText('a a b', 'xa a ', '')).toBe('a b')
+    expect(cleanCompletionText('values', '', 's.length')).toBe('value')
+    expect(cleanComposerCompletionText('a quick check', 'Test via ')).toBe('a quick check')
   })
 
   it('uses the configured model keys, provider defaults and opt-out', async () => {
     const { service, settings, options } = fixture()
     expect(resolveAutocompleteModel('codex-app-server', settings)).toBe('codex/gpt-6.1-terra')
     expect(resolveAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/gemini-helium')
-    settings.editorAutocompleteModels = { codex: 'codex/foo', antigravity: 'antigravity/bar' }
+    expect(resolveAutocompleteModel('claude-agent-sdk', settings)).toBe('claude/haiku')
+    settings.editorAutocompleteModels = { codex: 'codex/foo', antigravity: 'antigravity/bar', claude: 'claude/sonnet' }
     expect(resolveAutocompleteModel('codex-app-server', settings)).toBe('codex/foo')
     expect(resolveAutocompleteModel('antigravity-acp', settings)).toBe('antigravity/bar')
+    expect(resolveAutocompleteModel('claude-agent-sdk', settings)).toBe('claude/sonnet')
     settings.editorAutocomplete = false
     expect(resolveAutocompleteModel(request.engine, settings)).toBeNull()
     expect(await service.complete(request)).toBeNull()

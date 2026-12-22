@@ -33,24 +33,24 @@ describe('SettingsService.update', () => {
     expect(service.get()).toMatchObject({
       editorAutocomplete: true,
       composerAutocomplete: true,
-      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'antigravity/gemini-helium' },
+      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'antigravity/gemini-helium', claude: 'claude/haiku' },
     })
     await service.update({
       editorAutocomplete: false,
       composerAutocomplete: false,
-      editorAutocompleteModels: { codex: '  codex/custom ', antigravity: 'antigravity/custom ' },
+      editorAutocompleteModels: { codex: '  codex/custom ', antigravity: 'antigravity/custom ', claude: ' claude/sonnet' },
     })
     const path = join(dirs.at(-1)!, 'state.json')
     expect(new JsonStateStore(path).getSettings()).toMatchObject({
       editorAutocomplete: false,
       composerAutocomplete: false,
-      editorAutocompleteModels: { codex: 'codex/custom', antigravity: 'antigravity/custom' },
+      editorAutocompleteModels: { codex: 'codex/custom', antigravity: 'antigravity/custom', claude: 'claude/sonnet' },
     })
     writeFileSync(path, JSON.stringify({ version: 4, settings: { editorAutocompleteModels: { codex: ' ', antigravity: ' custom ' } } }))
     expect(new JsonStateStore(path).getSettings()).toMatchObject({
       editorAutocomplete: true,
       composerAutocomplete: true,
-      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'custom' },
+      editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'custom', claude: 'claude/haiku' },
     })
   })
 
@@ -58,8 +58,8 @@ describe('SettingsService.update', () => {
     const service = makeService()
     await expect(service.update({ composerAutocomplete: 'false' })).rejects.toThrow(/boolean/)
     await expect(service.update({ editorAutocomplete: 'false' })).rejects.toThrow(/boolean/)
-    for (const models of [null, {}, { codex: 'x' }, { codex: ' ', antigravity: 'a' },
-      { codex: 'x', antigravity: 'b'.repeat(257) }, { codex: 'x', antigravity: 'b', other: 'x' }]) {
+    for (const models of [null, {}, { codex: 'x' }, { codex: 'x', antigravity: 'a' }, { codex: ' ', antigravity: 'a', claude: 'c' },
+      { codex: 'x', antigravity: 'b'.repeat(257), claude: 'c' }, { codex: 'x', antigravity: 'b', claude: 'c', other: 'x' }]) {
       await expect(service.update({ editorAutocompleteModels: models })).rejects.toThrow()
     }
   })

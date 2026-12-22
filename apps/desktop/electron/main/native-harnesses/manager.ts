@@ -26,6 +26,7 @@ import type {
 } from 'apex-core/types/api'
 import { hydrateAntigravitySpilledOutputs, type AntigravityAcpClient } from './antigravity-acp'
 import { AntigravityDriver } from './antigravity-driver'
+import { ClaudeAutocompleteClient } from './claude-autocomplete'
 import { ClaudeDriver, type ClaudeDriverOptions } from './claude-driver'
 import type { CodexAppServerClient } from './codex-app-server'
 import { CodexDriver } from './codex-driver'
@@ -187,6 +188,7 @@ export class NativeHarnessManager {
     this.appVersion = options.appVersion ?? '0.0.0'
     if (options.editorAutocomplete) {
       this.autocomplete = new EditorAutocompleteService({
+        getClaudeClient: onEvent => new ClaudeAutocompleteClient({ onEvent, resolve: options.resolveClaude, loadSdk: options.loadClaudeSdk }),
         ...options.editorAutocomplete, authorizeCwd: this.authorizeCwd, appVersion: this.appVersion,
       })
     }

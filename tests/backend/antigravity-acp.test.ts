@@ -651,7 +651,7 @@ describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
     server.onRequest('session/prompt', () => started())
     const service = new EditorAutocompleteService({
       authorizeCwd: async cwd => cwd,
-      getSettings: () => ({ editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '' } }),
+      getSettings: () => ({ editorAutocomplete: true, composerAutocomplete: true, editorAutocompleteModels: { codex: '', antigravity: '', claude: '' } }),
       getAntigravityClient: (cwd, onEvent) => new AntigravityAcpClient({ cwd, spawner: server.spawner, onEvent }),
     })
     try {

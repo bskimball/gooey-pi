@@ -576,7 +576,7 @@ describe('EditorPanel type-ahead integration', () => {
     expect(view.state.sliceDoc()).toMatch(/^\s+gree/)
   })
 
-  it('shows Terra for Codex and Helium for Antigravity, and toggles via onToggleEditorAutocomplete', async () => {
+  it('shows the type-ahead model of each engine and toggles via onToggleEditorAutocomplete', async () => {
     const onToggle = vi.fn()
     const { rerender } = await renderPanel({ enabled: true, engine: 'codex-app-server', onToggle })
 
@@ -594,6 +594,10 @@ describe('EditorPanel type-ahead integration', () => {
     expect(agyToggle.textContent?.trim()).toBe('Helium')
     expect(agyToggle.getAttribute('aria-pressed')).toBe('true')
     expect(agyToggle.title).toContain('Antigravity · Helium')
+
+    await rerender(true, 'claude-agent-sdk')
+    expect(findToggleButton().textContent?.trim()).toBe('Haiku')
+    expect(findToggleButton().title).toContain('Claude · Haiku')
 
     await rerender(false, 'antigravity-acp')
     const offToggle = findToggleButton()

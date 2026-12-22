@@ -126,11 +126,12 @@ export class SettingsService {
       editorFormatOnSave: (value) => requireBoolean(value, 'editorFormatOnSave'),
       editorAutocompleteModels: (value) => {
         if (!isRecord(value)) throw new TypeError('editorAutocompleteModels must be an object')
-        rejectUnknownKeys(value, ['codex', 'antigravity'], 'editorAutocompleteModels')
+        rejectUnknownKeys(value, ['codex', 'antigravity', 'claude'], 'editorAutocompleteModels')
         const limits = { min: 1, max: 256, trim: true }
         return {
           codex: requireString(value.codex, 'editorAutocompleteModels.codex', limits),
           antigravity: requireString(value.antigravity, 'editorAutocompleteModels.antigravity', limits),
+          claude: requireString(value.claude, 'editorAutocompleteModels.claude', limits),
         }
       },
       piDisabledProviders: (value) => {
