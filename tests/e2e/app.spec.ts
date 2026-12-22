@@ -632,6 +632,8 @@ test.describe('Prime Work desktop smoke', () => {
         </script>`
       appendFileSync(fixtureSessionFile, `${JSON.stringify({ type: 'message', id: 'interactive-preview-fixture', parentId: null, message: { role: 'assistant', content: [{ type: 'text', text: `\`\`\`html\n${html}\n\`\`\`` }] } })}\n`)
       await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
+      // Hidden windows draw about one frame a second, so the outgoing transcript copy takes seconds to leave.
+      await expect(page.locator('iframe[title="Interactive HTML preview"]')).toHaveCount(1, { timeout: 20_000 })
       const preview = page.frameLocator('iframe[title="Interactive HTML preview"]')
       await expect.poll(() => preview.locator('#choose').evaluate((button) => typeof (button as HTMLButtonElement).onclick)).toBe('function')
       // Keyboard input reaches sandboxed child frames in hidden Electron windows.
@@ -646,7 +648,8 @@ test.describe('Prime Work desktop smoke', () => {
         try { canReadParent = Boolean(parent.document.body) } catch { /* Opaque sandbox origin. */ }
         return { hasBridge: 'apex' in window, hasNode: 'require' in window, canReadParent }
       })).toEqual({ hasBridge: false, hasNode: false, canReadParent: false })
-      await preview.getByRole('button', { name: 'Try navigation' }).press('Enter')
+      // The blocked navigation replaces this frame, which can leave a real key press waiting forever for its acknowledgement.
+      await frame.evaluate(() => { setTimeout(() => document.getElementById('navigate')?.click()) })
       await expect.poll(() => frame.url()).toMatch(/^(apex-preview:|chrome-error:)/)
       await page.getByRole('button', { name: 'Reset preview', exact: true }).click()
       await expect(preview.locator('#result')).toHaveText('Choose a color')
