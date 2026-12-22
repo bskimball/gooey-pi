@@ -123,6 +123,14 @@ export const styles = stylex.create({
     caretColor: 'var(--text)',
     '::placeholder': { color: 'var(--text-tertiary)' },
   },
+  extensionTabsBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    margin: '0 0 8px',
+    paddingInline: 2,
+    minWidth: 0,
+  },
   attachments: { display: 'flex', alignItems: 'center', gap: 6, paddingBlock: '1px 6px', paddingInline: 6, overflowX: 'auto' },
   attachment: {
     maxWidth: 190,

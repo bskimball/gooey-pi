@@ -403,6 +403,11 @@ describe("Composer shared browser selection", () => {
 		}));
 		renderComposer({ composerProps: { ...composerProps, extensionTabs: tabs } });
 		const trigger = summary()!;
+		const bar = container.querySelector('[data-testid="composer-extension-tabs-bar"]');
+		const composerEl = container.querySelector('.composer');
+		expect(bar).not.toBeNull();
+		expect(composerEl?.contains(bar)).toBe(false);
+		expect(bar!.compareDocumentPosition(composerEl!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		const rect = vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 520, 200, 32));
 		toggleTabs();
 		expect(tabRows()).toHaveLength(18);
@@ -411,7 +416,7 @@ describe("Composer shared browser selection", () => {
 		rect.mockClear().mockReturnValue(new DOMRect(-15, 520, 200, 32));
 		act(() => { panel()!.querySelector('[role="list"]')!.dispatchEvent(new Event('scroll')); });
 		expect(rect).not.toHaveBeenCalled();
-		act(() => { trigger.closest('[aria-label="Attachments"]')!.dispatchEvent(new Event('scroll')); });
+		act(() => { trigger.closest('.composer-wrap')!.dispatchEvent(new Event('scroll')); });
 		expect(panel()?.style.left).toBe('10px');
 	});
 

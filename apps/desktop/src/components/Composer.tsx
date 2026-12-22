@@ -1107,6 +1107,26 @@ export const Composer = memo(function Composer({
 					/>
 				) : null}
 			</AnimatePresence>
+			<AnimatePresence initial={false}>
+				{browserExtension && extensionTabs.length > 0 ? (
+					<motion.div
+						key="composer-extension-tabs"
+						data-testid="composer-extension-tabs-bar"
+						{...stylex.props(styles.extensionTabsBar)}
+						initial={instant ? false : { opacity: 0, y: 4 }}
+						animate={{ opacity: 1, y: 0, transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] } }}
+						exit={instant ? undefined : { opacity: 0, y: 4, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
+					>
+						<ExtensionTabs
+							extension={browserExtension}
+							tabs={extensionTabs.map((tab) => {
+								const key = shared.captureKeys.get(tab.tabId);
+								return key && !pendingSharedCaptureKeys.has(key) ? tab : { ...tab, selection: undefined };
+							})}
+						/>
+					</motion.div>
+				) : null}
+			</AnimatePresence>
 			<div
 				ref={dockRef}
 				className={`composer ${stylex.props(composerMarker, styles.composer, showUtilities && styles.withUtilities, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
@@ -1168,20 +1188,10 @@ export const Composer = memo(function Composer({
 				unsupportedFiles.length ||
 				vscode ||
 				editorContext ||
-				terminalSelection?.text ||
-				(extensionTabs.length && browserExtension) ? (
+				terminalSelection?.text ? (
 					<div {...stylex.props(baseStyles.scrollArea, styles.attachments)} aria-label="Attachments">
 						{vscode && <VsCodeContextTray tray={vscode} />}
 						<EditorSelectionTray tray={editorContext} />
-						{browserExtension && extensionTabs.length > 0 && (
-							<ExtensionTabs
-								extension={browserExtension}
-								tabs={extensionTabs.map((tab) => {
-									const key = shared.captureKeys.get(tab.tabId);
-									return key && !pendingSharedCaptureKeys.has(key) ? tab : { ...tab, selection: undefined };
-								})}
-							/>
-						)}
 						<AnimatePresence initial={false}>
 							{terminalSelection?.text ? (
 								<motion.div

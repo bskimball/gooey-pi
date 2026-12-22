@@ -10,7 +10,7 @@ import { ApexButton, IconButton } from './ui'
 import * as stylex from '@stylexjs/stylex'
 
 const pillStyles = stylex.create({
-  root: { minWidth: 0, maxWidth: 'min(100%, 360px)', height: 28, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 3px 0 9px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 'var(--radius-md)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-subtle)', fontSize: 'var(--fs-meta)', flex: '0 0 auto' },
+  root: { minWidth: 0, maxWidth: 'min(100%, 360px)', height: 32, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 4px 0 10px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 'var(--radius-lg)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-raised)', boxShadow: '0 3px 12px color-mix(in srgb, #000 8%, transparent)', fontSize: 'var(--fs-meta)', flex: '0 0 auto' },
   dot: { flex: '0 0 6px', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--success)' },
   selectingDot: { backgroundColor: 'var(--apex)' },
   pausedDot: { backgroundColor: 'var(--warning)' },

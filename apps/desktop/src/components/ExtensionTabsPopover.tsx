@@ -14,8 +14,9 @@ import { ApexButton, IconButton } from './ui'
 const styles = stylex.create({
   summary: {
     flex: '0 0 auto', minWidth: 0, maxWidth: '100%', height: 32, paddingInline: 10,
-    borderRadius: 'var(--radius-md)', borderColor: 'var(--border)', fontSize: 'var(--fs-meta)',
-    backgroundColor: { default: 'var(--surface-subtle)', ':hover': 'var(--surface-hover)' },
+    borderRadius: 'var(--radius-lg)', borderColor: 'var(--border)', fontSize: 'var(--fs-meta)',
+    backgroundColor: { default: 'var(--surface-raised)', ':hover': 'var(--surface-hover)' },
+    boxShadow: '0 3px 12px color-mix(in srgb, #000 8%, transparent)',
   },
   expanded: { borderColor: 'var(--apex)', backgroundColor: 'var(--apex-soft)' },
   line: { display: 'flex', alignItems: 'center', minWidth: 0, gap: 9 },
@@ -108,7 +109,7 @@ function ExtensionTabsSummary({ tabs, extension }: Props) {
       dismiss()
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
-    observer?.observe(anchor.closest('.composer') ?? anchor)
+    observer?.observe(anchor.closest('.composer-wrap') ?? anchor)
     window.addEventListener('resize', update)
     document.addEventListener('scroll', onScroll, true)
     document.addEventListener('pointerdown', outside, true)
