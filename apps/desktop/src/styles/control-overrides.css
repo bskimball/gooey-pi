@@ -183,14 +183,17 @@ body:not([class*='vscode-']) .button--primary:enabled {
 }
 /* The reply's footer carries a finished turn's duration and the typing bubble shows a live one; only a failed turn badges the prompt. */
 .transcript--chat .message--user > .message__turn-status:not(.is-failed) { display: none; }
-.transcript--chat .message--assistant {
+.transcript--chat :is(.message--assistant, .message--activity) {
 	--chief-gutter: 44px;
+	--chief-inset: 18px;
+	margin-left: var(--chief-gutter);
+	width: auto;
+}
+.transcript--chat .message--assistant {
 	--reply-gap: 9px;
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
-	margin-left: var(--chief-gutter);
-	width: auto;
 }
 .transcript--chat .message--assistant > .message__content {
 	display: flex;
@@ -215,7 +218,7 @@ body:not([class*='vscode-']) .button--primary:enabled {
 		drop-shadow(0 1px 0.5px #12294606);
 }
 @container chief-chat (width < 560px) {
-	.transcript--chat .message--assistant { --chief-gutter: 38px; }
+	.transcript--chat :is(.message--assistant, .message--activity) { --chief-gutter: 38px; }
 	.transcript--chat .message--assistant .message__bubble-group { max-width: 100%; }
 	.transcript--chat .message--user > .user-bubble { max-width: 90%; }
 }
@@ -237,10 +240,13 @@ body:not([class*='vscode-']) .button--primary:enabled {
 .transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) li + li {
 	margin-top: 4px;
 }
+/* Keep top-level work on the reply text edge. Expanded history has its own indent. */
+.transcript--chat :is(.work-group, .work-timeline:not(.work-group *), .turn-receipt-motion) {
+	width: min(calc(100% - var(--chief-inset)), 640px);
+	margin: 0 0 0 var(--chief-inset);
+}
 .transcript--chat .message--assistant .work-group {
 	position: relative;
-	width: min(calc(100% - 16px), 640px);
-	margin: 0 0 0 16px;
 }
 .transcript--chat .message--assistant .work-group:has(+ .message__bubble-group)::before {
 	content: "";
@@ -262,14 +268,14 @@ body:not([class*='vscode-']) .button--primary:enabled {
 	border: none;
 	border-radius: 0;
 }
-.transcript--chat .message--assistant .work-timeline {
-	width: 100%;
-	max-width: 640px;
+.transcript--chat .work-timeline {
 	padding-block: 2px;
 }
 .transcript--chat .message--assistant .turn-receipt {
 	margin-top: 2px;
 }
+.transcript--chat .turn-receipt__outcome { gap: 6px; }
+.transcript--chat .turn-receipt__outcome > svg { width: 14px; }
 .transcript--chat :is(.message--user, .message__bubble-group) > .message-actions {
 	flex-wrap: wrap;
 	max-width: 100%;

@@ -7,23 +7,28 @@ import type { ExtensionTabControls } from '@/hooks/useAgentBrowserTabs'
 import type { AgentBrowserTabRecord } from '@/types/api'
 import { styles as composerStyles } from './composer.stylex'
 import { useInstantMotion } from './ContentMotion'
-import { ExtensionTabPill, TabActions, TabDot, TabStatus, selectionLabel, tabHost, tabTitle } from './ExtensionTabControls'
-import { CaretDown, Copy, Crosshair, GlobeSimple, X } from './icons'
+import { TabActions, TabDot, TabStatus, selectionLabel, tabHost, tabState, tabTitle } from './ExtensionTabControls'
+import { Browsers, CaretDown, Crosshair, GlobeSimple, X } from './icons'
 import { ApexButton, IconButton } from './ui'
 
 const styles = stylex.create({
   summary: {
-    flex: '0 0 auto', minWidth: 0, maxWidth: '100%', height: 32, paddingInline: 10,
-    borderRadius: 'var(--radius-lg)', borderColor: 'var(--border)', fontSize: 'var(--fs-meta)',
-    backgroundColor: { default: 'var(--surface-raised)', ':hover': 'var(--surface-hover)' },
-    boxShadow: '0 3px 12px color-mix(in srgb, #000 8%, transparent)',
+    minWidth: 0, maxWidth: '100%', height: 30, paddingInline: 8, borderWidth: 0,
+    fontSize: 'var(--fs-meta)', color: 'var(--text-secondary)', gap: 8,
   },
-  expanded: { borderColor: 'var(--apex)', backgroundColor: 'var(--apex-soft)' },
+  expanded: { color: 'var(--apex)', backgroundColor: 'var(--apex-soft)' },
+  browser: { display: 'flex', position: 'relative', flexShrink: 0 },
+  indicator: { position: 'absolute', right: -2, bottom: 0, display: 'flex', borderRadius: '50%', boxShadow: '0 0 0 1.5px var(--canvas)' },
   line: { display: 'flex', alignItems: 'center', minWidth: 0, gap: 9 },
-  count: { flexShrink: 0, fontWeight: 620 },
-  dots: { gap: 3, flexShrink: 0 },
+  label: { gap: 8, whiteSpace: 'nowrap' },
+  count: { flexShrink: 0, fontWeight: 610 },
+  actions: { gap: 3, flexShrink: 0 },
   clip: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  hint: { maxWidth: 164, borderInlineStart: '1px solid var(--border)', paddingInlineStart: 12, marginInlineStart: 4 },
+  hint: { maxWidth: 190, color: 'var(--text-tertiary)', fontWeight: 450, display: { default: 'block', '@container (max-width: 265px)': 'none' } },
+  wide: { display: { default: 'inline', '@container (max-width: 383px)': 'none' } },
+  narrow: { display: { default: 'none', '@container (max-width: 383px)': 'block' }, fontWeight: 610 },
+  paused: { color: 'var(--warning)' },
+  selectionCount: { gap: 3, flexShrink: 0, color: 'var(--apex)', fontSize: 'var(--fs-micro)', fontWeight: 600 },
   tag: {
     display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, maxWidth: '60%',
     color: 'var(--apex)', backgroundColor: 'var(--apex-soft)', borderRadius: 5,
@@ -55,8 +60,7 @@ type Props = { tabs: readonly AgentBrowserTabRecord[]; extension: ExtensionTabCo
 
 export function ExtensionTabs({ tabs, extension }: Props) {
   if (tabs.length === 0) return null
-  if (tabs.length === 1) return <ExtensionTabPill tab={tabs[0]} extension={extension} />
-  return <ExtensionTabsSummary tabs={tabs} extension={extension} />
+  return <ExtensionTabsSummary key={tabs.length === 1 ? 'single' : 'group'} tabs={tabs} extension={extension} />
 }
 
 function panelPosition(trigger: HTMLElement) {
@@ -78,10 +82,13 @@ function ExtensionTabsSummary({ tabs, extension }: Props) {
   const [position, setPosition] = useState<ReturnType<typeof panelPosition> | null>(null)
   const open = position !== null
   const below = position?.top !== undefined
-  const active = tabs.find(tab => tab.active)
+  const single = tabs.length === 1 ? tabs[0] : undefined
+  const active = single ?? tabs.find(tab => tab.active)
+  const state = active && tabState(active)
+  const site = active && (tabHost(active) || tabTitle(active))
   const selected = tabs.filter(tab => tab.selection).length
   const paused = tabs.filter(tab => tab.paused).length
-  const label = `${tabs.length} Browser Tabs`
+  const label = single ? '1 shared tab' : `${tabs.length} shared tabs`
 
   function dismiss() {
     setPosition(null)
@@ -130,24 +137,35 @@ function ExtensionTabsSummary({ tabs, extension }: Props) {
       <ApexButton
         ref={trigger}
         compact
+        variant="quiet"
         xstyle={[styles.summary, open && styles.expanded]}
         data-testid="composer-extension-tabs-summary"
         aria-label={label}
+        aria-description={[site, state, selected > 0 && `${selected} selected`].filter(Boolean).join(', ')}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         aria-haspopup="dialog"
         onClick={event => setPosition(open ? null : panelPosition(event.currentTarget))}
         endIcon={<span {...stylex.props(styles.line, !open && composerStyles.openCaret)}><CaretDown size={13} /></span>}
       >
-        <span {...stylex.props(styles.line)}>
-          <span {...stylex.props(styles.line, styles.dots)}>
-            {tabs.slice(0, 6).map(tab => <TabDot key={tab.tabId} tab={tab} />)}
+        <span {...stylex.props(styles.line, styles.label)}>
+          <span {...stylex.props(styles.browser)}>
+            <Browsers size={16} />
+            {active && <span {...stylex.props(styles.indicator)}><TabDot tab={active} /></span>}
           </span>
-          <strong {...stylex.props(styles.count)}>{label}</strong>
-          {active && <span {...stylex.props(styles.clip, styles.hint)} title={tabTitle(active)}>{tabTitle(active)}</span>}
-          {selected > 0 && <span {...stylex.props(styles.tag)} title="Selected elements"><Crosshair size={13} />{selected}</span>}
+          <strong {...stylex.props(styles.count, single && styles.wide)}>{label}</strong>
+          {single && <strong {...stylex.props(styles.clip, styles.narrow)} title={single.url}>{tabTitle(single)}</strong>}
+          {active && <span {...stylex.props(styles.clip, styles.hint, single && styles.wide)} title={tabTitle(active)}>·&ensp;{site}</span>}
+          {state === 'Paused' && <span {...stylex.props(styles.paused)}>Paused</span>}
+          {state === 'Selecting' && <span {...stylex.props(styles.selectionCount)}>Selecting</span>}
+          {selected > 0 && (
+            <span {...stylex.props(styles.line, styles.selectionCount)} title={single?.selection?.selector ?? 'Selected elements'}>
+              <Crosshair size={14} />{selected}
+            </span>
+          )}
         </span>
       </ApexButton>
+      {single && <TabActions tab={single} extension={extension} compact />}
       {createPortal(
         <AnimatePresence initial={false}>
           {position && (
@@ -165,7 +183,7 @@ function ExtensionTabsSummary({ tabs, extension }: Props) {
               exit={instant ? undefined : { opacity: 0, y: below ? -3 : 3, scale: 0.985, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
             >
               <div {...stylex.props(styles.line, styles.header)}>
-                <Copy size={16} />
+                <Browsers size={16} />
                 <span {...stylex.props(styles.spacer)}>Shared browser tabs ({tabs.length})</span>
                 {paused > 0 && <span {...stylex.props(styles.muted)}>{paused} paused</span>}
                 <IconButton size="small" label="Close shared browser tabs" onClick={dismiss}><X size={14} /></IconButton>
@@ -186,8 +204,8 @@ function ExtensionTabsSummary({ tabs, extension }: Props) {
                         )}
                       </div>
                     </div>
-                    <TabStatus tab={tab} withDot />
-                    <span {...stylex.props(styles.line, styles.dots)}><TabActions tab={tab} extension={extension} /></span>
+                    <TabStatus tab={tab} />
+                    <span {...stylex.props(styles.line, styles.actions)}><TabActions tab={tab} extension={extension} /></span>
                   </div>
                 ))}
               </div>

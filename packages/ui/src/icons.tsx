@@ -19,6 +19,7 @@ import { Bell as PhBell } from '@phosphor-icons/react/dist/csr/Bell'
 import { BookOpen as PhBookOpen } from '@phosphor-icons/react/dist/csr/BookOpen'
 import { Brain as PhBrain } from '@phosphor-icons/react/dist/csr/Brain'
 import { Broadcast as PhBroadcast } from '@phosphor-icons/react/dist/csr/Broadcast'
+import { Browsers as PhBrowsers } from '@phosphor-icons/react/dist/csr/Browsers'
 import { CalendarDots as PhCalendarDots } from '@phosphor-icons/react/dist/csr/CalendarDots'
 import { CaretDown as PhCaretDown } from '@phosphor-icons/react/dist/csr/CaretDown'
 import { CaretRight as PhCaretRight } from '@phosphor-icons/react/dist/csr/CaretRight'
@@ -157,6 +158,7 @@ export const Bell = /*#__PURE__*/ createPhosphorIcon(PhBell, 'bell')
 export const BookOpen = /*#__PURE__*/ createPhosphorIcon(PhBookOpen, 'book-open')
 export const Brain = /*#__PURE__*/ createPhosphorIcon(PhBrain, 'brain')
 export const Broadcast = /*#__PURE__*/ createPhosphorIcon(PhBroadcast, 'broadcast')
+export const Browsers = /*#__PURE__*/ createPhosphorIcon(PhBrowsers, 'browsers')
 export const CalendarDots = /*#__PURE__*/ createPhosphorIcon(PhCalendarDots, 'calendar-dots')
 export const CaretDown = /*#__PURE__*/ createPhosphorIcon(PhCaretDown, 'caret-down')
 export const CaretRight = /*#__PURE__*/ createPhosphorIcon(PhCaretRight, 'caret-right')

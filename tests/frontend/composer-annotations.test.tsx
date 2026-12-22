@@ -327,7 +327,6 @@ describe("Composer shared browser selection", () => {
 			})),
 		};
 	}
-	const pills = () => container.querySelectorAll('[data-testid="composer-extension-tab-pill"]');
 	const summary = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-extension-tabs-summary"]');
 	const panel = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Shared browser tabs"]');
 	const toggleTabs = () => act(() => summary()!.click());
@@ -341,8 +340,8 @@ describe("Composer shared browser selection", () => {
 	it('groups two tabs and dismisses the open panel when only one remains', () => {
 		const props = multiTabProps('group');
 		renderComposer({ composerProps: props });
-		expect(pills()).toHaveLength(0);
-		expect(summary()?.textContent).toContain('2 Browser Tabs');
+		expect(summary()?.textContent).toContain('example.com');
+		expect(summary()?.textContent).toContain('2 shared tabs');
 		expect(summary()?.querySelector('[title="Selected elements"]')?.textContent).toBe('2');
 		expect(panel()).toBeNull();
 		toggleTabs();
@@ -350,9 +349,28 @@ describe("Composer shared browser selection", () => {
 		expect(panel()?.textContent).toContain('Shared browser tabs (2)');
 		renderComposer({ composerProps: { ...props, extensionTabs: props.extensionTabs.slice(0, 1) } });
 		expect(panel()).toBeNull();
-		expect(summary()).toBeNull();
-		expect(pills()).toHaveLength(1);
-		expect(pills()[0].textContent).toContain('first');
+		expect(summary()?.getAttribute('aria-expanded')).toBe('false');
+		expect(summary()?.textContent).toContain('1 shared tab');
+		expect(summary()?.textContent).toContain('first');
+		expect(tabRows()).toHaveLength(1);
+		expect(panel()?.textContent).toContain('first');
+	});
+
+	it('keeps one status dot and follows the active site as tab focus changes', () => {
+		const props = multiTabProps('site');
+		const [first, second] = props.extensionTabs;
+		const other = { ...second, url: 'https://docs.example.org/guide' };
+		renderComposer({ composerProps: { ...props, extensionTabs: [first, other] } });
+		expect(summary()?.textContent).toContain('example.com');
+		expect(summary()?.textContent).not.toContain('docs.example.org');
+		expect(summary()?.querySelector('[title="Shared"]')).toBeNull();
+		renderComposer({ composerProps: {
+			...props, extensionTabs: [{ ...first, active: false }, { ...other, active: true, paused: true, picking: true }],
+		} });
+		expect(summary()?.textContent).toContain('docs.example.org');
+		expect(summary()?.textContent).not.toContain('example.com');
+		expect(summary()?.textContent).toContain('Selecting');
+		expect(summary()?.textContent).not.toContain('Paused');
 	});
 
 	it('opens below the summary when there is too little space above it', () => {
@@ -397,7 +415,7 @@ describe("Composer shared browser selection", () => {
 		expect(document.activeElement).toBe(trigger);
 	});
 
-	it('keeps every tab accessible and tracks the attachment strip independently of list scrolling', () => {
+	it('keeps every tab accessible and tracks the label independently of list scrolling', () => {
 		const tabs = Array.from({ length: 18 }, (_, index) => ({
 			...composerProps.extensionTabs[0], tabId: String(index), title: `Tab ${index}`, active: index === 0, selection: undefined,
 		}));
@@ -539,7 +557,7 @@ describe("Composer shared browser selection", () => {
 		expect(clearSelection).toHaveBeenCalledWith(tab.sessionFile, tab.tabId, 'c1');
 		await act(async () => finish[1]());
 		expect(cards()).toHaveLength(0);
-		expect(pills()[0].querySelector('[title="#c2"]')).toBeNull();
+		expect(summary()!.querySelector('[title="#c2"]')).toBeNull();
 		expect(clearSelection).toHaveBeenCalledWith(tab.sessionFile, tab.tabId, 'c2');
 	});
 
@@ -631,32 +649,32 @@ describe("Composer shared browser selection", () => {
 		expect(cards()).toHaveLength(2);
 	});
 
-	it('hides both previews and the pill selection during send, restores on failure and clears on retry', async () => {
+	it('hides both previews and the label selection during send, restores on failure and clears on retry', async () => {
 		let resolve!: () => void;
 		let reject!: (error: Error) => void;
 		const onSend = vi.fn(() => new Promise<void>((done, fail) => { resolve = done; reject = fail; }));
 		const onClearAnnotations = vi.fn(() => { renderComposer({ composerProps, onSend }); });
 		renderComposer({ annotations: [annotation('local', { preview })], composerProps, onSend, onClearAnnotations });
 		const previews = () => container.querySelectorAll('.browser-selection-card img');
-		const pillSelection = () => container.querySelector('[data-testid="composer-extension-tab-pill"] [title="#chrome"]');
+		const labelSelection = () => container.querySelector('[data-testid="composer-extension-tabs-summary"] [title="#chrome"]');
 		await setDraft('Update both');
 		expect(previews()).toHaveLength(2);
-		expect(pillSelection()).not.toBeNull();
+		expect(labelSelection()).not.toBeNull();
 		await clickSend();
 		expect(previews()).toHaveLength(0);
-		expect(pillSelection()).toBeNull();
+		expect(labelSelection()).toBeNull();
 		expect(onClearAnnotations).not.toHaveBeenCalled();
 		expect(container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(true);
 		await act(async () => reject(new Error('offline')));
 		expect(composerTextarea().value).toBe('Update both');
 		expect(previews()).toHaveLength(2);
-		expect(pillSelection()).not.toBeNull();
+		expect(labelSelection()).not.toBeNull();
 		await clickSend();
 		expect(previews()).toHaveLength(0);
 		await act(async () => resolve());
 		expect(onClearAnnotations).toHaveBeenCalledOnce();
 		expect(previews()).toHaveLength(0);
-		expect(pillSelection()).toBeNull();
+		expect(labelSelection()).toBeNull();
 	});
 
 	it('removes only the submitted local annotation when another is added during send', async () => {
@@ -2153,7 +2171,7 @@ describe("Composer sendSignal", () => {
 	});
 });
 
-describe("Composer extension tab pill", () => {
+describe("Composer extension tab label", () => {
 	it("shows the paired browser tab and routes pause and focus through the extension controls", () => {
 		const tab = {
 			tabId: "ext-1",
@@ -2177,12 +2195,12 @@ describe("Composer extension tab pill", () => {
 			composerProps: { extensionTabs: [tab], browserExtension: extension },
 		});
 
-		const pill = container.querySelector(
-			'[data-testid="composer-extension-tab-pill"]',
+		const label = container.querySelector(
+			'[data-testid="composer-extension-tabs-summary"]',
 		);
-		expect(pill?.textContent).toContain("Guide");
-		expect(pill?.textContent).toContain("docs.example.com");
-		expect(pill?.textContent).toContain("Active");
+		expect(label?.textContent).toContain("Guide");
+		expect(label?.textContent).toContain("docs.example.com");
+		expect(label?.getAttribute("aria-description")).toContain("Active");
 		act(() =>
 			(
 				container.querySelector(
@@ -2207,7 +2225,7 @@ describe("Composer extension tab pill", () => {
 			},
 		});
 		expect(
-			container.querySelector('[data-testid="composer-extension-tab-pill"]')
+			container.querySelector('[data-testid="composer-extension-tabs-summary"]')
 				?.textContent,
 		).toContain("Paused");
 		act(() =>
@@ -2223,10 +2241,10 @@ describe("Composer extension tab pill", () => {
 		);
 	});
 
-	it("renders no pill without an extension-backed tab", () => {
+	it("renders no label without an extension-backed tab", () => {
 		renderComposer();
 		expect(
-			container.querySelector('[data-testid="composer-extension-tab-pill"]'),
+			container.querySelector('[data-testid="composer-extension-tabs-summary"]'),
 		).toBeNull();
 	});
 });

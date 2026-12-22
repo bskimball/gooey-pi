@@ -107,7 +107,7 @@ const chatStyles = stylex.create({
     paddingTop: 12,
     paddingRight: 18,
     paddingBottom: 12,
-    paddingLeft: 18,
+    paddingLeft: 'var(--chief-inset, 18px)',
     borderRadius: 22,
     color: 'var(--text)',
     fontSize: 15,
