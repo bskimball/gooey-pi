@@ -1060,6 +1060,7 @@ export const Composer = memo(function Composer({
 	};
 
 	const sendQueuedMessageImmediately = async (queued: QueuedPrompt) => {
+		if (loading || disabled) return;
 		if (onSendQueuedMessage) return onSendQueuedMessage(queued);
 		onDeleteQueuedMessage?.(queued);
 		try {

@@ -55,7 +55,7 @@ export function buildNativeOrchestrationInstructions(
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
   return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
-Before delegating: apex_orchestrator_capabilities first (once per thread). Use live keys only. Report unavailable models, never substitute. apex_delegate_task takes model, task, role, thinking (live levels), isolation (shared/worktree), wait (default true).
+Before delegating: apex_orchestrator_capabilities first (once per thread). Use live keys only. Never substitute unavailable models. apex_delegate_task takes model, task, role, thinking (live levels; default medium), isolation (shared/worktree), wait (default true).
 Parallel: wait:false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel unused: apex_task_cancel.
 Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
@@ -312,11 +312,16 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     }
     const requested = input.model.trim()
     const lower = requested.toLowerCase()
-    const finish = (matched: (typeof all)[number]) => ({
-      ...input,
-      model: matched.key,
-      ...(input.thinking ? { thinking: this.normalizeThinking(input.thinking, matched.thinkingLevels) } : {}),
-    })
+    const finish = (matched: (typeof all)[number]) => {
+      const thinking = input.thinking
+        ? this.normalizeThinking(input.thinking, matched.thinkingLevels)
+        : matched.thinkingLevels.find((level) => level.toLowerCase() === 'medium')
+      return {
+        ...input,
+        model: matched.key,
+        ...(thinking ? { thinking } : {}),
+      }
+    }
     const exactKey = all.find((m) => m.key.toLowerCase() === lower)
     if (exactKey) return finish(exactKey)
     if (!requested.includes('/')) {

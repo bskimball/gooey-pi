@@ -124,6 +124,9 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   expect(orchestrateDoc).toContain('codex/gpt-6.3-astra')
   expect(orchestrateDoc).toContain('task-specific `role` containing "Review" or "Audit"')
   expect(orchestrateDoc).not.toContain('role: "oracle"')
+  expect(orchestrateDoc).toContain('### Thinking effort guidelines')
+  expect(orchestrateDoc).toContain('implementing existing UI')
+  expect(orchestrateDoc).toContain('New UI/visual design')
   const oracleDoc = readFileSync(join(skillsRoot, 'oracle', 'SKILL.md'), 'utf8')
   expect(oracleDoc).toContain('Verdict: PASS')
   expect(oracleDoc).toContain('BLOCK')
@@ -390,10 +393,21 @@ it.each(['abort', 'stop'])('starts a Codex child without nested tools and cascad
   expect(launched).toMatchObject({ engine: 'codex-app-server', model: 'codex/gpt-6.1-terra', thinking: 'xhigh', status: 'running' })
   expect(startChild).toHaveBeenCalledWith(expect.objectContaining({ engine: 'codex-app-server', model: 'codex/gpt-6.1-terra', thinking: 'xhigh' }))
 
+  const defaulted = await registry.delegate(parent, { model: 'neon', task: 'Implement existing UI', wait: false })
+  expect(defaulted).toMatchObject({ engine: 'antigravity-acp', model: gemini, thinking: 'medium', status: 'running' })
+  expect(startChild).toHaveBeenLastCalledWith(expect.objectContaining({ engine: 'antigravity-acp', model: gemini, thinking: 'medium' }))
+
   await expect(registry.delegate(parent, { model: 'antigravity/terra', task: 'Audit', wait: false }))
     .rejects.toThrow('codex/gpt-6.1-terra')
   await expect(registry.delegate(parent, { model: 'neon', thinking: 'xhigh', task: 'Audit', wait: false }))
     .rejects.toThrow('Supported levels')
+})
+
+it('leaves thinking omitted when the resolved model does not advertise medium', async () => {
+  const { registry, startChild } = await setup()
+  const parent = { cwd, engine: 'codex-app-server' as const }
+  await registry.delegate(parent, { model: gemini, task: 'Inspect', wait: false })
+  expect(startChild).toHaveBeenCalledWith(expect.objectContaining({ engine: 'antigravity-acp', model: gemini, thinking: undefined }))
 })
 
 it('includes configured MCP Hub server guidance for parent and subagent instructions while preferring native tools first', () => {

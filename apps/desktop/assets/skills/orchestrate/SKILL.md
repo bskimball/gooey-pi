@@ -15,16 +15,24 @@ Use this skill when work benefits from delegating to another model, running inde
 
 ## Default role-to-model routing
 
-User overrides always win. Before delegating, verify that the chosen key is present in `apex_orchestrator_capabilities`:
+User overrides always win. Before delegating, verify that the chosen key and `thinking` level are present in `apex_orchestrator_capabilities`:
 
-- **Architecture / lead / performance improvements:** Neon (`antigravity/gemini-4-neon`)
-- **Versatile implementation / fixes:** Astra (`codex/gpt-6.3-astra`)
-- **Adversarial code review (Oracle):** Always use an adversarial cross-model reviewer from the opposite model family to the implementer — Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) when Astra implemented, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) when Neon implemented
-- **Deep-context advisor (thorough, slower):** Carbon (`antigravity/gemini-4-carbon`)
-- **Fast lookups / file scans / scouting:** Helium (`antigravity/gemini-helium`)
-- **Computer use:** Sol (`codex/gpt-6.2-sol`) or Terra (`codex/gpt-6.1-terra`)
+- **Architecture / lead / performance / new UI & design:** Neon (`antigravity/gemini-4-neon`, `thinking: "high"` for new UI/design or complex architecture; `"medium"` for routine lead work or implementing existing UI)
+- **Versatile implementation / fixes / existing UI:** Astra (`codex/gpt-6.3-astra`, `thinking: "medium"`; escalate to `"high"` or `"xhigh"` for new UI/design or hard multi-file debugging)
+- **Adversarial code review (Oracle):** Always use an adversarial cross-model reviewer from the opposite model family to the implementer — Neon (`antigravity/gemini-4-neon`, `thinking: "high"`) when Astra or Claude implemented, or Astra (`codex/gpt-6.3-astra`, `thinking: "xhigh"`) when Neon implemented
+- **Deep-context advisor (thorough, slower):** Carbon (`antigravity/gemini-4-carbon`, `thinking: "medium"`, or `"high"` for deep investigations)
+- **Fast lookups / file scans / scouting:** Helium (`antigravity/gemini-helium`, `thinking: "low"`)
+- **Computer use:** Sol (`codex/gpt-6.2-sol`, `thinking: "medium"`) or Terra (`codex/gpt-6.1-terra`, `thinking: "low"`)
 
-If a default model is not available in the live catalog, either pick a live alternative when the user only requested a role/outcome, or report the unavailability when the user explicitly asked for that model.
+### Thinking effort guidelines
+
+Match `thinking` to task difficulty instead of defaulting every sub-agent to `"high"`:
+
+- **`"low"`:** Fast lookups, file scans, and scouting.
+- **`"medium"` (default):** Routine implementation, bug fixes, tests, refactors, and implementing existing UI from established designs or patterns.
+- **`"high"` / `"xhigh"`:** New UI/visual design and artboards, complex architecture or hard multi-file debugging, and adversarial Oracle reviews (`"high"` on Neon, `"xhigh"` on Astra).
+
+If a default model is not available in the live catalog, either pick a live alternative (including enabled `claude/...` models when live) when the user only requested a role/outcome, or report the unavailability when the user explicitly asked for that model.
 
 ## Parallel fan-out and workspace isolation
 

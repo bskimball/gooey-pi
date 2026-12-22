@@ -437,7 +437,7 @@ export function useWorkspaceRuntime({
     // read would replace the still-streaming transcript with finalized rows.
     if (type === 'agent_start' || type === 'turn_start' || type === 'compaction_start' || type === 'auto_retry_start') {
       const load = loadActor.getSnapshot().context.load
-      if (load?.generation === selected.generation) {
+      if (load?.generation === selected.generation && load.reconciliation) {
         loadActor.send({ type: 'LOAD_CANCELLED' })
         setMessages((current) => load.eventBuffer.replay(current))
       }

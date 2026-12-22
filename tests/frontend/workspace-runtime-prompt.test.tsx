@@ -454,4 +454,179 @@ describe('prompt admission versus background transcript reads', () => {
     expect(submitting).toBe(false)
     expect(agentTurn.current().matches({ admission: 'idle' })).toBe(true)
   })
+
+  it('does not cancel an initial history load when agent_start arrives before disk read resolves', async () => {
+    let resolveRead!: (value: TranscriptMessage[]) => void
+    const read = vi.fn(() => new Promise<TranscriptMessage[]>((resolve) => { resolveRead = resolve }))
+    const bridge = {
+      sessions: { read },
+      agent: { list: vi.fn(async () => []) },
+    } as unknown as ApexApi
+
+    await act(async () => { root.render(createElement(Probe, { bridge })) })
+    await flush()
+    expect(latest.loadingSession).toBe(true)
+
+    await act(async () => {
+      latest.attachRuntime({ runtimeId: 'live', harness: 'pi', cwd: project.path, sessionFile: session.filePath, isStreaming: true }, 0)
+      latest.queueAgentEvent({ type: 'agent_start' })
+      latest.reconcileTranscriptForEvent('live', { type: 'agent_start' })
+      latest.queueAgentEvent({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'new turn reply' } })
+    })
+    expect(latest.loadingSession).toBe(true)
+
+    const disk: TranscriptMessage[] = [
+      { id: 'u1', role: 'user', timestamp: 1, parts: [{ type: 'text', text: 'earlier prompt' }] },
+      { id: 'a1', role: 'assistant', timestamp: 2, completedAt: 3, streaming: false, parts: [{ type: 'text', text: 'earlier answer' }] },
+    ]
+    await act(async () => { resolveRead(disk) })
+    await flush()
+
+    expect(latest.loadingSession).toBe(false)
+    expect(latest.messages).toMatchObject([
+      ...disk,
+      { role: 'assistant', streaming: true, parts: [{ type: 'text', text: 'new turn reply' }] },
+    ])
+  })
+
+  it('does not cancel an initial history load when sendPrompt queues behind a still-running session', async () => {
+    let resolveRead!: (value: TranscriptMessage[]) => void
+    const read = vi.fn(() => new Promise<TranscriptMessage[]>((resolve) => { resolveRead = resolve }))
+    const runningSession: SessionRecord = { ...session, status: 'running' }
+    const bridge = {
+      sessions: { read, followUp: vi.fn(async () => true), list: vi.fn(async () => [runningSession]) },
+      agent: { list: vi.fn(async () => []), start: vi.fn(), stop: vi.fn(), command: vi.fn() },
+      projects: { grantInferred: vi.fn(async () => project) },
+    } as unknown as ApexApi
+
+    await act(async () => {
+      root.render(createElement(Probe, { bridge, initialSession: runningSession, sessions: [runningSession] }))
+    })
+    await flush()
+    expect(latest.loadingSession).toBe(true)
+
+    const actions = createWorkspaceActions(() => ({
+      bridge,
+      initialized: true,
+      projects: [project],
+      sessions: [runningSession],
+      activeProject: project,
+      workspace: latest,
+      settingsState: { settings: DEFAULT_SETTINGS } as WorkspaceActionsDeps['settingsState'],
+      layout: {} as WorkspaceActionsDeps['layout'],
+      provider: { model: 'fixture/test-model', effort: 'medium', fast: false, selectedModel: { input: ['text'] } } as unknown as WorkspaceActionsDeps['provider'],
+      pluginSkills: {} as WorkspaceActionsDeps['pluginSkills'],
+      agentTurn: createAgentTurnHandle(),
+      gitRequestRef: { current: 0 },
+      demoTimerRef: { current: [] },
+      setProjects: () => undefined,
+      setSessions: () => undefined,
+      setGitSnapshot: () => undefined,
+      setView: () => undefined,
+      setPaletteOpen: () => undefined,
+      setToast: () => undefined,
+      setSubmitting: () => undefined,
+      refreshSchedules: async () => undefined,
+      resetBrowserView: () => undefined,
+      clearSessionAttention: () => undefined,
+      reportError: () => undefined,
+    }))
+
+    await act(async () => { await actions.sendPrompt('queued behind busy session', [], 'queue') })
+    expect(latest.pendingQueuedPrompts.map((p) => p.text)).toEqual(['queued behind busy session'])
+    expect(latest.loadingSession).toBe(true)
+
+    const disk: TranscriptMessage[] = [
+      { id: 'u1', role: 'user', timestamp: 1, parts: [{ type: 'text', text: 'kept history' }] },
+    ]
+    await act(async () => { resolveRead(disk) })
+    await flush()
+
+    expect(latest.loadingSession).toBe(false)
+    expect(latest.messages).toEqual(disk)
+  })
+
+  it('clears a flushed Antigravity queued prompt on agent_start without waiting for the prompt RPC to settle', async () => {
+    const nativeProject: ProjectRecord = { ...project, harness: 'native' }
+    const nativeSession: SessionRecord = {
+      ...session, harness: 'native', id: 'native://antigravity/s1', filePath: 'native://antigravity/s1',
+      provider: 'antigravity', model: 'gemini-4-neon',
+    }
+    const agyRuntime = {
+      runtimeId: 'antigravity:s1', harness: 'native' as const, engine: 'antigravity-acp' as const,
+      cwd: nativeProject.path, sessionFile: nativeSession.filePath, isStreaming: false,
+    }
+    const listeners = new Set<(envelope: { runtimeId: string; event: Record<string, unknown> }) => void>()
+    let resolvePrompt!: (value: Record<string, unknown>) => void
+    const command = vi.fn(() => new Promise<Record<string, unknown>>((resolve) => { resolvePrompt = resolve }))
+    const bridge = {
+      sessions: { read: vi.fn(async () => []), followUp: vi.fn(async () => false), list: vi.fn(async () => [nativeSession]) },
+      agent: {
+        list: vi.fn(async () => [agyRuntime]),
+        start: vi.fn(async () => agyRuntime),
+        stop: vi.fn(async () => true),
+        command,
+        onEvent: vi.fn((listener: (envelope: { runtimeId: string; event: Record<string, unknown> }) => void) => {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        }),
+      },
+      projects: { grantInferred: vi.fn(async () => nativeProject) },
+    } as unknown as ApexApi
+
+    await act(async () => {
+      root.render(createElement(Probe, { bridge, harness: 'native', initialProject: nativeProject, initialSession: nativeSession, sessions: [nativeSession] }))
+    })
+    await flush()
+    act(() => { latest.attachRuntime(agyRuntime, 0) })
+    let queuedId = ''
+    act(() => { queuedId = latest.queuePrompt('run on antigravity', 'queue') })
+    expect(latest.pendingQueuedPrompts).toHaveLength(1)
+
+    const agentTurn = createAgentTurnHandle()
+    const actions = createWorkspaceActions(() => ({
+      bridge,
+      initialized: true,
+      projects: [nativeProject],
+      sessions: [nativeSession],
+      activeProject: nativeProject,
+      workspace: latest,
+      settingsState: { settings: { ...DEFAULT_SETTINGS, activeHarness: 'native' } } as WorkspaceActionsDeps['settingsState'],
+      layout: {} as WorkspaceActionsDeps['layout'],
+      provider: { model: 'antigravity/gemini-4-neon', effort: 'medium', fast: false, selectedModel: { input: ['text'] } } as unknown as WorkspaceActionsDeps['provider'],
+      pluginSkills: {} as WorkspaceActionsDeps['pluginSkills'],
+      agentTurn,
+      gitRequestRef: { current: 0 },
+      demoTimerRef: { current: [] },
+      setProjects: () => undefined,
+      setSessions: () => undefined,
+      setGitSnapshot: () => undefined,
+      setView: () => undefined,
+      setPaletteOpen: () => undefined,
+      setToast: () => undefined,
+      setSubmitting: () => undefined,
+      refreshSchedules: async () => undefined,
+      resetBrowserView: () => undefined,
+      clearSessionAttention: () => undefined,
+      reportError: () => undefined,
+    }))
+
+    let flushPromise!: Promise<void>
+    await act(async () => { flushPromise = actions.sendPrompt('run on antigravity', [], 'queue', queuedId) })
+    await vi.waitFor(() => expect(command).toHaveBeenCalledOnce())
+
+    // Simulate Antigravity emitting agent_start while the prompt RPC stays open for the entire turn.
+    await act(async () => {
+      for (const listener of listeners) listener({ runtimeId: agyRuntime.runtimeId, event: { type: 'agent_start' } })
+      await flushPromise
+    })
+
+    expect(latest.pendingQueuedPrompts).toEqual([])
+    expect(agentTurn.current().matches({ turn: 'optimistic' })).toBe(true)
+
+    // Resolving the RPC later settles the optimistic turn cleanly.
+    await act(async () => { resolvePrompt({ success: true }) })
+    await flush()
+    expect(agentTurn.current().matches({ turn: 'idle' })).toBe(true)
+  })
 })

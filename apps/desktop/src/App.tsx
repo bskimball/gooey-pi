@@ -1112,7 +1112,7 @@ export default function App() {
     [workspace.pendingQueuedPrompts],
   )
   useEffect(() => {
-    if (!bridge || busy || workspace.runtime?.isStreaming || externalSessionRunning || submitting || queuedFlushRef.current || queuedMessages.length === 0) return
+    if (!bridge || workspace.loadingSession || busy || workspace.runtime?.isStreaming || externalSessionRunning || submitting || queuedFlushRef.current || queuedMessages.length === 0) return
     const next = queuedMessages[0]
     // Idle failures never reach agent_end, so a failed head retries on a timer.
     if (next.flushAttemptFailed || agentTurn.matches({ queue: 'failed' })) {
@@ -1121,7 +1121,7 @@ export default function App() {
     }
     queuedFlushRef.current = true; sendAgentTurn({ type: 'FLUSH_START' })
     void sendPrompt(next.text, [], 'queue', next.id).then(() => sendAgentTurn({ type: 'FLUSH_DONE' }), () => sendAgentTurn({ type: 'FLUSH_FAILED' })).finally(() => { queuedFlushRef.current = false })
-  }, [agentTurn, bridge, busy, externalSessionRunning, queuedMessages, sendAgentTurn, sendPrompt, submitting, workspace.clearQueuedPromptFlushFailures, workspace.runtime?.isStreaming])
+  }, [agentTurn, bridge, busy, externalSessionRunning, queuedMessages, sendAgentTurn, sendPrompt, submitting, workspace.clearQueuedPromptFlushFailures, workspace.loadingSession, workspace.runtime?.isStreaming])
 
   const [filesDraft, setFilesDraft] = useState<{ id: number; text: string }>()
   const fileDraftId = useRef(0)

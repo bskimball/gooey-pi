@@ -74,4 +74,38 @@ describe('composer queue tray', () => {
     expect(onDelete).toHaveBeenCalledWith(queued)
   })
 
+  it('ignores immediate queued send while the session is loading', () => {
+    const onSend = vi.fn()
+    const onDelete = vi.fn()
+    const queued = { id: 'queue-loading', text: 'wait for history', intent: 'queue' as const }
+    act(() => root.render(<Composer
+      busy={false}
+      admitting={false}
+      loading
+      disabled={false}
+      model="auto"
+      effort="medium"
+      modelsByProvider={new Map()}
+      providers={[]}
+      reasoningLevels={['medium']}
+      fast={false}
+      fastSupported={false}
+      fastAvailable={false}
+      imageInputSupported={true}
+      messageEnterAction="steer"
+      skills={[]}
+      queuedMessages={[queued]}
+      onDeleteQueuedMessage={onDelete}
+      onModelChange={vi.fn()}
+      onEffortChange={vi.fn()}
+      onFastChange={vi.fn()}
+      onSend={onSend}
+      onStop={vi.fn()}
+    />))
+
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label^="Send queued message immediately"]')?.click())
+    expect(onDelete).not.toHaveBeenCalled()
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
 })

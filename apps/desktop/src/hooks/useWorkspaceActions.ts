@@ -15,7 +15,7 @@ import type { DEFAULT_SETTINGS } from '@/lib/data'
 import { isAgentBusy, isSubmissionAdmitting, type AgentTurnHandle } from '@/app/agentTurnMachine'
 import { findProjectForSession, findRuntimeForWorkspace, newSessionProject, projectContainsPath, workspaceCwd } from '@/lib/workspace'
 import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, NativePermissionMode, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, RuntimeInfo, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
-import { nativeEngineForRuntimeId } from 'apex-core/native-engines'
+import { NATIVE_ENGINES, nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import type { useAppSettings } from '@/hooks/useAppSettings'
 import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
@@ -442,7 +442,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         if (images.length > 0 && !provider.selectedModel?.input.includes('image')) {
           throw new Error('This model does not accept images. Remove the attachment or choose a vision model.')
         }
-        if (!workspace.prepareForPrompt(generation)) throw new Error('Workspace changed before the message could be sent.')
+        if (workspace.workspaceRef.current.generation !== generation) throw new Error('Workspace changed before the message could be sent.')
         if (creation?.generation === generation) {
           const session = await creation.promise
           admitted = { ...admitted, session, sessionFile: session.filePath }
@@ -526,6 +526,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
           if (compactCommand && intent === 'steer') setToast('Compaction will run when the current turn finishes.')
           return
         }
+        if (submissionIsCurrent() && !workspace.prepareForPrompt(generation)) throw new Error('Workspace changed before the message could be sent.')
         let startedRuntime = false
         const assistantId = `assistant-${sentAt}`
         const beginOptimisticPrompt = () => {
@@ -653,20 +654,60 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         } else {
           beginOptimisticPrompt()
           if (submissionIsCurrent()) agentTurn.send({ type: 'ADMITTED' })
-          const response = await bridge.agent.command(activeRuntime.runtimeId, {
+          const runtimeId = activeRuntime.runtimeId
+          const runtimeEngine = activeRuntime.engine ?? nativeEngineForRuntimeId(runtimeId)
+          const settlesAtTurnEnd = Boolean(runtimeEngine && runtimeEngine !== 'pi' && NATIVE_ENGINES[runtimeEngine].promptSettlesAtTurnEnd)
+          let admittedByEvent = false
+          let unsubscribe = () => {}
+          const admitted = settlesAtTurnEnd && typeof bridge.agent.onEvent === 'function'
+            ? new Promise<void>((resolve) => {
+                unsubscribe = bridge.agent.onEvent(({ runtimeId: id, event }) => {
+                  if (id === runtimeId && event.type === 'agent_start') {
+                    admittedByEvent = true
+                    resolve()
+                  }
+                })
+              })
+            : null
+          const promptCommand = bridge.agent.command(runtimeId, {
             type: 'prompt',
             message: prompt,
             streamingBehavior: streamingBehaviorForIntent(intent),
             ...(images.length ? { images } : {}),
           })
-          const disposition = requireMessageDelivery(response)
-          if (submissionIsCurrent() && workspace.runtimeIdRef.current === activeRuntime.runtimeId) agentTurn.send({ type: 'PROMPT_SETTLED' })
-          if (selected.sessionFile) createdSessionFiles.delete(selected.sessionFile)
-          if (disposition === 'handled' && submissionIsCurrent() && workspace.runtimeIdRef.current === activeRuntime.runtimeId) {
-            agentTurn.send({ type: 'RUNTIME_IDLE' })
-            workspace.setMessages((items) => items.filter((item) => item.id !== assistantId || item.parts.length > 0))
+          let response: Awaited<typeof promptCommand> | undefined
+          try {
+            if (admitted) {
+              const settled = await Promise.race([
+                admitted.then(() => ({ kind: 'admitted' as const })),
+                promptCommand.then((value) => ({ kind: 'settled' as const, value })),
+              ])
+              if (settled.kind === 'settled') response = settled.value
+            } else {
+              response = await promptCommand
+            }
+          } finally {
+            unsubscribe()
           }
-          completeQueuedFlush()
+          if (admittedByEvent) {
+            const settleTurn = () => {
+              if (submissionSequence === submissionId && submissionIsCurrent() && workspace.runtimeIdRef.current === runtimeId) {
+                agentTurn.send({ type: 'PROMPT_SETTLED' })
+              }
+            }
+            void promptCommand.then(settleTurn, settleTurn)
+            if (selected.sessionFile) createdSessionFiles.delete(selected.sessionFile)
+            completeQueuedFlush()
+          } else if (response) {
+            const disposition = requireMessageDelivery(response)
+            if (submissionIsCurrent() && workspace.runtimeIdRef.current === runtimeId) agentTurn.send({ type: 'PROMPT_SETTLED' })
+            if (selected.sessionFile) createdSessionFiles.delete(selected.sessionFile)
+            if (disposition === 'handled' && submissionIsCurrent() && workspace.runtimeIdRef.current === runtimeId) {
+              agentTurn.send({ type: 'RUNTIME_IDLE' })
+              workspace.setMessages((items) => items.filter((item) => item.id !== assistantId || item.parts.length > 0))
+            }
+            completeQueuedFlush()
+          }
         }
       } catch (error) {
         if (workspace.workspaceRef.current.generation !== generation || (submittedRuntimeId && workspace.runtimeIdRef.current !== submittedRuntimeId)) { reportError(error); throw error }
