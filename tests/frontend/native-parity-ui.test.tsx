@@ -590,6 +590,20 @@ describe('Native frontend parity UI', () => {
     expect(effectiveConfig).not.toHaveBeenCalled()
   })
 
+  it('shows the live Codex runtime on a thread originally created with Claude', async () => {
+    await act(async () => {
+      root.render(
+        <RunConfigSection
+          harness="native"
+          sessionKey="native://claude/thr-1"
+          runtime={{ runtimeId: 'codex:thr-2', harness: 'native', engine: 'codex-app-server', cwd: '/repo', isStreaming: true }}
+        />,
+      )
+    })
+    expect(container.textContent).toContain('Codex App-Server')
+    expect(container.textContent).not.toContain('Claude Agent SDK')
+  })
+
   it('rolls back uncontrolled permissionMode toggle on command error and delegates cleanly when controlled', async () => {
     const command = vi.fn(async () => { throw new Error('Permission change failed') })
     window.apex = { agent: { command } } as unknown as ApexApi

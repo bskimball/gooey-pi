@@ -46,7 +46,7 @@ export function createCompositeAgentManager(pi: Pick<CollaborationAgentManager, 
   return {
     list: () => [...pi.list(), ...native.list()],
     getForSession: (path) => isNativeSessionFile(path) ? native.getForSession(path) : pi.getForSession(path),
-    sessionSnapshot: (id) => /^(?:native-)?(?:codex|antigravity):/.test(id) ? native.sessionSnapshot(id) : pi.sessionSnapshot(id),
+    sessionSnapshot: (id) => nativeEngineForRuntimeId(id.replace(/^native-/, '')) !== undefined ? native.sessionSnapshot(id) : pi.sessionSnapshot(id),
     subscribe(listener) {
       const unsubscribePi = pi.subscribe(listener)
       const unsubscribeNative = native.subscribe(listener)

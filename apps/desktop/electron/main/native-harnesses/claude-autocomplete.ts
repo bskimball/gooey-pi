@@ -37,7 +37,7 @@ export class ClaudeAutocompleteClient {
     const query = sdk.query({
       prompt: prompts,
       options: {
-        cwd, model, env: claudeEnvironment(), pathToClaudeCodeExecutable: (this.options.resolve ?? resolveClaudeExecutable)(),
+        cwd, model, env: claudeEnvironment(), pathToClaudeCodeExecutable: this.options.resolve ? this.options.resolve() : resolveClaudeExecutable({ cwd }),
         systemPrompt: instruction, thinking: { type: 'disabled' }, includePartialMessages: true,
         tools: [], settingSources: [], strictMcpConfig: true, persistSession: false,
         // Auto memory loads even without setting sources.

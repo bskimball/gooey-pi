@@ -5,6 +5,7 @@ import {
   DEFAULT_NATIVE_ENGINE,
   NATIVE_ENGINES,
   NATIVE_PROVIDER_IDS,
+  firstNativeEngine,
   nativeEngineForModelKey,
   nativeEngineForProvider,
   nativeEngineForRuntimeId,
@@ -46,6 +47,13 @@ describe('native engine table', () => {
     }
     expect(nativeEngineForProvider('openai')).toBeUndefined()
     expect(nativeEngineForProvider(undefined)).toBeUndefined()
+  })
+
+  it('respects hint order even when Codex comes first and skips missing or Pi hints', () => {
+    expect(firstNativeEngine('codex-app-server', 'claude-agent-sdk')).toBe('codex-app-server')
+    expect(firstNativeEngine('claude-agent-sdk', 'codex-app-server')).toBe('claude-agent-sdk')
+    expect(firstNativeEngine(undefined, 'pi', 'antigravity-acp')).toBe('antigravity-acp')
+    expect(firstNativeEngine('pi', undefined)).toBeUndefined()
   })
 
   it('prefers a specific engine over the default when hints disagree', () => {

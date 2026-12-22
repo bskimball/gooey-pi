@@ -5,7 +5,7 @@ import type { ApexModelCatalog, ApexModelDescriptor } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
 import { claudeEnvironment, claudeSettingSources, resolveClaudeExecutable } from './claude-environment'
 import { claudeHistory } from './claude-messages'
-import { ClaudeSession, PromptStream, type ClaudeSdk } from './claude-session'
+import { ClaudeSession, PromptStream, withTimeout, type ClaudeSdk } from './claude-session'
 import type { EngineDriverHost, EngineLaunch, EngineThreadSummary, NativeEngineDriver } from './engine-driver'
 import { workspaceKey } from './session-store'
 
@@ -38,7 +38,9 @@ const decodeCommand = S.decodeUnknownSync(S.Union([
 export function claudeCatalog(models: readonly ModelInfo[], version: string): ApexModelCatalog {
   const rows = models.map((model): ApexModelDescriptor => {
     // "Default" follows the user's plan, so say which model that is today.
-    const resolved = model.value === 'default' ? models.find((other) => other !== model && other.resolvedModel === model.resolvedModel) : undefined
+    const resolved = model.value === 'default' && Boolean(model.resolvedModel)
+      ? models.find((other) => other !== model && other.resolvedModel === model.resolvedModel)
+      : undefined
     return {
       key: `${provider}/${model.value}`, provider, id: model.value, name: resolved ? `Default (${resolved.displayName})` : model.displayName,
       reasoning: Boolean(model.supportedEffortLevels?.length), input: ['text', 'image'], contextWindow: CONTEXT_WINDOW, maxTokens: MAX_TOKENS,
@@ -63,7 +65,7 @@ export class ClaudeDriver implements NativeEngineDriver {
 
   get started() { return this.sessions.size > 0 }
 
-  executable() { return this.options.resolve ? this.options.resolve() : resolveClaudeExecutable() }
+  executable(cwd?: string) { return this.options.resolve ? this.options.resolve() : resolveClaudeExecutable(cwd ? { cwd } : {}) }
 
   /** Loaded on first use: the SDK is larger than the rest of the main bundle. */
   private load(): Promise<ClaudeSdk> {
@@ -83,13 +85,13 @@ export class ClaudeDriver implements NativeEngineDriver {
     if (sessionId) {
       const saved = await sdk.getSessionInfo(sessionId)
       if (!saved) throw new Error('This Claude conversation no longer exists')
-      if (saved.cwd && workspaceKey(saved.cwd) !== workspaceKey(cwd)) throw new Error('This Claude conversation belongs to another workspace')
+      if (!saved.cwd || workspaceKey(saved.cwd) !== workspaceKey(cwd)) throw new Error('This Claude conversation belongs to another workspace')
     }
     const id = sessionId ?? randomUUID()
     const runtimeId = `${provider}:${id}`
     const session = new ClaudeSession({
       sdk, cwd, model, thinking, fast, permissionMode, instructions, sessionId: id, resume: Boolean(sessionId),
-      executable: this.executable(), env: claudeEnvironment(), settingSources: claudeSettingSources(cwd),
+      executable: this.executable(cwd), env: claudeEnvironment(), settingSources: claudeSettingSources(cwd),
       mcp: tenant, hubServers: hubServers ?? [],
       predictions: predictions ? this.options.promptPredictions : undefined,
       onEvent: (event) => { if (this.sessions.get(runtimeId) === session) this.host.onEvent({ runtimeId, event }) },
@@ -140,17 +142,22 @@ export class ClaudeDriver implements NativeEngineDriver {
 
   async listModels(): Promise<ApexModelCatalog> {
     const { query } = await this.load()
+    const prompts = new PromptStream()
     // Reading the list costs no tokens: no prompt is ever sent.
     const probe = query({
-      prompt: new PromptStream(),
+      prompt: prompts,
       options: {
         env: claudeEnvironment(), pathToClaudeCodeExecutable: this.executable(),
         settingSources: [], strictMcpConfig: true, persistSession: false, tools: [],
       },
     })
     try {
-      return claudeCatalog(await probe.supportedModels(), this.options.version)
-    } finally { probe.close() }
+      const models = await withTimeout(probe.supportedModels(), 10_000, 'Claude model discovery timed out')
+      return claudeCatalog(models, this.options.version)
+    } finally {
+      prompts.end()
+      probe.close()
+    }
   }
 
   async sessionCwd(sessionId: string) {

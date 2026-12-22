@@ -100,6 +100,10 @@ export const nativeEngineForRuntimeId = (runtimeId: string | null | undefined) =
 
 export const nativeEngineForSessionFile = (file: string | null | undefined) => engineForPrefix(file, (provider) => `native://${provider}/`)
 
+export function firstNativeEngine(...hints: Array<NativeExternalEngineId | 'pi' | undefined>): NativeExternalEngineId | undefined {
+  return hints.find((hint) => hint !== undefined && hint !== 'pi')
+}
+
 /** Picks between hints that may disagree: a specific engine beats the default one, then the first hint wins. */
 export function reconcileNativeEngines(...hints: Array<NativeExternalEngineId | 'pi' | undefined>): NativeExternalEngineId | undefined {
   const engines = hints.filter((hint): hint is NativeExternalEngineId => hint !== undefined && hint !== 'pi')

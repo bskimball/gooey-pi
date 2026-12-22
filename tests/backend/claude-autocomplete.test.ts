@@ -83,6 +83,20 @@ describe('Claude type-ahead', () => {
     expect(processes).toHaveLength(1)
   })
 
+  it('interrupts a cancelled composer draft and reuses the process without stale text', async () => {
+    const { service, processes } = fixture((prompt) => prompt.includes('slow') ? [text('partial')] : [text(' the changes'), result()])
+    const first = service.completeComposer({ ...draft('a'), draft: 'slow' })
+    await vi.waitFor(() => expect(processes[0]?.prompts).toHaveLength(1))
+    service.cancelComposer('a')
+    expect(await first).toBeNull()
+    expect(processes[0].interrupt).toHaveBeenCalledOnce()
+    expect(await service.completeComposer(draft('b'))).toMatchObject({ text: ' the changes' })
+    expect(processes).toHaveLength(1)
+    expect(processes[0].prompts).toHaveLength(2)
+    await service.dispose()
+    expect(processes[0].closed).toBe(true)
+  })
+
   it('drops a failed turn and starts a fresh process for the next one', async () => {
     let failed = false
     const { service, processes } = fixture(() => {

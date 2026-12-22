@@ -263,7 +263,7 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
             <h1>{isNative ? 'Skills & MCP' : `Extend ${HARNESS_SHORT_NAMES[harness]}`}</h1>
             <p className={stylex.props(pagesStyles.prettyText).className}>
               {isNative
-                ? 'Enable or disable global and project-scoped skills across Codex and Antigravity. Manage global and project MCP servers in Settings → MCP Hub.'
+                ? 'Enable or disable global and project-scoped skills across Codex, Antigravity and Claude Code. Manage global and project MCP servers in Settings → MCP Hub.'
                 : 'Manage packages, extensions, MCP servers, and reusable skills for this harness.'}
             </p>
           </div>

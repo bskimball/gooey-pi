@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApexEventEnvelope } from '../../packages/core/src/types/api'
+import { createCompositeAgentManager } from '../../apps/desktop/electron/main/collaboration/composite-harness'
 import { claudeCatalog, ClaudeDriver } from '../../apps/desktop/electron/main/native-harnesses/claude-driver'
 import { claudeEnvironment, claudeSettingSources, resolveClaudeExecutable } from '../../apps/desktop/electron/main/native-harnesses/claude-environment'
 import { claudeHistory } from '../../apps/desktop/electron/main/native-harnesses/claude-messages'
@@ -33,7 +34,7 @@ class FakeProcess {
   readonly setPermissionMode = vi.fn(async () => undefined)
   readonly applyFlagSettings = vi.fn(async () => undefined)
   readonly getContextUsage = vi.fn(async () => ({ totalTokens: 50_000, maxTokens: 200_000 }))
-  readonly supportedModels = async () => models
+  readonly supportedModels = vi.fn(async () => models)
   initializationResult = async (): Promise<unknown> => {
     if (this.failure) throw this.failure
     return { models, commands: [{ name: 'deploy', description: 'Ship it' }, { name: 'cost', description: 'Built in', builtin: true }] }
@@ -254,6 +255,20 @@ describe('Claude turns', () => {
     expect(process.closed).toBe(true)
   })
 
+  it('keeps fast mode explicitly off when an idle process restarts', async () => {
+    vi.useFakeTimers()
+    const { process, processes, send } = await open()
+    expect(process.options.settings).not.toHaveProperty('fastMode')
+    await send({ type: 'set_service_tier', serviceTier: null })
+    expect(process.applyFlagSettings).toHaveBeenCalledWith({ fastMode: false })
+    await send({ type: 'prompt', message: 'One' })
+    await process.play(process.lifecycle(0, 'started'), init, result())
+    await vi.advanceTimersByTimeAsync(16 * 60_000)
+    expect(process.closed).toBe(true)
+    await send({ type: 'prompt', message: 'Two' })
+    expect(processes[1].options.settings).toMatchObject({ fastMode: false })
+  })
+
   it('reports compaction', async () => {
     const { process, events, send } = await open()
     await send({ type: 'compact' })
@@ -325,6 +340,7 @@ describe('Claude sessions', () => {
     const { process } = await open({ sessionId: 'old' })
     expect(process.options).toMatchObject({ resume: 'old' })
     await expect(open({ sessionId: 'gone' }, { getSessionInfo: async () => undefined })).rejects.toThrow('no longer exists')
+    await expect(open({ sessionId: 'unknown' }, { getSessionInfo: async () => ({ sessionId: 'unknown' }) })).rejects.toThrow('another workspace')
     await expect(open({ sessionId: 'other' }, { getSessionInfo: async () => ({ cwd: join(tmpdir(), 'elsewhere') }) })).rejects.toThrow('another workspace')
   })
 
@@ -356,6 +372,22 @@ describe('Claude sessions', () => {
     const catalog = claudeCatalog(models, '1.0.0')
     expect(catalog.models.map(({ key, name }) => [key, name])).toEqual([['claude/default', 'Default (Opus 5.6)'], ['claude/opus', 'Opus 5.6'], ['claude/fable', 'Fable 5.2']])
     expect(catalog.models.map(({ fastModeSupported }) => fastModeSupported)).toEqual([false, false, true])
+  })
+
+  it('keeps the default label when models lack resolved IDs', () => {
+    const unresolved = models.map((model) => ({ ...model, resolvedModel: undefined }))
+    expect(claudeCatalog(unresolved, '1.0.0').models[0].name).toBe(models[0].displayName)
+  })
+
+  it('closes the probe when model discovery times out', async () => {
+    vi.useFakeTimers()
+    const { driver, processes } = await open({}, {}, (child) => {
+      child.supportedModels.mockImplementation(() => new Promise(() => undefined))
+    })
+    const failure = expect(driver.listModels()).rejects.toThrow('timed out')
+    await vi.advanceTimersByTimeAsync(10_000)
+    await failure
+    expect(processes[1].closed).toBe(true)
   })
 
   it('replays saved history without internal messages', () => {
@@ -399,6 +431,30 @@ describe('Claude environment', () => {
     expect(claudeSettingSources(project, options)).toEqual(['user'])
   })
 
+  it('finds the user install even when launched or opened at home or the filesystem root', () => {
+    const homeDir = folder()
+    const bin = join(homeDir, '.local', 'bin')
+    mkdirSync(bin, { recursive: true })
+    const file = join(bin, process.platform === 'win32' ? 'claude.exe' : 'claude')
+    writeFileSync(file, '', { mode: 0o755 })
+    const launchDir = vi.spyOn(process, 'cwd').mockReturnValue(homeDir)
+    try {
+      expect(resolveClaudeExecutable({ homeDir, env: {} })).toBe(file)
+      expect(resolveClaudeExecutable({ homeDir, env: { APEX_CLAUDE_BIN: file } })).toBe(file)
+    } finally { launchDir.mockRestore() }
+    expect(resolveClaudeExecutable({ homeDir, env: {}, cwd: homeDir })).toBe(file)
+    expect(resolveClaudeExecutable({ homeDir, env: {}, cwd: parse(homeDir).root })).toBe(file)
+  })
+
+  it('accepts a quoted Windows PATH directory', () => {
+    const homeDir = folder()
+    const bin = join(homeDir, 'Program Files')
+    mkdirSync(bin)
+    const file = join(bin, 'claude.exe')
+    writeFileSync(file, '', { mode: 0o755 })
+    expect(resolveClaudeExecutable({ platform: 'win32', homeDir, env: { PATH: `"${bin}"` } })).toBe(file)
+  })
+
   it('finds an installed binary but never one inside the workspace', () => {
     const root = folder()
     const windows = process.platform === 'win32'
@@ -418,5 +474,16 @@ describe('Claude environment', () => {
       const packaged = install('npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin')
       expect(lookup(join(root, 'npm'))()).toBe(packaged)
     }
+  })
+})
+
+describe('Collaboration snapshots', () => {
+  it.each(['claude:id', 'native-claude:id', 'codex:id', 'antigravity:id'])('routes %s to the native manager', (id) => {
+    const pi = { list: vi.fn(), getForSession: vi.fn(), subscribe: vi.fn(), sessionSnapshot: vi.fn() }
+    const native = { sessionSnapshot: vi.fn() }
+    const manager = createCompositeAgentManager(pi, native as unknown as Parameters<typeof createCompositeAgentManager>[1])
+    manager.sessionSnapshot(id)
+    expect(native.sessionSnapshot).toHaveBeenCalledWith(id)
+    expect(pi.sessionSnapshot).not.toHaveBeenCalled()
   })
 })

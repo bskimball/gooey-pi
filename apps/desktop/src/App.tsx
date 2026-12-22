@@ -81,7 +81,7 @@ import { type SpecialistRosters, nextLiveSpecialistId, useOpenSessionSpecialist,
 import { reconcileSpecialists } from '@/lib/specialist-status'
 import { HARNESS_IDS, type CheckoutAction, type CheckoutCatalog, type GitStatus, type HarnessId, type InspectorTab, type ApexModelDescriptor, type ApexProviderDescriptor, type ProjectRecord, type AutomationScheduleRecord, type QueuedPrompt, type ScheduleTiming, type SessionRecord, type TerminalPromptContext, type TranscriptMessage, type VoiceTaskStarted, type WorkspaceView } from '@/types/api'
 import { extractRecentComposerTurns } from '@/hooks/useComposerTypeahead'
-import { DEFAULT_NATIVE_ENGINE, nativeEngineForModelKey, reconcileNativeEngines } from 'apex-core/native-engines'
+import { DEFAULT_NATIVE_ENGINE, firstNativeEngine, nativeEngineForModelKey } from 'apex-core/native-engines'
 import { engineForModelKey, isNativeModelKey, PROMPT_PREDICTION_SETTINGS, type ResolvedEngineId } from '@/lib/native-engine'
 
 const TaskWorkflowDialogs = lazy(() => import('@/components/TaskWorkflowDialogs').then((module) => ({ default: module.TaskWorkflowDialogs })))
@@ -484,7 +484,7 @@ export default function App() {
     } catch (error) { if (gitRequestRef.current === requestId && (workspace.workspaceRef.current.cwd ?? activeCwd) === cwd) reportError(error) }
   }, [activeCwd, bridge, reportError, workspace.workspaceRef])
 
-  const predictionsEnabled = settingsState.settings[PROMPT_PREDICTION_SETTINGS[reconcileNativeEngines(engineForModelKey(provider.model)) ?? DEFAULT_NATIVE_ENGINE]]
+  const predictionsEnabled = settingsState.settings[PROMPT_PREDICTION_SETTINGS[firstNativeEngine(engineForModelKey(provider.model)) ?? DEFAULT_NATIVE_ENGINE]]
   const { prediction, dismissPrediction } = useAgentEvents({
     bridge, runtimeIdRef: workspace.runtimeIdRef, runtimeSessionsRef: workspace.runtimeSessionsRef,
     runtimeOwnerRef: workspace.runtimeOwnerRef, workspaceRef: workspace.workspaceRef,
@@ -1060,7 +1060,7 @@ export default function App() {
   const handleEditorRequest = useCallback((id: number) => {
     setEditorRequest(current => current?.id === id ? null : current)
   }, [])
-  const autocompleteEngine = reconcileNativeEngines(workspace.runtime?.engine, engineForModelKey(provider.model)) ?? DEFAULT_NATIVE_ENGINE
+  const autocompleteEngine = firstNativeEngine(engineForModelKey(provider.model), workspace.runtime?.engine) ?? DEFAULT_NATIVE_ENGINE
   const getRecentComposerTurns = useStableCallback(() => extractRecentComposerTurns(workspace.messages))
   const typeaheadEnabled = Boolean(settingsState.settings.composerAutocomplete && isNativeModelKey(provider.model) && activeCwd)
   const composerTypeahead = useMemo(() => ({

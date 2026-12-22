@@ -290,7 +290,7 @@ export class EditorAutocompleteService {
     const actor = slot.active
     if (!actor) return
     slot.active = undefined
-    if (slot === this.editor && actor.getSnapshot().matches('streaming')) {
+    if (actor.getSnapshot().matches('streaming')) {
       slot.draining = actor
       actor.send({ type: 'interrupt' })
     } else actor.send({ type: 'cancel' })
@@ -301,7 +301,7 @@ export class EditorAutocompleteService {
   }
 
   cancelComposer(requestId: string) {
-    if (this.composer.active?.getSnapshot().context.requestId === requestId) this.composer.active.send({ type: 'cancel' })
+    if (this.composer.active?.getSnapshot().context.requestId === requestId) this.cancelActive(this.composer)
   }
 
   private onEvent = ({ runtimeId, event }: ApexEventEnvelope) => {

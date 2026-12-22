@@ -1,6 +1,6 @@
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, relative } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import * as S from 'effect/Schema'
 import type { SettingSource } from '@anthropic-ai/claude-agent-sdk'
 
@@ -20,7 +20,7 @@ export function claudeEnvironment(env: NodeJS.ProcessEnv = process.env): Record<
 
 function isInside(root: string, candidate: string): boolean {
   const path = relative(root, candidate)
-  return path === '' || (!path.startsWith('..') && !isAbsolute(path))
+  return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`))
 }
 
 /** npm and WinGet put a .cmd shim on PATH, which the SDK cannot spawn. The native binary sits next to it. */
@@ -29,22 +29,36 @@ const WINDOWS_PACKAGES = [
   ['..', 'Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe', 'claude.exe'],
 ]
 
+function projectWorkspace(cwd: string, homeDir: string, localBin: string): string | undefined {
+  let workspace: string
+  try { workspace = realpathSync(cwd) } catch { return undefined }
+  if (dirname(workspace) === workspace) return undefined
+  let bin = localBin
+  try { bin = realpathSync(localBin) } catch {
+    try { bin = join(realpathSync(homeDir), '.local', 'bin') } catch { /* The user may have installed elsewhere. */ }
+  }
+  return isInside(workspace, bin) ? undefined : workspace
+}
+
 /** Finds the user's own Claude Code install. Apex never bundles or downloads one. */
 export function resolveClaudeExecutable(options: ClaudeLookupOptions = {}): string {
   const env = options.env ?? process.env
   const windows = (options.platform ?? process.platform) === 'win32'
   const name = windows ? 'claude.exe' : 'claude'
   const explicit = env.APEX_CLAUDE_BIN?.trim()
+  const homeDir = options.homeDir ?? homedir()
+  const localBin = join(homeDir, '.local', 'bin')
   const directories = [
-    join(options.homeDir ?? homedir(), '.local', 'bin'),
-    ...(env.PATH ?? env.Path ?? '').split(delimiter).map((entry) => entry.trim()).filter((entry) => entry && isAbsolute(entry)),
+    localBin,
+    ...(env.PATH ?? env.Path ?? '').split(delimiter)
+      .map((entry) => windows ? entry.trim().replace(/^"(.*)"$/, '$1').trim() : entry.trim())
+      .filter(isAbsolute),
   ]
   const candidates = explicit ? [explicit] : directories.flatMap((directory) => [
     join(directory, name),
     ...(windows ? WINDOWS_PACKAGES.map((segments) => join(directory, ...segments)) : []),
   ])
-  let workspace: string | undefined
-  try { workspace = realpathSync(options.cwd ?? process.cwd()) } catch { /* An unreadable cwd cannot contain the binary. */ }
+  const workspace = options.cwd && !explicit ? projectWorkspace(options.cwd, homeDir, localBin) : undefined
   for (const candidate of candidates) {
     if (!isAbsolute(candidate)) continue
     try {

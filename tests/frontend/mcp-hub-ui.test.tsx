@@ -360,7 +360,7 @@ describe('McpHubSection', () => {
     expect(enableCua).toHaveBeenCalledOnce()
 
     expect(container.textContent).toContain('Codex uses native tools first')
-    expect(container.textContent).toContain('Antigravity and Pi use MCP when enabled')
+    expect(container.textContent).toContain('Antigravity, Claude and Pi use MCP when enabled')
     act(() => findButton(container, 'Add server').click())
     act(() => {
       setFieldValue(findFieldByLabel<HTMLInputElement>(container, 'Server ID'), 'exa')

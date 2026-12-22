@@ -92,7 +92,9 @@ function approvalDetail(input: Record<string, unknown>, cwd: string): string {
   return `${shown}\n${cwd}`
 }
 
-const withTimeout = async <T>(work: Promise<T>, ms: number, message: string): Promise<T> => {
+export const withTimeout = async <T>(work: Promise<T>, ms: number, message: string): Promise<T> => {
+  // Prevent an unhandled rejection if `work` fails after the timeout settles the race.
+  work.catch(() => undefined)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms) })])
@@ -167,7 +169,7 @@ export class ClaudeSession {
         // Over stdin: the default puts settings on a command line other users of the machine can read.
         settingsDelivery: 'initialize',
         settings: {
-          ...(fast ? { fastMode: true } : {}),
+          ...(fast !== undefined ? { fastMode: fast } : {}),
           deniedMcpServers: hubServers.filter((name) => name !== 'apex').map((serverName) => ({ serverName })),
         },
         mcpServers: { apex: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` }, timeout: 900_000 } },

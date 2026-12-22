@@ -589,7 +589,7 @@ export function McpHubSection({
                   {computerUse ? <Badge variant={STATUS_META[computerUse.status].variant} label={STATUS_META[computerUse.status].label} /> : null}
                 </div>
                 <p {...stylex.props(styles.description)}>
-                  {computerUseConflict ? 'A custom server uses “computer-use”. Save it under a different ID and remove the original before connecting.' : 'Codex uses native tools first. Antigravity and Pi use MCP when enabled.'}
+                  {computerUseConflict ? 'A custom server uses “computer-use”. Save it under a different ID and remove the original before connecting.' : 'Codex uses native tools first. Antigravity, Claude and Pi use MCP when enabled.'}
                 </p>
               </div>
               <div {...stylex.props(styles.cardActions)}>
