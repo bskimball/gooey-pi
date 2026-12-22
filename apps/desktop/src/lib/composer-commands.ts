@@ -1,5 +1,6 @@
+import { NATIVE_ENGINES } from 'apex-core/native-engines'
 import { parseMcpAuthenticationCommand } from '@/lib/mcp-policy'
-import type { HarnessId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
+import type { HarnessId, NativeEngineId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
 
 /** Where a slash command comes from: Apex itself, or the runtime's `get_commands` listing. */
 export type ComposerCommandSource = 'builtin' | 'extension' | 'prompt' | 'skill' | 'runtime'
@@ -46,7 +47,7 @@ const NATIVE_FALLBACK_COMMANDS: readonly ComposerCommand[] = [
   { name: 'clear', description: 'Clear the current conversation', source: 'runtime' },
 ]
 
-const ANTIGRAVITY_FALLBACK_COMMANDS: readonly ComposerCommand[] = [
+const GOAL_FALLBACK_COMMANDS: readonly ComposerCommand[] = [
   { name: 'goal', description: 'Set or update the active goal', source: 'runtime' },
 ]
 
@@ -151,7 +152,7 @@ export function availableCommands(
   harness: HarnessId,
   runtimeCommands: readonly ComposerCommand[] | undefined,
   skills: readonly SkillRecord[],
-  engine?: string,
+  engine?: NativeEngineId,
 ): ComposerCommand[] {
   const disabledSkillNames = new Set(
     skills
@@ -164,7 +165,7 @@ export function availableCommands(
       .map((skill) => skill.name.trim().toLowerCase()),
   )
   const fallback = harness === 'native'
-    ? [...NATIVE_FALLBACK_COMMANDS, ...(engine === 'antigravity-acp' ? ANTIGRAVITY_FALLBACK_COMMANDS : [])]
+    ? [...NATIVE_FALLBACK_COMMANDS, ...(engine && engine !== 'pi' && NATIVE_ENGINES[engine].goalCommand ? GOAL_FALLBACK_COMMANDS : [])]
     : [...(harness === 'pi' ? PI_MODE_COMMANDS : []), ...catalogCommands(skills)]
   const sourceOrder: Record<ComposerCommandSource, number> = { builtin: 0, runtime: 1, prompt: 2, extension: 3, skill: 4 }
   const listed = [...(runtimeCommands ?? fallback)]

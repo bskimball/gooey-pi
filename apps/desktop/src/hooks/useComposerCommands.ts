@@ -3,7 +3,7 @@ import { useStableCallback } from '@/hooks/useStableCallback'
 import { writeClipboardText } from '@/lib/clipboard'
 import { type ComposerCommand, type ComposerCommandAction, parseRuntimeCommands } from '@/lib/composer-commands'
 import type { SettingsSection } from '@/pages/settings/contracts'
-import type { HarnessId, InspectorTab, ApexApi, SessionRecord, TranscriptMessage } from '@/types/api'
+import type { HarnessId, NativeEngineId, InspectorTab, ApexApi, SessionRecord, TranscriptMessage } from '@/types/api'
 
 /** Last `get_commands` listing per harness, engine, and project, so commands never bleed across runtimes. */
 const commandsByProject = new Map<string, ComposerCommand[]>()
@@ -11,7 +11,7 @@ const commandsByProject = new Map<string, ComposerCommand[]>()
 interface ComposerCommandsDeps {
   bridge: ApexApi | null
   harness?: HarnessId
-  engine?: string
+  engine?: NativeEngineId
   runtimeId: string | undefined
   projectId: string | undefined
   activeSession: SessionRecord | undefined

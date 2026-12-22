@@ -10,6 +10,7 @@ import type { ModelCatalogProvider } from '../model-catalog'
 import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } from '../model-selection'
 import { normalizeSessionPath, requireSessionId } from './composite-harness'
 import { requireBoolean, requireExistingDirectory, requireInteger, requireString } from 'apex-core/validation'
+import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForProvider } from 'apex-core/native-engines'
 import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { recentOperations, type CollaborationOperations } from './session-summary'
 import type { HandoffService } from './handoffs'
@@ -525,13 +526,14 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     } else if (resolve(requestedCwd) !== resolve(source.cwd)) {
       throw new TypeError('cwd must match the source working directory')
     }
-    const harness = selectedModel ? (/^(codex|antigravity)\//.test(selectedModel.key) ? 'native' : 'pi') : source.session.harness
+    const harness = selectedModel ? (nativeEngineForModelKey(selectedModel.key) ? 'native' : 'pi') : source.session.harness
     const manager = this.options.agents[harness]
     const service = this.options.sessions[harness]
     if (!manager || !service) throw new Error('The selected session harness is unavailable')
     assertNoMcpAuthenticationCommand(prompt, harness)
-    // Without an explicit model, keep Antigravity callers on their own engine.
-    const model = selectedModel?.key ?? (harness === 'native' && source.session.provider === 'antigravity' && source.session.model ? `antigravity/${source.session.model}` : undefined)
+    // Without an explicit model, keep callers on their own engine. The default engine needs no hint.
+    const sourceEngine = harness === 'native' ? nativeEngineForProvider(source.session.provider) : undefined
+    const model = selectedModel?.key ?? (sourceEngine && sourceEngine !== DEFAULT_NATIVE_ENGINE && source.session.model ? `${NATIVE_ENGINES[sourceEngine].provider}/${source.session.model}` : undefined)
     const runtime = await manager.start({
       cwd,
       ...(model ? { model } : {}),

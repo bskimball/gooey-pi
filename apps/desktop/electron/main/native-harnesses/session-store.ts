@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { MessagePart, TranscriptMessage } from 'apex-core/types/api'
+import { NATIVE_ENGINES, nativeEngineForProvider } from 'apex-core/native-engines'
+import { NATIVE_EXTERNAL_ENGINE_IDS, type MessagePart, type NativeExternalEngineId, type TranscriptMessage } from 'apex-core/types/api'
 import { readFileSync, renameSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import * as Schema from 'effect/Schema'
 
 const dateMillis = Schema.Finite.check(Schema.isBetween({ minimum: -8.64e15, maximum: 8.64e15 }))
-const engineSchema = Schema.Literals(['codex-app-server', 'antigravity-acp'])
+const engineSchema = Schema.Literals(NATIVE_EXTERNAL_ENGINE_IDS)
 const bindingSchema = Schema.Struct({
   sessionId: Schema.NonEmptyString,
   syncedMessageCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -17,7 +18,7 @@ const recordSchema = Schema.Struct({
   bindings: Schema.optional(Schema.Struct({
     'codex-app-server': Schema.optional(bindingSchema),
     'antigravity-acp': Schema.optional(bindingSchema),
-  })),
+  } satisfies Record<NativeExternalEngineId, unknown>)),
   cwd: Schema.NonEmptyString,
   nativeSessionId: Schema.NonEmptyString,
   model: Schema.optional(Schema.String),
@@ -45,7 +46,7 @@ export function transcriptBindings(record: NativeSessionRecord | undefined, coun
   const dropped = Math.max(0, (record?.messageCount ?? count) - count)
   const bindings = { ...record?.bindings }
   if (dropped) {
-    for (const engine of ['codex-app-server', 'antigravity-acp'] as const) {
+    for (const engine of NATIVE_EXTERNAL_ENGINE_IDS) {
       const binding = bindings[engine]
       if (binding) bindings[engine] = { ...binding, syncedMessageCount: Math.max(0, binding.syncedMessageCount - dropped) }
     }
@@ -54,14 +55,14 @@ export function transcriptBindings(record: NativeSessionRecord | undefined, coun
 }
 
 export function toNativeSessionFile(engine: Engine, nativeSessionId: string): string {
-  return `native://${engine === 'codex-app-server' ? 'codex' : 'antigravity'}/${encodeURIComponent(nativeSessionId)}`
+  return `native://${NATIVE_ENGINES[engine].provider}/${encodeURIComponent(nativeSessionId)}`
 }
 
 export function parseNativeSessionFile(value: unknown): { engine: Engine; nativeSessionId: string } | null {
-  const match = typeof value === 'string' && /^native:\/\/(codex|antigravity)\/([^/?#]+)$/.exec(value)
-  if (!match) return null
+  const match = typeof value !== 'string' ? null : /^native:\/\/([a-z]+)\/([^/?#]+)$/.exec(value)
+  const engine = nativeEngineForProvider(match?.[1])
+  if (!match || !engine) return null
   try {
-    const engine = match[1] === 'codex' ? 'codex-app-server' : 'antigravity-acp'
     const nativeSessionId = decodeURIComponent(match[2])
     return toNativeSessionFile(engine, nativeSessionId) === value ? { engine, nativeSessionId } : null
   } catch {

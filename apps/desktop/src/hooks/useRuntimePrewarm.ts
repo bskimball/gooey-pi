@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { DEFAULT_NATIVE_ENGINE } from 'apex-core/native-engines'
 import { engineForModelKey, engineForSessionFile } from '@/lib/native-engine'
 import { startWorkspaceRuntime } from '@/lib/runtime-start'
 import { findRuntimeForWorkspace } from '@/lib/workspace'
@@ -27,7 +28,7 @@ export function useRuntimePrewarm({ bridge, ready, harness, generation, workspac
     const selected = workspaceRef.current
     const modelEngine = engineForModelKey(model)
     const targetEngine = harness === 'native'
-      ? ((modelEngine !== 'pi' ? modelEngine : undefined) ?? engineForSessionFile(sessionFile) ?? 'codex-app-server')
+      ? ((modelEngine !== 'pi' ? modelEngine : undefined) ?? engineForSessionFile(sessionFile) ?? DEFAULT_NATIVE_ENGINE)
       : 'pi'
     const key = JSON.stringify([harness, generation, sessionFile, targetEngine])
     const stillSelected = () => workspaceRef.current.generation === generation

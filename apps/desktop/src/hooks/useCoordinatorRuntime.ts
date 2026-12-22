@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { nativeEngineForModelKey } from 'apex-core/native-engines'
 import { createActor, type ActorRefFrom } from 'xstate'
 import { coordinatorRuntimeMachine, coordinatorState, type CoordinatorState } from './coordinatorRuntimeMachine'
 import type { ExtensionUiResponse } from '@/components/ExtensionUiModal'
@@ -270,7 +271,7 @@ export function useCoordinatorRuntime(
 
   const switchEngine = useCallback((modelKey: string) => {
     if (!bridge || harness !== 'native') return
-    const engine = modelKey.startsWith('antigravity/') ? 'antigravity-acp' : modelKey.startsWith('codex/') ? 'codex-app-server' : undefined
+    const engine = nativeEngineForModelKey(modelKey)
     const current = stateRef.current
     if (!engine) return
     if (current.phase === 'ready' && !current.disconnected) {

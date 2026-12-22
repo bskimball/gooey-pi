@@ -62,6 +62,9 @@ import {
 	requireString,
 	requireWebUrl,
 } from "apex-core/validation";
+import { DEFAULT_NATIVE_ENGINE, nativeEngineForModelKey } from "apex-core/native-engines";
+import { NATIVE_ENGINE_IDS, NATIVE_EXTERNAL_ENGINE_IDS } from "apex-core/types/api";
+import { engineStatus } from "./native-harnesses/engine-driver";
 import type { McpHubService } from "./mcp-hub/service";
 import type { VoiceService } from "./voice";
 
@@ -136,8 +139,8 @@ interface Services {
 	applyInterfaceZoom?(scale: number): void;
 }
 
-const NativeEngineIdSchema = S.Literals(["codex-app-server", "antigravity-acp"]);
-const AgentEngineIdSchema = S.Literals(["pi", "codex-app-server", "antigravity-acp"]);
+const NativeEngineIdSchema = S.Literals(NATIVE_EXTERNAL_ENGINE_IDS);
+const AgentEngineIdSchema = S.Literals(NATIVE_ENGINE_IDS);
 const HarnessIdSchema = S.Literals(["pi", "native"]);
 const PermissionModeSchema = S.Literals(["full", "supervised"]);
 const McpHubScopeSchema = S.Literals(["global", "project"]);
@@ -837,9 +840,8 @@ export function registerIpc(
 		const messages = await resolved.service.read(canonicalPath);
 		const preferredEngine =
 			requestedEngine ??
-			(services.settings.get().lastSelectedModels.native?.startsWith("codex/")
-				? "codex-app-server"
-				: "antigravity-acp");
+			nativeEngineForModelKey(services.settings.get().lastSelectedModels.native) ??
+			"antigravity-acp";
 		return native.importSession({
 			cwd,
 			title: source.title,
@@ -961,9 +963,7 @@ export function registerIpc(
 		if (harness === "native" || session || (engine && engine !== "pi")) {
 			if (options.sessionPath !== undefined && !session) throw new TypeError("Invalid native session path");
 			const explicitEngine = engine === "pi" ? undefined : engine;
-			const modelEngine = model.startsWith("codex/") ? "codex-app-server"
-				: model.startsWith("antigravity/") ? "antigravity-acp" : undefined;
-			const nativeEngine = explicitEngine ?? modelEngine ?? session?.engine ?? "codex-app-server";
+			const nativeEngine = explicitEngine ?? nativeEngineForModelKey(model) ?? session?.engine ?? DEFAULT_NATIVE_ENGINE;
 			const { harness: _harness, sessionPath: _sessionPath, ...nativeOptions } = options;
 			return nativeManager().start({
 				...nativeOptions,
@@ -1001,26 +1001,8 @@ export function registerIpc(
 		if (!services.nativeHarnesses) {
 			return {
 				engines: {
-					"codex-app-server": {
-						id: "codex-app-server",
-						label: "Codex App-Server",
-						defaultModel: "gpt-6.3-astra",
-						available: false,
-						executablePath: null,
-						daemonState: "idle",
-						activeThreads: 0,
-						lastError: null,
-					},
-					"antigravity-acp": {
-						id: "antigravity-acp",
-						label: "Antigravity ACP",
-						defaultModel: "gemini-4-neon",
-						available: false,
-						executablePath: null,
-						daemonState: "idle",
-						activeThreads: 0,
-						lastError: null,
-					},
+					"codex-app-server": engineStatus("codex-app-server"),
+					"antigravity-acp": engineStatus("antigravity-acp"),
 				},
 			};
 		}

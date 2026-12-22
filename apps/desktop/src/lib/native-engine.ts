@@ -1,26 +1,29 @@
-export type ResolvedEngineId = 'pi' | 'codex-app-server' | 'antigravity-acp'
+import { NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForSessionFile } from 'apex-core/native-engines'
+import type { AppSettings, NativeEngineId, NativeExternalEngineId } from '@/types/api'
+
+export type ResolvedEngineId = NativeEngineId
+
+const normalize = (value?: string | null) => value?.trim().toLowerCase()
 
 export function engineForModelKey(modelKey?: string | null): ResolvedEngineId {
-  const normalized = modelKey?.trim().toLowerCase() ?? ''
-  if (normalized.startsWith('codex/')) return 'codex-app-server'
-  if (normalized.startsWith('antigravity/')) return 'antigravity-acp'
-  return 'pi'
+  return nativeEngineForModelKey(normalize(modelKey)) ?? 'pi'
 }
 
 export function engineForSessionFile(sessionFile?: string | null): ResolvedEngineId | undefined {
-  const normalized = sessionFile?.trim().toLowerCase() ?? ''
-  if (normalized.startsWith('native://codex/')) return 'codex-app-server'
-  if (normalized.startsWith('native://antigravity/')) return 'antigravity-acp'
-  return undefined
+  return nativeEngineForSessionFile(normalize(sessionFile))
 }
 
 export function isNativeModelKey(modelKey?: string | null): boolean {
   return engineForModelKey(modelKey) !== 'pi'
 }
 
-export function nativeEngineLabel(modelKey?: string | null): 'Codex' | 'Antigravity' | null {
+export function nativeEngineLabel(modelKey?: string | null) {
   const engine = engineForModelKey(modelKey)
-  if (engine === 'codex-app-server') return 'Codex'
-  if (engine === 'antigravity-acp') return 'Antigravity'
-  return null
+  return engine === 'pi' ? null : NATIVE_ENGINES[engine].name
 }
+
+/** The setting that turns on prompt predictions for each engine. */
+export const PROMPT_PREDICTION_SETTINGS = {
+  'codex-app-server': 'codexPromptPredictions',
+  'antigravity-acp': 'antigravityPromptPredictions',
+} as const satisfies Record<NativeExternalEngineId, keyof AppSettings>

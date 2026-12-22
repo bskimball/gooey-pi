@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { clearTimeout, setTimeout } from 'node:timers'
 import * as S from 'effect/Schema'
+import {
+  NATIVE_ENGINES,
+  nativeEngineForRuntimeId,
+  resolveEngineModel,
+} from 'apex-core/native-engines'
+import { NATIVE_EXTERNAL_ENGINE_IDS } from 'apex-core/types/api'
 import type {
   ApexEventEnvelope,
   ApexModelCatalog,
   ComposerAutocompleteRequest,
   EditorAutocompleteRequest,
   EditorAutocompleteWarmRequest,
-  NativeEngineDaemonState,
-  NativeEngineStatus,
   NativeExternalEngineId,
   NativeHarnessStatusSnapshot,
   NativePermissionMode,
@@ -20,24 +24,20 @@ import type {
   SpaceRecord,
   TranscriptMessage,
 } from 'apex-core/types/api'
-import {
-  ANTIGRAVITY_RUNTIME_PREFIX,
-  AntigravityAcpClient,
-  hydrateAntigravitySpilledOutputs,
-  resolveAgyExecutable,
-  type AntigravityCommand,
-} from './antigravity-acp'
-import { CodexAppServerClient, resolveCodexExecutable } from './codex-app-server'
+import { hydrateAntigravitySpilledOutputs, type AntigravityAcpClient } from './antigravity-acp'
+import { AntigravityDriver } from './antigravity-driver'
+import type { CodexAppServerClient } from './codex-app-server'
+import { CodexDriver } from './codex-driver'
+import { engineStatus, probeExecutable, type EngineDriverHost, type NativeEngineDriver } from './engine-driver'
 import { EditorAutocompleteService, type EditorAutocompleteOptions } from './editor-autocomplete'
 import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, stripNativeRouting, threadHistoryPage, trackTurn } from './continuity'
 import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry, type NativeBundledSkillPromptEntry } from './orchestration'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
-import { buildRelayPacket, decodeNativeRelayRequest, defaultModelForEngine, type RelayGitReader } from './relay'
+import { buildRelayPacket, decodeNativeRelayRequest, type RelayGitReader } from './relay'
 import { buildCoordinatorInstructions } from '../collaboration/coordinator'
 import { DesktopSessionProjection } from '../desktop-link-projection'
 import { NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
 
-const CODEX_RUNTIME_PREFIX = 'codex:'
 const nativeSlashCommand = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/
 
 const promptSchema = S.Struct({
@@ -54,7 +54,7 @@ type CoordinatorContext = { space?: Pick<SpaceRecord, 'name' | 'objective'> }
 
 const NativeStartSchema = S.Struct({
   cwd: S.NonEmptyString,
-  engine: S.Literals(['codex-app-server', 'antigravity-acp']),
+  engine: S.Literals(NATIVE_EXTERNAL_ENGINE_IDS),
   model: S.optional(S.NonEmptyString),
   thinking: S.optional(S.NonEmptyString),
   fast: S.optional(S.Boolean),
@@ -92,64 +92,6 @@ export interface NativeHarnessManagerOptions {
   resolveBundledSkills?: (cwd: string) => Promise<readonly NativeBundledSkillPromptEntry[]>
 }
 
-/**
- * Normalizes a requested model key for a target native engine. If the user's
- * Pi model picker currently holds a model from another vendor (e.g. a Gemini
- * model when starting Codex, or an OpenAI model when starting Antigravity),
- * falls back cleanly to that engine's flagship model.
- */
-export function resolveEngineModel(engine: NativeExternalEngineId, rawModel?: string): string {
-  const trimmed = rawModel?.trim()
-  if (!trimmed) return defaultModelForEngine(engine)
-  const slashIndex = trimmed.indexOf('/')
-  const provider = slashIndex > 0 ? trimmed.slice(0, slashIndex).toLowerCase() : ''
-  const bareId = slashIndex > 0 ? trimmed.slice(slashIndex + 1) : trimmed
-  const lowerId = bareId.toLowerCase()
-
-  if (engine === 'codex-app-server') {
-    const looksOpenAi =
-      provider === 'codex' ||
-      provider === 'openai' ||
-      lowerId.startsWith('gpt-') ||
-      lowerId.startsWith('o3') ||
-      lowerId.startsWith('o4') ||
-      lowerId.includes('codex')
-    return looksOpenAi ? bareId : defaultModelForEngine('codex-app-server')
-  }
-
-  const looksGemini =
-    provider === 'antigravity' ||
-    provider === 'agy-acp' ||
-    provider === 'google-ai-ultra' ||
-    provider === 'google' ||
-    lowerId.startsWith('gemini-') ||
-    lowerId.startsWith('antigravity')
-  return looksGemini ? bareId : defaultModelForEngine('antigravity-acp')
-}
-
-function normalizeDaemonState(value: unknown): NativeEngineDaemonState {
-  if (
-    value === 'idle' ||
-    value === 'starting' ||
-    value === 'ready' ||
-    value === 'restarting' ||
-    value === 'stopping' ||
-    value === 'stopped' ||
-    value === 'failed'
-  ) {
-    return value
-  }
-  return 'idle'
-}
-
-function probeExecutable(resolver: () => string): { available: boolean; path: string | null } {
-  try {
-    return { available: true, path: resolver() }
-  } catch {
-    return { available: false, path: null }
-  }
-}
-
 function toApexRuntimeInfo(
   raw: RuntimeInfo,
   engine: NativeExternalEngineId,
@@ -165,8 +107,7 @@ function toApexRuntimeInfo(
 }
 
 /**
- * Coordinates direct, persistent multiplexed daemons for Codex App-Server
- * (`gpt-6.3-astra`) and Antigravity ACP (`gemini-4-neon`), emitting standard
+ * Coordinates the Native engines through one driver each, emitting standard
  * ApexEventEnvelopes straight into the shared main-process coalescer.
  */
 export class NativeHarnessManager {
@@ -206,17 +147,8 @@ export class NativeHarnessManager {
     retireIfIdle?: () => Promise<boolean>,
   ) => Promise<{ release(): void }>
   private readonly appVersion: string
-  private readonly codexBackgroundCompaction?: () => boolean
-  private readonly codexPromptPredictions?: () => boolean
-  private readonly antigravityPromptPredictions?: () => boolean
-  private readonly codexApprovalPolicy: 'never' | 'on-request'
-  private readonly codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
-  private readonly antigravityAutoApprove: boolean
-  private readonly resolveCodex: () => string
-  private readonly resolveAntigravity: () => string
+  private readonly drivers: Record<NativeExternalEngineId, NativeEngineDriver>
   private readonly resolveBundledSkills?: (cwd: string) => Promise<readonly NativeBundledSkillPromptEntry[]>
-  private codex?: CodexAppServerClient
-  private antigravity?: AntigravityAcpClient
   private eventSink: (envelope: ApexEventEnvelope) => void = () => undefined
   private readonly subscribers = new Set<(envelope: ApexEventEnvelope) => void>()
   private readonly catalogCache = new Map<NativeExternalEngineId, { at: number; value: ApexModelCatalog }>()
@@ -244,7 +176,7 @@ export class NativeHarnessManager {
       git: options.git,
       ...options.mcpServices,
       orchestrator: this.delegation,
-      codexComputerUse: ({ runtimeId }) => runtimeId && this.codex ? this.codex.computerUseCapability(this.projections.get(runtimeId)?.backendId ?? runtimeId) : 'unknown',
+      codexComputerUse: ({ runtimeId, engine }) => (runtimeId && this.drivers[engine].computerUse?.(this.projections.get(runtimeId)?.backendId ?? runtimeId)) || 'unknown',
       threadHistory: { read: async (file, args) => threadHistoryPage(await this.readSession(file), args) },
     })
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)
@@ -254,17 +186,26 @@ export class NativeHarnessManager {
         ...options.editorAutocomplete, authorizeCwd: this.authorizeCwd, appVersion: this.appVersion,
       })
     }
-    this.codexBackgroundCompaction = options.codexBackgroundCompaction
-    this.codexPromptPredictions = options.codexPromptPredictions
-    this.antigravityPromptPredictions = options.antigravityPromptPredictions
-    this.codexApprovalPolicy = options.codexApprovalPolicy ?? 'never'
-    this.codexSandbox = options.codexSandbox
-    this.antigravityAutoApprove = options.antigravityAutoApprove ?? true
-    this.resolveCodex = options.resolveCodex ?? (() => resolveCodexExecutable())
-    this.resolveAntigravity = options.resolveAntigravity ?? (() => resolveAgyExecutable())
     this.resolveBundledSkills = options.resolveBundledSkills
-    if (options.codexClient) this.codex = options.codexClient
-    if (options.antigravityClient) this.antigravity = options.antigravityClient
+    const host: EngineDriverHost = { onEvent: this.forwardEvent, assertActive: () => this.assertActive() }
+    this.drivers = {
+      'codex-app-server': new CodexDriver({
+        version: this.appVersion,
+        backgroundCompaction: options.codexBackgroundCompaction,
+        promptPredictions: options.codexPromptPredictions,
+        approvalPolicy: options.codexApprovalPolicy,
+        sandbox: options.codexSandbox,
+        client: options.codexClient,
+        resolve: options.resolveCodex,
+      }, host),
+      'antigravity-acp': new AntigravityDriver({
+        version: this.appVersion,
+        promptPredictions: options.antigravityPromptPredictions,
+        autoApprove: options.antigravityAutoApprove,
+        client: options.antigravityClient,
+        resolve: options.resolveAntigravity,
+      }, host),
+    }
   }
 
   async messageDelegatedTask(taskId: string, message: string, scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: 'full' | 'supervised' }): Promise<{ ok: boolean; status: string; error?: string }> {
@@ -286,7 +227,7 @@ export class NativeHarnessManager {
       // Only the anchor is a public identity. Neither the current binding nor an exhausted
       // backend may be opened or discovered as a separate thread.
       yield* record.coordinator?.retiredBackends ?? []
-      for (const engine of ['codex-app-server', 'antigravity-acp'] as const) {
+      for (const engine of NATIVE_EXTERNAL_ENGINE_IDS) {
         const id = record.bindings?.[engine]?.sessionId
         if (!id) continue
         const file = toNativeSessionFile(engine, id)
@@ -364,11 +305,16 @@ export class NativeHarnessManager {
   }
 
   private async discoverThreads(): Promise<NativeSessionRecord[]> {
-    if (!this.codex && !probeExecutable(this.resolveCodex).available) return []
+    return (await Promise.all(NATIVE_EXTERNAL_ENGINE_IDS.map((engine) => this.discoverEngineThreads(engine)))).flat()
+  }
+
+  private async discoverEngineThreads(engine: NativeExternalEngineId): Promise<NativeSessionRecord[]> {
+    const driver = this.drivers[engine]
+    if (!driver.listThreads || (!driver.started && !probeExecutable(() => driver.executable()).available)) return []
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const threads = await Promise.race([
-        this.ensureCodex().listThreads(),
+        driver.listThreads(),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Thread discovery timed out')), 5_000) }),
       ])
       const millis = (value?: number) => {
@@ -376,16 +322,19 @@ export class NativeHarnessManager {
         const time = value < 1e12 ? value * 1000 : value
         return Number.isFinite(new Date(time).getTime()) ? time : undefined
       }
-      this.discovered.clear()
+      for (const [file, record] of this.discovered) if (record.engine === engine) this.discovered.delete(file)
+      const records: NativeSessionRecord[] = []
       for (const thread of threads) {
         if (!thread.cwd) continue
         const createdAt = millis(thread.createdAt)
-        this.discovered.set(toNativeSessionFile('codex-app-server', thread.id), {
-          engine: 'codex-app-server', nativeSessionId: thread.id, cwd: thread.cwd, model: thread.model,
+        const record: NativeSessionRecord = {
+          engine, nativeSessionId: thread.id, cwd: thread.cwd, model: thread.model,
           title: stripNativeRouting(thread.title ?? '').slice(0, 200) || undefined, firstPrompt: stripNativeRouting(thread.preview ?? '').slice(0, 500) || undefined, createdAt, updatedAt: millis(thread.updatedAt) ?? createdAt ?? 0,
-        })
+        }
+        this.discovered.set(toNativeSessionFile(engine, thread.id), record)
+        records.push(record)
       }
-      return [...this.discovered.values()]
+      return records
     } catch { return [] } finally { clearTimeout(timer) }
   }
 
@@ -405,12 +354,14 @@ export class NativeHarnessManager {
       const session = parseNativeSessionFile(file)
       if (session) records.set(file, { ...session, cwd: runtime.cwd, updatedAt: Date.now() })
     }
-    // Codex discovery also returns the backend IDs of Antigravity-anchored threads.
-    const aliases = new Set([...records.values()].flatMap((record) =>
-      record.bindings?.['codex-app-server']?.sessionId !== record.nativeSessionId ? [record.bindings?.['codex-app-server']?.sessionId] : []))
+    // Discovery also returns the backend IDs of threads anchored on another engine.
+    const aliases = new Set([...records.values()].flatMap((record) => NATIVE_EXTERNAL_ENGINE_IDS.flatMap((engine) => {
+      const id = record.bindings?.[engine]?.sessionId
+      return id && id !== record.nativeSessionId ? [toNativeSessionFile(engine, id)] : []
+    })))
     for (const thread of threads) {
-      if (aliases.has(thread.nativeSessionId) || this.sessionStore.get(thread.engine, thread.nativeSessionId)?.isSubagent) continue
       const file = toNativeSessionFile(thread.engine, thread.nativeSessionId)
+      if (aliases.has(file) || this.sessionStore.get(thread.engine, thread.nativeSessionId)?.isSubagent) continue
       const local = records.get(file)
       records.set(file, local ? { ...thread, ...local } : thread)
     }
@@ -425,7 +376,7 @@ export class NativeHarnessManager {
       const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : !outcome || outcome === 'running' ? 'idle' : outcome === 'complete' ? 'complete' : 'failed'
       const row = {
         id: filePath, filePath, harness: 'native' as const, projectPath: record.cwd, depth: 0,
-        provider: effectiveEngine === 'codex-app-server' ? 'codex' : 'antigravity',
+        provider: NATIVE_ENGINES[effectiveEngine].provider,
         model: runtime?.model?.id ?? record.model, thinkingLevel: runtime?.thinkingLevel ?? record.thinking,
         status, ...(coordinator ? { role: 'coordinator' as const } : {}),
         title: record.title || record.firstPrompt || 'New session', firstPrompt: record.firstPrompt,
@@ -457,7 +408,7 @@ export class NativeHarnessManager {
       harness: 'native',
       projectPath: existing.cwd,
       depth: 0,
-      provider: effectiveEngine === 'codex-app-server' ? 'codex' : 'antigravity',
+      provider: NATIVE_ENGINES[effectiveEngine].provider,
       model: existing.model,
       thinkingLevel: existing.thinking,
       status: 'idle',
@@ -507,7 +458,7 @@ export class NativeHarnessManager {
       harness: 'native',
       projectPath: cwd,
       depth: 0,
-      provider: engine === 'codex-app-server' ? 'codex' : 'antigravity',
+      provider: NATIVE_ENGINES[engine].provider,
       status: 'idle',
       title,
       preview: firstUserText,
@@ -529,13 +480,12 @@ export class NativeHarnessManager {
     const stored = this.sessionStore.get(engine, nativeSessionId)
     let verified: string | undefined
     if (!stored) {
-      const reported = this.discovered.get(filePath)?.cwd ?? await (engine === 'codex-app-server' ? this.ensureCodex() : this.ensureAntigravity()).sessionCwd(nativeSessionId)
+      const reported = this.discovered.get(filePath)?.cwd ?? await this.drivers[engine].sessionCwd(nativeSessionId)
       verified = await this.authorizeCwd(reported)
       if (workspaceKey(verified) !== workspaceKey(reported) || (requestedCwd && workspaceKey(verified) !== workspaceKey(requestedCwd))) throw new Error('Native session belongs to another workspace')
     }
     const local = hydrateAntigravitySpilledOutputs(await this.sessionStore.readTranscriptAsync(engine, nativeSessionId))
-    if (local.length || engine !== 'codex-app-server') return local
-    return this.ensureCodex().readThread(nativeSessionId, verified)
+    return local.length ? local : await this.drivers[engine].readThread?.(nativeSessionId, verified) ?? local
   }
 
   private editableSession(filePath: string) {
@@ -655,74 +605,24 @@ export class NativeHarnessManager {
     if (event.type === 'runtime_exit' && live && !this.childFiles.has(live.threadFile)) this.sessionsChanged(live.threadFile)
   }
 
-  private ensureCodex(): CodexAppServerClient {
+  private assertActive(): void {
     if (this.disposed) throw new Error('NativeHarnessManager has been disposed')
-    if (!this.codex) {
-      this.codex = new CodexAppServerClient({
-        version: this.appVersion,
-        backgroundCompaction: this.codexBackgroundCompaction,
-        approvalPolicy: this.codexApprovalPolicy,
-        sandbox: this.codexSandbox,
-        onEvent: this.forwardEvent,
-      })
-    }
-    return this.codex
   }
 
-  private ensureAntigravity(cwd?: string): AntigravityAcpClient {
-    if (this.disposed) throw new Error('NativeHarnessManager has been disposed')
-    if (!this.antigravity) {
-      this.antigravity = new AntigravityAcpClient({
-        cwd,
-        clientVersion: this.appVersion,
-        autoApprove: this.antigravityAutoApprove,
-        deferOverflow: true,
-        onEvent: this.forwardEvent,
-      })
-    }
-    return this.antigravity
+  private driverFor(runtimeId: string): NativeEngineDriver | undefined {
+    const engine = nativeEngineForRuntimeId(runtimeId)
+    return engine && this.drivers[engine]
   }
 
   owns(runtimeId: unknown): runtimeId is string {
-    return (
-      typeof runtimeId === 'string' &&
-      (runtimeId.startsWith(CODEX_RUNTIME_PREFIX) || runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX))
-    )
+    return typeof runtimeId === 'string' && nativeEngineForRuntimeId(runtimeId) !== undefined
   }
 
   status(): NativeHarnessStatusSnapshot {
-    const codexProbe = probeExecutable(this.resolveCodex)
-    const agyProbe = probeExecutable(this.resolveAntigravity)
-
-    const codexSnap = this.codex?.snapshot
-    const agySnap = this.antigravity?.getDaemonSnapshot()
-
-    const codexStatus: NativeEngineStatus = {
-      id: 'codex-app-server',
-      label: 'Codex App-Server',
-      defaultModel: defaultModelForEngine('codex-app-server'),
-      available: codexProbe.available || Boolean(this.codex),
-      executablePath: codexProbe.path,
-      daemonState: normalizeDaemonState(codexSnap?.value),
-      activeThreads: this.codex?.listRuntimes().length ?? 0,
-      lastError: codexSnap?.context.lastError ?? null,
-    }
-
-    const agyStatus: NativeEngineStatus = {
-      id: 'antigravity-acp',
-      label: 'Antigravity ACP',
-      defaultModel: defaultModelForEngine('antigravity-acp'),
-      available: agyProbe.available || Boolean(this.antigravity),
-      executablePath: agyProbe.path,
-      daemonState: normalizeDaemonState(agySnap?.value),
-      activeThreads: this.antigravity?.listRuntimes().length ?? 0,
-      lastError: agySnap?.context.lastError ?? null,
-    }
-
     return {
       engines: {
-        'codex-app-server': codexStatus,
-        'antigravity-acp': agyStatus,
+        'codex-app-server': engineStatus('codex-app-server', this.drivers['codex-app-server']),
+        'antigravity-acp': engineStatus('antigravity-acp', this.drivers['antigravity-acp']),
       },
     }
   }
@@ -765,7 +665,7 @@ export class NativeHarnessManager {
 
   private async launchAuthorized(options: NativeStartOptions, requestedFile?: string, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
     const { cwd, engine, parentRuntimeId } = options
-    const configuredSupervision = engine === 'codex-app-server' ? this.codexApprovalPolicy === 'on-request' : !this.antigravityAutoApprove
+    const driver = this.drivers[engine]
     const previous = replacing && this.projections.get(replacing.runtimeId)
     const anchor = parseNativeSessionFile(requestedFile)
     const threadFile = anchor ? requestedFile : undefined
@@ -781,7 +681,7 @@ export class NativeHarnessManager {
     }
     const liveMode = coordinator && threadFile ? this.getForSession(threadFile)?.permissionMode : undefined
     const permissionMode: NativePermissionMode = replacing?.permissionMode ?? options.permissionMode ?? liveMode
-      ?? (coordinator ? persisted?.coordinator?.permissionMode ?? 'supervised' : configuredSupervision ? 'supervised' : 'full')
+      ?? (coordinator ? persisted?.coordinator?.permissionMode ?? 'supervised' : driver.supervisedByDefault ? 'supervised' : 'full')
     const binding = persisted?.bindings?.[engine]
     const isImportedUnbound = Boolean(persisted?.importedFrom && !binding)
     const targetSessionId = replacing || isImportedUnbound
@@ -800,25 +700,15 @@ export class NativeHarnessManager {
 
     await this.mcpBridge.start()
     const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
-    const mcpServers = this.mcpHub?.listPromptServers?.(cwd, engine === 'codex-app-server' ? 'unknown' : undefined)
+    const mcpServers = this.mcpHub?.listPromptServers?.(cwd, NATIVE_ENGINES[engine].nativeComputerUse ? 'unknown' : undefined)
     const bundledSkills = this.resolveBundledSkills ? await this.resolveBundledSkills(cwd) : undefined
     const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers, bundledSkills })
     const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
-    const launch = async (sessionId?: string) => {
-      if (engine === 'codex-app-server') {
-        const client = this.ensureCodex()
-        return client.startThread({
-          cwd, model, thinking, permissionMode, fast: options.fast, threadId: sessionId, mcpServers: { apex: tenant.codexMcpConfig },
-          developerInstructions: instructions, threadSource: isSubagent ? 'subagent' : 'user',
-          promptPredictions: isSubagent || coordinator ? undefined : this.codexPromptPredictions,
-          parentTurnId: options.parentTurnId ?? (parentRuntimeId?.startsWith(CODEX_RUNTIME_PREFIX) ? client.getActiveTurnId(this.projections.get(parentRuntimeId)?.backendId ?? parentRuntimeId) : undefined),
-        })
-      }
-      return this.ensureAntigravity(cwd).startSession({
-        cwd, sessionId, model, permissionMode, thinkingLevel: thinking, mcpServers: [tenant.acpServerConfig], systemPromptAppend: instructions,
-        promptPredictions: isSubagent || coordinator ? undefined : this.antigravityPromptPredictions,
-      })
-    }
+    const launch = (sessionId?: string) => driver.start({
+      cwd, sessionId, model, thinking, fast: options.fast, permissionMode, instructions, tenant,
+      isSubagent: Boolean(isSubagent), predictions: !isSubagent && !coordinator, parentTurnId: options.parentTurnId,
+      parentBackendId: parentRuntimeId && (this.projections.get(parentRuntimeId)?.backendId ?? parentRuntimeId),
+    })
     try {
       const started = await launch(targetSessionId).catch((error) => {
         if (!persisted || options.sessionId || options.threadFile || replacing) throw error
@@ -834,13 +724,12 @@ export class NativeHarnessManager {
       if (replacing) {
         // Keep the public runtime ID stable. Only retire its backend after the replacement is ready.
         if (backendId === previous?.backendId) throw new Error('Backend reused the exhausted thread')
-        const detach = (id: string) => engine === 'codex-app-server' ? this.ensureCodex().stopThread(id) : this.ensureAntigravity().stopSession(id, true)
         try {
           if (!previous || !started.sessionId || previous !== this.projections.get(replacing.runtimeId)) throw new Error('Native thread changed during reset')
-          if (await detach(previous.backendId) === false) throw new Error('Could not detach native thread')
+          if (!(await driver.detach(previous.backendId))) throw new Error('Could not detach native thread')
           if (this.disposed || previous !== this.projections.get(replacing.runtimeId)) throw new Error('Native thread changed during reset')
         } catch (error) {
-          await detach(backendId).catch(() => undefined)
+          await driver.detach(backendId).catch(() => undefined)
           throw error
         }
         this.aliases.delete(previous.backendId)
@@ -933,8 +822,9 @@ export class NativeHarnessManager {
       if (runtime.isStreaming && nativeSlashCommand.test(message)) throw new Error('Stop the current turn before running a Native slash command')
       const type = runtime.isStreaming ? (intent === 'steer' ? 'steer' : 'follow_up') : 'prompt'
       const command = { type, message, ...(images ? { images } : {}) }
-      if (type !== 'prompt' || runtime.engine !== 'antigravity-acp') return this.command(runtimeId, command)
-      // ACP resolves an idle prompt at turn end; attachments only wait for admission.
+      const engine = nativeEngineForRuntimeId(runtimeId)
+      if (type !== 'prompt' || !engine || !NATIVE_ENGINES[engine].promptSettlesAtTurnEnd) return this.command(runtimeId, command)
+      // Attachments only wait for admission, not for the turn to end.
       let unsubscribe = () => {}
       const admitted = new Promise<Record<string, unknown>>((resolve) => {
         unsubscribe = this.subscribe(({ runtimeId: id, event }) => {
@@ -972,6 +862,7 @@ export class NativeHarnessManager {
     if (commandType === 'prompt' || commandType === 'steer' || commandType === 'follow_up' || commandType === 'compact') {
       // Daemons can list their new backend before the manager has published it.
       if (!live) throw new Error('Native runtime is not available')
+      const { promptSettlesAtTurnEnd, defersOverflow, goalCommand } = NATIVE_ENGINES[live.engine]
       if (this.threadMutations.has(live.threadFile)) throw new Error('Wait for the Native thread or permissions to finish changing')
       if (commandType !== 'compact') {
         const { message, images } = S.decodeUnknownSync(promptSchema)(rawCommand)
@@ -987,11 +878,11 @@ export class NativeHarnessManager {
         if (commandType !== 'prompt') {
           // An idle ACP follow-up opens a turn and can stream before the RPC resolves.
           const admitFollowUp = () => { live.admit = undefined; admit() }
-          if (commandType === 'follow_up' && live.engine === 'antigravity-acp') live.admit = admitFollowUp
+          if (commandType === 'follow_up' && promptSettlesAtTurnEnd) live.admit = admitFollowUp
           try {
             const result = await this.dispatch(runtimeId, commandType, rawCommand)
             if (result.accepted === false) return { ...result, success: false, error: result.error ?? 'Native backend refused the message' }
-            if (result.success !== false && (commandType !== 'follow_up' || live.engine !== 'antigravity-acp' || live.admit === admitFollowUp)) admit()
+            if (result.success !== false && (commandType !== 'follow_up' || !promptSettlesAtTurnEnd || live.admit === admitFollowUp)) admit()
             return result
           } finally {
             if (live.admit === admitFollowUp) live.admit = undefined
@@ -1005,7 +896,7 @@ export class NativeHarnessManager {
           return { type: 'response', command: 'prompt', success: true, cleared: true, data: { disposition: 'handled' } }
         }
         const rest = message.slice(slash?.[0].length)
-        const goal = action === 'goal' && live.engine === 'antigravity-acp'
+        const goal = action === 'goal' && goalCommand
         const request = action === 'plan' ? `[Plan Mode] Analyze and propose a concrete implementation plan. Do not modify files.\n\n${rest}`
           : action === 'goal' && !goal ? `[Goal] Work autonomously toward this objective and verify the result:\n\n${rest}` : message
         const prior = this.currentMessages(runtimeId)
@@ -1049,12 +940,12 @@ export class NativeHarnessManager {
         } catch (error) {
           if (live.retryOverflow && isContextOverflowError(error)) {
             try { return await live.retryOverflow() } catch (retryError) {
-              if (live.engine === 'antigravity-acp' && isContextOverflowError(retryError)) this.endFailedTurn(runtimeId, retryError)
+              if (defersOverflow && isContextOverflowError(retryError)) this.endFailedTurn(runtimeId, retryError)
               throw retryError
             }
           }
           live.retryOverflow = undefined
-          if (live.engine === 'antigravity-acp' && isContextOverflowError(error)) this.endFailedTurn(runtimeId, error)
+          if (defersOverflow && isContextOverflowError(error)) this.endFailedTurn(runtimeId, error)
           throw error
         } finally {
           live.admit = undefined
@@ -1076,7 +967,8 @@ export class NativeHarnessManager {
         { name: 'plan', description: 'Plan an approach without editing files' },
         { name: 'clear', description: 'Start a fresh backend context while keeping this thread' },
       ]
-      if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) commands.push({ name: 'goal', description: 'Set an autonomous goal objective for Antigravity' })
+      const engine = nativeEngineForRuntimeId(runtimeId)
+      if (engine && NATIVE_ENGINES[engine].goalCommand) commands.push({ name: 'goal', description: `Set an autonomous goal objective for ${NATIVE_ENGINES[engine].name}` })
       return { type: 'response', command: 'get_commands', success: true, data: { commands: commands.map(command => ({ ...command, source: 'runtime' })) } }
     }
     if (commandType === 'get_state') {
@@ -1096,37 +988,9 @@ export class NativeHarnessManager {
           : {},
       }
     }
-    const backendId = this.projections.get(runtimeId)?.backendId ?? runtimeId
-    if (runtimeId.startsWith(CODEX_RUNTIME_PREFIX)) {
-      const normalized =
-        commandType === 'follow_up'
-          ? { ...rawCommand, type: 'steer' }
-          : rawCommand
-      const result = await this.ensureCodex().sendCommand(backendId, normalized)
-      if (commandType === 'extension_ui_response' && result.success !== false) {
-        this.forwardEvent({ runtimeId, event: { type: 'extension_ui_resolved', id: rawCommand.id } })
-      }
-      return result
-    }
-    if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) {
-      const client = this.ensureAntigravity()
-      if (commandType === 'extension_ui_response') {
-        const id = typeof rawCommand.id === 'string' ? rawCommand.id : ''
-        const resolved = client.ownsPermission?.(backendId, id) !== false && client.respondToPermission(id, {
-          value: typeof rawCommand.value === 'string' ? rawCommand.value : undefined,
-          cancelled: rawCommand.cancelled === true || rawCommand.confirmed === false,
-        })
-        return { type: 'response', command: 'extension_ui_response', success: resolved }
-      }
-      if (commandType === 'set_service_tier') {
-        return { type: 'response', command: 'set_service_tier', success: true }
-      }
-      const result = await client.sendCommand(backendId, rawCommand as AntigravityCommand)
-      return typeof result === 'object' && result !== null
-        ? { type: 'response', command: commandType, success: true, ...(result as Record<string, unknown>) }
-        : { type: 'response', command: commandType, success: true }
-    }
-    throw new Error(`Unknown native runtime: ${runtimeId}`)
+    const driver = this.driverFor(runtimeId)
+    if (!driver) throw new Error(`Unknown native runtime: ${runtimeId}`)
+    return driver.command(this.projections.get(runtimeId)?.backendId ?? runtimeId, { ...rawCommand, type: commandType })
   }
 
   async stop(runtimeId: string): Promise<boolean> {
@@ -1141,24 +1005,14 @@ export class NativeHarnessManager {
     this.tenantReleases.get(runtimeId)?.()
     this.tenantReleases.delete(runtimeId)
     this.delegation.cancelChildrenOf(runtimeId)
-    if (runtimeId.startsWith(CODEX_RUNTIME_PREFIX)) {
-      if (!this.codex) return false
-      const stopped = await this.codex.stopThread(backendId)
-      if (stopped) {
-        // Codex unsubscribes without emitting runtime_exit.
-        this.forwardEvent({ runtimeId: backendId, event: { type: 'runtime_exit', expected: true } })
-      }
-      await this.sessionStore.flush()
-      return stopped
+    const driver = this.driverFor(runtimeId)
+    if (!driver?.started) return false
+    const stopped = await driver.stop(backendId)
+    if (stopped && (!driver.reportsStop || this.projections.has(runtimeId))) {
+      this.forwardEvent({ runtimeId: backendId, event: { type: 'runtime_exit', expected: true } })
     }
-    if (runtimeId.startsWith(ANTIGRAVITY_RUNTIME_PREFIX)) {
-      if (!this.antigravity) return false
-      await this.antigravity.stopSession(backendId)
-      if (this.projections.has(runtimeId)) this.forwardEvent({ runtimeId: backendId, event: { type: 'runtime_exit', expected: true } })
-      await this.sessionStore.flush()
-      return true
-    }
-    return false
+    await this.sessionStore.flush()
+    return stopped
   }
 
   list(): RuntimeInfo[] {
@@ -1166,20 +1020,18 @@ export class NativeHarnessManager {
       const runtimeId = this.aliases.get(runtime.runtimeId) ?? runtime.runtimeId
       return toApexRuntimeInfo({ ...runtime, runtimeId }, engine, this.projections.get(runtimeId)?.threadFile)
     }
-    return [...(this.codex?.listRuntimes() ?? []).map(row => project(row, 'codex-app-server')),
-      ...(this.antigravity?.listRuntimes() ?? []).map(row => project(row, 'antigravity-acp'))]
-
+    return NATIVE_EXTERNAL_ENGINE_IDS.flatMap((engine) => this.drivers[engine].listRuntimes().map((row) => project(row, engine)))
   }
 
   async catalog(engine: NativeExternalEngineId, cwd?: string, force = false): Promise<ApexModelCatalog> {
     const cached = this.catalogCache.get(engine)
     if (!force && cached && Date.now() - cached.at < 300_000) return structuredClone(cached.value)
-    const authorized = engine === 'antigravity-acp' && cwd ? await this.authorizeCwd(cwd) : undefined
+    const driver = this.drivers[engine]
+    const authorized = driver.workspaceCatalog && cwd ? await this.authorizeCwd(cwd) : undefined
     const key = `${engine}:${authorized ?? ''}`
     let request = this.catalogRequests.get(key)
     if (!request) {
-      request = (engine === 'codex-app-server' ? this.ensureCodex().listModels() : this.ensureAntigravity(authorized).discoverModels(authorized))
-        .finally(() => this.catalogRequests.delete(key))
+      request = driver.listModels(authorized).finally(() => this.catalogRequests.delete(key))
       this.catalogRequests.set(key, request)
     }
     const value = await request
@@ -1192,12 +1044,10 @@ export class NativeHarnessManager {
     disabledModels: ReadonlySet<string>,
     force = false,
   ): Promise<ApexModelCatalog> {
-    const engines = ['codex-app-server', 'antigravity-acp'] as const
-    const catalogs = await Promise.all(engines.map(async (engine) => {
-      const codex = engine === 'codex-app-server'
+    const catalogs = await Promise.all(NATIVE_EXTERNAL_ENGINE_IDS.map(async (engine) => {
+      const driver = this.drivers[engine]
       if (!force && (this.failedProbes.get(engine) ?? 0) > Date.now()) return
-      const client = codex ? this.codex : this.antigravity
-      if (!client && !probeExecutable(codex ? this.resolveCodex : this.resolveAntigravity).available) return
+      if (!driver.started && !probeExecutable(() => driver.executable()).available) return
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         const catalog = await Promise.race([
@@ -1206,15 +1056,15 @@ export class NativeHarnessManager {
         ])
         this.failedProbes.delete(engine)
         if (!catalog.models.length) return
-        const id = codex ? 'codex' : 'antigravity'
+        const { provider: id, name, alwaysFast } = NATIVE_ENGINES[engine]
         const enabled = !disabledProviders.has(id)
         const models = catalog.models.map((model) => {
           const key = `${id}/${model.id}`
           return { ...model, provider: id, key, available: true, enabled: enabled && !disabledModels.has(key),
-            fastModeSupported: codex || model.fastModeSupported }
+            fastModeSupported: alwaysFast || model.fastModeSupported }
         })
         const provider = {
-          id, name: codex ? 'Codex' : 'Antigravity', configured: true, enabled,
+          id, name, configured: true, enabled,
           authMethod: catalog.providers[0]?.authMethod ?? 'external', modelCount: models.length, availableModelCount: models.length,
         }
         return { provider, models }
@@ -1239,7 +1089,7 @@ export class NativeHarnessManager {
     const runtime = await this.start({
       cwd,
       engine: request.targetEngine,
-      model: request.model ?? defaultModelForEngine(request.targetEngine),
+      model: request.model ?? NATIVE_ENGINES[request.targetEngine].defaultModel,
       thinking: request.thinking,
       fast: request.fast,
     })
@@ -1284,8 +1134,7 @@ export class NativeHarnessManager {
     this.tenantReleases.clear()
     for (const lease of this.workspaceLeases.values()) lease.release()
     this.workspaceLeases.clear()
-    this.codex?.dispose()
-    await this.antigravity?.dispose().catch(() => undefined)
+    for (const engine of NATIVE_EXTERNAL_ENGINE_IDS) await this.drivers[engine].dispose()
     await this.mcpBridge.close().catch(() => undefined)
     this.catalogCache.clear()
     this.projections.clear()

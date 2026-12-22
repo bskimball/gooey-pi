@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { ApexEventEnvelope, ApexModelCatalog, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
+import { NATIVE_ENGINES, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
 import * as S from 'effect/Schema'
 import { createActor, createMachine } from 'xstate'
 import { formatMcpHubServerGuidance, type McpHubPromptServer } from '../mcp-hub/service'
@@ -42,18 +43,18 @@ export function buildNativeOrchestrationInstructions(
     bundledSkills?: readonly NativeBundledSkillPromptEntry[]
   },
 ): string {
-  const codex = engine === 'codex-app-server'
-  const shell = codex && (options?.platform ?? process.platform) === 'win32'
+  const { nativeComputerUse, subagentTools, windowsPowerShell } = NATIVE_ENGINES[engine]
+  const shell = windowsPowerShell && (options?.platform ?? process.platform) === 'win32'
     ? 'Windows PowerShell 5.1: avoid &&, || and POSIX flags. Use ; and check $LASTEXITCODE.\n'
     : ''
-  const computerUse = codex ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
+  const computerUse = nativeComputerUse ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
   const bundledSkillGuidance = formatBundledSkillGuidance(options?.bundledSkills, Boolean(options?.isSubagent))
   if (options?.isSubagent) {
     return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
-  return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${codex ? 'spawn_agent' : 'invoke_subagent/define_subagent/start_subagent'}).
+  return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
 Before delegating: apex_orchestrator_capabilities first (once per thread). Use live keys only. Report unavailable models, never substitute. apex_delegate_task takes model, task, role, thinking (live levels), isolation (shared/worktree), wait (default true).
 Parallel: wait:false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel unused: apex_task_cancel.
 Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
@@ -75,7 +76,7 @@ export class NativeToolError extends Error {}
 type Parent = { cwd: string; runtimeId?: string; threadFile?: string; engine: Engine; permissionMode?: 'full' | 'supervised' }
 export const timeoutSec = S.optional(S.Finite.check(S.isGreaterThanOrEqualTo(0)))
 export const delegationArgs = S.Struct({
-  model: S.optional(S.NonEmptyString), provider: S.optional(S.Literals(['codex', 'antigravity'])),
+  model: S.optional(S.NonEmptyString), provider: S.optional(S.Literals(NATIVE_PROVIDER_IDS)),
   task: S.NonEmptyString, role: S.optional(S.NonEmptyString), thinking: S.optional(S.NonEmptyString),
   isolation: S.optional(S.Literals(['shared', 'worktree'])), wait: S.optional(S.Boolean), timeoutSec,
 })
@@ -194,8 +195,7 @@ class ChildTask {
 
   get engine(): Engine {
     const { model, input, parent } = this
-    return model?.startsWith('antigravity/') || input.provider === 'antigravity' ? 'antigravity-acp'
-      : model?.startsWith('codex/') || input.provider === 'codex' ? 'codex-app-server' : parent.engine
+    return reconcileNativeEngines(nativeEngineForModelKey(model), nativeEngineForProvider(input.provider)) ?? parent.engine
   }
 
   get running() { return this.actor.getSnapshot().matches('running') }

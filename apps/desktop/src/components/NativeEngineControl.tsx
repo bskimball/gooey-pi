@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
-import { nativeEngineLabel } from '@/lib/native-engine'
+import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { engineForModelKey } from '@/lib/native-engine'
 import { detectRendererPlatform, shortcutLabel } from '@/lib/platform-shortcuts'
 import type { HarnessId, NativePermissionMode, SessionRecord } from '@/types/api'
 import { NativeEngineLogo } from './NativeEngineAvatar'
@@ -36,15 +37,16 @@ const styles = stylex.create({
 })
 
 export function NativeEngineDockChip({ model, onClick }: { model?: string; onClick(): void }) {
-  const label = nativeEngineLabel(model)
-  if (!label) return null
+  const engine = engineForModelKey(model)
+  if (engine === 'pi') return null
+  const { name: label, provider } = NATIVE_ENGINES[engine]
   return (
     <ApexButton
       variant="quiet"
       compact
       label={`Active native engine: ${label}`}
       title={`Chat settings · Engine: ${label}`}
-      icon={<NativeEngineLogo engine={label === 'Codex' ? 'codex' : 'antigravity'} size={14} />}
+      icon={<NativeEngineLogo engine={provider} size={14} />}
       xstyle={styles.dockChip}
       onClick={onClick}
     >

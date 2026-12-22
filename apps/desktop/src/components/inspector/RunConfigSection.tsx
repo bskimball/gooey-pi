@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
+import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES, nativeEngineForSessionFile, reconcileNativeEngines } from 'apex-core/native-engines'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useId, useState } from 'react'
 import { CaretRight, Check, WarningCircle } from '../icons'
@@ -119,9 +120,7 @@ export function RunConfigSection({ harness, runtime, behaviorMode, cwd, sessionK
   const instant = useInstantMotion() || keyboardToggle
   const bodyId = useId()
   const isNative = harness === 'native' || runtime?.harness === 'native' || Boolean(sessionKey?.startsWith('native://'))
-  const nativeEngineLabel = runtime?.engine === 'antigravity-acp' || sessionKey?.startsWith('native://antigravity/')
-    ? 'Antigravity ACP'
-    : 'Codex App-Server'
+  const nativeEngineLabel = NATIVE_ENGINES[reconcileNativeEngines(runtime?.engine, nativeEngineForSessionFile(sessionKey)) ?? DEFAULT_NATIVE_ENGINE].label
   const config = useEffectiveRunConfig(isNative ? undefined : cwd, sessionKey)
   const model = runtime?.executingModel?.label ?? runtime?.model?.name ?? runtime?.model?.id
   const effort = runtime?.thinkingLevel

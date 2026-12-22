@@ -99,7 +99,9 @@ export const HARNESS_IDS = ['pi', 'native'] as const
 export type RuntimeHarnessId = (typeof HARNESS_IDS)[number]
 export type HarnessId = RuntimeHarnessId
 
-export const NATIVE_ENGINE_IDS = ['pi', 'codex-app-server', 'antigravity-acp'] as const
+/** Described in `native-engines.ts`. Order is the order engines are listed and probed in. */
+export const NATIVE_EXTERNAL_ENGINE_IDS = ['codex-app-server', 'antigravity-acp'] as const
+export const NATIVE_ENGINE_IDS = ['pi', ...NATIVE_EXTERNAL_ENGINE_IDS] as const
 export type NativeEngineId = (typeof NATIVE_ENGINE_IDS)[number]
 export type NativeExternalEngineId = Exclude<NativeEngineId, 'pi'>
 

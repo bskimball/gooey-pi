@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { nativeEngineForProvider, nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import { engineForModelKey, engineForSessionFile, type ResolvedEngineId } from '@/lib/native-engine'
 import type { HarnessId, ApexModelCatalog, ApexModelDescriptor, ApexThinkingLevel, ApexApi, RuntimeInfo, SessionRecord } from '@/types/api'
 
@@ -6,10 +7,7 @@ import type { HarnessId, ApexModelCatalog, ApexModelDescriptor, ApexThinkingLeve
 const DEFAULT_REASONING_LEVELS: ApexThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 function runtimeEngine(rt: RuntimeInfo | null): ResolvedEngineId {
-  if (rt?.engine) return rt.engine
-  if (rt?.runtimeId.startsWith('codex:')) return 'codex-app-server'
-  if (rt?.runtimeId.startsWith('antigravity:')) return 'antigravity-acp'
-  return 'pi'
+  return rt?.engine ?? nativeEngineForRuntimeId(rt?.runtimeId) ?? 'pi'
 }
 
 function isUsable(candidate: ApexModelDescriptor): boolean {
@@ -457,11 +455,8 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
     const nextFast = Boolean(nextModel?.fastModeSupported && fastRef.current)
     const targetEngine = engineForModelKey(nextModelKey)
     const crossEngineRuntime = Boolean(runtime && targetEngine !== runtimeEngine(runtime))
-    const sessionEngine: ResolvedEngineId = activeSession?.provider === 'codex'
-      ? 'codex-app-server'
-      : activeSession?.provider === 'antigravity'
-        ? 'antigravity-acp'
-        : engineForSessionFile(activeSession?.filePath) ?? 'pi'
+    const sessionEngine: ResolvedEngineId = nativeEngineForProvider(activeSession?.provider)
+      ?? engineForSessionFile(activeSession?.filePath) ?? 'pi'
     const crossEngineSession = Boolean(activeSession && sessionEngine !== targetEngine)
     updateModel(nextModelKey)
     updateEffort(nextEffort)

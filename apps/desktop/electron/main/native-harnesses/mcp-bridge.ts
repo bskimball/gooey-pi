@@ -7,6 +7,7 @@ import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
 import { NETWORK_MCP_AUTH_UNAVAILABLE } from '../../../src/lib/mcp-policy'
 import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
 import * as Schema from 'effect/Schema'
+import { NATIVE_ENGINES } from 'apex-core/native-engines'
 import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService, type NativeComputerUse } from '../mcp-hub/service'
 import type { AgentCollaborationBridge } from '../collaboration/agent-bridge'
 import type { AcpMcpServerConfig } from './antigravity-acp'
@@ -255,7 +256,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     const context = (signal: AbortSignal) => ({
       callerCwd: cwd,
       signal,
-      nativeComputerUse: scope.engine === 'codex-app-server' ? () => codexComputerUse?.(scope) ?? 'unknown' : undefined,
+      nativeComputerUse: NATIVE_ENGINES[scope.engine].nativeComputerUse ? () => codexComputerUse?.(scope) ?? 'unknown' : undefined,
     })
     tools.push(tool('apex_mcp_search', 'Find tools on enabled global and project MCP Hub servers. Filter by query or server.', searchArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_search', args, context(signal)), READ_ONLY))
     tools.push(tool('apex_mcp_describe', 'Read input schemas for up to 20 MCP Hub tools.', describeArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_describe', args, context(signal)), READ_ONLY))

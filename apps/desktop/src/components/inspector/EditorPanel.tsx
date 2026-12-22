@@ -11,6 +11,7 @@ import { DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, type EditorAutocompleteModels, type
 import { InspectorWindowContext } from '../InspectorWindow'
 import { Code, DotsThree, FileCode, MagicWand } from '../icons'
 import { EditorFileSwitcher, VsCodeFiles, type LiveFiles } from './EditorFileSwitcher'
+import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES } from 'apex-core/native-engines'
 import { EditorHud } from './EditorHud'
 import { ApexButton, EmptyState, IconButton, Modal } from '../ui'
 import type { CodeEditorAutocomplete, CodeEditorHandle, EditorSelection } from './CodeEditor'
@@ -313,13 +314,10 @@ function FileEditor({
     sendDiagnostics({ type: 'SCHEDULE', root: file.root, path: file.path, harness: file.harness })
   }, [diagnosticsReady, file.root, file.path, file.harness, revision, saveCount, linkedUpdatedAt, sendDiagnostics])
   const autocompleteEnabled = editorAutocompleteEnabled ?? true
-  const autocompleteEngine: NativeExternalEngineId = editorAutocompleteEngine ?? 'codex-app-server'
+  const autocompleteEngine: NativeExternalEngineId = editorAutocompleteEngine ?? DEFAULT_NATIVE_ENGINE
   const autocompleteModels = editorAutocompleteModels ?? DEFAULT_EDITOR_AUTOCOMPLETE_MODELS
-  const engineLabel = autocompleteEngine === 'antigravity-acp' ? 'Antigravity' : 'Codex'
-  const configuredModelKey =
-    autocompleteEngine === 'antigravity-acp'
-      ? autocompleteModels.antigravity?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.antigravity
-      : autocompleteModels.codex?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS.codex
+  const { name: engineLabel, provider: autocompleteProvider } = NATIVE_ENGINES[autocompleteEngine]
+  const configuredModelKey = autocompleteModels[autocompleteProvider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[autocompleteProvider]
   const modelShortName = autocompleteModelShortName(configuredModelKey)
   const autocompleteTitle = autocompleteEnabled ? `Type-ahead on (${engineLabel} · ${modelShortName}). Click to pause.` : `Enable type-ahead (${engineLabel} · ${modelShortName})`
   const autocomplete = useMemo<CodeEditorAutocomplete>(

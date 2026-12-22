@@ -79,9 +79,10 @@ import { useWorkspaceRuntime } from '@/hooks/useWorkspaceRuntime'
 import { createSessionSummarySelector } from '@/components/inspector/session-summary'
 import { type SpecialistRosters, nextLiveSpecialistId, useOpenSessionSpecialist, useSpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { reconcileSpecialists } from '@/lib/specialist-status'
-import { HARNESS_IDS, type CheckoutAction, type CheckoutCatalog, type GitStatus, type HarnessId, type InspectorTab, type ApexModelDescriptor, type ApexProviderDescriptor, type NativeExternalEngineId, type ProjectRecord, type AutomationScheduleRecord, type QueuedPrompt, type ScheduleTiming, type SessionRecord, type TerminalPromptContext, type TranscriptMessage, type VoiceTaskStarted, type WorkspaceView } from '@/types/api'
+import { HARNESS_IDS, type CheckoutAction, type CheckoutCatalog, type GitStatus, type HarnessId, type InspectorTab, type ApexModelDescriptor, type ApexProviderDescriptor, type ProjectRecord, type AutomationScheduleRecord, type QueuedPrompt, type ScheduleTiming, type SessionRecord, type TerminalPromptContext, type TranscriptMessage, type VoiceTaskStarted, type WorkspaceView } from '@/types/api'
 import { extractRecentComposerTurns } from '@/hooks/useComposerTypeahead'
-import { engineForModelKey, isNativeModelKey, type ResolvedEngineId } from '@/lib/native-engine'
+import { DEFAULT_NATIVE_ENGINE, nativeEngineForModelKey, reconcileNativeEngines } from 'apex-core/native-engines'
+import { engineForModelKey, isNativeModelKey, PROMPT_PREDICTION_SETTINGS, type ResolvedEngineId } from '@/lib/native-engine'
 
 const TaskWorkflowDialogs = lazy(() => import('@/components/TaskWorkflowDialogs').then((module) => ({ default: module.TaskWorkflowDialogs })))
 const Transcript = lazy(() => import('@/components/Transcript').then((module) => ({ default: module.Transcript })))
@@ -483,9 +484,7 @@ export default function App() {
     } catch (error) { if (gitRequestRef.current === requestId && (workspace.workspaceRef.current.cwd ?? activeCwd) === cwd) reportError(error) }
   }, [activeCwd, bridge, reportError, workspace.workspaceRef])
 
-  const predictionsEnabled = engineForModelKey(provider.model) === 'antigravity-acp'
-    ? settingsState.settings.antigravityPromptPredictions
-    : settingsState.settings.codexPromptPredictions
+  const predictionsEnabled = settingsState.settings[PROMPT_PREDICTION_SETTINGS[reconcileNativeEngines(engineForModelKey(provider.model)) ?? DEFAULT_NATIVE_ENGINE]]
   const { prediction, dismissPrediction } = useAgentEvents({
     bridge, runtimeIdRef: workspace.runtimeIdRef, runtimeSessionsRef: workspace.runtimeSessionsRef,
     runtimeOwnerRef: workspace.runtimeOwnerRef, workspaceRef: workspace.workspaceRef,
@@ -654,7 +653,7 @@ export default function App() {
   const composerCommands = useComposerCommands({
     bridge,
     harness: activeHarness,
-    engine: workspace.runtime?.engine ?? (activeHarness === 'native' ? (provider.model.startsWith('antigravity/') ? 'antigravity-acp' : 'codex-app-server') : 'pi'),
+    engine: workspace.runtime?.engine ?? (activeHarness === 'native' ? nativeEngineForModelKey(provider.model) ?? DEFAULT_NATIVE_ENGINE : 'pi'),
     runtimeId: workspace.runtime?.runtimeId, projectId: activeProject?.id, activeSession, sessions: chatSessions, messages: workspace.messages,
     newSession: () => newSession(), selectSession, renameSession, openInspectorTab, setToast,
     openDesign: (slug, close) => {
@@ -1061,10 +1060,7 @@ export default function App() {
   const handleEditorRequest = useCallback((id: number) => {
     setEditorRequest(current => current?.id === id ? null : current)
   }, [])
-  const autocompleteEngine: NativeExternalEngineId =
-    workspace.runtime?.engine === 'antigravity-acp' || engineForModelKey(provider.model) === 'antigravity-acp'
-      ? 'antigravity-acp'
-      : 'codex-app-server'
+  const autocompleteEngine = reconcileNativeEngines(workspace.runtime?.engine, engineForModelKey(provider.model)) ?? DEFAULT_NATIVE_ENGINE
   const getRecentComposerTurns = useStableCallback(() => extractRecentComposerTurns(workspace.messages))
   const typeaheadEnabled = Boolean(settingsState.settings.composerAutocomplete && isNativeModelKey(provider.model) && activeCwd)
   const composerTypeahead = useMemo(() => ({

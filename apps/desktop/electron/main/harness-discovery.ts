@@ -1,4 +1,5 @@
-import { HARNESS_IDS, type AppSettings, type HarnessId, type HarnessStatus } from '../../src/types/api'
+import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { HARNESS_IDS, NATIVE_EXTERNAL_ENGINE_IDS, type AppSettings, type HarnessId, type HarnessStatus, type NativeExternalEngineId } from '../../src/types/api'
 import { HARNESSES, type HarnessDescriptor } from './harness'
 import { hasControlCharacter, lastNonEmptyLine, sanitizedDetail } from './lib/process-detail'
 import { findHarnessExecutable, processFailureReason, runProcess, type ExecutableCandidateFailure } from './process-utils'
@@ -58,13 +59,20 @@ const emptyStatuses = (): Record<HarnessId, HarnessStatus> => ({
   native: { path: null, version: null },
 })
 
+const nativeExecutables: Record<NativeExternalEngineId, () => string> = {
+  'codex-app-server': resolveCodexExecutable,
+  'antigravity-acp': resolveAgyExecutable,
+}
+
 function detectNative(): HarnessStatus {
   const find = (resolve: () => string) => {
     try { return resolve() } catch { return null }
   }
-  const codex = find(resolveCodexExecutable)
-  const agy = find(resolveAgyExecutable)
-  return { path: codex ?? agy, version: [codex && 'codex', agy && 'antigravity'].filter(Boolean).join(' + ') || null }
+  const installed = NATIVE_EXTERNAL_ENGINE_IDS.flatMap((id) => {
+    const path = find(nativeExecutables[id])
+    return path ? [{ path, provider: NATIVE_ENGINES[id].provider }] : []
+  })
+  return { path: installed[0]?.path ?? null, version: installed.map(({ provider }) => provider).join(' + ') || null }
 }
 
 export async function probeHarnessExecutable(executable: string): Promise<HarnessProbe> {

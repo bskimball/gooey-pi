@@ -1,3 +1,4 @@
+import { DEFAULT_NATIVE_ENGINE } from 'apex-core/native-engines'
 import type { ApexApi, NativePermissionMode, RuntimeInfo } from '@/types/api'
 import { engineForModelKey, engineForSessionFile } from './native-engine'
 
@@ -14,7 +15,7 @@ export function startWorkspaceRuntime(bridge: ApexApi, options: StartOptions, ge
   const explicitEngine = options.engine
   const modelEngine = engineForModelKey(options.model)
   const targetEngine = options.harness === 'native'
-    ? (explicitEngine ?? (modelEngine !== 'pi' ? modelEngine : undefined) ?? engineForSessionFile(options.sessionPath) ?? 'codex-app-server')
+    ? (explicitEngine ?? (modelEngine !== 'pi' ? modelEngine : undefined) ?? engineForSessionFile(options.sessionPath) ?? DEFAULT_NATIVE_ENGINE)
     : 'pi'
   const launchOptions: StartOptions = options.harness === 'native' && targetEngine !== 'pi'
     ? { ...options, engine: targetEngine }

@@ -15,6 +15,7 @@ import type { DEFAULT_SETTINGS } from '@/lib/data'
 import { isAgentBusy, isSubmissionAdmitting, type AgentTurnHandle } from '@/app/agentTurnMachine'
 import { findProjectForSession, findRuntimeForWorkspace, newSessionProject, projectContainsPath, workspaceCwd } from '@/lib/workspace'
 import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, NativePermissionMode, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, RuntimeInfo, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
+import { nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import type { useAppSettings } from '@/hooks/useAppSettings'
 import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
@@ -488,9 +489,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         const matchesTargetEngine = (candidate: RuntimeInfo) => {
           if (activeHarness !== 'native' || !targetEngine || targetEngine === 'pi') return true
           const candidateEngine = candidate.engine
-            ?? (candidate.runtimeId.startsWith('codex:') ? 'codex-app-server'
-              : candidate.runtimeId.startsWith('antigravity:') ? 'antigravity-acp'
-              : undefined)
+            ?? nativeEngineForRuntimeId(candidate.runtimeId)
           return !candidateEngine || candidateEngine === targetEngine
         }
         const liveRuntimes = (await bridge.agent.list()).filter(

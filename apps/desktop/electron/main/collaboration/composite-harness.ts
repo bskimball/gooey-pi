@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { requireId, requireString } from 'apex-core/validation'
+import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import type { SessionChangeEvent } from 'apex-core/types/api'
 import type { SessionService } from '../sessions'
 import type { NativeHarnessManager } from '../native-harnesses/manager'
@@ -62,7 +63,7 @@ export function createNativeCollaborationAdapter(native: NativeHarnessManager): 
     subscribe: (listener) => native.subscribe(listener),
     async start({ cwd, sessionPath, model, thinking, fast }) {
       if (sessionPath) return native.resumeSession(cwd, sessionPath)
-      const engine = model?.startsWith('antigravity/') ? 'antigravity-acp' : 'codex-app-server'
+      const engine = nativeEngineForModelKey(model) ?? DEFAULT_NATIVE_ENGINE
       return native.start({ cwd, engine, model, thinking, fast })
     },
     async command(id, command) {
@@ -70,8 +71,9 @@ export function createNativeCollaborationAdapter(native: NativeHarnessManager): 
         const file = native.list().find((row) => row.runtimeId === id)?.sessionFile
         return { success: Boolean(file && native.renameSession(file, command.name)) }
       }
-      if (command.type === 'prompt' && id.startsWith('antigravity:')) {
-        // ACP resolves the prompt only at turn end. Release delivery locks on admission so steer/abort can run.
+      const engine = nativeEngineForRuntimeId(id)
+      if (command.type === 'prompt' && engine && NATIVE_ENGINES[engine].promptSettlesAtTurnEnd) {
+        // Release delivery locks on admission so steer/abort can run.
         let unsubscribe!: () => void
         const admitted = new Promise<Record<string, unknown>>((resolveStart) => {
           unsubscribe = native.subscribe(({ runtimeId, event }) => {

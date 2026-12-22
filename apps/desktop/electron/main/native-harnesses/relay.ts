@@ -1,5 +1,6 @@
 import * as S from 'effect/Schema'
-import type { GitDiff, GitStatus, NativeEngineId, NativeExternalEngineId, NativeRelayRequest } from 'apex-core/types/api'
+import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { NATIVE_ENGINE_IDS, NATIVE_EXTERNAL_ENGINE_IDS, type GitDiff, type GitStatus, type NativeEngineId, type NativeRelayRequest } from 'apex-core/types/api'
 
 const MAX_RELAY_DIFF_CHARS = 24_000
 const MAX_RELAY_FILES = 32
@@ -8,13 +9,13 @@ const MAX_PER_FILE_DIFF_CHARS = 4_000
 
 export const NativeRelayRequestSchema = S.Struct({
   cwd: S.NonEmptyString,
-  targetEngine: S.Literals(['codex-app-server', 'antigravity-acp']),
+  targetEngine: S.Literals(NATIVE_EXTERNAL_ENGINE_IDS),
   model: S.optional(S.NonEmptyString),
   thinking: S.optional(S.NonEmptyString),
   fast: S.optional(S.Boolean),
   goal: S.NonEmptyString,
   summary: S.optional(S.String),
-  sourceEngine: S.optional(S.Literals(['pi', 'codex-app-server', 'antigravity-acp'])),
+  sourceEngine: S.optional(S.Literals(NATIVE_ENGINE_IDS)),
   includeGitDiff: S.optional(S.Boolean),
 })
 
@@ -34,9 +35,9 @@ export interface BuiltRelayPacket {
 }
 
 function engineLabel(engine?: NativeEngineId): string {
-  if (engine === 'codex-app-server') return 'Codex App-Server (gpt-6.3-astra)'
-  if (engine === 'antigravity-acp') return 'Antigravity ACP (gemini-4-neon)'
-  return 'Pi'
+  if (!engine || engine === 'pi') return 'Pi'
+  const { label, defaultModel } = NATIVE_ENGINES[engine]
+  return `${label} (${defaultModel})`
 }
 
 function trimBounded(text: string, limit: number): string {
@@ -121,8 +122,4 @@ export async function buildRelayPacket(
     packetBytes: Buffer.byteLength(prompt, 'utf8'),
     changedFiles,
   }
-}
-
-export function defaultModelForEngine(engine: NativeExternalEngineId): string {
-  return engine === 'codex-app-server' ? 'gpt-6.3-astra' : 'gemini-4-neon'
 }

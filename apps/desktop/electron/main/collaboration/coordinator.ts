@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { normalizeSessionPath as resolve } from './composite-harness'
 import { isRecord, requireString } from 'apex-core/validation'
 import type { CoordinatorAttachment, CoordinatorHistory, CoordinatorOpenOptions, HarnessId, NativeExternalEngineId, PromptDeliveryIntent, SessionRecord, SpaceRecord } from 'apex-core/types/api'
+import { DEFAULT_NATIVE_ENGINE, nativeEngineForModelKey, nativeEngineForProvider } from 'apex-core/native-engines'
 import type { AgentRpcManager } from '../agent-rpc'
 import type { ProjectService } from '../projects'
 import type { SessionService } from '../sessions'
@@ -294,10 +295,10 @@ export class ActivityCoordinatorService {
         onHistory({ session: record, messages })
       }
       const model = options?.model
-      const requestedEngine = model?.startsWith('antigravity/') ? 'antigravity-acp' : model?.startsWith('codex/') ? 'codex-app-server' : undefined
+      const requestedEngine = nativeEngineForModelKey(model)
       // Native session records project activeEngine (or their anchor engine) as provider.
-      const savedEngine = record?.provider === 'antigravity' ? 'antigravity-acp' : record?.provider === 'codex' ? 'codex-app-server' : undefined
-      const engine: NativeExternalEngineId = requestedEngine ?? savedEngine ?? Object.values(native.status().engines).find((status) => status.available)?.id ?? 'codex-app-server'
+      const savedEngine = nativeEngineForProvider(record?.provider)
+      const engine: NativeExternalEngineId = requestedEngine ?? savedEngine ?? Object.values(native.status().engines).find((status) => status.available)?.id ?? DEFAULT_NATIVE_ENGINE
       checkOwner()
       const live = saved ? native.getForSession(saved) : undefined
       const runtime = live?.engine === engine ? live : await native.startCoordinator({ cwd, engine, threadFile: saved, model, thinking: options?.thinking, fast: options?.fast, permissionMode: options?.permissionMode }, space)
@@ -448,7 +449,7 @@ export class ActivityCoordinatorService {
     // A delivery retry has no worker permission policy. Do not turn a failed
     // explicit start into an unattended launch with the engine's default policy.
     if (!live && !space && !global) throw new Error('Start the Native session with its intended permissions before sending a follow-up')
-    const runtime = live ?? await native.startCoordinator({ cwd, threadFile: filePath, engine: session.provider === 'antigravity' ? 'antigravity-acp' : 'codex-app-server' }, space)
+    const runtime = live ?? await native.startCoordinator({ cwd, threadFile: filePath, engine: nativeEngineForProvider(session.provider) ?? DEFAULT_NATIVE_ENGINE }, space)
     if (runtime.sessionFile !== filePath) throw new Error('The runtime did not attach to the target session')
     const release = native.pinAttachment(runtime.runtimeId)
     try {

@@ -14,7 +14,7 @@ import { availableCommands, type ComposerCommand, type ComposerCommandAction, fi
 import { formatFileMention, parseFileMentionQuery, rankFileEntries } from '@/lib/file-mentions'
 import { filterModelMentionCandidates } from '@/lib/model-mentions'
 import { nativeEngineLabel } from '@/lib/native-engine'
-import type { HarnessId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
+import type { HarnessId, NativeEngineId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
 
 export type ComposerMenuKind = 'add' | 'mention' | 'command' | 'argument'
 
@@ -37,7 +37,7 @@ export interface ComposerMenuOptions {
   value: string
   caret: number
   harness: HarnessId
-  engine?: string
+  engine?: NativeEngineId
   fileRoot?: string
   sessions: readonly SessionRecord[]
   /** Sessions completed by `/resume`. */
