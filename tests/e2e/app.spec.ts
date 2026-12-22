@@ -633,6 +633,8 @@ test.describe('Prime Work desktop smoke', () => {
         </script>`
       appendFileSync(fixtureSessionFile, `${JSON.stringify({ type: 'message', id: 'interactive-preview-fixture', parentId: null, message: { role: 'assistant', content: [{ type: 'text', text: `\`\`\`html\n${html}\n\`\`\`` }] } })}\n`)
       await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
+      // Hidden windows draw about one frame a second, so the outgoing transcript copy takes seconds to leave.
+      await expect(page.locator('iframe[title="Interactive HTML preview"]')).toHaveCount(1, { timeout: 20_000 })
       const preview = page.frameLocator('iframe[title="Interactive HTML preview"]')
       await expect.poll(() => preview.locator('#choose').evaluate((button) => typeof (button as HTMLButtonElement).onclick)).toBe('function')
       // Keyboard input reaches sandboxed child frames in hidden Electron windows.
@@ -647,7 +649,8 @@ test.describe('Prime Work desktop smoke', () => {
         try { canReadParent = Boolean(parent.document.body) } catch { /* Opaque sandbox origin. */ }
         return { hasBridge: 'apex' in window, hasNode: 'require' in window, canReadParent }
       })).toEqual({ hasBridge: false, hasNode: false, canReadParent: false })
-      await preview.getByRole('button', { name: 'Try navigation' }).press('Enter')
+      // The blocked navigation replaces this frame, which can leave a real key press waiting forever for its acknowledgement.
+      await frame.evaluate(() => { setTimeout(() => document.getElementById('navigate')?.click()) })
       await expect.poll(() => frame.url()).toMatch(/^(apex-preview:|chrome-error:)/)
       await page.getByRole('button', { name: 'Reset preview', exact: true }).click()
       await expect(preview.locator('#result')).toHaveText('Choose a color')
@@ -893,6 +896,9 @@ test.describe('Prime Work desktop smoke', () => {
     await expect.poll(gap).toBeLessThan(2)
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(500, 700))
     await expect(page.locator('.sidebar')).toBeHidden()
+    // At this width the inspector is a drawer over the chat.
+    await page.getByRole('button', { name: 'Toggle inspector', exact: true }).click()
+    await expect(page.locator('.inspector')).toBeHidden()
     await composer.fill('Change direction now')
     await page.getByRole('button', { name: 'Stop Pi' }).click({ trial: true })
     await page.getByRole('button', { name: 'Steer this run' }).click()
@@ -1030,6 +1036,8 @@ test.describe('Prime Work desktop smoke', () => {
     ].join('\n'))
     await page.reload()
     await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
+    // Hidden windows draw about one frame a second, so the outgoing transcript copy takes seconds to leave.
+    await expect(page.locator('.transcript')).toHaveCount(1, { timeout: 20_000 })
     const design = page.getByAltText('Workspace design')
     await expect(design).toBeVisible()
     await expect.poll(() => design.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
@@ -1138,7 +1146,9 @@ test.describe('Prime Work desktop smoke', () => {
         heights: triggers.map((node) => Math.round(node?.getBoundingClientRect().height ?? 0)),
       }
     })
-    for (const width of fieldMetrics.widths) expect(width).toBeGreaterThanOrEqual(260)
+    // The combobox at index 2 sits inside the padded reasoning control.
+    for (const width of fieldMetrics.widths.filter((_, index) => index !== 2)) expect(width).toBeGreaterThanOrEqual(260)
+    expect(fieldMetrics.widths[2]).toBeGreaterThanOrEqual(240)
     expect(fieldMetrics.heights[0]).toBe(32)
     expect(fieldMetrics.heights[1]).toBe(32)
     expect(fieldMetrics.heights[3]).toBe(32)
@@ -1235,7 +1245,7 @@ test.describe('Prime Work desktop smoke', () => {
       return { type: typeof bridge, groups: Object.keys(bridge).sort(), voiceMethods: Object.keys(voice).sort() }
     })
     expect(bridge.type).toBe('object')
-    expect(bridge.groups).toEqual(['agent', 'app', 'backgroundJobs', 'browser', 'coordinator', 'design', 'desktopUi', 'git', 'handoffs', 'pets', 'plugins', 'projects', 'providers', 'quota', 'runtime', 'schedules', 'sessions', 'settings', 'spaces', 'specialists', 'terminal', 'updates', 'voice'])
+    expect(bridge.groups).toEqual(['agent', 'app', 'backgroundJobs', 'browser', 'composerAutocomplete', 'coordinator', 'design', 'desktopUi', 'editorAutocomplete', 'editorBridge', 'editorTools', 'git', 'handoffs', 'mcpHub', 'nativeHarnesses', 'pets', 'plugins', 'projects', 'providers', 'quota', 'runtime', 'schedules', 'sessions', 'settings', 'spaces', 'specialists', 'terminal', 'updates', 'voice'])
     expect(bridge.voiceMethods).toContain('testSelfHosted')
     const updateMenu = await app!.evaluate(({ Menu }) => {
       const parents = Menu.getApplicationMenu()?.items ?? []
@@ -1547,14 +1557,14 @@ test.describe('Prime Work desktop smoke', () => {
     await page.locator('.app-rail').getByRole('button', { name: /^Settings/ }).click()
     await page.getByRole('button', { name: 'Providers', exact: true }).click()
     const voiceModelsBefore = await page.evaluate(async () => JSON.parse((await window.apex.voice.executeTool({ name: 'list_models', arguments: {} }, 'pi')).output) as { models: Array<{ name: string }> })
-    expect(voiceModelsBefore.models.map((model) => model.name).sort()).toEqual(['Claude Fixture', 'GPT Fixture'])
+    expect(voiceModelsBefore.models.map((model) => model.name).sort()).toEqual(['Claude Fixture', 'Fixture Model', 'GPT Fixture'])
     const anthropic = page.getByRole('switch', { name: 'Show anthropic provider' })
     await expect(anthropic).toBeChecked()
     await anthropic.click()
     await expect(anthropic).not.toBeChecked()
     await expect.poll(() => JSON.parse(readFileSync(join(fixtureRoot, 'user-data', CURRENT_DESKTOP_STATE_FILENAME), 'utf8')).settings.piDisabledProviders).toEqual(['anthropic'])
     const voiceModelsAfter = await page.evaluate(async () => JSON.parse((await window.apex.voice.executeTool({ name: 'list_models', arguments: {} }, 'pi')).output) as { models: Array<{ name: string }> })
-    expect(voiceModelsAfter.models.map((model) => model.name)).toEqual(['GPT Fixture'])
+    expect(voiceModelsAfter.models.map((model) => model.name).sort()).toEqual(['Fixture Model', 'GPT Fixture'])
 
     await page.locator('.session-row__title').filter({ hasText: 'Pi hermetic fixture' }).click()
     await page.getByRole('button', { name: 'Chat settings' }).click()
@@ -1589,11 +1599,10 @@ test.describe('Prime Work desktop smoke', () => {
     await expect.poll(() => JSON.parse(readFileSync(join(fixtureRoot, 'user-data', CURRENT_DESKTOP_STATE_FILENAME), 'utf8')).settings.piDisabledModels).toEqual(['openai-codex/gpt-fixture'])
     await expect.poll(() => JSON.parse(readFileSync(join(fixtureRoot, 'user-data', CURRENT_DESKTOP_STATE_FILENAME), 'utf8')).settings.piDisabledProviders).toEqual(['openai-codex'])
     const groups = page.locator('.provider-model-group')
-    await expect(groups.nth(0)).toContainText('Claude Fixture')
-    await expect(groups.nth(1)).toContainText('GPT Fixture')
+    for (const name of ['Claude Fixture', 'Fixture Model', 'GPT Fixture']) await expect(groups.filter({ hasText: name })).toHaveCount(1)
 
     const voiceModels = await page.evaluate(async () => JSON.parse((await window.apex.voice.executeTool({ name: 'list_models', arguments: {} }, 'pi')).output) as { models: Array<{ name: string }> })
-    expect(voiceModels.models.map((model) => model.name)).toEqual(['Claude Fixture'])
+    expect(voiceModels.models.map((model) => model.name).sort()).toEqual(['Claude Fixture', 'Fixture Model'])
     await page.locator('.session-row__title').filter({ hasText: 'Pi hermetic fixture' }).click()
     await page.getByRole('button', { name: 'Chat settings' }).click()
     const modelPicker = page.locator('.model-picker')
@@ -1629,7 +1638,7 @@ test.describe('Prime Work desktop smoke', () => {
     const result = await page.evaluate(() => window.apex.app.refreshHarnesses())
     expect(result.meta.harnesses.pi.path).toBeTruthy()
 
-    expect(Object.keys(result.meta.harnesses)).toEqual(['pi'])
+    expect(Object.keys(result.meta.harnesses)).toEqual(['pi', 'native'])
   })
 
 
@@ -1878,7 +1887,8 @@ test.describe('Prime Work desktop smoke', () => {
 
     const browserWidth = await page.locator('.inspector').evaluate((node) => node.getBoundingClientRect().width)
     await page.getByRole('button', { name: 'Expand inspector', exact: true }).click()
-    await expect(page.locator('.sidebar')).toHaveCount(0)
+    // Expanding the browser leaves the docked sidebar alone.
+    await expect(page.locator('.sidebar')).toBeVisible()
     await expect.poll(() => page.locator('.inspector').evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThan(browserWidth)
     expect(await page.locator('.conversation-pane').evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThanOrEqual(359)
     await page.getByRole('button', { name: 'Restore inspector width', exact: true }).click()
@@ -2055,8 +2065,8 @@ test.describe('Prime Work desktop smoke', () => {
   test('keeps wrapped editing native and aligned through classic scrollbar overflow', async () => {
     const composer = page.getByRole('combobox', { name: 'Message Pi' })
     await page.addStyleTag({ content: `
-      .composer-input > textarea { overflow-y: scroll !important; }
-      .composer-input > textarea::-webkit-scrollbar { width: 28px; }
+      .composer textarea { overflow-y: scroll !important; scrollbar-width: auto !important; }
+      .composer textarea::-webkit-scrollbar { width: 28px; }
     ` })
 
     await composer.fill('@Ownership')
@@ -2090,7 +2100,8 @@ test.describe('Prime Work desktop smoke', () => {
         textFillColor: style.webkitTextFillColor,
         selectionStart: textarea.selectionStart,
         selectionEnd: textarea.selectionEnd,
-        mirrorCount: textarea.parentElement?.querySelectorAll('.composer-input__highlight').length ?? -1,
+        // Only a type-ahead suggestion may add a text layer beside the native one.
+        mirrorCount: (textarea.parentElement?.childElementCount ?? 0) - 1,
       }
     })
     expect(layout.hasVerticalOverflow).toBe(true)
@@ -2151,6 +2162,8 @@ test.describe('Prime Work desktop smoke', () => {
     })}\n`)
     await page.locator('.session-row-wrap').filter({ hasText: 'Ownership peer fixture' }).locator('.session-row').click()
     await page.locator('.session-row-wrap').filter({ hasText: 'Hermetic desktop fixture' }).locator('.session-row').click()
+    // Hidden windows draw about one frame a second, so the outgoing transcript copy takes seconds to leave.
+    await expect(page.locator('.transcript')).toHaveCount(1, { timeout: 20_000 })
     const userMessage = page.locator('.message--user').filter({ hasText: 'Coordinate with @Ownership peer fixture about ownership' })
     await expect(userMessage).toBeVisible()
     await expect(userMessage).not.toContainText('019fdf24-cccc-7000-8000-000000000003')
@@ -2218,7 +2231,7 @@ test.describe('Prime Work desktop smoke', () => {
 
     const userMessage = page.locator('.message--user').filter({ hasText: 'Hermetic desktop fixture' })
     await userMessage.hover()
-    const userCopy = userMessage.locator('.message-actions button')
+    const userCopy = userMessage.locator('.message-actions button').and(page.getByRole('button', { name: /^(Copy|Copied) user message$/ }))
     await expect(userCopy).toHaveAccessibleName('Copy user message')
     await expect(userCopy).toBeVisible()
     await userCopy.click()
@@ -2397,8 +2410,9 @@ test.describe('Prime Work desktop smoke', () => {
     await expect.poll(async () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.getZoomFactor())).toBeCloseTo(1.15, 2)
 
     await page.setViewportSize({ width: 480, height: 700 })
-    const fits = await page.locator('.settings-row--text-size').evaluate((row) => row.scrollWidth <= row.clientWidth)
-    expect(fits).toBe(true)
+    // The docked sidebar folds away before the narrow layout settles.
+    await expect(page.locator('.sidebar')).toHaveCount(0, { timeout: 20_000 })
+    await expect.poll(() => page.locator('.settings-row--text-size').evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true)
     await page.setViewportSize({ width: 1440, height: 920 })
     await page.getByRole('radio', { name: 'Default', exact: true }).click()
     await expect.poll(async () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.getZoomFactor())).toBeCloseTo(1.1, 2)
@@ -2530,7 +2544,7 @@ test.describe('Prime Work desktop smoke', () => {
     const inlineError = page.getByRole('alert').filter({ hasText: /setting could not be saved/i })
     await expect(inlineError).toBeVisible()
     await expect(shell).toHaveAttribute('aria-invalid', 'true')
-    await expect(shell).toHaveAttribute('aria-describedby', await inlineError.getAttribute('id') ?? '')
+    await expect(shell).toHaveAccessibleDescription(/setting could not be saved/i)
     await expect(page.locator('.toast')).toContainText(/shell is not executable/i)
     await expect(shell).toHaveValue(rejectedDraft)
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
@@ -2604,15 +2618,15 @@ test.describe('Prime Work desktop smoke', () => {
     // expected column is derived from the pane the app actually got.
     await expect.poll(async () => (await measure()).pane).toBeGreaterThan(894)
     const wide = await measure()
-    expect(wide.column).toBeCloseTo(Math.min(1240, Math.max(760, wide.pane * 0.85)), 0)
-    expect(wide.column).toBeGreaterThan(760)
-    expect(wide.column).toBeLessThanOrEqual(1240)
+    expect(wide.column).toBeCloseTo(Math.min(860, Math.max(680, wide.pane * 0.85)), 0)
+    expect(wide.column).toBeGreaterThan(680)
+    expect(wide.column).toBeLessThanOrEqual(860)
     // The scrolled column and the absolutely positioned dock share one measure,
     // so they must stay the same width even when a scrollbar takes up space.
     expect(wide.column).toBeCloseTo(wide.dock, 1)
 
     await page.setViewportSize({ width: 720, height: 700 })
-    await expect.poll(async () => (await measure()).pane).toBeLessThan(760)
+    await expect.poll(async () => (await measure()).pane).toBeLessThan(680)
     const compact = await measure()
     // Below the reading minimum the column fills the scroll area, which is the
     // pane minus whatever a non-overlay scrollbar takes.
@@ -2676,7 +2690,8 @@ test.describe('Prime Work desktop smoke', () => {
     await page.locator('.session-row').filter({ hasText: 'Hermetic desktop fixture' }).click()
     await expect(page.locator('.file-changes')).toContainText('secondary-change.txt')
     await page.getByRole('button', { name: /Stage$/ }).last().click()
-    await page.getByRole('radio', { name: 'Staged', exact: true }).click()
+    await page.getByRole('button', { name: 'Staged', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Staged', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.locator('.file-changes')).toContainText('secondary-change.txt')
     await page.getByRole('button', { name: /Unstage$/ }).last().click()
   })
@@ -2952,9 +2967,11 @@ test.describe('Prime Work desktop smoke', () => {
 
     await page.getByRole('button', { name: 'Scheduled', exact: true }).click()
     await expect(drawer).toBeHidden()
-    await expect(terminal).toHaveAttribute('aria-pressed', 'false')
+    // Project tools belong to the session view.
+    await expect(terminal).toHaveCount(0)
     await page.getByRole('button', { name: 'Back to session', exact: true }).click()
     await expect(composer).toBeFocused()
+    await expect(terminal).toHaveAttribute('aria-pressed', 'true')
     await expect(drawer.getByRole('tab')).toHaveCount(2)
     await drawer.getByRole('tab').first().click()
     await expect(drawer.locator('.xterm-rows').first()).toContainText('navigation-marker')
