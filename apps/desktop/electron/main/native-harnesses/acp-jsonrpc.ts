@@ -308,9 +308,15 @@ export interface AcpJsonRpcHandlers {
   onClose?(error: Error): void
 }
 
+export interface AcpRequestActivity {
+  isPaused(): boolean
+  refresh?: () => void
+}
+
 export interface AcpRequestOptions<T> {
   signal?: AbortSignal
   timeoutMs?: number
+  activity?: AcpRequestActivity
   decode?: (raw: unknown) => T
 }
 
@@ -349,8 +355,32 @@ export class AcpJsonRpcPeer {
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
+      const { activity, timeoutMs } = options
+      const refresh = () => {
+        if (!timeoutMs || timeoutMs <= 0 || !this.pending.has(id)) return
+        if (activity?.isPaused()) {
+          clearTimeout(timer)
+          timer = undefined
+          return
+        }
+        if (timer) {
+          timer.refresh()
+          return
+        }
+        timer = setTimeout(() => {
+          this.pending.delete(id)
+          cleanup()
+          reject(new Error(`${method}: no response within ${timeoutMs}ms`))
+        }, timeoutMs)
+        timer.unref?.()
+      }
       const cleanup = () => {
-        if (timer) clearTimeout(timer)
+        if (timer) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        // Steering can bind the same activity to a newer request before aborting this one.
+        if (activity?.refresh === refresh) delete activity.refresh
         options.signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = () => {
@@ -380,20 +410,13 @@ export class AcpJsonRpcPeer {
         },
       })
 
-      if (options.timeoutMs && options.timeoutMs > 0) {
-        timer = setTimeout(() => {
-          this.pending.delete(id)
-          cleanup()
-          reject(new Error(`${method}: no response within ${options.timeoutMs}ms`))
-        }, options.timeoutMs)
-        timer.unref?.()
-      }
-
       if (options.signal?.aborted) {
         onAbort()
         return
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
+      if (activity) activity.refresh = refresh
+      refresh()
       this.write({ jsonrpc: '2.0', id, method, params })
     })
   }

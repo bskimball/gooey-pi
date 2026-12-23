@@ -18,7 +18,7 @@ import {
   decodeAcpSessionUpdateParams, decodeAcpSetConfigOptionResult, extractAcpOutputText,
   findAcpConfigOption, flattenAcpConfigValues, sanitizeAcpDisplayText, semverAtLeast,
   type AcpConfigOption, type AcpNewSessionResult, type AcpPermissionOption,
-  type AcpPermissionRequest, type AcpPromptResult, type AcpSessionUpdate,
+  type AcpPermissionRequest, type AcpPromptResult, type AcpRequestActivity, type AcpSessionUpdate,
 } from './acp-jsonrpc'
 import { createAntigravityDaemonActor, type AntigravityCapabilities, type AntigravityDaemonActor } from './antigravityDaemonMachine'
 
@@ -52,7 +52,8 @@ export interface ResolveAgyOptions { cwd?: string; env?: NodeJS.ProcessEnv; plat
 export interface AntigravityClientOptions {
   executablePath?: string; cwd?: string; clientVersion?: string; autoApprove?: boolean
   deferOverflow?: boolean
-  spawner?: AcpProcessSpawner; onEvent?: (envelope: ApexEventEnvelope) => void; requestTimeoutMs?: number
+  spawner?: AcpProcessSpawner; onEvent?: (envelope: ApexEventEnvelope) => void
+  requestTimeoutMs?: number; promptTimeoutMs?: number
 }
 export interface AntigravityStartSessionOptions {
   permissionMode?: 'full' | 'supervised'
@@ -142,6 +143,7 @@ interface PendingPermission {
 }
 interface ActiveTurn { controller: AbortController; activeRequest: Promise<AcpPromptResult>; steers: number }
 interface ManagedSession {
+  promptActivity: AcpRequestActivity
   predicts: boolean
   daemonGeneration: number
   options: AntigravityStartSessionOptions
@@ -578,7 +580,7 @@ class AcpDaemon {
     this.spawner = options.spawner ?? defaultSpawnAcp
     this.eventSink = options.onEvent ?? (() => undefined)
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
-    this.promptTimeoutMs = options.requestTimeoutMs || 30 * 60_000
+    this.promptTimeoutMs = options.promptTimeoutMs ?? (options.requestTimeoutMs || 30 * 60_000)
   }
 
   getDaemonSnapshot() { return this.daemon.getSnapshot() }
@@ -685,6 +687,7 @@ class AcpDaemon {
     const decoded = decodeAcpSessionUpdateParams(params)
     const session = decoded ? this.sessions.get(decoded.sessionId) : undefined
     if (!decoded || !session) return
+    session.promptActivity.refresh?.()
     for (const event of translateAcpSessionUpdate(decoded.update, session.translation)) {
       this.emit(session.runtimeId, event)
     }
@@ -695,6 +698,7 @@ class AcpDaemon {
     const request = decodeAcpPermissionRequest(params)
     const session = request ? this.sessions.get(request.sessionId) : undefined
     if (!request || !session) return { outcome: { outcome: 'cancelled' } }
+    session.promptActivity.refresh?.()
     if (this.autoApprove) {
       const options = request.options ?? []
       const preferred =
@@ -713,7 +717,14 @@ class AcpDaemon {
     const actionTitle = sanitizeAcpDisplayText(request.toolCall?.title ?? request.toolCall?.kind ?? 'Antigravity action')
 
     return new Promise((resolve) => {
-      this.pendingPermissions.set(dialogId, { dialogId, runtimeId: session.runtimeId, sessionId: session.sessionId, options, resolve })
+      this.pendingPermissions.set(dialogId, {
+        dialogId, runtimeId: session.runtimeId, sessionId: session.sessionId, options,
+        resolve: (result) => {
+          resolve(result)
+          session.promptActivity.refresh?.()
+        },
+      })
+      session.promptActivity.refresh?.()
       this.emit(session.runtimeId, {
         type: 'extension_ui_request',
         id: dialogId,
@@ -869,6 +880,14 @@ class AcpDaemon {
     const activeModel = catalog.models.find((m) => m.id === translation.currentModelId) ?? catalog.models[0]
 
     const session: ManagedSession = {
+      promptActivity: {
+        isPaused: () => {
+          for (const pending of this.pendingPermissions.values()) {
+            if (pending.sessionId === sessionId) return true
+          }
+          return false
+        },
+      },
       predicts: opened.predicts,
       sessionId, runtimeId: toAntigravityRuntimeId(sessionId), cwd: options.cwd, translation,
       daemonGeneration: this.daemon.getSnapshot().context.daemonGeneration,
@@ -963,7 +982,7 @@ class AcpDaemon {
         const steerRequest = peer.request(
           'session/prompt',
           { sessionId: session.sessionId, prompt: promptBlocks },
-          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs },
+          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs, activity: session.promptActivity },
         )
         void steerRequest.catch(() => undefined)
         // Retire only the superseded local RPC. The daemon may never reply to it.
@@ -987,7 +1006,7 @@ class AcpDaemon {
         const initialRequest = peer.request(
           'session/prompt',
           { sessionId: session.sessionId, prompt: promptBlocks },
-          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs },
+          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs, activity: session.promptActivity },
         )
         void initialRequest.catch(() => undefined)
         const turn: ActiveTurn = { controller, activeRequest: initialRequest, steers: 0 }

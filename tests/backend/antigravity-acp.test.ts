@@ -623,6 +623,113 @@ describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', 
   })
 })
 
+describe('Antigravity prompt inactivity', () => {
+  let client: AntigravityAcpClient | undefined
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await client?.dispose()
+    client = undefined
+  })
+
+  async function startTurn(autoApprove = false) {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_, id) => server.respond(id, defaultInitResult()))
+    server.onRequest('session/new', (_, id) => server.respond(id, defaultSessionResult()))
+    const prompts: Array<number | string> = []
+    server.onRequest('session/prompt', (_, id) => prompts.push(id))
+    const dialogs: string[] = []
+    const activeClient = new AntigravityAcpClient({
+      spawner: server.spawner, autoApprove, requestTimeoutMs: 5000, promptTimeoutMs: 100,
+      onEvent: ({ event }) => {
+        if (event.type === 'extension_ui_request' && typeof event.id === 'string') dialogs.push(event.id)
+      },
+    })
+    client = activeClient
+    const { runtimeId } = await activeClient.startSession({ cwd: '/repo' })
+    vi.useFakeTimers()
+    const turn = activeClient.sendCommand(runtimeId, { type: 'prompt', message: 'Delegate' })
+    const update = (sessionId = 'sess-1') => server.notify('session/update', {
+      sessionId, update: { sessionUpdate: 'usage_update', used: 1, size: 100 },
+    })
+    const permission = (toolCallId: string) => server.sendServerRequest('session/request_permission', {
+      sessionId: 'sess-1', toolCall: { toolCallId, title: 'Run tests', kind: 'execute' },
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+    })
+    const cancels = () => server.received.filter(m => m.method === 'session/cancel')
+    return { client: activeClient, server, runtimeId, prompts, dialogs, turn, update, permission, cancels }
+  }
+
+  it('keeps a prompt alive across repeated updates beyond the original deadline', async () => {
+    const { server, prompts, turn, update, cancels } = await startTurn()
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(80)
+      update()
+    }
+    server.respond(prompts[0]!, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(cancels()).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels a silent prompt even when another session reports activity', async () => {
+    const { turn, update, cancels } = await startTurn()
+    const rejected = expect(turn).rejects.toThrow('session/prompt: no response within 100ms')
+    await vi.advanceTimersByTimeAsync(99)
+    update('another-session')
+    expect(cancels()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await rejected
+    expect(cancels()).toMatchObject([{ params: { sessionId: 'sess-1' } }])
+  })
+
+  it('waits for every permission dialog before restarting the full idle interval', async () => {
+    const { client: activeClient, turn, permission, dialogs, update, cancels } = await startTurn()
+    const rejected = expect(turn).rejects.toThrow('no response within 100ms')
+    await vi.advanceTimersByTimeAsync(80)
+    const first = permission('one')
+    const second = permission('two')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(dialogs).toHaveLength(2)
+    activeClient.respondToPermission(dialogs[0]!, { optionId: 'allow' })
+    await first
+    update()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(cancels()).toHaveLength(0)
+    activeClient.respondToPermission(dialogs[1]!, { optionId: 'allow' })
+    await second
+    await vi.advanceTimersByTimeAsync(99)
+    expect(cancels()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await rejected
+    expect(cancels()).toHaveLength(1)
+  })
+
+  it('counts automatic permission approval as activity', async () => {
+    const { turn, permission, server, prompts } = await startTurn(true)
+    await vi.advanceTimersByTimeAsync(80)
+    await permission('auto')
+    await vi.advanceTimersByTimeAsync(80)
+    server.respond(prompts[0]!, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('disposes the original timer and refreshes the steering prompt on updates', async () => {
+    const { client: activeClient, server, runtimeId, prompts, turn, update, cancels } = await startTurn()
+    await vi.advanceTimersByTimeAsync(80)
+    await activeClient.sendCommand(runtimeId, { type: 'steer', message: 'Continue' })
+    expect(prompts).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(80)
+    update()
+    await vi.advanceTimersByTimeAsync(80)
+    server.respond(prompts[1]!, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(cancels()).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
 describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {
   it.each([true, false])('drops Neon effort when switching to Hydrogen (configOptions returned: %s)', async withOptions => {
     const server = new FakeAgyServer()
