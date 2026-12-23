@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { initialInspectorTabs, reduceInspectorTabs } from './inspectorTabsMachine'
 import { DEFAULT_SETTINGS } from '@/lib/data'
 import { PANEL_SETTING_KEYS, type PanelSettingKey } from '@/lib/settings-state'
@@ -127,6 +127,24 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
   const closeInspectorTab = useCallback((tab: InspectorTab) => {
     sendTab({ type: 'close', tab })
   }, [])
+  const detachInspectorTab = useCallback((tab: InspectorTab) => {
+    sendTab({ type: 'detach', tab })
+  }, [])
+  const closeDetachedInspectorTab = useCallback((tab: InspectorTab) => {
+    sendTab({ type: 'closeDetached', tab })
+  }, [])
+  const dockInspectorTab = useCallback((tab: InspectorTab, activate = true) => {
+    sendTab({ type: 'dock', tab, activate })
+  }, [])
+  const dockAllInspectorTabs = useCallback((activate = true) => {
+    sendTab({ type: 'dockAll', activate })
+  }, [])
+  const dockedInspectorTabs = useMemo(
+    () => tabs.context.detachedTabs.length === 0
+      ? tabs.context.openTabs
+      : tabs.context.openTabs.filter((tab) => !tabs.context.detachedTabs.includes(tab)),
+    [tabs.context.openTabs, tabs.context.detachedTabs],
+  )
 
   const sidebarOpen = panelOverrides.sidebarOpen ?? settings.sidebarOpen
   const inspectorOpen = panelOverrides.inspectorOpen ?? settings.inspectorOpen
@@ -143,8 +161,14 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
     setTerminalOpen,
     inspectorTab: tabs.context.activeTab,
     openInspectorTabs: tabs.context.openTabs,
+    dockedInspectorTabs,
+    detachedInspectorTabs: tabs.context.detachedTabs,
     selectInspectorTab,
     closeInspectorTab,
+    detachInspectorTab,
+    closeDetachedInspectorTab,
+    dockInspectorTab,
+    dockAllInspectorTabs,
     updateSettings,
     reconcileExternalSettings,
   }

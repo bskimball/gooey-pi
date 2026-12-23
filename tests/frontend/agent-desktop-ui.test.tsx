@@ -213,4 +213,75 @@ describe('useAgentDesktopUi', () => {
     expect(mocks.setInspectorTab).toHaveBeenCalledWith('files')
     expect(responses[1]).toMatchObject({ requestId: 'req-allowed', applied: true })
   })
+
+  it('focuses an already detached inspector tab without opening the docked sidebar or misreporting docked state', () => {
+    const { emit, responses, mocks } = createHarness({
+      inspectorOpen: false,
+      inspectorTab: 'summary',
+      isInspectorTabDetached: (tab) => tab === 'browser',
+    })
+
+    emit({
+      requestId: 'req-detached-browser',
+      action: 'set',
+      sessionFile: '/sessions/active.jsonl',
+      inspectorTab: 'browser',
+    })
+
+    expect(mocks.setInspectorTab).toHaveBeenCalledWith('browser')
+    expect(mocks.setInspectorOpen).not.toHaveBeenCalled()
+    expect(responses).toEqual([
+      {
+        requestId: 'req-detached-browser',
+        applied: true,
+        layout: {
+          view: 'session',
+          inspectorOpen: false,
+          inspectorTab: 'summary',
+          inspectorExpanded: false,
+          sidebarOpen: true,
+          terminalOpen: false,
+          activeSessionFile: '/sessions/active.jsonl',
+        },
+      },
+    ])
+  })
+
+  it('closes the compact sidebar drawer when opening a new docked tab while all tabs were detached', () => {
+    const setSidebarDrawerOpen = vi.fn()
+    const { emit, responses, mocks } = createHarness({
+      compactLayout: true,
+      inspectorDetached: true,
+      inspectorOpen: true,
+      sidebarOpen: true,
+      needsSidebarOverlay: (_withInspector, detached) => !detached,
+      setSidebarDrawerOpen,
+      isInspectorTabDetached: (tab) => tab === 'summary',
+    })
+
+    emit({
+      requestId: 'req-open-files-docked',
+      action: 'set',
+      sessionFile: '/sessions/active.jsonl',
+      inspectorTab: 'files',
+    })
+
+    expect(mocks.setInspectorTab).toHaveBeenCalledWith('files')
+    expect(setSidebarDrawerOpen).toHaveBeenCalledWith(false)
+    expect(responses).toEqual([
+      {
+        requestId: 'req-open-files-docked',
+        applied: true,
+        layout: {
+          view: 'session',
+          inspectorOpen: true,
+          inspectorTab: 'files',
+          inspectorExpanded: false,
+          sidebarOpen: false,
+          terminalOpen: false,
+          activeSessionFile: '/sessions/active.jsonl',
+        },
+      },
+    ])
+  })
 })

@@ -1,11 +1,11 @@
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
+import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { inspectorTabMarker, styles } from 'apex-ui/styles/inspector.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import type { InspectorTab } from '@/types/api'
-import { X } from '../icons'
+import { ArrowSquareOut, X } from '../icons'
 import { InspectorWindowContext } from '../InspectorWindow'
 import { IconButton } from '../ui'
 import { inspectorTabs } from './tabs'
@@ -45,6 +45,17 @@ const tabStripStyles = stylex.create({
   },
   tabCloseCompact: {
     marginInlineEnd: { default: 4, '@container inspector-tabs (width < 28em)': 2 },
+  },
+  contextAnchor: {
+    position: 'absolute',
+    inset: 0,
+    pointerEvents: 'none',
+  },
+  menuEndContent: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    columnGap: 6,
+    color: 'var(--text-tertiary)',
   },
 })
 
@@ -88,8 +99,11 @@ const addButtonStyles = stylex.create({
   },
 })
 
+const EMPTY_DETACHED_TABS: readonly InspectorTab[] = []
+
 interface TabStripProps {
   openTabs: readonly InspectorTab[]
+  detachedTabs?: readonly InspectorTab[]
   activeTab: InspectorTab
   counts: Partial<Record<InspectorTab, number>>
   browserActive: boolean
@@ -97,9 +111,10 @@ interface TabStripProps {
   instantIndicator: boolean
   onSelect(tab: InspectorTab, keyboard: boolean): void
   onClose(tab: InspectorTab): void
+  onDetach?(tab: InspectorTab): void
 }
 
-function TabSlot({ children, instant, layoutDependency, ref, onClose }: { children: ReactNode; instant: boolean; layoutDependency: string; ref?: Ref<HTMLDivElement>; onClose?: () => void }) {
+function TabSlot({ children, instant, layoutDependency, ref, onClose, onContextMenu }: { children: ReactNode; instant: boolean; layoutDependency: string; ref?: Ref<HTMLDivElement>; onClose?: () => void; onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void }) {
   const present = useIsPresent()
   if (!present && instant) return null
   return (
@@ -115,6 +130,7 @@ function TabSlot({ children, instant, layoutDependency, ref, onClose }: { childr
       animate={{ opacity: 1, scale: 1 }}
       exit={instant ? undefined : { opacity: 0, scale: 0.95, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
       transition={instant ? { duration: 0 } : tabTransition}
+      onContextMenu={onContextMenu}
       onAuxClick={(event) => {
         if (event.button !== 1 || !onClose) return
         event.preventDefault()
@@ -131,23 +147,38 @@ function TabSlot({ children, instant, layoutDependency, ref, onClose }: { childr
 export const InspectorTabStrip = memo(function InspectorTabStrip(props: TabStripProps) {
   const onSelect = useStableCallback(props.onSelect)
   const onClose = useStableCallback(props.onClose)
-  return <TabStripContent {...props} onSelect={onSelect} onClose={onClose} />
+  const onDetachStable = useStableCallback((tab: InspectorTab) => props.onDetach?.(tab))
+  return (
+    <TabStripContent
+      {...props}
+      detachedTabs={props.detachedTabs ?? EMPTY_DETACHED_TABS}
+      onSelect={onSelect}
+      onClose={onClose}
+      onDetach={props.onDetach ? onDetachStable : undefined}
+    />
+  )
 })
+
+function sameTabList(a: readonly InspectorTab[], b: readonly InspectorTab[]) {
+  return a.length === b.length && a.every((id, i) => id === b[i])
+}
 
 function sameTabStrip(a: TabStripProps, b: TabStripProps) {
   return a.activeTab === b.activeTab && a.browserActive === b.browserActive &&
     a.instant === b.instant && a.instantIndicator === b.instantIndicator &&
-    a.onSelect === b.onSelect && a.onClose === b.onClose &&
-    a.openTabs.length === b.openTabs.length && a.openTabs.every((id, i) => id === b.openTabs[i]) &&
+    a.onSelect === b.onSelect && a.onClose === b.onClose && a.onDetach === b.onDetach &&
+    sameTabList(a.openTabs, b.openTabs) &&
+    sameTabList(a.detachedTabs ?? EMPTY_DETACHED_TABS, b.detachedTabs ?? EMPTY_DETACHED_TABS) &&
     inspectorTabs.every(({ id }) => a.counts[id] === b.counts[id])
 }
 
-const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, counts, browserActive, instant, instantIndicator, onSelect, onClose }: TabStripProps) {
+const TabStripContent = memo(function TabStripContent({ openTabs, detachedTabs = EMPTY_DETACHED_TABS, activeTab, counts, browserActive, instant, instantIndicator, onSelect, onClose, onDetach }: TabStripProps) {
   const { popup } = useContext(InspectorWindowContext)
   const indicatorId = useId()
   const list = useRef<HTMLDivElement>(null)
   const group = useRef<HTMLDivElement>(null)
   const [capacity, setCapacity] = useState(inspectorTabs.length)
+  const [contextTab, setContextTab] = useState<InspectorTab | null>(null)
   useLayoutEffect(() => {
     const node = group.current
     if (!node) return
@@ -188,8 +219,14 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
     focusTab(list.current?.querySelector<HTMLButtonElement>(`#inspector-tab-${activeTab}`) ?? null, mode)
   }, [activeTab, openTabs])
 
+  useEffect(() => {
+    if (contextTab && !openTabs.includes(contextTab)) setContextTab(null)
+  }, [contextTab, openTabs])
+
   const visible = openTabs.slice(0, capacity)
-  if (!visible.includes(activeTab)) visible[visible.length - 1] = activeTab
+  if (visible.length > 0 && openTabs.includes(activeTab) && !visible.includes(activeTab)) {
+    visible[visible.length - 1] = activeTab
+  }
   const available = inspectorTabs.filter(({ id }) => !visible.includes(id))
   const compact = visible.length >= 3
   const tabLayout = `${activeTab}:${openTabs.map((id) => `${id}=${counts[id] ?? 0}`).join(',')}`
@@ -202,8 +239,40 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
       focusAfterChange.current = keyboard ? 'keyboard' : 'pointer'
       onClose(id)
     }
+    const menuItems: DropdownMenuOption[] = []
+    if (onDetach) {
+      menuItems.push({
+        id: 'detach',
+        label: `Detach ${tab.label} tab`,
+        icon: <ArrowSquareOut size={14} aria-hidden="true" />,
+        onClick: () => {
+          setContextTab(null)
+          onDetach(id)
+        },
+      })
+    }
+    if (close) {
+      menuItems.push({
+        id: 'close',
+        label: `Close ${tab.label} tab`,
+        icon: <X size={14} aria-hidden="true" />,
+        onClick: () => {
+          setContextTab(null)
+          close(false)
+        },
+      })
+    }
     return (
-      <TabSlot key={id} instant={instant} layoutDependency={tabLayout} onClose={close ? () => close(false) : undefined}>
+      <TabSlot
+        key={id}
+        instant={instant}
+        layoutDependency={tabLayout}
+        onClose={close ? () => close(false) : undefined}
+        onContextMenu={menuItems.length > 0 ? (event) => {
+          event.preventDefault()
+          setContextTab(id)
+        } : undefined}
+      >
         <button
           id={`inspector-tab-${id}`}
           type="button"
@@ -240,6 +309,18 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
         </button>
         {close ? <IconButton label={`Close ${tab.label} tab`} size="small" xstyle={[styles.inspectorTabClose, compact ? tabStripStyles.tabCloseCompact : tabStripStyles.tabClose, selected && styles.inspectorTabCloseActive]} onClick={(event) => close(event.detail === 0 && lastInput.current === 'keyboard')}><X size={12} /></IconButton> : null}
         {selected ? <motion.span layoutId={indicatorId} layoutDependency={tabLayout} {...stylex.props(styles.inspectorTabIndicator)} transition={instantIndicator ? { duration: 0 } : tabTransition} /> : null}
+        {contextTab === id && menuItems.length > 0 ? (
+          <DropdownMenu
+            presentation="popover"
+            placement="below"
+            alignment="start"
+            menuWidth={172}
+            isMenuOpen
+            onOpenChange={(open) => { if (!open) setContextTab(null) }}
+            renderTrigger={(trigger) => <span ref={trigger.ref} aria-hidden="true" {...stylex.props(tabStripStyles.contextAnchor)} />}
+            items={menuItems}
+          />
+        ) : null}
       </TabSlot>
     )
   })
@@ -261,7 +342,7 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
           presentation="popover"
           placement="below"
           alignment="start"
-          menuWidth={160}
+          menuWidth={172}
           renderTrigger={(props) => (
             <IconButton
               {...props}
@@ -278,18 +359,30 @@ const TabStripContent = memo(function TabStripContent({ openTabs, activeTab, cou
               </svg>
             </IconButton>
           )}
-          items={available.map(({ id, label, Icon }) => ({
-            id,
-            label,
-            icon: <Icon size={16} aria-hidden="true" />,
-            endContent: counts[id] ? <span {...stylex.props(styles.inspectorTabCount)} aria-hidden="true">{counts[id]}</span>
-              : id === 'browser' && browserActive ? <span {...stylex.props(styles.inspectorBrowserActivity)} aria-label="Browser activity" /> : undefined,
-            onClick: (event) => {
-              const keyboard = event.detail === 0 && lastInput.current === 'keyboard'
-              focusAfterChange.current = keyboard ? 'keyboard' : 'pointer'
-              onSelect(id, keyboard)
-            },
-          }))}
+          items={available.map(({ id, label, Icon }) => {
+            const isDetached = detachedTabs.includes(id)
+            const badge = counts[id]
+              ? <span {...stylex.props(styles.inspectorTabCount)} aria-hidden="true">{counts[id]}</span>
+              : id === 'browser' && browserActive
+                ? <span {...stylex.props(styles.inspectorBrowserActivity)} aria-label="Browser activity" />
+                : null
+            return {
+              id,
+              label,
+              icon: <Icon size={16} aria-hidden="true" />,
+              endContent: isDetached || badge ? (
+                <span {...stylex.props(tabStripStyles.menuEndContent)}>
+                  {badge}
+                  {isDetached ? <ArrowSquareOut size={13} aria-label="Open in separate window" /> : null}
+                </span>
+              ) : undefined,
+              onClick: (event) => {
+                const keyboard = event.detail === 0 && lastInput.current === 'keyboard'
+                if (!isDetached) focusAfterChange.current = keyboard ? 'keyboard' : 'pointer'
+                onSelect(id, keyboard)
+              },
+            }
+          })}
         />
       ) : null}
     </div>

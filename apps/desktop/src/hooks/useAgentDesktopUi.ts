@@ -34,11 +34,12 @@ export interface UseAgentDesktopUiOptions {
   settingsSection?: SettingsSection
   compactLayout: boolean
   inspectorDetached: boolean
+  isInspectorTabDetached?(tab: InspectorTab): boolean
   navigate(view: WorkspaceView): void
   setInspectorTab(tab: InspectorTab): void
   setInspectorOpen(open: boolean): void
   setInspectorExpanded(expanded: boolean): void
-  needsSidebarOverlay(withInspector: boolean): boolean
+  needsSidebarOverlay(withInspector: boolean, detached?: boolean): boolean
   setSidebarDrawerOpen(open: boolean): void
   setSidebarOpen(open: boolean): void
   setTerminalOpen(open: boolean): void
@@ -132,12 +133,17 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
       let nextTerminalOpen = current.terminalOpen
       let nextSettingsSection = current.settingsSection
 
+      let nextInspectorDetached = current.inspectorDetached
       if (command.inspectorTab !== undefined) {
-        nextInspectorTab = command.inspectorTab
+        const targetDetached = current.isInspectorTabDetached?.(command.inspectorTab) ?? false
         current.setInspectorTab(command.inspectorTab)
-        if (command.inspectorOpen === undefined) {
-          nextInspectorOpen = true
-          current.setInspectorOpen(true)
+        if (!targetDetached) {
+          nextInspectorDetached = false
+          nextInspectorTab = command.inspectorTab
+          if (command.inspectorOpen === undefined) {
+            nextInspectorOpen = true
+            current.setInspectorOpen(true)
+          }
         }
       }
 
@@ -151,13 +157,13 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
         current.setInspectorExpanded(command.inspectorExpanded)
       }
 
-      const overlay = current.needsSidebarOverlay(nextInspectorOpen)
+      const overlay = current.needsSidebarOverlay(nextInspectorOpen, nextInspectorDetached)
       if (command.sidebarOpen !== undefined) {
         nextSidebarOpen = command.sidebarOpen
         if (overlay) current.setSidebarDrawerOpen(nextSidebarOpen)
         else current.setSidebarOpen(nextSidebarOpen)
-        if (nextSidebarOpen && current.compactLayout && !current.inspectorDetached) nextInspectorOpen = false
-      } else if (overlay && nextInspectorOpen && !current.inspectorDetached) {
+        if (nextSidebarOpen && current.compactLayout && !nextInspectorDetached) nextInspectorOpen = false
+      } else if (overlay && nextInspectorOpen && !nextInspectorDetached) {
         nextSidebarOpen = false
         current.setSidebarDrawerOpen(false)
       }

@@ -234,10 +234,40 @@ describe('dynamic inspector tabs', () => {
 
   it('applies the configured default unless a selection beat the settings load', () => {
     const configured = reduceInspectorTabs(initialInspectorTabs, { type: 'default', tab: 'changes' })
-    expect(configured.context).toEqual({ activeTab: 'changes', openTabs: ['summary', 'changes'] })
+    expect(configured.context).toEqual({ activeTab: 'changes', openTabs: ['summary', 'changes'], detachedTabs: [] })
     const selected = reduceInspectorTabs(initialInspectorTabs, { type: 'select', tab: 'files' })
     const lateDefault = reduceInspectorTabs(selected, { type: 'default', tab: 'changes' })
-    expect(lateDefault.context).toEqual({ activeTab: 'files', openTabs: ['summary', 'files'] })
+    expect(lateDefault.context).toEqual({ activeTab: 'files', openTabs: ['summary', 'files'], detachedTabs: [] })
+  })
+
+  it('detaches and docks individual tabs while keeping open tab order and docked selection coherent', () => {
+    let state = reduceInspectorTabs(initialInspectorTabs, { type: 'select', tab: 'files' })
+    state = reduceInspectorTabs(state, { type: 'select', tab: 'browser' })
+    expect(state.context).toEqual({ activeTab: 'browser', openTabs: ['summary', 'files', 'browser'], detachedTabs: [] })
+
+    // Detaching the active tab falls back to its left docked neighbor.
+    state = reduceInspectorTabs(state, { type: 'detach', tab: 'browser' })
+    expect(state.context).toEqual({ activeTab: 'files', openTabs: ['summary', 'files', 'browser'], detachedTabs: ['browser'] })
+
+    // Selecting an already detached tab keeps docked selection untouched.
+    const untouched = reduceInspectorTabs(state, { type: 'select', tab: 'browser' })
+    expect(untouched.context).toEqual(state.context)
+
+    // Detaching an inactive tab keeps the current docked selection.
+    state = reduceInspectorTabs(state, { type: 'detach', tab: 'summary' })
+    expect(state.context).toEqual({ activeTab: 'files', openTabs: ['summary', 'files', 'browser'], detachedTabs: ['browser', 'summary'] })
+
+    // Detaching the last remaining docked tab leaves no docked tabs open.
+    state = reduceInspectorTabs(state, { type: 'detach', tab: 'files' })
+    expect(state.context.detachedTabs).toEqual(['browser', 'summary', 'files'])
+
+    // Docking a tab back activates it and preserves its original insertion order.
+    state = reduceInspectorTabs(state, { type: 'dock', tab: 'summary' })
+    expect(state.context).toEqual({ activeTab: 'summary', openTabs: ['summary', 'files', 'browser'], detachedTabs: ['browser', 'files'] })
+
+    // Silent dock-all restores all tabs without overwriting the docked active tab.
+    state = reduceInspectorTabs(state, { type: 'dockAll', activate: false })
+    expect(state.context).toEqual({ activeTab: 'summary', openTabs: ['summary', 'files', 'browser'], detachedTabs: [] })
   })
 
   it('suppresses focus-visible on pointer tab add/close while keeping it on keyboard navigation', async () => {

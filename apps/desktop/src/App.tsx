@@ -7,7 +7,7 @@ import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { createRef, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, MotionConfig } from 'motion/react'
 import type { CSSProperties, Dispatch, SetStateAction } from 'react'
-import { InspectorWindowContext, useInspectorWindow } from '@/components/InspectorWindow'
+import { DOCKED_INSPECTOR_WINDOW, InspectorWindowContext, useDetachedInspectorTabs, useInspectorWindow } from '@/components/InspectorWindow'
 import { Sidebar } from '@/components/Sidebar'
 import { prefersInstantMotion, useInstantMotion } from '@/components/ContentMotion'
 import { transitionWorkspace, WorkspaceTransition } from '@/components/WorkspaceTransition'
@@ -369,12 +369,42 @@ export default function App() {
     else setTerminalSessions((current) => current.some((terminal) => terminal.workspaceKey === terminalWorkspaceKey) ? current : [...current, { id: crypto.randomUUID(), projectId: activeProject.id, workspaceKey: terminalWorkspaceKey, cwd: activeCwd, sessionPath: activeTerminalSessionPath, startEmpty: true }])
   })
   const git = gitStatusForWorkspace(gitSnapshot, activeCwd)
-  const inspectorTitle = view === 'session' ? `Session inspector - ${activeSession?.title ?? activeProject?.name ?? 'Apex'}` : view === 'activity' ? 'Space details' : null
+  const sessionInspectorTitle = view === 'session' ? (activeSession?.title ?? activeProject?.name ?? 'Apex') : null
+  const activityInspectorTitle = view === 'activity' ? 'Space details' : null
   const restoreInspector = useStableCallback(() => {
     layout.setSidebarDrawerOpen(false)
   })
-  const inspectorWindow = useInspectorWindow(bridge?.app, settingsState.inspectorOpen ? inspectorTitle : null, restoreInspector, reportError)
-  const inspectorDetached = Boolean(inspectorWindow.popup)
+  const restoreDetachedTab = useStableCallback((tab: InspectorTab, activate: boolean, openSidebar: boolean) => {
+    settingsState.dockInspectorTab(tab, activate)
+    if (!openSidebar) return
+    layout.setSidebarDrawerOpen(false)
+    if (!settingsState.inspectorOpen) settingsState.setInspectorOpen(true)
+  })
+  const restoreAllDetachedTabs = useStableCallback(() => {
+    settingsState.dockAllInspectorTabs(true)
+    layout.setSidebarDrawerOpen(false)
+    if (!settingsState.inspectorOpen) settingsState.setInspectorOpen(true)
+  })
+  const activityWindow = useInspectorWindow(bridge?.app, settingsState.inspectorOpen ? activityInspectorTitle : null, restoreInspector, reportError)
+  const detachedTabs = useDetachedInspectorTabs({
+    app: bridge?.app,
+    sessionTitle: sessionInspectorTitle,
+    openTabs: settingsState.openInspectorTabs,
+    detachedTabs: settingsState.detachedInspectorTabs,
+    onDetachTab: settingsState.detachInspectorTab,
+    onDockTab: restoreDetachedTab,
+    onDockAll: restoreAllDetachedTabs,
+    onCloseDetachedTab: settingsState.closeDetachedInspectorTab,
+    reportError,
+  })
+  const allSessionTabsDetached = view === 'session' && settingsState.dockedInspectorTabs.length === 0 && settingsState.detachedInspectorTabs.length > 0
+  const activityDetached = view === 'activity' && Boolean(activityWindow.popup)
+  const inspectorDetached = activityDetached || allSessionTabsDetached
+  const browserDetached = view === 'session' && Boolean(detachedTabs.popups.browser)
+  const browserWindowContext = useMemo(
+    () => ({ popup: detachedTabs.popups.browser ?? null, toggle: undefined }),
+    [detachedTabs.popups.browser],
+  )
   const layout = usePanelLayout({
     onWindowMaximizedChange: bridge?.app.onWindowMaximizedChange,
     inspectorDetached,
@@ -545,7 +575,7 @@ export default function App() {
   const extensionTabs = useMemo(() => activeAgentTabs.filter((tab) => tab.backend === 'extension'), [activeAgentTabs])
   const activeAgentTabId = activeAgentTabs.find((tab) => tab.active)?.tabId ?? activeAgentTabs[0]?.tabId ?? null
   useEffect(() => { if (!activeAgentTabs.length) setAgentPreviewSelected(true) }, [activeAgentTabs.length])
-  const agentTabVisible = view === 'session' && (inspectorVisible || inspectorPresent) && agentSlotRect !== null && !agentPreviewSelected && activeAgentTabId !== null
+  const agentTabVisible = view === 'session' && (browserDetached || inspectorVisible || inspectorPresent) && agentSlotRect !== null && !agentPreviewSelected && activeAgentTabId !== null
   const pluginScope = activeProject?.primaryFolder && !activeProject.inferred ? activeProject.primaryFolder : undefined
   const pluginSkills = usePluginSkills({ bridge, ready: catalogReady, harness: activeHarness, scope: pluginScope, generation: workspace.workspaceGeneration, initialSkills: bridge ? [] : SAMPLE_SKILLS, reportError })
   useEffect(() => () => { demoTimerRef.current.forEach(window.clearTimeout) }, [])
@@ -614,6 +644,7 @@ export default function App() {
       pendingHarnessSessionRef.current = { harness: targetHarness, session }
     },
     resetBrowserView: () => setBrowserGeneration((value) => value + 1),
+    focusDetachedInspectorTab: detachedTabs.focusTab,
     clearSessionAttention, reportError,
   })
   const openSpecialist = useCallback((id: string) => {
@@ -640,13 +671,15 @@ export default function App() {
     bridge,
     cwd: activeCwd,
     sessionFile: activeRuntimeSessionFile ?? activeSessionFilePath,
-    isOpen: view === 'session' && inspectorVisible && settingsState.inspectorTab === 'design',
+    isOpen: view === 'session' && (settingsState.detachedInspectorTabs.includes('design') || (inspectorVisible && settingsState.dockedInspectorTabs.length > 0 && settingsState.inspectorTab === 'design')),
     onOpenDesignTab: () => {
       setView('session')
       openInspectorTab('design')
     },
     onCloseDesignTab: () => {
-      if (settingsState.inspectorTab === 'design' && inspectorVisible) toggleInspector()
+      const wasDetached = Boolean(detachedTabs.popups.design)
+      detachedTabs.closeTab('design')
+      if (!wasDetached && settingsState.inspectorTab === 'design' && inspectorVisible) toggleInspector()
     },
     onToast: setToast,
   })
@@ -658,7 +691,9 @@ export default function App() {
     newSession: () => newSession(), selectSession, renameSession, openInspectorTab, setToast,
     openDesign: (slug, close) => {
       if (close) {
-        if (settingsState.inspectorTab === 'design' && inspectorVisible) toggleInspector()
+        const wasDetached = Boolean(detachedTabs.popups.design)
+        detachedTabs.closeTab('design')
+        if (!wasDetached && settingsState.inspectorTab === 'design' && inspectorVisible) toggleInspector()
         return
       }
       setView('session')
@@ -757,6 +792,10 @@ export default function App() {
   const openAgentSettingsSection = useCallback((section: SettingsSection) => {
     setSettingsSectionRequest((current) => ({ section, id: current.id + 1 }))
   }, [])
+  const selectOrFocusInspectorTab = useCallback((tab: InspectorTab) => {
+    if (detachedTabs.focusTab(tab)) return
+    settingsState.selectInspectorTab(tab)
+  }, [detachedTabs.focusTab, settingsState.selectInspectorTab])
   const agentDesktopUi = useAgentDesktopUi({
     bridge,
     view,
@@ -770,8 +809,9 @@ export default function App() {
     settingsSection: settingsSectionRequest.section,
     compactLayout: layout.compactLayout,
     inspectorDetached,
+    isInspectorTabDetached: (tab) => settingsState.detachedInspectorTabs.includes(tab),
     navigate,
-    setInspectorTab: settingsState.selectInspectorTab,
+    setInspectorTab: selectOrFocusInspectorTab,
     setInspectorOpen: settingsState.setInspectorOpen,
     setInspectorExpanded: layout.setInspectorExpanded,
     needsSidebarOverlay: layout.needsSidebarOverlay,
@@ -781,14 +821,28 @@ export default function App() {
     openSettingsSection: openAgentSettingsSection,
     setToast,
   })
-  const handleUserInspectorTabChange = useCallback((tab: InspectorTab) => {
+  const handleUserInspectorTabChange = useStableCallback((tab: InspectorTab) => {
     agentDesktopUi.noteUserLayoutAction()
+    if (detachedTabs.focusTab(tab)) return
     settingsState.selectInspectorTab(tab)
-  }, [agentDesktopUi.noteUserLayoutAction, settingsState.selectInspectorTab])
+    if (!settingsState.inspectorOpen) settingsState.setInspectorOpen(true)
+  })
   const handleUserCloseInspectorTab = useCallback((tab: InspectorTab) => {
     agentDesktopUi.noteUserLayoutAction()
     settingsState.closeInspectorTab(tab)
   }, [agentDesktopUi.noteUserLayoutAction, settingsState.closeInspectorTab])
+  const handleUserDetachInspectorTab = useStableCallback((tab: InspectorTab) => {
+    agentDesktopUi.noteUserLayoutAction()
+    void detachedTabs.detachTab?.(tab)
+  })
+  const handleUserDockInspectorTab = useStableCallback((tab: InspectorTab) => {
+    agentDesktopUi.noteUserLayoutAction()
+    detachedTabs.dockTab(tab)
+  })
+  const handleUserDockAllInspectorTabs = useStableCallback(() => {
+    agentDesktopUi.noteUserLayoutAction()
+    detachedTabs.dockAll()
+  })
   const handleUserToggleSidebar = useCallback(() => {
     agentDesktopUi.noteUserLayoutAction()
     toggleSidebar()
@@ -831,8 +885,10 @@ export default function App() {
     if (tab?.backend !== 'extension') {
       setAgentPreviewSelected(!tab)
       if (tab) agentBrowser.select(tab.tabId)
-      settingsState.setInspectorOpen(true)
-      settingsState.selectInspectorTab('browser')
+      if (!detachedTabs.focusTab('browser')) {
+        settingsState.setInspectorOpen(true)
+        settingsState.selectInspectorTab('browser')
+      }
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     }
     try {
@@ -1087,7 +1143,8 @@ export default function App() {
   const showInspectorTab = (tab: InspectorTab) => { setView('session'); openInspectorTab(tab) }
   // With the Agents panel already showing, its shortcut steps through the live agents.
   const showAgentsOrNextLive = () => {
-    const next = view === 'session' && inspectorVisible && settingsState.inspectorTab === 'specialists' && activeSessionFilePath
+    const specialistsVisible = settingsState.detachedInspectorTabs.includes('specialists') || (inspectorVisible && settingsState.dockedInspectorTabs.length > 0 && settingsState.inspectorTab === 'specialists')
+    const next = view === 'session' && specialistsVisible && activeSessionFilePath
       ? nextLiveSpecialistId(specialistRosters[activeSessionFilePath] ?? [], selectedSpecialist?.sessionKey === terminalSessionKey ? selectedSpecialist.id : null)
       : undefined
     if (next) openSpecialist(next)
@@ -1193,11 +1250,11 @@ export default function App() {
   }, [bridge, initialized])
   const handoffSessionId = handoffs && activeSession?.depth === 0 && !activeSession.archived && !activeOwner && !workspace.loadingSession && activeProject && !activeProject.inferred && !activeProject.readOnly ? activeSession.id : undefined
   const grantKey = useMemo(() => JSON.stringify(projects.map(p => [p.id, p.folders, p.readOnly]).sort()), [projects])
-  return <MotionConfig reducedMotion={settingsState.settings.reduceMotion ? 'always' : 'user'}><I18nProvider preference={settingsState.settings.locale}><InspectorWindowContext value={inspectorWindow}><TaskWorkflowContext.Provider value={taskWorkflow.context}><HandoffHub api={handoffs} open={openHandoff} notify={setToast} grantKey={grantKey}><div className={`app-shell ${stylex.props(workbenchStyles.appShell).className ?? ""}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px` } as CSSProperties} aria-busy={!initialized} data-platform={platform} data-ready={initialized ? 'true' : 'false'}>
+  return <MotionConfig reducedMotion={settingsState.settings.reduceMotion ? 'always' : 'user'}><I18nProvider preference={settingsState.settings.locale}><InspectorWindowContext value={view === 'activity' ? activityWindow : DOCKED_INSPECTOR_WINDOW}><TaskWorkflowContext.Provider value={taskWorkflow.context}><HandoffHub api={handoffs} open={openHandoff} notify={setToast} grantKey={grantKey}><div className={`app-shell ${stylex.props(workbenchStyles.appShell).className ?? ""}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px` } as CSSProperties} aria-busy={!initialized} data-platform={platform} data-ready={initialized ? 'true' : 'false'}>
     {startupReady && <WorkspaceSubscriptions cwd={activeCwd} sessions={chatSessions} activeSessionId={workspace.activeSessionId} liveBySession={liveBySession} onEditor={setEditorBridge} onRosters={setTrackedRosters} />}
     <AppRail view={view} activeHarness={activeHarness} platform={platform} onNavigate={navigate} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} />
     <AnimatePresence initial={false} custom={panelInstant} presenceAffectsLayout={false}>
-    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && inspectorVisible && settingsState.inspectorTab === 'specialists' ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} sessionControls={sessionControls} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} overlay={layout.sidebarOverlay} platform={platform} /> : null}
+    {sidebarVisible ? <Sidebar key="sidebar" instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && (settingsState.detachedInspectorTabs.includes('specialists') || (inspectorVisible && settingsState.dockedInspectorTabs.length > 0 && settingsState.inspectorTab === 'specialists')) ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} sessionControls={sessionControls} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} overlay={layout.sidebarOverlay} platform={platform} /> : null}
     </AnimatePresence>
     {sidebarVisible && !layout.sidebarOverlay ? <ResizeHandle orientation="vertical" edge="end" cssVariable="--sidebar-width" scopeSelector=".app-shell" label="Resize sidebar" value={layout.sidebarWidth} min={SIDEBAR_MIN} max={layout.sidebarMax} defaultValue={SIDEBAR_DEFAULT} onChange={layout.setSidebarWidth} /> : null}
     <AnimatePresence initial={false}>
@@ -1219,7 +1276,7 @@ export default function App() {
       <TitleToolbar instant={panelInstant} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} sessionControls={sidebarVisible ? null : sessionControls}
         activeHarness={activeHarness} vscodeLinked={Boolean(editorBridge.matchingWindow)} activeProjectScriptKind={activeProjectScriptKind(activeProjectScriptRun, activeProject?.id)}
         onRunProjectScript={runToolbarScript} onStopProjectScript={stopProjectScript} terminalOpen={sessionVisible && terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined}
-        onBackToSession={backToSession} sessionActions={sessionActions} project={view === 'session' ? activeProject : undefined} sessionTitle={activeSession?.title} gitBranch={git.branch} view={view} productName={HARNESS_PRODUCT_NAMES[activeHarness]} inspectorOpen={inspectorVisible} inspectorDetached={inspectorDetached} onToggleInspector={inspectorDetached ? inspectorWindow.toggle : handleUserToggleInspector} platform={platform} />
+        onBackToSession={backToSession} sessionActions={sessionActions} project={view === 'session' ? activeProject : undefined} sessionTitle={activeSession?.title} gitBranch={git.branch} view={view} productName={HARNESS_PRODUCT_NAMES[activeHarness]} inspectorOpen={inspectorVisible} inspectorDetached={inspectorDetached} onToggleInspector={activityDetached ? activityWindow.toggle : allSessionTabsDetached ? handleUserDockAllInspectorTabs : handleUserToggleInspector} platform={platform} />
       <WorkspaceTransition><div className={`workbench__content ${stylex.props(workbenchStyles.workbenchContent).className ?? ""}`}>
       {/* Keep the terminal host mounted across pages. Unmounting a terminal ends its shell. */}
       {view === 'session' || terminalSessions.length > 0 ? <div ref={view === 'session' ? layout.workspaceRowRef : null} hidden={view !== 'session'} className={`session-workspace ${stylex.props(workbenchStyles.sessionWorkspace, view !== 'session' && workbenchStyles.hiddenWorkspace).className ?? ""}`} style={{ '--inspector-width': `${layout.inspectorWidth}px`, '--terminal-height': `${layout.terminalHeight}px` } as CSSProperties}>
@@ -1268,7 +1325,7 @@ export default function App() {
           })}
         </div>
         {view === 'session' ? <>
-          <Suspense fallback={inspectorVisible ? <LoadingPanel label="inspector" /> : null}><Inspector resizeHandle={inspectorResizeHandle} onMentionInChat={mentionFile} onNotify={setToast} editorBridge={editorBridge} editorFileRequest={editorRequest} onEditorFileRequestHandled={handleEditorRequest} editorAutocompleteEnabled={settingsState.settings.editorAutocomplete} editorAutocompleteModels={settingsState.settings.editorAutocompleteModels} editorAutocompleteEngine={autocompleteEngine} editorFormatOnSave={settingsState.settings.editorFormatOnSave} onToggleEditorAutocomplete={handleToggleEditorAutocomplete} onSelectionChange={setEditorSelection} onOpenInEditor={handleOpenFileInEditor} onOpenInVsCode={bridge ? openPathInVsCode : undefined} visible={inspectorVisible} harness={activeHarness} instantShell={panelInstant} onShellMotionComplete={inspectorMotionComplete} expanded={layout.inspectorExpanded} onToggleExpanded={inspectorDetached ? undefined : handleUserToggleInspectorExpanded} browserActive={Boolean(busy && agentBrowser.activityEvent && (agentBrowser.activityEvent.sessionFile === activeRuntimeSessionFile || agentBrowser.activityEvent.sessionFile === activeSessionFilePath))} key={`inspector-${browserGeneration}`} selectedSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey ? selectedSpecialist.id : null} onSelectSpecialist={openSpecialist} trackedSpecialists={activeTrackedSpecialists} activeTab={settingsState.inspectorTab} openTabs={settingsState.openInspectorTabs} onTabChange={handleUserInspectorTabChange} onCloseTab={handleUserCloseInspectorTab} onClose={handleUserToggleInspector} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} project={activeProject} cwd={activeCwd} runtime={workspace.runtime} behaviorMode={activeSession?.behaviorMode} messages={settingsState.inspectorTab === 'summary' || settingsState.inspectorTab === 'specialists' ? inspectorMessages : EMPTY_MESSAGES} git={git} automations={inspectorAutomations} onOpenAutomation={openAutomation} browserHome={settingsState.settings.browserHome} browserNavigationRequest={browserNavigationRequest} onBrowserNavigationRequestHandled={handleBrowserNavigationRequest} browserAnnotations={browserAnnotations} design={designWorkspace} agentBrowserTabs={activeAgentTabs} activeAgentTabId={activeAgentTabId} agentPreviewSelected={agentPreviewSelected} onSelectAgentTab={selectAgentTab} onCloseAgentTab={agentBrowser.close} onShowBrowserPreview={showBrowserPreview} onAgentSlotRect={setAgentSlotRect} agentSessionKey={activeRuntimeSessionFile ?? activeSessionFilePath} onPreviewContext={previewContext} previewPointerEvent={agentBrowser.pointerEvent?.tabId === 'preview' ? agentBrowser.pointerEvent : null} onNavigateAgentTab={navigateAgentTab} agentBrowserExtension={agentBrowser.extension} onRefreshGit={refreshGit} onOpenExternal={openExternal} onRevealPath={revealInFileManager} onGrantProject={grantActiveProject} overlay={layout.compactLayout && !inspectorDetached} platform={platform} homeDir={meta?.homeDir} /></Suspense>
+          <Suspense fallback={inspectorVisible ? <LoadingPanel label="inspector" /> : null}><Inspector resizeHandle={inspectorResizeHandle} onMentionInChat={mentionFile} onNotify={setToast} editorBridge={editorBridge} editorFileRequest={editorRequest} onEditorFileRequestHandled={handleEditorRequest} editorAutocompleteEnabled={settingsState.settings.editorAutocomplete} editorAutocompleteModels={settingsState.settings.editorAutocompleteModels} editorAutocompleteEngine={autocompleteEngine} editorFormatOnSave={settingsState.settings.editorFormatOnSave} onToggleEditorAutocomplete={handleToggleEditorAutocomplete} onSelectionChange={setEditorSelection} onOpenInEditor={handleOpenFileInEditor} onOpenInVsCode={bridge ? openPathInVsCode : undefined} visible={inspectorVisible} harness={activeHarness} instantShell={panelInstant} onShellMotionComplete={inspectorMotionComplete} expanded={layout.inspectorExpanded} onToggleExpanded={inspectorDetached ? undefined : handleUserToggleInspectorExpanded} browserActive={Boolean(busy && agentBrowser.activityEvent && (agentBrowser.activityEvent.sessionFile === activeRuntimeSessionFile || agentBrowser.activityEvent.sessionFile === activeSessionFilePath))} key={`inspector-${browserGeneration}`} selectedSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey ? selectedSpecialist.id : null} onSelectSpecialist={openSpecialist} trackedSpecialists={activeTrackedSpecialists} activeTab={settingsState.inspectorTab} openTabs={settingsState.dockedInspectorTabs} detachedTabs={settingsState.detachedInspectorTabs} detachedPopups={detachedTabs.popups} onTabChange={handleUserInspectorTabChange} onCloseTab={handleUserCloseInspectorTab} onDetachTab={detachedTabs.detachTab ? handleUserDetachInspectorTab : undefined} onDockTab={handleUserDockInspectorTab} onClose={handleUserToggleInspector} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} project={activeProject} cwd={activeCwd} runtime={workspace.runtime} behaviorMode={activeSession?.behaviorMode} messages={(settingsState.dockedInspectorTabs.length > 0 && (settingsState.inspectorTab === 'summary' || settingsState.inspectorTab === 'specialists')) || settingsState.detachedInspectorTabs.includes('summary') || settingsState.detachedInspectorTabs.includes('specialists') ? inspectorMessages : EMPTY_MESSAGES} git={git} automations={inspectorAutomations} onOpenAutomation={openAutomation} browserHome={settingsState.settings.browserHome} browserNavigationRequest={browserNavigationRequest} onBrowserNavigationRequestHandled={handleBrowserNavigationRequest} browserAnnotations={browserAnnotations} design={designWorkspace} agentBrowserTabs={activeAgentTabs} activeAgentTabId={activeAgentTabId} agentPreviewSelected={agentPreviewSelected} onSelectAgentTab={selectAgentTab} onCloseAgentTab={agentBrowser.close} onShowBrowserPreview={showBrowserPreview} onAgentSlotRect={setAgentSlotRect} agentSessionKey={activeRuntimeSessionFile ?? activeSessionFilePath} onPreviewContext={previewContext} previewPointerEvent={agentBrowser.pointerEvent?.tabId === 'preview' ? agentBrowser.pointerEvent : null} onNavigateAgentTab={navigateAgentTab} agentBrowserExtension={agentBrowser.extension} onRefreshGit={refreshGit} onOpenExternal={openExternal} onRevealPath={revealInFileManager} onGrantProject={grantActiveProject} overlay={layout.compactLayout && !inspectorDetached} platform={platform} homeDir={meta?.homeDir} /></Suspense>
           <AnimatePresence initial={false}>
             {inspectorDocked && layout.compactLayout ? (
               <motion.button
@@ -1309,7 +1366,7 @@ export default function App() {
     <AnimatePresence initial={false}>
       {toast ? <AppToast key={toast.id} message={toast.message} action={toast.action} onDismiss={() => setToast(null)} /> : null}
     </AnimatePresence>
-    {bridge ? <AgentBrowserLayer tabs={agentBrowser.tabs} visibleTabId={agentTabVisible ? activeAgentTabId : null} interactive={inspectorVisible && settingsState.inspectorTab === 'browser'} rect={agentTabVisible ? agentSlotRect : null} pointerEvent={agentBrowser.pointerEvent} onAttach={agentBrowser.attach} /> : null}
+    {bridge ? <InspectorWindowContext value={browserWindowContext}><AgentBrowserLayer tabs={agentBrowser.tabs} visibleTabId={agentTabVisible ? activeAgentTabId : null} interactive={browserDetached || (inspectorVisible && settingsState.dockedInspectorTabs.length > 0 && settingsState.inspectorTab === 'browser')} rect={agentTabVisible ? agentSlotRect : null} pointerEvent={agentBrowser.pointerEvent} onAttach={agentBrowser.attach} /></InspectorWindowContext> : null}
     <Suspense fallback={taskWorkflow.dialog ? <LoadingPanel label="task review" /> : null}><TaskWorkflowDialogs workflow={taskWorkflow} /></Suspense>
   </div></HandoffHub></TaskWorkflowContext.Provider></InspectorWindowContext></I18nProvider></MotionConfig>
 }

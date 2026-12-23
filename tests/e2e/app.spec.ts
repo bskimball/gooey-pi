@@ -77,12 +77,16 @@ async function addInspectorTab(host: Page, name: string) {
   await expect(host.locator('.inspector__tabs').getByRole('tab', { name, exact: true, selected: true })).toBeVisible()
 }
 
-async function detachInspector() {
+async function detachInspector(buttonName = 'Detach inspector') {
   const [child] = await Promise.all([
     app!.waitForEvent('window', (candidate) => candidate.evaluate(() => window.name.startsWith('apex-inspector-')).catch(() => false)),
-    page.getByRole('button', { name: 'Detach inspector', exact: true }).click(),
+    page.getByRole('button', { name: buttonName, exact: true }).click(),
   ])
   return child
+}
+
+async function detachInspectorTab(tabName: string) {
+  return detachInspector(`Detach ${tabName} tab`)
 }
 
 function processIsAlive(pid: number): boolean {
@@ -2707,74 +2711,82 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(page.locator('.file-changes')).toContainText('No unstaged changes.')
   })
 
-  test('keeps the detached inspector tab menu open after pointer release', async () => {
+  test('detaches individual tabs into separate windows and docks them back cleanly', async () => {
     await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
-    const popup = await detachInspector()
-    const add = popup.getByRole('button', { name: 'Add inspector tab' })
-    const menu = popup.getByRole('menu')
-    await add.click({ delay: 100 })
-    await expect(menu).toBeVisible()
-    await add.click()
-    await expect(menu).toBeHidden()
-    await add.press('ArrowDown')
-    await expect(menu).toBeVisible()
-    await popup.keyboard.press('Escape')
-    await expect(menu).toBeHidden()
-    await addInspectorTab(popup, 'Files')
-    await popup.getByRole('button', { name: 'Dock inspector' }).click()
-    await addInspectorTab(page, 'Changes')
-  })
-
-  test('detaches the live inspector and docks it from either window control', async () => {
-    await page.locator('.session-row[title="Hermetic desktop fixture"]').click()
-    const detach = page.getByRole('button', { name: 'Detach inspector', exact: true })
     const chat = page.locator('.conversation-column')
     const dockedWidth = (await chat.boundingBox())!.width
     await addInspectorTab(page, 'Files')
     await addInspectorTab(page, 'Browser')
-    const popup = await detachInspector()
-    await expect(popup.getByRole('tab', { name: 'Browser' })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.locator('.inspector')).toHaveCount(0)
-    await expect.poll(async () => (await chat.boundingBox())!.width).toBeGreaterThan(dockedWidth + 200)
-    const native = await app!.browserWindow(popup)
-    expect(await native.evaluate((win) => win.isMovable() && win.isResizable())).toBe(true)
-    await native.evaluate((win) => win.setBounds({ x: 120, y: 120, width: 680, height: 600 }))
-    await expect.poll(() => popup.locator('.inspector').evaluate((node) => Math.abs(node.clientWidth - innerWidth))).toBeLessThanOrEqual(1)
-    const guest = popup.locator('.browser-webview')
+
+    // Detach Browser tab alone — Files and Overview remain docked in the right sidebar.
+    const browserPopup = await detachInspectorTab('Browser')
+    await expect(browserPopup).toHaveTitle(/Browser - Hermetic desktop fixture/)
+    await expect(browserPopup.getByRole('complementary', { name: 'Browser inspector' })).toBeVisible()
+    await expect(page.locator('.inspector')).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Browser' })).toHaveCount(0)
+
+    const nativeBrowser = await app!.browserWindow(browserPopup)
+    expect(await nativeBrowser.evaluate((win) => win.isMovable() && win.isResizable())).toBe(true)
+    await nativeBrowser.evaluate((win) => win.setBounds({ x: 120, y: 120, width: 680, height: 600 }))
+    await expect.poll(() => browserPopup.locator('.inspector').evaluate((node) => Math.abs(node.clientWidth - innerWidth))).toBeLessThanOrEqual(1)
+    const guest = browserPopup.locator('.browser-webview')
     await expect.poll(() => guest.evaluate((node) => {
       try { return (node as Electron.WebviewTag).getWebContentsId() > 0 } catch { return false }
     })).toBe(true)
-    await addInspectorTab(popup, 'Changes')
-    await popup.locator('.file-changes > button').first().click()
-    await popup.getByRole('button', { name: 'Undo changes', exact: true }).click()
-    const dialog = popup.getByRole('dialog', { name: 'Undo file changes?' })
+
+    // Detach Changes simultaneously in a second window and verify modals work inside it.
+    await addInspectorTab(page, 'Changes')
+    const changesPopup = await detachInspectorTab('Changes')
+    await expect(changesPopup).toHaveTitle(/Changes - Hermetic desktop fixture/)
+    await changesPopup.locator('.file-changes > button').first().click()
+    await changesPopup.getByRole('button', { name: 'Undo changes', exact: true }).click()
+    const dialog = changesPopup.getByRole('dialog', { name: 'Undo file changes?' })
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()
-    await popup.getByRole('tab', { name: 'Browser' }).click()
-    await popup.getByRole('tab', { name: 'Browser' }).press('ArrowLeft')
-    await expect(popup.getByRole('tab', { name: 'Files' })).toBeFocused()
+
+    // Detach the remaining docked tabs (Files and Overview) — right sidebar collapses and chat widens.
+    const filesPopup = await detachInspectorTab('Files')
+    const overviewPopup = await detachInspectorTab('Overview')
+    await expect(page.locator('.inspector')).toBeHidden()
+    await expect.poll(async () => (await chat.boundingBox())!.width).toBeGreaterThan(dockedWidth + 200)
+    await expect.poll(() => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(5)
+
+    // Switching sessions updates every detached tab window title.
     await page.locator('.session-row[title="Pi hermetic fixture"]').click()
-    await expect(popup).toHaveTitle(/Pi hermetic fixture/)
-    await expect(popup.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
-    await popup.screenshot({ path: test.info().outputPath('detached-inspector.png') })
-    await popup.getByRole('button', { name: 'Dock inspector' }).click()
-    await expect(detach).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+    await expect(browserPopup).toHaveTitle(/Browser - Pi hermetic fixture/)
+    await expect(filesPopup).toHaveTitle(/Files - Pi hermetic fixture/)
+    await browserPopup.screenshot({ path: test.info().outputPath('detached-inspector.png') })
+
+    // Dock Files back from its own window header while the other windows remain open.
+    await filesPopup.getByRole('button', { name: 'Dock Files tab' }).click()
+    await expect(page.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
     await expect.poll(async () => (await chat.boundingBox())!.width).toBeCloseTo(dockedWidth, 0)
-    const reopened = await detachInspector()
-    await expect(reopened.getByRole('button', { name: 'Dock inspector' })).toBeVisible()
+
+    // Dock the rest via their windows and OS close, including compact viewport behavior.
+    await changesPopup.getByRole('button', { name: 'Dock Changes tab' }).click()
+    await browserPopup.getByRole('button', { name: 'Dock Browser tab' }).click()
+    await overviewPopup.getByRole('button', { name: 'Dock Overview tab' }).click()
+    await expect(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible()
+
+    // Close all other tabs so Overview is the only docked tab, then detach and test compact overlay on OS close.
+    await page.getByRole('button', { name: 'Close Files tab' }).click()
+    await page.getByRole('button', { name: 'Close Browser tab' }).click()
+    await page.getByRole('button', { name: 'Close Changes tab' }).click()
+    const reopened = await detachInspectorTab('Overview')
+    await expect(reopened.getByRole('button', { name: 'Dock Overview tab' })).toBeVisible()
     await page.setViewportSize({ width: 700, height: 700 })
     await expect(page.getByRole('button', { name: /Show sidebar/ })).toBeVisible()
     await expect(chat).not.toHaveAttribute('inert')
     await (await app!.browserWindow(reopened)).evaluate((win) => win.close())
-    await expect(detach).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Detach Overview tab', exact: true })).toBeVisible()
     await expect(chat).toHaveAttribute('inert')
     await expect.poll(() => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
     expect(actionableErrors).toEqual([])
   })
 
-  test('keeps the browser preview address when moving the inspector and follows Activity', async () => {
+  test('keeps the browser preview address when detaching the Browser tab and follows Activity', async () => {
     const server = createServer((request, response) => {
       response.setHeader('Content-Type', 'text/html')
       response.end(request.url === '/next' ? '<title>Next page</title>' : '<title>Inspector preview</title>')
@@ -2787,16 +2799,16 @@ test.describe('Prime Work desktop smoke', () => {
       const guestUrl = (host: Page) => host.locator('.browser-webview').evaluate((node) => {
         try { return (node as Electron.WebviewTag).getURL() } catch { return '' }
       })
-      const child = await detachInspector()
-      await addInspectorTab(child, 'Browser')
+      await addInspectorTab(page, 'Browser')
+      const child = await detachInspectorTab('Browser')
       await expect.poll(() => guestUrl(child)).toBe('about:blank')
       const addressField = child.getByRole('textbox', { name: 'Browser address' })
       await addressField.fill(url)
       await addressField.press('Enter')
       await expect.poll(() => guestUrl(child)).toBe(url)
-      await page.getByRole('button', { name: 'Dock inspector' }).click()
+      await child.getByRole('button', { name: 'Dock Browser tab' }).click()
       await expect.poll(() => guestUrl(page)).toBe(url)
-      const reopened = await detachInspector()
+      const reopened = await detachInspectorTab('Browser')
       await expect.poll(() => guestUrl(reopened)).toBe(url)
       // An adopted webview keeps its old window's prototype even when its ownerDocument changes.
       expect(await reopened.locator('.browser-webview').evaluate((node) => node instanceof HTMLElement)).toBe(true)
@@ -2805,7 +2817,7 @@ test.describe('Prime Work desktop smoke', () => {
       await detachedAddress.fill(next)
       await detachedAddress.press('Enter')
       await expect.poll(() => guestUrl(reopened)).toBe(next)
-      await reopened.getByRole('button', { name: 'Dock inspector' }).click()
+      await reopened.getByRole('button', { name: 'Dock Browser tab' }).click()
       await expect.poll(() => page.locator('.browser-webview').evaluate(async (node) => {
         try { return await (node as Electron.WebviewTag).executeJavaScript('document.title') } catch { return '' }
       })).toBe('Next page')
@@ -2838,7 +2850,7 @@ test.describe('Prime Work desktop smoke', () => {
     })).toBe(true)
     const assertFits = async () => {
       await expect(tabs.getByRole('tab', { selected: true })).toBeVisible()
-      await expect(strip.getByRole('button', { name: 'Detach inspector' })).toBeVisible()
+      await expect(strip.getByRole('button', { name: /^Detach .+ tab$/ })).toBeVisible()
       await expect(strip.getByRole('button', { name: /Expand inspector|Restore inspector width/ })).toBeVisible()
       await expect.poll(() => strip.evaluate((element) => {
         const bounds = element.getBoundingClientRect()

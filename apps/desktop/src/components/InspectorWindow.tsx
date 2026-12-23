@@ -1,9 +1,48 @@
+import * as stylex from '@stylexjs/stylex'
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
-import type { ApexApi } from '@/types/api'
+import { useStableCallback } from '@/hooks/useStableCallback'
+import type { ApexApi, InspectorTab } from '@/types/api'
+import {
+  extractOpenPopups,
+  initialDetachedTabWindows,
+  reduceDetachedTabWindows,
+  type DetachedTabSlot,
+  type DetachedTabWindowEvent,
+} from './detachedTabWindowMachine'
 import { ArrowSquareOut, SidebarRight } from './icons'
+import { inspectorTabs } from './inspector/tabs'
 import { IconButton, ModalContainerContext } from './ui'
+
+const detachedTabStyles = stylex.create({
+  window: {
+    width: '100%',
+    minWidth: 0,
+    flexBasis: 'auto',
+    height: '100vh',
+    boxShadow: 'none',
+  },
+  header: {
+    alignItems: 'center',
+    fontSize: 12,
+  },
+  title: {
+    minWidth: 0,
+    display: 'flex',
+    alignItems: 'center',
+    columnGap: 6,
+  },
+  label: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+})
+
+function tabLabel(tab: InspectorTab): string {
+  return inspectorTabs.find((entry) => entry.id === tab)?.label ?? tab
+}
 
 function mirrorAppearance(popup: Window) {
   const doc = popup.document
@@ -81,7 +120,262 @@ export function useInspectorWindow(app: ApexApi['app'] | undefined, title: strin
   return useMemo(() => ({ popup, toggle: app?.prepareInspectorWindow ? toggle : undefined }), [app, popup, toggle])
 }
 
-export const InspectorWindowContext = createContext<ReturnType<typeof useInspectorWindow>>({ popup: null, toggle: undefined })
+export type DetachedTabPopups = Partial<Record<InspectorTab, Window>>
+
+export interface UseDetachedInspectorTabsOptions {
+  app: ApexApi['app'] | undefined
+  sessionTitle: string | null
+  openTabs: readonly InspectorTab[]
+  detachedTabs: readonly InspectorTab[]
+  onDetachTab(tab: InspectorTab): void
+  onDockTab(tab: InspectorTab, activate: boolean, openSidebar: boolean): void
+  onDockAll(): void
+  onCloseDetachedTab(tab: InspectorTab): void
+  reportError(error: unknown): void
+}
+
+export function useDetachedInspectorTabs({
+  app,
+  sessionTitle,
+  openTabs,
+  detachedTabs,
+  onDetachTab,
+  onDockTab,
+  onDockAll,
+  onCloseDetachedTab,
+  reportError,
+}: UseDetachedInspectorTabsOptions) {
+  const [windowState, setWindowState] = useState(initialDetachedTabWindows)
+  const stateRef = useRef(windowState)
+  const cleanupsRef = useRef(new WeakMap<Window, () => void>())
+  const inLifecycleRef = useRef(false)
+  const activeRef = useRef(sessionTitle !== null)
+  const titleRef = useRef(sessionTitle)
+  titleRef.current = sessionTitle
+  const openTabsRef = useRef(openTabs)
+  openTabsRef.current = openTabs
+  const detachedTabsRef = useRef(detachedTabs)
+  detachedTabsRef.current = detachedTabs
+  const handleDetach = useStableCallback(onDetachTab)
+  const handleDock = useStableCallback(onDockTab)
+  const handleDockAll = useStableCallback(onDockAll)
+  const handleCloseDetached = useStableCallback(onCloseDetachedTab)
+  const handleError = useStableCallback(reportError)
+
+  const dispatch = useCallback((event: DetachedTabWindowEvent) => {
+    const next = reduceDetachedTabWindows(stateRef.current, event)
+    stateRef.current = next
+    setWindowState(next)
+    return next
+  }, [])
+
+  const finalizeClosedWindow = useCallback((tab: InspectorTab, child: Window, synchronous: boolean) => {
+    const slot = stateRef.current.context.slots[tab]
+    if (slot?.status !== 'open' || slot.window !== child) return
+    cleanupsRef.current.get(child)?.()
+    cleanupsRef.current.delete(child)
+    const intent = slot.intent
+    const apply = () => {
+      dispatch({ type: 'WINDOW_CLOSED', tab, window: child })
+      if (intent === 'close') {
+        handleCloseDetached(tab)
+      } else if (intent === 'dockSilent') {
+        handleDock(tab, false, activeRef.current)
+      } else {
+        const restore = intent === 'dock' && activeRef.current
+        handleDock(tab, restore, restore)
+      }
+    }
+    if (synchronous && !inLifecycleRef.current) flushSync(apply)
+    else apply()
+  }, [dispatch, handleCloseDetached, handleDock])
+
+  // Invalidate pending detach requests if their tab was closed before IPC resolved.
+  useLayoutEffect(() => {
+    for (const [tab, slot] of Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][]) {
+      if (slot?.status === 'preparing' && !openTabs.includes(tab)) {
+        dispatch({ type: 'INVALIDATE_TAB', tab })
+      }
+    }
+  }, [dispatch, openTabs])
+
+  useLayoutEffect(() => {
+    activeRef.current = sessionTitle !== null
+    const entries = Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][]
+    if (!sessionTitle) {
+      dispatch({ type: 'SESSION_DEACTIVATED' })
+      inLifecycleRef.current = true
+      try {
+        for (const [tab, slot] of entries) {
+          if (slot?.status !== 'open') continue
+          if (slot.window.closed) finalizeClosedWindow(tab, slot.window, false)
+          else slot.window.close()
+        }
+      } finally {
+        inLifecycleRef.current = false
+      }
+      return
+    }
+    for (const [tab, slot] of entries) {
+      if (slot?.status !== 'open') continue
+      if (slot.window.closed) {
+        finalizeClosedWindow(tab, slot.window, false)
+      } else {
+        slot.window.document.title = `${tabLabel(tab)} - ${sessionTitle}`
+      }
+    }
+  }, [dispatch, finalizeClosedWindow, sessionTitle])
+
+  useEffect(() => () => {
+    activeRef.current = false
+    const entries = Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][]
+    stateRef.current = reduceDetachedTabWindows(stateRef.current, { type: 'SESSION_DEACTIVATED' })
+    inLifecycleRef.current = true
+    try {
+      for (const [, slot] of entries) {
+        if (slot?.status === 'open' && !slot.window.closed) slot.window.close()
+      }
+    } finally {
+      inLifecycleRef.current = false
+    }
+  }, [])
+
+  const detachTab = useCallback(async (tab: InspectorTab) => {
+    const existing = stateRef.current.context.slots[tab]
+    if (existing?.status === 'open') {
+      if (!existing.window.closed) {
+        existing.window.focus()
+        return
+      }
+      finalizeClosedWindow(tab, existing.window, false)
+    } else if (existing?.status === 'preparing') {
+      return
+    }
+    if (!app?.prepareInspectorWindow || !activeRef.current || !openTabsRef.current.includes(tab)) return
+    const requested = dispatch({ type: 'REQUEST_OPEN', tab })
+    const slot = requested.context.slots[tab]
+    if (slot?.status !== 'preparing') return
+    const { requestId, epoch } = slot
+    let child: Window | null = null
+    try {
+      const name = await app.prepareInspectorWindow()
+      const currentSlot = stateRef.current.context.slots[tab]
+      const stillValid =
+        activeRef.current &&
+        openTabsRef.current.includes(tab) &&
+        stateRef.current.context.epoch === epoch &&
+        currentSlot?.status === 'preparing' &&
+        currentSlot.requestId === requestId
+      if (!stillValid) {
+        dispatch({ type: 'OPEN_FAILED', tab, requestId })
+        return
+      }
+      child = window.open('about:blank', name)
+      if (!child) throw new Error('The inspector window could not be opened.')
+      if (titleRef.current) child.document.title = `${tabLabel(tab)} - ${titleRef.current}`
+      const cleanup = mirrorAppearance(child)
+      cleanupsRef.current.set(child, cleanup)
+      const opened = dispatch({ type: 'OPEN_SUCCEEDED', tab, requestId, window: child })
+      const accepted = opened.context.slots[tab]
+      if (accepted?.status !== 'open' || accepted.window !== child) {
+        cleanup()
+        cleanupsRef.current.delete(child)
+        child.close()
+        return
+      }
+      const openedWindow = child
+      openedWindow.addEventListener('pagehide', () => {
+        // Chromium discards listeners owned by the closing document after pagehide.
+        // Move the live panel back while both documents are still available.
+        finalizeClosedWindow(tab, openedWindow, true)
+      }, { once: true })
+      handleDetach(tab)
+    } catch (error) {
+      dispatch({ type: 'OPEN_FAILED', tab, requestId })
+      if (child) {
+        cleanupsRef.current.get(child)?.()
+        cleanupsRef.current.delete(child)
+        child.close()
+      }
+      handleError(error)
+    }
+  }, [app, dispatch, finalizeClosedWindow, handleDetach, handleError])
+
+  const dockTab = useCallback((tab: InspectorTab) => {
+    const slot = stateRef.current.context.slots[tab]
+    if (slot?.status === 'preparing') {
+      dispatch({ type: 'INVALIDATE_TAB', tab })
+      return
+    }
+    if (slot?.status !== 'open') return
+    dispatch({ type: 'SET_INTENT', tab, intent: 'dock' })
+    if (slot.window.closed) finalizeClosedWindow(tab, slot.window, false)
+    else slot.window.close()
+  }, [dispatch, finalizeClosedWindow])
+
+  const closeTab = useCallback((tab: InspectorTab) => {
+    const slot = stateRef.current.context.slots[tab]
+    if (slot?.status === 'preparing') {
+      dispatch({ type: 'INVALIDATE_TAB', tab })
+      return
+    }
+    if (slot?.status !== 'open') return
+    dispatch({ type: 'SET_INTENT', tab, intent: 'close' })
+    if (slot.window.closed) finalizeClosedWindow(tab, slot.window, false)
+    else slot.window.close()
+  }, [dispatch, finalizeClosedWindow])
+
+  const dockAll = useCallback(() => {
+    const openEntries = (Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][])
+      .filter((entry): entry is [InspectorTab, Extract<DetachedTabSlot, { status: 'open' }>] => entry[1]?.status === 'open')
+    const hasDockedTabs = openTabsRef.current.some((tab) => !detachedTabsRef.current.includes(tab))
+    const openTabSet = new Set(openEntries.map(([tab]) => tab))
+    const orderedDetached = detachedTabsRef.current.filter((tab) => openTabSet.has(tab))
+    const activateTab = hasDockedTabs
+      ? undefined
+      : orderedDetached[orderedDetached.length - 1] ?? openEntries[openEntries.length - 1]?.[0]
+    dispatch({ type: 'PREPARE_DOCK_ALL', activateTab })
+    if (openEntries.length === 0) {
+      handleDockAll()
+      return
+    }
+    for (const [tab, slot] of openEntries) {
+      if (slot.window.closed) finalizeClosedWindow(tab, slot.window, false)
+      else slot.window.close()
+    }
+  }, [dispatch, finalizeClosedWindow, handleDockAll])
+
+  const focusTab = useCallback((tab: InspectorTab) => {
+    const slot = stateRef.current.context.slots[tab]
+    if (slot?.status !== 'open') return false
+    if (slot.window.closed) {
+      finalizeClosedWindow(tab, slot.window, false)
+      return false
+    }
+    slot.window.focus()
+    return true
+  }, [finalizeClosedWindow])
+
+  const popups = useMemo(() => extractOpenPopups(windowState), [windowState])
+
+  return useMemo(() => ({
+    popups,
+    detachTab: app?.prepareInspectorWindow ? detachTab : undefined,
+    dockTab,
+    closeTab,
+    dockAll,
+    focusTab,
+  }), [app, popups, detachTab, dockTab, closeTab, dockAll, focusTab])
+}
+
+export interface InspectorWindowContextValue {
+  popup: Window | null
+  toggle?: () => void | Promise<void>
+}
+
+export const DOCKED_INSPECTOR_WINDOW: InspectorWindowContextValue = { popup: null, toggle: undefined }
+
+export const InspectorWindowContext = createContext<InspectorWindowContextValue>(DOCKED_INSPECTOR_WINDOW)
 
 export function InspectorWindowButton() {
   const { popup, toggle } = useContext(InspectorWindowContext)
@@ -105,4 +399,114 @@ export function InspectorWindowMount({ children }: { children: ReactNode }) {
   return <><div ref={dock} style={{ display: 'contents' }} />{createPortal(
     <ModalContainerContext value={popup && !popup.closed ? popup.document.body : null}>{children}</ModalContainerContext>, host,
   )}</>
+}
+
+interface InspectorTabWindowProps {
+  tab: InspectorTab
+  label: string
+  icon: ReactNode
+  count?: number
+  browserActive?: boolean
+  popup: Window | null
+  getDockTarget: () => HTMLElement | null
+  dockKey: number
+  onDock?: () => void
+  children: ReactNode
+}
+
+/**
+ * Keeps a single inspector tab's live DOM host stable as it moves between the
+ * docked sidebar and its own native popup window.
+ */
+export function InspectorTabWindow({
+  tab,
+  label,
+  icon,
+  count,
+  browserActive,
+  popup,
+  getDockTarget,
+  dockKey,
+  onDock,
+  children,
+}: InspectorTabWindowProps) {
+  const [host] = useState(() => document.createElement('div'))
+  const detachedBodyRef = useRef<HTMLDivElement | null>(null)
+  const getDockTargetRef = useRef(getDockTarget)
+  getDockTargetRef.current = getDockTarget
+  const livePopup = popup
+  const contextValue = useMemo(
+    () => ({ popup: livePopup, toggle: livePopup ? onDock : undefined }),
+    [livePopup, onDock],
+  )
+
+  useLayoutEffect(() => {
+    const target = livePopup ? detachedBodyRef.current : getDockTargetRef.current()
+    host.style.display = 'contents'
+    if (target) {
+      if (host.parentNode !== target) target.append(host)
+    } else if (host.parentNode) {
+      host.remove()
+    }
+  }, [host, livePopup, dockKey])
+
+  useLayoutEffect(() => () => {
+    host.remove()
+  }, [host])
+
+  return (
+    <>
+      {livePopup ? createPortal(
+        <InspectorWindowContext value={contextValue}>
+          <ModalContainerContext value={livePopup.document.body}>
+            <aside
+              className={`inspector ${stylex.props(inspectorStyles.inspector, detachedTabStyles.window).className ?? ''}`}
+              aria-label={`${label} inspector`}
+            >
+              <span className="ink-bloom" aria-hidden="true" />
+              <div className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, detachedTabStyles.header).className ?? ''}`}>
+                <div {...stylex.props(detachedTabStyles.title)}>
+                  {icon}
+                  <strong id={`inspector-detached-title-${tab}`} {...stylex.props(detachedTabStyles.label)}>{label}</strong>
+                  {tab === 'browser' && browserActive ? (
+                    <span className={`inspector__browser-activity ${stylex.props(inspectorStyles.inspectorBrowserActivity).className ?? ''}`} aria-label="Browser activity" />
+                  ) : null}
+                  {count ? (
+                    <span className={`inspector__tab-count ${stylex.props(inspectorStyles.inspectorTabCount).className ?? ''}`}>{count}</span>
+                  ) : null}
+                </div>
+                <span className={`inspector__tab-spacer ${stylex.props(inspectorStyles.inspectorTabSpacer).className ?? ''}`} />
+                {onDock ? (
+                  <IconButton
+                    xstyle={inspectorStyles.inspectorHeaderButton}
+                    label={`Dock ${label} tab`}
+                    onClick={onDock}
+                  >
+                    <SidebarRight size={16} />
+                  </IconButton>
+                ) : null}
+              </div>
+              <div
+                ref={detachedBodyRef}
+                id={`inspector-panel-${tab}`}
+                className={`inspector__body ${stylex.props(inspectorStyles.inspectorBody).className ?? ''}`}
+                role="tabpanel"
+                aria-labelledby={`inspector-detached-title-${tab}`}
+                tabIndex={0}
+              />
+            </aside>
+          </ModalContainerContext>
+        </InspectorWindowContext>,
+        livePopup.document.body,
+      ) : null}
+      {createPortal(
+        <InspectorWindowContext value={contextValue}>
+          <ModalContainerContext value={livePopup ? livePopup.document.body : null}>
+            {children}
+          </ModalContainerContext>
+        </InspectorWindowContext>,
+        host,
+      )}
+    </>
+  )
 }

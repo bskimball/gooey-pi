@@ -52,6 +52,7 @@ export interface WorkspaceActionsDeps {
   onProjectRemoved?(projectId: string): void
   onSwitchHarnessForSession?(harness: SessionRecord['harness'], session: SessionRecord): void
   resetBrowserView(): void
+  focusDetachedInspectorTab?(tab: InspectorTab): boolean
   clearSessionAttention(session: SessionRecord): void
   reportError(error: unknown): void
 }
@@ -866,8 +867,9 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     }).catch(reportError)
   }
   const openInspectorTab = (tab: InspectorTab) => {
-    const { layout, settingsState } = getDeps()
-    if (layout.sidebarOverlay && !layout.inspectorDetached) layout.setSidebarDrawerOpen(false)
+    const { layout, settingsState, focusDetachedInspectorTab } = getDeps()
+    if (focusDetachedInspectorTab?.(tab)) return
+    if (layout.sidebarOverlay || layout.compactLayout) layout.setSidebarDrawerOpen(false)
     settingsState.selectInspectorTab(tab)
     if (!settingsState.inspectorOpen) persistPanel({ inspectorOpen: true })
   }

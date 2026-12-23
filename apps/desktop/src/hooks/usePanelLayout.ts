@@ -80,7 +80,7 @@ export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspector
   const sidebarSpace = (withInspector: boolean) => space - SIDEBAR_DIVIDER - (withInspector ? DOCK_MIN : CHAT_MIN)
   const sidebarRoom = sidebarSpace(hasInspector)
   const sidebarWidth = clamp(sidebarPreference ?? SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarLimit)
-  const needsSidebarOverlay = (withInspector: boolean) => sidebarSpace(withInspector && !inspectorDetached) < sidebarWidth
+  const needsSidebarOverlay = (withInspector: boolean, detached = inspectorDetached) => sidebarSpace(withInspector && !detached) < sidebarWidth
   const sidebarOverlay = needsSidebarOverlay(hasInspector)
   const sidebarVisible = sidebarOverlay ? sidebarDrawerOpen : sidebarOpen
   const sidebarMax = Math.max(SIDEBAR_MIN, Math.min(sidebarLimit, sidebarRoom))
