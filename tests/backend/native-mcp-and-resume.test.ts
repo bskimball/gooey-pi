@@ -109,6 +109,79 @@ describe('ApexNativeMcpBridge', () => {
     }
   })
 
+  it('returns known editor and browser failures only within their tool families and fills blank errors', async () => {
+    const context = vi.fn()
+    const evaluate = vi.fn()
+    bridge = new ApexNativeMcpBridge({
+      editor: { context, read: vi.fn(), diagnostics: vi.fn(), open: vi.fn() },
+      browser: { listTabs, readPage, evaluate },
+    })
+    await bridge.start()
+    const tenant = bridge.registerTenant({ engine: 'antigravity-acp', cwd: '/one', threadFile: 'native://antigravity/first' })
+    const editorCall = () => rpc(tenant, 'tools/call', { name: 'apex_editor_context' })
+    const browserCall = () => rpc(tenant, 'tools/call', { name: 'apex_browser_evaluate', arguments: { code: '1' } })
+    const failure = (text: string) => ({ result: { isError: true, content: [{ type: 'text', text }] } })
+    const fallback = failure('Apex could not complete this tool call.')
+    for (const message of [
+      'No connected VS Code window matches this project. Open the project in VS Code with the Apex extension enabled.',
+      'File is outside this VS Code workspace', 'Expected an absolute VS Code workspace path',
+      'Unsupported editor bridge request', 'Unsupported editor method', 'Editor runtime is not ready',
+      'Editor runtime is no longer available', 'No editor client is attached to this Desktop session',
+      'Editor workspace does not match the runtime claim', 'Editor disconnected during hello',
+      'Desktop request timed out; command outcome unknown. Do not retry automatically. Desktop connection lost; command outcome unknown. Do not retry automatically.',
+    ]) {
+      context.mockRejectedValueOnce(new Error(message))
+      expect(await editorCall()).toMatchObject(failure(message))
+    }
+    for (const message of [
+      'The page did not answer this action in time and it was cancelled.',
+      'The page navigated while this action was running, so it was cancelled. Retry once the page settles, or use browser_navigate to go there first.',
+      'Browser extension command timed out: cdp. command outcome unknown. Do not retry automatically.',
+      'The selected element is no longer on the page', 'The selected element is outside the visible viewport',
+      'The page navigated before the element could be captured', 'Screenshot decoder is unavailable',
+    ]) {
+      evaluate.mockRejectedValueOnce(new Error(message))
+      expect(await browserCall()).toMatchObject(failure(message))
+    }
+    for (const message of ['File is outside this VS Code workspace: /private', 'Screenshot decoder is unavailable', 'Invalid editor token']) {
+      context.mockRejectedValueOnce(new Error(message))
+      expect(await editorCall()).toMatchObject(fallback)
+    }
+    for (const message of ['Editor runtime is not ready', 'Screenshot decoder is unavailable\n    at read (/private/file.ts:1:2)']) {
+      evaluate.mockRejectedValueOnce(new Error(message))
+      expect(await browserCall()).toMatchObject(fallback)
+    }
+    for (const text of ['', '   ']) {
+      context.mockResolvedValueOnce({ isError: true, __mcpContent: [{ type: 'text', text }] })
+      expect(await editorCall()).toMatchObject(fallback)
+    }
+  })
+
+  it('bounds invalid tool and field hints without exposing argument values', async () => {
+    const evaluate = vi.fn()
+    bridge = new ApexNativeMcpBridge({ browser: { listTabs, readPage, evaluate } })
+    await bridge.start()
+    const tenant = bridge.registerTenant({ engine: 'antigravity-acp', cwd: '/one', threadFile: 'native://antigravity/first' })
+    const call = (args: unknown, name = 'apex_browser_evaluate') => rpc(tenant, 'tools/call', { name, arguments: args })
+    expect(await call({}, 'x'.repeat(100))).toMatchObject({ error: { code: -32602, message: `Unknown tool: ${'x'.repeat(80)}` } })
+    const secret = 'private-value'
+    const invalid = await call({ expression: secret })
+    expect(invalid.error.code).toBe(-32602)
+    expect(invalid.error.message).toContain('Unexpected: expression')
+    expect(invalid.error.message).toContain('Missing required: code')
+    expect(invalid.error.message).toContain('Accepted keys: tabId, code')
+    expect(invalid.error.message).not.toContain(secret)
+    expect((await call({ code: 42 })).error.message).toContain('Check: code')
+    for (const args of [{ code: { nested: secret } }, { ['x'.repeat(500)]: secret }, [secret], secret, null]) {
+      const { error } = await call(args)
+      expect(error.code).toBe(-32602)
+      expect(error.message).toContain('code')
+      expect(error.message.length).toBeLessThanOrEqual(260)
+      expect(error.message).not.toContain(secret)
+    }
+    expect(evaluate).not.toHaveBeenCalled()
+  })
+
   it('routes browser actions, translates coordinates and returns screenshot image blocks', async () => {
     const metadata = { url: 'https://example.org', title: 'Page', width: 400, height: 300 }
     const image = { data: 'YWJj', mimeType: 'image/jpeg' }
@@ -127,7 +200,8 @@ describe('ApexNativeMcpBridge', () => {
       ['open_tab', browser.openTab, { url: metadata.url }], ['select_tab', browser.selectTabScoped, tab],
       ['navigate', navigate, { action: 'back' }], ['click', browser.click, { ref: 0, fast: true }, { ref: 0, glide: false }],
       ['drag', browser.drag, { ...tab, fromX: 0, fromY: 1, toX: 2, toY: 3 }, { ...tab, x: 0, y: 1, to_x: 2, to_y: 3 }],
-      ['type', browser.type, { text: 'go', fast: true }, { text: 'go', glide: false }],
+      ['type', browser.type, { text: 'go', fast: true, clear: true }, { text: 'go', glide: false, clear: true }],
+      ['press_key', browser.pressKey, { key: 'Control+Shift+Alt+Meta+ArrowRight' }],
       ['press_key', browser.pressKey, { key: 'a', modifiers: ['control'] }], ['scroll', browser.scroll, { direction: 'down', amount: 200 }],
       ['evaluate', browser.evaluate, { code: 'document.title' }], ['close_tab', browser.closeTabScoped, tab],
     ] as const
@@ -140,6 +214,7 @@ describe('ApexNativeMcpBridge', () => {
     ] } })
     expect(browser.screenshot).toHaveBeenCalledWith(threadFile, tab)
     for (const [name, args] of [
+      ['type', { text: 'go', clear: 'yes' }], ['press_key', { key: 'a'.repeat(41) }],
       ['open_tab', { url: 'file:///etc' }], ['navigate', {}], ['navigate', { url: metadata.url, action: 'reload' }],
       ['click', { x: 1 }], ['drag', { x: 0 }], ['scroll', { direction: 'diagonal' }], ['evaluate', { code: '1', sessionKey: 'other' }],
     ] as const) expect(await call(name, args)).toMatchObject({ error: { code: -32602 } })

@@ -111,7 +111,7 @@ export function encodeGooeyPiAgentMessage(message: Pick<GooeyPiAgentMessage, 'fr
 }
 
 /** Recognizes only the exact app-owned envelope shape at the start of a user record. */
-export function parseGooeyPiAgentMessage(value: string): GooeyPiAgentMessage | undefined {
+export function parseGooeyPiAgentMessage(value: string, options?: { directReplyOnly: boolean }): GooeyPiAgentMessage | undefined {
   if (!value.startsWith(`${BEGIN}\n`)) return undefined
   const metadataEnd = value.indexOf(`\n${END}\n`, BEGIN.length + 1)
   if (metadataEnd < 0) return undefined
@@ -122,6 +122,7 @@ export function parseGooeyPiAgentMessage(value: string): GooeyPiAgentMessage | u
     return undefined
   }
   if (!isRecord(metadata) || (metadata.version !== 1 && metadata.version !== 2 && metadata.version !== 3 && metadata.version !== 4)) return undefined
+  if (options?.directReplyOnly && metadata.version !== 3) return undefined
   const fromSessionId = metadata.from_session_id
   const replyWith = metadata.reply_with
   const nonce = metadata.nonce

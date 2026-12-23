@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -9,12 +9,13 @@ import type { CodexAppServerClient, ThreadOptions } from '../../apps/desktop/ele
 import { NativeHarnessManager } from '../../apps/desktop/electron/main/native-harnesses/manager'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
 import { listNativeBundledSkillRecords, resolveEnabledNativeBundledSkills } from '../../apps/desktop/electron/main/native-harnesses/bundled-skills'
-import { buildNativeOrchestrationInstructions, NativeDelegationRegistry } from '../../apps/desktop/electron/main/native-harnesses/orchestration'
+import { buildNativeOrchestrationInstructions, NativeDelegationRegistry, pruneOrphanedWorktrees } from '../../apps/desktop/electron/main/native-harnesses/orchestration'
 import { SkillPreferencesStore } from '../../apps/desktop/electron/main/plugins/skill-preferences'
 
 const cwd = process.cwd()
 const gemini = 'antigravity/gemini-4-neon'
 const astra = 'codex/gpt-6.3-astra'
+const waitHint = 'Task is still running. Call apex_task_wait with this taskId (do not poll with apex_task_status).'
 const tools = ['apex_orchestrator_capabilities', 'apex_delegate_task', 'apex_task_wait', 'apex_task_status', 'apex_task_cancel']
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanup.splice(0)) await close() })
@@ -92,6 +93,14 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   expect(bundledSkills.map((skill) => skill.name)).toEqual(['orchestrate', 'oracle', 'show-me'])
 
   const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32', bundledSkills })
+  if (engine === 'antigravity-acp') {
+    expect(parent).toContain('Blocking waits cap at 150s')
+    expect(parent).toContain('multi-minute sub-agents or parallel work, prefer wait: false then apex_task_wait')
+    expect(parent).not.toContain('native Computer Use')
+  } else {
+    expect(parent).not.toContain('150s')
+    expect(parent).toContain('Use apex_browser_* for web pages, Preview tabs, and shared browser tabs.')
+  }
   expect(Buffer.byteLength(parent)).toBeLessThan(1800)
   for (const phrase of [
     'Always use apex_delegate_task for sub-agents',
@@ -187,6 +196,7 @@ it.each([true, false])('collects Gemini reports for Codex with wait=%s without a
   if (!wait) {
     const text = (await delegated).result.content[0].text
     expect(text).toContain('"status":"running"')
+    expect(text).toContain(waitHint)
     taskId = /"taskId":"(ntask_[a-f0-9-]{12})"/.exec(text)?.[1]
     expect(taskId).toBeDefined()
     for (const name of ['apex_task_status', 'apex_task_cancel', 'apex_task_wait']) {
@@ -261,7 +271,7 @@ it('returns a taskId on startup timeout and releases wait and parent abort befor
   const parent = { cwd, engine: 'antigravity-acp' as const, runtimeId: 'parent' }
   try {
     const task = await registry.delegate(parent, { model: astra, task: 'Build', timeoutSec: 0 })
-    expect(task).toMatchObject({ status: 'running', timedOut: true })
+    expect(task).toMatchObject({ status: 'running', timedOut: true, next: waitHint })
     const waiting = registry.wait([task.taskId])
     registry.cancelChildrenOf('parent')
     await expect(waiting).resolves.toMatchObject({ settled: [{ status: 'cancelled' }] })
@@ -304,6 +314,138 @@ it('times out without killing a child and returns the first finished parallel re
   await expect(result).resolves.toMatchObject({ settled: [{ taskId: first.taskId, report: 'Done' }], stillRunning: [second.taskId] })
   emit({ type: 'runtime_exit' }, 'antigravity:2')
   expect(registry.status(second.taskId).status).toBe('failed')
+})
+
+function isolatedTemp() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'apex-prune-test-')))
+  for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, root)
+  cleanup.push(async () => {
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
+  })
+  expect(tmpdir()).toBe(root)
+  return root
+}
+
+function ageTree(path: string) {
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+  utimesSync(path, old, old)
+}
+
+function testRepo(root: string) {
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { cwd: repo, encoding: 'utf8' })
+  git('init', '-q')
+  writeFileSync(join(repo, 'tracked'), 'initial')
+  git('add', 'tracked')
+  git('commit', '--no-gpg-sign', '-qm', 'initial')
+  return { repo, git }
+}
+
+it('prunes stale Git registrations and broken trees while excluding recent, active and invalid paths', async () => {
+  const root = isolatedTemp()
+  const { repo, git } = testRepo(root)
+  const prefix = join(root, 'apex-native-wt-ntask_12345678-abc-')
+  const stale = prefix + 'Stale1'
+  git('worktree', 'add', '-q', '--detach', stale, 'HEAD')
+  writeFileSync(join(stale, 'tracked'), 'orphaned edits')
+  ageTree(stale)
+  const active = prefix + 'Active'
+  const recent = prefix + 'Recent'
+  const broken = prefix + 'Broken'
+  const missing = prefix + 'NoFile'
+  const invalid = prefix + 'Extra01'
+  for (const path of [active, recent, broken, missing, invalid]) mkdirSync(path)
+  writeFileSync(join(broken, '.git'), `gitdir: ${root}/../repo/.git/worktrees/other\n`)
+  for (const path of [active, broken, missing, invalid]) ageTree(path)
+  const link = prefix + 'Linked'
+  symlinkSync(repo, link, 'junction')
+  const result = await pruneOrphanedWorktrees({ activePaths: new Set([active]) })
+  expect(result.removed.sort()).toEqual([stale, broken, missing].sort())
+  expect(result.skipped).toBe(3)
+  expect(git('worktree', 'list', '--porcelain')).not.toContain('Stale1')
+  for (const path of [active, recent, invalid, link, join(repo, 'tracked')]) expect(existsSync(path)).toBe(true)
+  for (const path of result.removed) expect(existsSync(path)).toBe(false)
+  expect(await pruneOrphanedWorktrees({ maxAgeMs: Number.NaN })).toEqual({ removed: [], skipped: 0 })
+})
+
+it('falls back to directory removal and prunes stale metadata only in the verified parent repository', async () => {
+  const root = isolatedTemp()
+  const { git } = testRepo(root)
+  const prefix = join(root, 'apex-native-wt-ntask_12345678-abc-')
+  const stale = prefix + 'Stale1'
+  const leftover = join(root, 'leftover')
+  git('worktree', 'add', '-q', '--detach', leftover, 'HEAD')
+  rmSync(leftover, { recursive: true })
+  const forged = prefix + 'Forged'
+  mkdirSync(forged)
+  writeFileSync(join(forged, '.git'), `gitdir: ${root}/repo/../repo/.git/worktrees/leftover\n`)
+  ageTree(forged)
+  const unc = join(root, 'apex-native-wt-ntask_abcdef12-345-Unc001')
+  const mixedUnc1 = join(root, 'apex-native-wt-ntask_abcdef12-345-Unc002')
+  const mixedUnc2 = join(root, 'apex-native-wt-ntask_abcdef12-345-Unc003')
+  for (const [dir, link] of [
+    [unc, '\\\\nonexistent.invalid\\share\\.git\\worktrees\\leftover'],
+    [mixedUnc1, '\\/nonexistent.invalid/share/.git/worktrees/leftover'],
+    [mixedUnc2, '/\\nonexistent.invalid/share/.git/worktrees/leftover'],
+  ] as const) {
+    mkdirSync(dir)
+    writeFileSync(join(dir, '.git'), `gitdir: ${link}\n`)
+    ageTree(dir)
+  }
+  const forgedResult = await pruneOrphanedWorktrees()
+  expect(forgedResult.removed.sort()).toEqual([forged, unc, mixedUnc1, mixedUnc2].sort())
+  expect(forgedResult.skipped).toBe(0)
+  expect(git('worktree', 'list', '--porcelain')).toContain('leftover')
+
+  git('worktree', 'add', '-q', '--detach', stale, 'HEAD')
+  // Git refuses a single --force on a locked worktree, exercising the fallback.
+  git('worktree', 'lock', stale)
+  ageTree(stale)
+  expect(await pruneOrphanedWorktrees()).toEqual({ removed: [stale], skipped: 0 })
+  expect(existsSync(stale)).toBe(false)
+  expect(git('worktree', 'list', '--porcelain')).not.toContain('leftover')
+})
+
+it('protects registered trees, removes clean cancellations after stopping and keeps completed trees for follow-up', async () => {
+  const { registry, stopChild, emit } = await setup()
+  const root = isolatedTemp()
+  const { repo } = testRepo(root)
+  const parent = { cwd: repo, engine: 'codex-app-server' as const, runtimeId: 'p' }
+  const input = { task: 'Review', wait: false, isolation: 'worktree' as const }
+  const completed = await registry.delegate(parent, input)
+  emit({ type: 'agent_end' })
+  const cancelled = await registry.delegate(parent, input)
+  for (const task of [completed, cancelled]) ageTree(task.cwd)
+  expect(await registry.pruneOrphanedWorktrees(0)).toEqual({ removed: [], skipped: 2 })
+  await registry.cancel(cancelled.taskId)
+  await vi.waitFor(() => expect(existsSync(cancelled.cwd)).toBe(false), { timeout: 4000 })
+  expect(stopChild).toHaveBeenCalledWith('antigravity:2')
+  expect(await registry.sendMessage(cancelled.taskId, 'Resume')).toMatchObject({ ok: false, error: 'Isolated worktree was removed.' })
+  expect(existsSync(completed.cwd)).toBe(true)
+  await registry.dispose()
+  expect(existsSync(completed.cwd)).toBe(false)
+})
+
+it.each(['tracked', 'ignored', 'untracked', 'committed'])('preserves %s changes on cancellation and disposal', async kind => {
+  const { registry } = await setup()
+  const root = isolatedTemp()
+  const { repo, git } = testRepo(root)
+  const parent = { cwd: repo, engine: 'codex-app-server' as const, runtimeId: 'p' }
+  const task = await registry.delegate(parent, { task: 'Edit', wait: false, isolation: 'worktree' })
+  if (kind === 'ignored') writeFileSync(join(repo, '.git', 'info', 'exclude'), 'ignored\n')
+  const file = join(task.cwd, kind)
+  writeFileSync(file, 'keep')
+  if (kind === 'committed') {
+    git('-C', task.cwd, 'add', kind)
+    git('-C', task.cwd, 'commit', '--no-gpg-sign', '-qm', 'child')
+  }
+  await registry.cancelChildrenOf('p')
+  ageTree(task.cwd)
+  expect(await registry.pruneOrphanedWorktrees()).toEqual({ removed: [], skipped: 1 })
+  await registry.dispose()
+  expect(readFileSync(file, 'utf8')).toBe('keep')
 })
 
 it('rejects non-repositories and removes unused detached worktrees on disposal', async () => {
@@ -428,6 +570,7 @@ it('includes configured MCP Hub server guidance for parent and subagent instruct
   const subagent = buildNativeOrchestrationInstructions('codex-app-server', { isSubagent: true, mcpServers })
   expect(subagent).toContain('Configured MCP Hub servers:')
   expect(subagent).toContain('context7')
-  expect(subagent).toContain('Use native Computer Use first.')
+  expect(subagent).toContain('For native desktop apps outside the browser, use native Computer Use first; if missing, try')
+  expect(subagent).toContain('Never bypass a denial.')
   expect(subagent).toContain('apex_mcp_search({"server":"computer-use"})')
 })

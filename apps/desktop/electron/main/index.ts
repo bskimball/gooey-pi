@@ -1380,6 +1380,7 @@ async function bootstrap(): Promise<void> {
 		repositoryUseGate.beginWorkspaceUse(cwd, owner, retireIfIdle),
 	);
 	nativeHarnesses = nativeHarnessesInstance;
+	void nativeHarnessesInstance.pruneOrphanedWorktrees().catch(() => undefined);
 	const sessions = createCompositeSessionService(piSessions, nativeHarnessesInstance);
 	const agents = createCompositeAgentManager(piManager, nativeHarnessesInstance);
 	const nativeAgents = createNativeCollaborationAdapter(nativeHarnessesInstance);

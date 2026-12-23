@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, readFile, realpath, rm, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { ApexEventEnvelope, ApexModelCatalog, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
 import { NATIVE_ENGINES, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
@@ -47,7 +47,7 @@ export function buildNativeOrchestrationInstructions(
   const shell = windowsPowerShell && (options?.platform ?? process.platform) === 'win32'
     ? 'Windows PowerShell 5.1: avoid &&, || and POSIX flags. Use ; and check $LASTEXITCODE.\n'
     : ''
-  const computerUse = nativeComputerUse ? 'Use native Computer Use first. If missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
+  const computerUse = nativeComputerUse ? 'Use apex_browser_* for web pages, Preview tabs, and shared browser tabs. For native desktop apps outside the browser, use native Computer Use first; if missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
   const bundledSkillGuidance = formatBundledSkillGuidance(options?.bundledSkills, Boolean(options?.isSubagent))
   if (options?.isSubagent) {
@@ -55,12 +55,12 @@ export function buildNativeOrchestrationInstructions(
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
   return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
-Before delegating: apex_orchestrator_capabilities first (once per thread). Use live keys only. Never substitute unavailable models. apex_delegate_task takes model, task, role, thinking (live levels; default medium), isolation (shared/worktree), wait (default true).
-Parallel: wait:false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel unused: apex_task_cancel.
-Drive tasks to resolution. Inspect and recover stalled subagents. Verify UI/editor fixes in a live browser or dev:inspect when feasible. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
+First call apex_orchestrator_capabilities once/thread. Use live keys only, no substitutions. Args: model, task, role, thinking (live, default medium), isolation (shared/worktree), wait (default true).
+${engine === 'antigravity-acp' ? 'Blocking waits cap at 150s. For multi-minute sub-agents or parallel work, prefer' : 'Parallel:'} wait: false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel: apex_task_cancel.
+Drive tasks to resolution and recover stalled subagents. Verify UI/editor fixes via live browser or dev:inspect. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
-Root: apex_design_list. Keep HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) and relative assets in .apex/designs/<slug>/. Show: apex_design_open. Pins: apex_design_status, apex_design_clear_pins. HTML/PNG/PDF: apex_design_export. Close: apex_design_close.
-Browser/Preview: apex_browser_*. VS Code: apex_editor_*. Terminal: apex_terminal_read. Layout: apex_desktop_ui_get / apex_desktop_ui_set.`
+apex_design_list: .apex/designs/<slug>/ HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) + relative assets. apex_design_open, apex_design_status, apex_design_clear_pins, apex_design_export (HTML/PNG/PDF), apex_design_close.
+${nativeComputerUse ? '' : 'Browser/Preview: apex_browser_*. '}VS Code: apex_editor_*. apex_terminal_read. apex_desktop_ui_get, apex_desktop_ui_set.`
 }
 
 export function nativeCapabilities({ providers, models }: ApexModelCatalog) {
@@ -108,10 +108,73 @@ function git(cwd: string, args: string[]) {
   })
 }
 
+const treeName = /^apex-native-wt-ntask_[a-f0-9-]{12}-\w{6}$/
+
 async function validateTree(path: string) {
-  if (dirname(path) !== await realpath(tmpdir()) || !/^apex-native-wt-ntask_[a-f0-9-]{12}-\w{6}$/.test(basename(path)) || await realpath(path) !== path) {
+  if (dirname(path) !== await realpath(tmpdir()) || !treeName.test(basename(path)) || await realpath(path) !== path) {
     throw new NativeToolError('Invalid isolated worktree path.')
   }
+}
+
+const MAX_GIT_LINK_BYTES = 8192
+const UNC_OR_DEVICE_PATH = /^[\\/]{2}/
+
+async function worktreeRepo(path: string) {
+  // A temp directory can contain an arbitrary gitfile. Require Git's reciprocal link.
+  const file = join(path, '.git')
+  const fileStat = await lstat(file)
+  if (!fileStat.isFile() || fileStat.size > MAX_GIT_LINK_BYTES) return
+  const target = /^gitdir: (.+)$/.exec((await readFile(file, 'utf8')).trimEnd())?.[1]
+  if (!target || !isAbsolute(target) || UNC_OR_DEVICE_PATH.test(target) || target.split(/[\\/]/).includes('..')) return
+  const admin = resolve(target)
+  if (UNC_OR_DEVICE_PATH.test(admin)) return
+  const common = dirname(dirname(admin))
+  if (basename(dirname(admin)) !== 'worktrees' || basename(common) !== '.git' ||
+    await realpath(admin) !== admin || !(await lstat(admin)).isDirectory()) return
+  const backlink = join(admin, 'gitdir')
+  const backlinkStat = await lstat(backlink)
+  if (!backlinkStat.isFile() || backlinkStat.size > MAX_GIT_LINK_BYTES || resolve((await readFile(backlink, 'utf8')).trimEnd()) !== file) return
+  return dirname(common)
+}
+
+export async function pruneOrphanedWorktrees(options: { maxAgeMs?: number; activePaths?: ReadonlySet<string>; isActive?: (path: string) => boolean } = {}) {
+  const removed: string[] = []
+  let skipped = 0
+  const age = options.maxAgeMs ?? 24 * 60 * 60 * 1000
+  if (!Number.isFinite(age) || age < 0) return { removed, skipped }
+  const cutoff = Date.now() - age
+  const root = await realpath(tmpdir()).catch(() => undefined)
+  if (!root) return { removed, skipped }
+  for (const name of await readdir(root).catch(() => [])) {
+    if (!treeName.test(name)) continue
+    const path = join(root, name)
+    try {
+      const eligible = async () => {
+        const stat = await lstat(path)
+        if (!stat.isDirectory() || stat.mtimeMs > cutoff || options.activePaths?.has(path) || options.isActive?.(path)) return false
+        await validateTree(path)
+        return true
+      }
+      if (!await eligible()) { skipped++; continue }
+      const repo = await worktreeRepo(path).catch(() => undefined)
+      if (repo) {
+        try {
+          await git(repo, ['worktree', 'remove', '--force', path])
+          removed.push(path)
+          continue
+        } catch {
+          // Git may have only partially removed the tree. Recheck before recursive deletion.
+        }
+      }
+      if (!await eligible()) { skipped++; continue }
+      await rm(path, { recursive: true, force: true })
+      removed.push(path)
+      if (repo) await git(repo, ['worktree', 'prune']).catch(() => undefined)
+    } catch {
+      skipped++
+    }
+  }
+  return { removed, skipped }
 }
 
 async function createWorktree(cwd: string, id: string) {
@@ -131,10 +194,11 @@ async function removeWorktree(cwd: string, path: string) {
   // Preserve detached commits, ignored files and edits. Never force removal.
   await validateTree(path)
   const head = (cwd: string) => git(cwd, ['rev-parse', 'HEAD']).then(({ stdout }) => stdout)
-  if (await head(cwd) !== await head(path)) return
-  if ((await git(path, ['status', '--porcelain', '--ignored'])).stdout) return
+  if (await head(cwd) !== await head(path)) return false
+  if ((await git(path, ['status', '--porcelain', '--ignored', '--untracked-files=normal'])).stdout) return false
   await validateTree(path)
   await git(cwd, ['worktree', 'remove', path])
+  return true
 }
 
 const lifecycle = createMachine({
@@ -144,7 +208,7 @@ const lifecycle = createMachine({
     completed: { type: 'final' }, failed: { type: 'final' }, cancelled: { type: 'final' },
   },
 })
-const next = 'Use apex_task_wait with this taskId when you need the result.'
+const next = 'Task is still running. Call apex_task_wait with this taskId (do not poll with apex_task_status).'
 const delta = S.is(S.Struct({ type: S.Literal('text_delta'), delta: S.String }))
 const assistant = S.is(S.Struct({ role: S.Literal('assistant'), content: S.optional(S.Unknown), stopReason: S.optional(S.String), errorMessage: S.optional(S.String) }))
 const text = S.is(S.Struct({ type: S.Literal('text'), text: S.String }))
@@ -246,6 +310,10 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
   constructor(private readonly deps: Dependencies) {}
 
   capabilities() { return this.deps.getCapabilities() }
+
+  pruneOrphanedWorktrees(maxAgeMs?: number) {
+    return pruneOrphanedWorktrees({ maxAgeMs, isActive: (path) => this.trees.has(path) })
+  }
 
   private lookup(id: string, parent?: Parent) {
     const task = this.tasks.get(id)
@@ -371,8 +439,10 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       }
       await task.startup?.catch(() => undefined)
       if (task.childRuntimeId) await this.deps.stopChild(task.childRuntimeId)
-      else if (!task.childThreadFile && this.trees.delete(task.cwd)) {
-        await (this.deps.removeWorktree ?? removeWorktree)(parent.cwd, task.cwd).catch(() => this.trees.set(task.cwd, parent.cwd))
+      const unused = !task.childRuntimeId && !task.childThreadFile
+      if ((unused || task.actor.getSnapshot().matches('cancelled')) && task.cwd !== parent.cwd && this.trees.has(task.cwd)) {
+        const removed = await (this.deps.removeWorktree ?? removeWorktree)(parent.cwd, task.cwd).catch(() => false)
+        if (removed !== false) this.trees.delete(task.cwd)
       }
     }).catch(() => process.emitWarning('Could not stop a native child runtime.'))
     try {
@@ -404,6 +474,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       }
       if (!task.childThreadFile) throw new NativeToolError('No child thread to resume.')
       await task.stopping
+      if (task.input.isolation === 'worktree' && !this.trees.has(task.cwd)) throw new NativeToolError('Isolated worktree was removed.')
       if (this.disposed || this.tasks.get(taskId) !== task) throw new NativeToolError('Task is no longer available.')
       const resumedParent = scope?.permissionMode ? { ...task.parent, permissionMode: scope.permissionMode } : task.parent
       const resumed = new ChildTask(taskId, resumedParent, task.input)

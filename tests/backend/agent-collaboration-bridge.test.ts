@@ -1,9 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentCollaborationBridge } from '../../apps/desktop/electron/main/collaboration/agent-bridge'
-import { configureGooeyPiAgentMessageSigning, parseGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
+import { configureGooeyPiAgentMessageSigning, encodeGooeyPiAgentMessage, parseGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import type { AgentRpcManager } from '../../apps/desktop/electron/main/agent-rpc'
 import type { ApexEventEnvelope, HarnessId, RuntimeInfo, SessionRecord, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -129,7 +129,7 @@ async function fixture(
   targetTranscript: TranscriptMessage[] = defaultTargetTranscript,
   waitClock?: FakeCollaborationWaitClock,
   projects?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['projects'],
-  global = false,
+  global: boolean | (() => string | undefined) = false,
   onSessionCreated?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['onSessionCreated'],
   handoffs?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['handoffs'],
   watches?: ConstructorParameters<typeof AgentCollaborationBridge>[0]['watches'],
@@ -147,7 +147,7 @@ async function fixture(
     onSessionCreated,
     handoffs,
     watches,
-    ...(global ? { globalCoordinatorPath: () => source.filePath, authorizedProjects: () => [{ id: 'a', name: 'A', primaryFolder: '/project' }, { id: 'b', name: 'B', primaryFolder: '/other' }] } : {}),
+    ...(global ? { globalCoordinatorPath: typeof global === 'function' ? global : () => source.filePath, authorizedProjects: () => [{ id: 'a', name: 'A', primaryFolder: '/project' }, { id: 'b', name: 'B', primaryFolder: '/other' }] } : {}),
     sessions: { pi: apexSessions },
     agents: { pi: apexManager as unknown as AgentRpcManager },
     catalogs: {
@@ -186,10 +186,123 @@ async function fixture(
     })
     return { status: response.status, body: await response.json() as { ok: boolean; result?: Record<string, unknown> | Array<Record<string, unknown>>; error?: string } }
   }
-  return { bridge, call, environment, apexManager, apexSessions, records }
+  const as = (worker: SessionRecord) => {
+    const token = bridge.environmentFor({ cwd: worker.projectPath, sessionPath: worker.filePath, harness: worker.harness }).GOOEYPI_COLLABORATION_TOKEN!
+    return (method: string, params: Record<string, unknown> = {}) => call(method, params, token)
+  }
+  return { bridge, call, environment, apexManager, apexSessions, records, as }
 }
 
 describe('AgentCollaborationBridge', () => {
+  const reply = { target_session_id: source.id, message: 'Done' }
+  const projects = { collaborationScope: async (cwd: string) => ({ projectId: cwd, folders: [cwd] }) }
+
+  it('grants only the addressed worker send-only access while its Global Chief remains active', async () => {
+    let active: string | undefined = source.filePath
+    const { as, call, apexManager, apexSessions, records } = await fixture(true, [], undefined, projects, () => active)
+    const worker = as(foreign)
+    const sibling = { ...created, projectPath: foreign.projectPath }
+    records.push(sibling)
+    expect((await worker('send', reply)).status).toBe(409)
+    expect(apexManager.start).not.toHaveBeenCalled()
+    expect((await call('send', { target_session_id: foreign.id, message: 'Task' })).status).toBe(200)
+    expect((await as(sibling)('send', reply)).status).toBe(409)
+    expect((await worker('list')).body.result).toMatchObject([{ id: sibling.id }])
+    for (const method of ['read', 'steer', 'stop', 'wait']) expect((await worker(method, reply)).status).toBe(409)
+    expect((await worker('send', { ...reply, target_session_id: target.id })).status).toBe(409)
+    expect((await worker('send', reply)).body.result).toEqual({ delivered: true, target_session_id: source.id })
+    expect(apexManager.start).toHaveBeenLastCalledWith({ sessionPath: source.filePath, cwd: source.projectPath })
+    expect(apexSessions.read).not.toHaveBeenCalledWith(source.filePath)
+    const delivered = (apexManager.command.mock.lastCall as unknown as [string, { message: string }])[1]
+    expect(parseGooeyPiAgentMessage(delivered.message)).toEqual({ fromSessionId: foreign.id, text: 'Done' })
+    active = undefined
+    expect((await worker('send', reply)).status).toBe(409)
+    expect(apexManager.command).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes replies to an active Space Chief after creation without exposing same-project control', async () => {
+    const { as, call, apexSessions } = await fixture(true, [], undefined, undefined, false, undefined, undefined, {
+      scopeFor: (path) => path === source.filePath ? 'space' : undefined,
+      list: () => [],
+      agentAction: vi.fn(),
+    })
+    expect((await call('create', { prompt: 'Work' })).status).toBe(200)
+    const worker = as(created)
+    expect((await worker('list')).body.result).toMatchObject([{ id: target.id }])
+    for (const method of ['read', 'steer', 'stop', 'wait']) expect((await worker(method, reply)).status).toBe(409)
+    expect((await as(target)('send', reply)).status).toBe(409)
+    expect((await worker('send', reply)).status).toBe(200)
+    expect(apexSessions.read).not.toHaveBeenCalledWith(created.filePath)
+  })
+
+  it('rechecks the coordinator binding after waking a saved session', async () => {
+    let active: string | undefined = source.filePath
+    const { as, call, apexManager } = await fixture(true, [], undefined, projects, () => active)
+    expect((await call('send', { target_session_id: foreign.id, message: 'Task' })).status).toBe(200)
+    const start = apexManager.start.getMockImplementation()!
+    apexManager.start.mockImplementationOnce(async (args) => {
+      active = undefined
+      return start(args)
+    })
+    expect((await as(foreign)('send', reply)).status).toBe(409)
+    expect(apexManager.command).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not grant replies on rejected dispatch, archived Chiefs or ambiguous ids', async () => {
+    const { as, call, apexManager, records } = await fixture(true, [], undefined, projects, true)
+    const worker = as(foreign)
+    apexManager.command.mockResolvedValueOnce({ ok: false, success: false } as { ok: boolean })
+    const task = { target_session_id: foreign.id, message: 'Task' }
+    expect((await call('send', task)).status).toBe(409)
+    expect((await worker('send', reply)).status).toBe(409)
+    expect((await call('send', task)).status).toBe(200)
+    records[0] = { ...source, archived: true }
+    expect((await worker('send', reply)).status).toBe(409)
+    records[0] = source
+    records.push({ ...foreign, id: source.id, filePath: '/sessions/duplicate.jsonl' })
+    expect((await worker('send', reply)).body.error).toContain('ambiguous')
+  })
+
+  it('recovers signed direct replies only from the worker user transcript, never from handoffs', async () => {
+    const { as, apexSessions, apexManager } = await fixture(true, [], undefined, projects, true)
+    const worker = as(foreign)
+    const message = { fromSessionId: source.id, text: 'Task' }
+    const direct = encodeGooeyPiAgentMessage(message)
+    const transcript = (text: string, role: TranscriptMessage['role'] = 'user'): TranscriptMessage[] => [{ id: 'm', role, parts: [{ type: 'text', text }] }]
+    for (const invalid of [
+      transcript(direct + '!'), transcript(direct, 'assistant'), transcript(direct, 'agent'),
+      transcript(encodeGooeyPiAgentMessage({ ...message, fromSessionId: target.id })),
+      ...[true, false].map((returning) => transcript(encodeGooeyPiAgentMessage(message, { id: 'h', returning }))),
+    ]) {
+      apexSessions.read.mockResolvedValue(invalid)
+      expect((await worker('send', reply)).status).toBe(409)
+    }
+    apexSessions.read.mockResolvedValue(transcript(encodeGooeyPiAgentMessage({ ...message, fromSessionId: target.id })))
+    expect((await worker('send', { ...reply, target_session_id: target.id })).status).toBe(409)
+    expect(apexManager.start).not.toHaveBeenCalled()
+    apexSessions.read.mockResolvedValue(transcript(direct))
+    expect((await worker('send', reply)).status).toBe(200)
+    expect(apexSessions.read.mock.calls.every(([path]) => path === foreign.filePath)).toBe(true)
+  })
+
+  it('verifies Pi envelopes before display projection on the active branch after restart', async () => {
+    const { as, apexSessions } = await fixture(true, [], undefined, projects, true)
+    const folder = mkdtempSync(join(tmpdir(), 'chief-reply-'))
+    try {
+      const path = join(folder, 'worker.jsonl')
+      const requireSessionPath = vi.fn(async () => path)
+      Object.assign(apexSessions, { requireSessionPath })
+      const worker = as(foreign)
+      const text = encodeGooeyPiAgentMessage({ fromSessionId: source.id, text: 'Work' })
+      const task = JSON.stringify({ type: 'message', id: 'a', message: { role: 'user', content: [{ type: 'text', text }] } })
+      const turn = (parentId: string | null) => JSON.stringify({ type: 'message', id: 'b', parentId, message: { role: 'user', content: 'Other' } })
+      writeFileSync(path, [task, turn(null)].join('\n'))
+      expect((await worker('send', reply)).status).toBe(409)
+      writeFileSync(path, [task, turn('a')].join('\n'))
+      expect((await worker('send', reply)).status).toBe(200)
+      expect(requireSessionPath).toHaveBeenCalledWith(foreign.filePath)
+    } finally { rmSync(folder, { recursive: true, force: true }) }
+  })
   it('keeps older attached peers visible, uses runtime activity, and pages saved history', async () => {
     const setup = await fixture()
     setup.records.push(

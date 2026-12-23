@@ -127,14 +127,15 @@ const INTERNAL_TEXT = /^\s*(?:<(?:command-|local-command-|system-reminder|task-n
 
 export function claudeHistory(messages: readonly SessionMessage[]): TranscriptMessage[] {
   const names = new Map<string, string>()
-  return messages.flatMap((entry): TranscriptMessage[] => {
-    if (entry.parent_tool_use_id || entry.type === 'system' || !isRecord(entry.message)) return []
+  const history: TranscriptMessage[] = []
+  for (const entry of messages) {
+    if (entry.parent_tool_use_id || entry.type === 'system' || !isRecord(entry.message)) continue
     const { content } = entry.message
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : blocksOf(content)
     const parts: MessagePart[] = []
     const results: MessagePart[] = []
     for (const block of blocks) {
-      if (block.type === 'text' && text(block.text) && !(entry.type === 'user' && INTERNAL_TEXT.test(text(block.text)))) parts.push({ type: 'text', text: text(block.text) })
+      if (block.type === 'text' && text(block.text).trim() && !(entry.type === 'user' && INTERNAL_TEXT.test(text(block.text)))) parts.push({ type: 'text', text: text(block.text) })
       else if (block.type === 'thinking' && text(block.thinking)) parts.push({ type: 'thinking', text: text(block.thinking) })
       else if (block.type === 'tool_use') {
         names.set(text(block.id), text(block.name))
@@ -147,9 +148,16 @@ export function claudeHistory(messages: readonly SessionMessage[]): TranscriptMe
         })
       }
     }
-    return [
-      ...(results.length ? [{ id: `${entry.uuid}:result`, role: 'tool' as const, parts: results }] : []),
-      ...(parts.length ? [{ id: entry.uuid, role: entry.type, parts }] : []),
-    ]
-  })
+    const previous = history.at(-1)
+    const timestamp = 'timestamp' in entry ? entry.timestamp : entry.message.timestamp
+    const time = typeof timestamp === 'string' || typeof timestamp === 'number' ? { timestamp } : {}
+    if (results.length) {
+      if (previous?.role === 'assistant') previous.parts.push(...results)
+      else history.push({ id: `${entry.uuid}:result`, role: 'tool', parts: results, ...time })
+    }
+    if (!parts.length) continue
+    if (entry.type === 'assistant' && previous?.role === 'assistant') previous.parts.push(...parts)
+    else history.push({ id: entry.uuid, role: entry.type, parts, ...time })
+  }
+  return history
 }

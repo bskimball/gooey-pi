@@ -38,6 +38,11 @@ const recordSchema = Schema.Struct({
   updatedAt: dateMillis,
 })
 export type NativeSessionRecord = typeof recordSchema.Type
+
+export function isEmptySession(record: NativeSessionRecord): boolean {
+  return !record.coordinator && !record.isSubagent && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()
+}
+
 type Engine = NativeSessionRecord['engine']
 const decodeRecord = Schema.decodeUnknownSync(recordSchema)
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(recordSchema)))
@@ -161,6 +166,15 @@ async function writeAtomic(file: string, value: unknown) {
   }
 }
 
+async function removeEmptyTranscript(file: string) {
+  try {
+    const json = await readFile(file, 'utf8')
+    if (!json.trim() || /^\s*\[\s*\]\s*$/.test(json)) await rm(file, { force: true })
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+  }
+}
+
 function newestFirst(records: readonly NativeSessionRecord[]) {
   return [...records].sort((a, b) => b.updatedAt - a.updatedAt)
 }
@@ -170,21 +184,25 @@ export function workspaceKey(cwd: string) {
   return process.platform === 'win32' ? path.toLowerCase() : path
 }
 
+// A deletion must run behind any in-flight write to the same transcript.
+type PendingWrite = readonly TranscriptMessage[] | NativeSessionRecord[] | null
+
 /** One main-process owner per file. Readers see queued snapshots until atomic rename. */
 export class NativeSessionStore {
   private records: NativeSessionRecord[] = []
-  private readonly pending = new Map<string, readonly TranscriptMessage[] | NativeSessionRecord[]>()
+  private readonly pending = new Map<string, PendingWrite>()
   private readonly writers = new Map<string, Promise<void>>()
   private readonly failures = new Map<string, unknown>()
 
-  private queue(file: string, value: readonly TranscriptMessage[] | NativeSessionRecord[]) {
+  private queue(file: string, value: PendingWrite) {
     this.pending.set(file, value)
     if (this.writers.has(file)) return
     const writer = Promise.resolve().then(async () => {
       try {
         while (this.pending.has(file)) {
           const snapshot = this.pending.get(file)
-          await writeAtomic(file, snapshot)
+          if (snapshot === null) await removeEmptyTranscript(file)
+          else await writeAtomic(file, snapshot)
           this.failures.delete(file)
           if (this.pending.get(file) === snapshot) this.pending.delete(file)
         }
@@ -234,6 +252,18 @@ export class NativeSessionStore {
   remove(engine: Engine, nativeSessionId: string): void {
     const next = this.without(engine, nativeSessionId)
     if (next.length !== this.records.length) this.commit(next)
+  }
+
+  pruneEmpty(isActive: (record: NativeSessionRecord) => boolean): number {
+    const retained = this.records.filter(record => {
+      if (!isEmptySession(record) || isActive(record)) return true
+      const file = this.transcriptPath(record.engine, record.nativeSessionId)
+      if (file && !this.pending.get(file)?.length) this.queue(file, null)
+      return false
+    })
+    const removed = this.records.length - retained.length
+    if (removed) this.commit(retained)
+    return removed
   }
 
   private without(engine: Engine, nativeSessionId: string) {

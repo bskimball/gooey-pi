@@ -392,16 +392,38 @@ describe('Claude sessions', () => {
 
   it('replays saved history without internal messages', () => {
     const entry = (type: 'user' | 'assistant', uuid: string, content: unknown) => ({ type, uuid, session_id: 's', message: { role: type, content }, parent_tool_use_id: null, parent_agent_id: null })
+    const thinking = { ...entry('assistant', '3', [{ type: 'thinking', thinking: 'Hm' }]), timestamp: 123 }
     expect(claudeHistory([
       entry('user', '1', 'Fix it'),
       entry('user', '2', '<command-name>/cost</command-name>'),
       entry('user', '2b', [{ type: 'text', text: '[Request interrupted by user]' }]),
-      entry('assistant', '3', [{ type: 'thinking', thinking: 'Hm' }, { type: 'tool_use', id: 't', name: 'Edit', input: { file_path: '/a' } }]),
+      thinking,
+      entry('assistant', '3b', [{ type: 'tool_use', id: 't', name: 'Edit', input: { file_path: '/a' } }]),
       entry('user', '4', [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }]),
+      entry('assistant', '5', 'Done'),
+      entry('user', '6', [{ type: 'text', text: 'Again' }, { type: 'tool_result', tool_use_id: 'u', content: 'late' }]),
+      entry('assistant', '7', 'Sure'),
     ])).toEqual([
       { id: '1', role: 'user', parts: [{ type: 'text', text: 'Fix it' }] },
-      { id: '3', role: 'assistant', parts: [{ type: 'thinking', text: 'Hm' }, { type: 'toolCall', id: 't', name: 'Edit', args: { file_path: '/a', path: '/a' } }] },
-      { id: '4:result', role: 'tool', parts: [{ type: 'toolResult', toolCallId: 't', name: 'Edit', text: 'ok', isError: false }] },
+      { id: '3', role: 'assistant', timestamp: 123, parts: [
+        { type: 'thinking', text: 'Hm' },
+        { type: 'toolCall', id: 't', name: 'Edit', args: { file_path: '/a', path: '/a' } },
+        { type: 'toolResult', toolCallId: 't', name: 'Edit', text: 'ok', isError: false },
+        { type: 'text', text: 'Done' },
+        { type: 'toolResult', toolCallId: 'u', text: 'late', isError: false },
+      ] },
+      { id: '6', role: 'user', parts: [{ type: 'text', text: 'Again' }] },
+      { id: '7', role: 'assistant', parts: [{ type: 'text', text: 'Sure' }] },
+    ])
+  })
+
+  it('keeps orphaned tool results separate from real user text', () => {
+    expect(claudeHistory([{
+      type: 'user', uuid: 'a', session_id: 's', parent_tool_use_id: null, parent_agent_id: null,
+      message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'failed', is_error: true }, { type: 'text', text: 'Retry' }] },
+    }])).toMatchObject([
+      { id: 'a:result', role: 'tool', parts: [{ type: 'toolResult', text: 'failed', isError: true }] },
+      { id: 'a', role: 'user', parts: [{ type: 'text', text: 'Retry' }] },
     ])
   })
 })

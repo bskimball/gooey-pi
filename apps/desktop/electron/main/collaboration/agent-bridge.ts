@@ -11,7 +11,9 @@ import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } f
 import { normalizeSessionPath, requireSessionId } from './composite-harness'
 import { requireBoolean, requireExistingDirectory, requireInteger, requireString } from 'apex-core/validation'
 import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForProvider } from 'apex-core/native-engines'
-import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
+import { encodeGooeyPiAgentMessage, parseGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
+import { createTranscriptReader, textFromContent } from 'apex-core/sessions/transcript'
+import * as Schema from 'effect/Schema'
 import { recentOperations, type CollaborationOperations } from './session-summary'
 import type { HandoffService } from './handoffs'
 import type { SessionWatchService } from './session-watch'
@@ -49,6 +51,7 @@ export interface CollaborationAgentManager extends Pick<AgentRpcManager, 'list' 
 type HarnessServices<T> = { pi: T; native?: T }
 
 export interface CollaborationSessionService {
+  requireSessionPath?(filePath: unknown): Promise<string>
   list(projectPath?: unknown, includeArchived?: unknown, force?: unknown): Promise<SessionRecord[]>
   read(filePath: unknown): Promise<TranscriptMessage[]>
   onDidChange?(listener: () => void): () => void
@@ -58,6 +61,7 @@ interface CollaborationTarget {
   cwd: string
   projectId?: string
   globalCoordinator?: boolean
+  replyOnly?: boolean
   session: SessionRecord
   service: CollaborationSessionService
   manager: CollaborationAgentManager
@@ -170,6 +174,60 @@ function targetKey(target: CollaborationTarget): string {
   return `${target.session.harness}:${normalizeSessionPath(target.session.filePath)}`
 }
 
+const isUserEntry = Schema.is(Schema.Struct({
+  type: Schema.Literal('message'), id: Schema.String, message: Schema.Struct({ role: Schema.Literal('user'), content: Schema.Unknown }),
+}))
+
+const MAX_CONCURRENT_DIRECT_SCANS = 2
+let activeDirectScans = 0
+const directScanWaiters: Array<() => void> = []
+const inFlightDirectScans = new Map<string, Promise<boolean>>()
+
+async function withDirectScanSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeDirectScans >= MAX_CONCURRENT_DIRECT_SCANS) {
+    await new Promise<void>((resolveSlot) => directScanWaiters.push(resolveSlot))
+  } else {
+    activeDirectScans += 1
+  }
+  try {
+    return await task()
+  } finally {
+    const next = directScanWaiters.shift()
+    if (next) next()
+    else activeDirectScans -= 1
+  }
+}
+
+async function hasDirectMessage({ service, session }: CollaborationTarget, sender: string) {
+  const matches = (value: string) => parseGooeyPiAgentMessage(value, { directReplyOnly: true })?.fromSessionId === sender
+  if (session.harness === 'pi' && service.requireSessionPath) {
+    // Pi strips signed metadata for display. Verify before projection, then require
+    // the record to survive the bounded reader's active-branch selection.
+    const filePath = await service.requireSessionPath(session.filePath)
+    const key = `${filePath}\0${sender}`
+    const existing = inFlightDirectScans.get(key)
+    if (existing) return existing
+    const scan = withDirectScanSlot(async () => {
+      const ids = new Set<string>()
+      const read = createTranscriptReader({
+        isRenderable(entry) {
+          if (typeof entry.id === 'string') ids.delete(entry.id)
+          if (isUserEntry(entry) && matches(textFromContent(entry.message.content, MAX_CREATE_PROMPT_CHARS + 4096))) ids.add(entry.id)
+          return entry.type === 'message' || entry.type === 'compaction' || (entry.type === 'custom_message' && entry.display === true)
+        },
+      })
+      const messages = await read(filePath, false)
+      return messages.some((message) => ids.has(message.id))
+    }).finally(() => {
+      if (inFlightDirectScans.get(key) === scan) inFlightDirectScans.delete(key)
+    })
+    inFlightDirectScans.set(key, scan)
+    return scan
+  }
+  const messages = await service.read(session.filePath)
+  return messages.some((message) => message.role === 'user' && matches(messageText(message)))
+}
+
 function cursorFor(session: SessionRecord, messages: CollaborationMessage[], live: boolean, metadata: unknown): string {
   const tail = messages.at(-1)
   return createHash('sha256').update(JSON.stringify([
@@ -189,6 +247,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   protected readonly rateLimitError = 'Session collaboration rate limit exceeded; slow down and retry shortly'
   private readonly waking = new Map<string, Promise<RuntimeInfo>>()
   private readonly deliveries = new Map<string, Promise<void>>()
+  private readonly replyGrants = new Set<string>()
   private readonly sourcesByToken = new Map<string, CollaborationTarget>()
   private readonly nativeCoordinatorTokens = new Set<string>()
   private readonly activeWaitsByToken = new Map<string, number>()
@@ -231,6 +290,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     for (const unsubscribe of this.managerSubscriptions.splice(0)) unsubscribe()
     await super.stop()
     this.lastErrors.clear()
+    this.replyGrants.clear()
   }
 
   protected environmentEntries(url: string, token: string): NodeJS.ProcessEnv {
@@ -353,7 +413,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       })
     }
     const targetId = requireSessionId(params.target_session_id, 'target_session_id')
-    const target = await this.targetFor(source, targetId)
+    const target = await this.targetFor(source, targetId, method === 'send')
     if (method === 'read') {
       const snapshot = await this.snapshot(target)
       await this.sourceFor(claim)
@@ -406,7 +466,22 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     return source
   }
 
-  private async peersFor(source: CollaborationTarget): Promise<CollaborationTarget[]> {
+  private chiefScope(session: SessionRecord, projectId?: string) {
+    const path = session.harness === 'native' ? this.options.nativeGlobalCoordinatorPath?.() : this.options.globalCoordinatorPath?.()
+    if (path && normalizeSessionPath(path) === normalizeSessionPath(session.filePath)) return 'global'
+    return this.options.watches?.scopeFor(session.filePath, projectId)
+  }
+
+  private grantKey(worker: SessionRecord, chief: SessionRecord) {
+    return JSON.stringify([worker, chief].map(({ harness, filePath, id }) => [harness, normalizeSessionPath(filePath), id]))
+  }
+
+  private grantReply(worker: SessionRecord, chief: SessionRecord) {
+    this.replyGrants.add(this.grantKey(worker, chief))
+    if (this.replyGrants.size > 4096) this.replyGrants.delete(this.replyGrants.values().next().value!)
+  }
+
+  private async peersFor(source: CollaborationTarget, lookup?: { id: string; send: boolean }): Promise<CollaborationTarget[]> {
     const peers: CollaborationTarget[] = []
     const scope = this.options.projects ? await this.options.projects.collaborationScope(source.cwd) : undefined
     if (scope && source.projectId && scope.projectId !== source.projectId) throw new Error('The collaboration project grant changed')
@@ -414,17 +489,23 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       const service = this.options.sessions[harness]
       const manager = this.options.agents[harness]
       if (!service || !manager) continue
-      const sessions = await service.list(scope ? undefined : source.session.projectPath, false, true)
+      const sessions = await service.list(scope || lookup?.send ? undefined : source.session.projectPath, false, true)
       for (const session of sessions) {
+        if (lookup && lookup.id !== session.id) continue
         if (session.harness !== harness || session.id === source.session.id || session.depth !== 0 || session.archived) continue
         let projectId: string | undefined
         if (scope && this.options.projects) {
           try {
             projectId = (await this.options.projects.collaborationScope(session.projectPath)).projectId
-            if (!source.globalCoordinator && projectId !== scope.projectId) continue
           } catch { continue }
-        } else if (resolve(session.projectPath) !== resolve(source.session.projectPath)) continue
-        peers.push({ cwd: session.projectPath, projectId, session, service, manager })
+        }
+        const local = scope ? projectId === scope.projectId : resolve(session.projectPath) === resolve(source.session.projectPath)
+        const inScope = local || (scope && source.globalCoordinator)
+        if (!inScope && !lookup?.send) continue
+        const chief = this.chiefScope(session, projectId)
+        if (chief && !lookup?.send) continue
+        if (!inScope && chief !== 'global') continue
+        peers.push({ cwd: session.projectPath, projectId, session, service, manager, replyOnly: Boolean(chief) })
       }
     }
     return peers.sort((left, right) => Date.parse(right.session.updatedAt) - Date.parse(left.session.updatedAt))
@@ -580,6 +661,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       await manager.stop(runtime.runtimeId).catch(() => false)
       throw new Error('The harness created a runtime but its session is not yet readable from Apex')
     }
+    if (this.chiefScope(source.session, source.projectId)) this.grantReply(created, source.session)
     await this.options.onSessionCreated?.(source.session.filePath, created, targetProjectId)
     return {
       created: true,
@@ -604,11 +686,16 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     }
   }
 
-  private async targetFor(source: CollaborationTarget, targetId: string): Promise<CollaborationTarget> {
-    const matches = (await this.peersFor(source)).filter(({ session }) => session.id === targetId)
+  private async targetFor(source: CollaborationTarget, targetId: string, send = false): Promise<CollaborationTarget> {
+    const matches = await this.peersFor(source, { id: targetId, send })
     if (matches.length === 0) throw new Error('The target session was not found in this working directory')
     if (matches.length > 1) throw new Error('The target session id is ambiguous in this catalog')
-    return matches[0]
+    const target = matches[0]
+    if (target.replyOnly && !this.replyGrants.has(this.grantKey(source.session, target.session))) {
+      if (!await hasDirectMessage(source, targetId).catch(() => false)) throw new Error('The target session was not found in this working directory')
+      this.grantReply(source.session, target.session)
+    }
+    return target
   }
 
   private async snapshot(target: CollaborationTarget, tokenLimit = MAX_CONTEXT_TOKENS, operationLimit = 6_000): Promise<CollaborationSnapshot> {
@@ -651,22 +738,32 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   private async send(source: CollaborationTarget, target: CollaborationTarget, rawMessage: unknown, claim: CapabilityClaim, steer = false): Promise<Record<string, unknown>> {
     const message = requireString(rawMessage, 'message', { min: 1, max: MAX_SEND_CHARS, trim: true })
     assertNoMcpAuthenticationCommand(message, source.session.harness)
+    if (target.replyOnly) {
+      await this.sourceFor(claim)
+      if (!this.chiefScope(target.session, target.projectId)) throw new Error('The collaboration authority changed')
+    }
     const existing = target.manager.getForSession(target.session.filePath)
     const runtime = existing ?? await this.wake(target)
-    const before = await this.snapshot(target)
+    if (target.replyOnly && (!runtime.sessionFile || normalizeSessionPath(runtime.sessionFile) !== normalizeSessionPath(target.session.filePath))) {
+      throw new Error('The runtime did not attach to the target session')
+    }
+    const before = target.replyOnly ? undefined : await this.snapshot(target)
     const attribution = encodeGooeyPiAgentMessage({
       fromSessionId: source.session.id,
       text: message,
     })
     await this.sourceFor(claim)
-    await this.targetFor(source, target.session.id)
+    const current = await this.targetFor(source, target.session.id, !steer)
+    if (targetKey(current) !== targetKey(target) || current.replyOnly !== target.replyOnly) throw new Error('The collaboration authority changed')
     if (this.claimForToken(claim.token) !== claim || claim.expiresAt <= Date.now()) throw new Error('Capability expired')
     const busy = runtime.isStreaming || runtime.isCompacting || runtime.sessionActions?.active
     let type = 'prompt'
     if (busy) type = steer ? 'steer' : 'follow_up'
     const response = await target.manager.command(runtime.runtimeId, { type, message: attribution })
     if (response.success === false) throw new Error('The target rejected the message')
-    return { delivered: true, target_session_id: target.session.id, awakened: !existing, queued: Boolean(busy), cursor_before: before.cursor }
+    if (this.chiefScope(source.session, source.projectId)) this.grantReply(target.session, source.session)
+    if (target.replyOnly) return { delivered: true, target_session_id: target.session.id }
+    return { delivered: true, target_session_id: target.session.id, awakened: !existing, queued: Boolean(busy), cursor_before: before?.cursor }
   }
 
   private async wake(target: CollaborationTarget): Promise<RuntimeInfo> {

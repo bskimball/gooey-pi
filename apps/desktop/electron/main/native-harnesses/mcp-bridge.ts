@@ -76,7 +76,7 @@ const decodeRequest = Schema.decodeUnknownOption(
     params: Schema.optional(object),
   }),
 )
-const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.NonEmptyString, arguments: Schema.optional(object) }))
+const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.NonEmptyString, arguments: Schema.optional(Schema.Unknown) }))
 const noArgs = Schema.Record(Schema.String, Schema.Never)
 const requiredTab = Schema.NonEmptyString.check(Schema.isMaxLength(64))
 const tabId = Schema.optional(requiredTab)
@@ -102,9 +102,9 @@ const clickArgs = Schema.Struct({ tabId, ref, x: Schema.optional(coordinate), y:
   button: Schema.optional(Schema.Literals(['left', 'middle', 'right'])), double: flag, fast: flag,
 }).check(Schema.makeFilter(args => args.ref !== undefined ? args.x === undefined && args.y === undefined : args.x !== undefined && args.y !== undefined))
 const dragArgs = Schema.Struct({ tabId, fromX: coordinate, fromY: coordinate, toX: coordinate, toY: coordinate })
-const typeArgs = Schema.Struct({ tabId, ref, text: Schema.String.check(Schema.isMaxLength(MAX_TYPE_CHARS)), submit: flag, fast: flag })
-const keyArgs = Schema.Struct({ tabId, key: Schema.NonEmptyString.check(Schema.isMaxLength(24)),
-  modifiers: Schema.optional(Schema.Array(Schema.Literals(['shift', 'control', 'alt', 'meta'])).check(Schema.isMaxLength(4))),
+const typeArgs = Schema.Struct({ tabId, ref, text: Schema.String.check(Schema.isMaxLength(MAX_TYPE_CHARS)), clear: flag, submit: flag, fast: flag })
+const keyArgs = Schema.Struct({ tabId, key: Schema.NonEmptyString.check(Schema.isMaxLength(40)),
+  modifiers: Schema.optional(Schema.Array(Schema.Literals(['shift', 'control', 'alt', 'meta', 'ctrl', 'cmd', 'command', 'opt', 'option'])).check(Schema.isMaxLength(4))),
 })
 const scrollArgs = Schema.Struct({ tabId, direction: Schema.Literals(['up', 'down', 'left', 'right']),
   amount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(20_000))),
@@ -145,13 +145,32 @@ function tool<S extends Schema.ConstraintDecoder<unknown>>(
   run: (args: S['Type'], signal: AbortSignal) => unknown,
   annotations: ToolAnnotations = READ_ONLY,
 ) {
-  const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' })
-  const inputSchema = { ...Schema.toJsonSchemaDocument(schema).schema, additionalProperties: false }
+  const decode = Schema.decodeUnknownResult(schema, { onExcessProperty: 'error' })
+  const jsonSchema = Schema.toJsonSchemaDocument(schema).schema
+  const inputSchema = { ...jsonSchema, additionalProperties: false }
+  const accepted = Object.keys(jsonSchema.properties ?? {})
+  const required = Array.isArray(jsonSchema.required) ? jsonSchema.required : []
   return {
     definition: { name, description, inputSchema, annotations },
-    prepare(input: unknown) {
+    prepare(input: unknown = {}) {
       const args = decode(input)
-      return args._tag === 'Some' ? (signal: AbortSignal) => run(args.value, signal) : undefined
+      if (args._tag === 'Success') return (signal: AbortSignal) => run(args.success, signal)
+      // Only field names may cross this boundary. Schema errors can contain input values.
+      const fields = Schema.is(object)(input) ? Object.keys(input) : undefined
+      const hints = ['Invalid arguments']
+      if (!fields) hints.push('Expected an object')
+      else {
+        const unexpected = fields.filter(key => !accepted.includes(key)).slice(0, 3)
+        const missing = required.filter(key => !fields.includes(key))
+        if (unexpected.length) hints.push(`Unexpected: ${unexpected.map(key => /^[\w.-]{1,40}$/.test(key) ? key : '[property]').join(', ')}`)
+        if (missing.length) hints.push(`Missing required: ${missing.join(', ')}`)
+        const issue = args.failure.issue
+        const first = issue._tag === 'Composite' ? issue.issues[0] : issue
+        const field = first._tag === 'Pointer' ? first.path[0] : undefined
+        if (typeof field === 'string' && accepted.includes(field) && fields.includes(field)) hints.push(`Check: ${field}`)
+      }
+      hints.push(`Accepted keys: ${accepted.join(', ') || 'none'}`)
+      return hints.join('. ').slice(0, 260)
     },
   }
 }
@@ -319,9 +338,9 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     if (drag) tools.push(browserTool('drag', 'Drag between viewport coordinates.', dragArgs,
       (key, { fromX, fromY, toX, toY, ...args }) => drag(key, { ...args, x: fromX, y: fromY, to_x: toX, to_y: toY })))
     const type = browser.type?.bind(browser)
-    if (type) tools.push(browserTool('type', 'Type into the focused element or a ref.', typeArgs,
+    if (type) tools.push(browserTool('type', 'Type into the focused element or a ref. Set clear to true to replace existing text.', typeArgs,
       (key, { fast, ...args }) => type(key, fast ? { ...args, glide: false } : args)))
-    if (browser.pressKey) tools.push(browserTool('press_key', 'Press a key with optional modifiers.', keyArgs, browser.pressKey.bind(browser)))
+    if (browser.pressKey) tools.push(browserTool('press_key', 'Press a key or chord such as "Control+a" with optional modifiers.', keyArgs, browser.pressKey.bind(browser)))
     if (browser.scroll) tools.push(browserTool('scroll', 'Scroll the page or a container at x and y.', scrollArgs, browser.scroll.bind(browser)))
     if (browser.evaluate) tools.push(browserTool('evaluate', 'Evaluate JavaScript in the page.', evaluateArgs, browser.evaluate.bind(browser)))
   }
@@ -392,7 +411,19 @@ const desktopErrorPrefixes = [
   'Tab is paused by the user', 'There is no page to go ', 'The Preview tab ', "The user's Preview tab ",
   'This thread already has ', 'Close unused browser tabs', 'Apex has too many open agent browser tabs',
   'Navigate this pending tab ', 'The element position could not be determined',
+  'The page did not answer this action in time', 'The page navigated while this action was running',
+  'Browser extension command timed out: ', 'The selected element is ', 'The page navigated before the element',
+  'The page navigated while the element was being captured', 'Screenshot decoder is unavailable',
 ]
+
+const toolFailure = 'Apex could not complete this tool call.'
+const editorErrors = new Set([
+  'File is outside this VS Code workspace', 'Expected an absolute VS Code workspace path',
+  'Unsupported editor bridge request', 'Unsupported editor method', 'Editor runtime is not ready',
+  'Editor runtime is no longer available', 'No editor client is attached to this Desktop session',
+  'Editor workspace does not match the runtime claim', 'Editor disconnected during hello',
+  'Desktop request timed out; command outcome unknown. Do not retry automatically. Desktop connection lost; command outcome unknown. Do not retry automatically.',
+])
 
 // These services use fixed messages. Match the entire string so a path or stack
 // appended to an otherwise safe message can't cross the MCP boundary.
@@ -496,13 +527,19 @@ function toolErrorMessage(name: string, error: unknown): string {
     if (collaborationErrors.has(message)) return message.slice(0, 300)
     if (error instanceof TypeError && (collaborationValidationErrors.has(message) || collaborationStringError.test(message))) return message.slice(0, 300)
   } else if (error instanceof NativeToolError) return error.message
+  if (name.startsWith('apex_editor_') && error instanceof Error) {
+    if (editorErrors.has(error.message)) return error.message
+    if (error.message.startsWith('No connected VS Code window matches this project.'))
+      return 'No connected VS Code window matches this project. Open the project in VS Code with the Apex extension enabled.'
+  }
   if (/^apex_(browser|design|desktop_ui)_/.test(name) && error instanceof Error) {
     const message = error.message
+    if (/[\r\n]/.test(message)) return toolFailure
     if (error instanceof TypeError && /^(?:\w+ must be |Provide either ref|No active design workspace|Invalid (workspace slug|file path)|At least one layout field|x and y must be )/.test(message)) return message.slice(0, 300)
     if (desktopErrorPrefixes.some(prefix => message.startsWith(prefix))) return message.slice(0, 300)
     if (message.startsWith('This thread has no browser tab yet')) return 'No browser tab is open. Use apex_browser_open_tab first.'
   }
-  return 'Apex could not complete this tool call.'
+  return toolFailure
 }
 
 async function callTool(res: ServerResponse, id: string | number, name: string, run: (signal: AbortSignal) => unknown, stream: boolean) {
@@ -531,6 +568,9 @@ async function callTool(res: ServerResponse, id: string | number, name: string, 
     isError = true
     const text = toolErrorMessage(name, error)
     content = [{ type: 'text', text }]
+  }
+  if (isError && !content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim())) {
+    content = [{ type: 'text', text: toolFailure }, ...content.filter(block => block?.type === 'image')]
   }
   if (res.destroyed) return
   const reply = { jsonrpc: '2.0', id, result: { isError, content } }
@@ -675,12 +715,14 @@ export class ApexNativeMcpBridge {
         return json(res, { ...reply, result: { tools: tenant.tools.map(({ definition }) => definition) } })
       case 'tools/call': {
         const call = decodeCall(params)
-        if (call._tag === 'Some') {
-          const entry = tenant.tools.find(({ definition }) => definition.name === call.value.name)
-          const run = entry?.prepare(call.value.arguments ?? {})
-          if (run) return callTool(res, id, call.value.name, run, req.headers.accept?.includes('text/event-stream') ?? false)
-        }
-        return json(res, { ...reply, error: { code: -32602, message: 'Unknown tool or invalid arguments' } })
+        const invalid = (message: string) => json(res, { ...reply, error: { code: -32602, message } })
+        if (call._tag === 'None') return invalid('Expected a non-empty tool name')
+        const { name } = call.value
+        const entry = tenant.tools.find(({ definition }) => definition.name === name)
+        if (!entry) return invalid(`Unknown tool: ${name.slice(0, 80)}`)
+        const run = entry.prepare(call.value.arguments)
+        if (typeof run === 'string') return invalid(run)
+        return callTool(res, id, name, run, req.headers.accept?.includes('text/event-stream') ?? false)
       }
       default:
         return json(res, { ...reply, error: { code: -32601, message: 'Method not found' } })

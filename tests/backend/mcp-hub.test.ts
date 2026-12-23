@@ -401,7 +401,7 @@ it('exposes five progressive tools through native loopback, never downstream reg
   expect(await call('search', { query: 'echo' })).toMatchObject([target])
   expect(await call('describe', { items: [target] })).toMatchObject({ tools: [{ inputSchema: echo.inputSchema }] })
   expect(await call('call', { calls: [target] })).toMatchObject([{ text: 'hello\nworld' }])
-  await expect(call('search', { unexpected: true })).rejects.toThrow(/invalid arguments/)
+  await expect(call('search', { unexpected: true })).rejects.toThrow(/invalid arguments/i)
 })
 
 it('gates Pi registration on broker credentials and calls the authenticated bridge', async () => {

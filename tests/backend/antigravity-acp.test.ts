@@ -294,6 +294,36 @@ describe('AcpJsonRpcPeer framing, timeouts, and abort handling', () => {
 })
 
 describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', () => {
+  it('uses ACP titles for generic kinds, upgrades placeholders, and preserves established tool names', () => {
+    const state = createAcpTranslationState()
+    const call = { sessionUpdate: 'tool_call', toolCallId: 'a', kind: ' OTHER ', title: ' update_steps ' } as const
+    expect(translateAcpSessionUpdate(call, state)[0].toolName).toBe('update_steps')
+    const update = { sessionUpdate: 'tool_call_update', toolCallId: 'a', kind: 'other' } as const
+    expect(translateAcpSessionUpdate(update, state)[0].toolName).toBe('update_steps')
+    expect(translateAcpSessionUpdate({ ...call, title: ' ' }, state)[0].toolName).toBe('tool')
+    state.tools.set('a', { toolCallId: 'a', toolName: 'other', args: {} })
+    expect(translateAcpSessionUpdate({ ...update, title: 'manage_task' }, state)[0].toolName).toBe('manage_task')
+    state.tools.set('b', { toolCallId: 'b', toolName: 'tool', args: {} })
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'b', kind: 'read', title: 'Read file' }, state)[0].toolName).toBe('read')
+    state.tools.set('c', { toolCallId: 'c', toolName: 'execute', args: {} })
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'c', title: 'Ran npm test', status: 'completed' }, state)[0].toolName).toBe('execute')
+    state.tools.set('m', { toolCallId: 'm', toolName: 'mcp__apex__apex_task_status', args: {} })
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'm', title: 'Task status' }, state)[0].toolName).toBe('mcp__apex__apex_task_status')
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'm', kind: 'execute', status: 'completed' }, state)[0].toolName).toBe('mcp__apex__apex_task_status')
+  })
+
+  it.each([
+    [true, 'cancelled', false],
+    [true, 'failed', true],
+    [false, 'cancelled', true],
+    ['true', 'cancelled', true],
+  ] as const)('handles IsDaemon=%s and %s with isError=%s', (IsDaemon, status, isError) => {
+    const state = createAcpTranslationState()
+    translateAcpSessionUpdate({ sessionUpdate: 'tool_call', toolCallId: 'd', title: 'run_command', rawInput: { IsDaemon } }, state)
+    expect(translateAcpSessionUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'd', rawInput: {}, status }, state))
+      .toMatchObject([{ type: 'tool_execution_end', toolName: 'run_command', isError }])
+  })
+
   it('retains sparse tool output and completes tools which start in terminal status', () => {
     const state = createAcpTranslationState()
     translateAcpSessionUpdate({ sessionUpdate: 'tool_call', toolCallId: 'a', rawOutput: 'retained' }, state)

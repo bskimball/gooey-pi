@@ -1,6 +1,7 @@
 import { AntigravityPrediction, predictionInstruction } from './antigravity-prediction'
 import { isContextOverflowError } from './continuity'
 import { workspaceKey } from './session-store'
+import { isRecord } from 'apex-core/validation'
 import { spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -290,6 +291,18 @@ function buildAcpToolArgs(update: AcpSessionUpdate, existingArgs: unknown, isSub
   return base !== undefined ? base : update.title ? { title: update.title } : {}
 }
 
+function isPlaceholderToolName(name?: string): boolean {
+  const normalized = name?.trim().toLowerCase()
+  return !normalized || normalized === 'other' || normalized === 'tool'
+}
+
+function resolveAcpToolName(update: AcpSessionUpdate, existing?: string): string {
+  if (existing && !isPlaceholderToolName(existing)) return existing
+  const kind = update.kind?.trim()
+  if (kind && !isPlaceholderToolName(kind)) return kind
+  return update.title?.trim() || existing?.trim() || 'tool'
+}
+
 export const createAcpTranslationState = (): AcpTranslationState => ({ tools: new Map() })
 
 /**
@@ -316,7 +329,7 @@ export function translateAcpSessionUpdate(
       const toolCallId = update.toolCallId ?? `acp-tool-${state.tools.size + 1}`
       const mcp = unwrapAcpMcpTool(update.rawInput)
       const isSubagent = !mcp && classifyAntigravitySubagentTool(update)
-      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : update.kind || update.title || 'tool'
+      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : resolveAcpToolName(update)
       const args = buildAcpToolArgs(update, undefined, isSubagent)
       state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
       const start = { type: 'tool_execution_start', toolCallId, toolName, args }
@@ -329,7 +342,7 @@ export function translateAcpSessionUpdate(
       const existing = state.tools.get(toolCallId)
       const mcp = unwrapAcpMcpTool(update.rawInput)
       const isSubagent = !mcp && (existing?.toolName === ANTIGRAVITY_SUBAGENT_TOOL_NAME || classifyAntigravitySubagentTool(update))
-      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : existing?.toolName || update.kind || update.title || 'tool'
+      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : resolveAcpToolName(update, existing?.toolName)
       const args = buildAcpToolArgs(update, existing?.args, isSubagent)
       const reportedText =
         extractAcpOutputText(update.rawOutput) ||
@@ -344,7 +357,9 @@ export function translateAcpSessionUpdate(
       }
       if (terminal) {
         state.tools.delete(toolCallId)
-        return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status !== 'completed' }]
+        const daemonStopped = update.status === 'cancelled' &&
+          [args, existing?.args, update.rawInput].some(input => isRecord(input) && input.IsDaemon === true)
+        return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status !== 'completed' && !daemonStopped }]
       }
       state.tools.set(toolCallId, { toolCallId, toolName, args, title: update.title ?? existing?.title, output: outputText, details })
       return [{ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: payload }]

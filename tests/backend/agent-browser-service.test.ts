@@ -286,6 +286,68 @@ describe("AgentBrowserService", () => {
 			await expect(service.pressKey(sessionA, { key: "ArrowRight", repeat: 201 })).rejects.toThrow("repeat");
 		} finally { timers.mockRestore(); guest.destroy(); }
 	});
+	it("dispatches chords, aliases and literal plus keys with merged modifiers", async () => {
+		const { service, openAttached } = fixture();
+		const { guest } = await openAttached(sessionA);
+		for (const [key, modifiers, expected, bits] of [
+			["Control+a", [], "a", 2],
+			["Ctrl+Shift+K", ["control", "alt"], "K", 11],
+			["Meta+v", [], "v", 4],
+			["Alt+Enter", [], "Enter", 1],
+			["cmd+Option+ArrowDown", [], "ArrowDown", 5],
+			["Command+v", ["opt", "cmd"], "v", 5],
+			["+", [], "+", 0],
+			["Control++", [], "+", 2],
+		] as const) {
+			guest.inputEvents.length = 0;
+			await service.pressKey(sessionA, { key, modifiers });
+			expect(guest.inputEvents).toMatchObject([
+				{ type: bits ? "rawKeyDown" : "keyDown", key: expected, modifiers: bits },
+				{ type: "keyUp", key: expected, modifiers: bits },
+			]);
+			if (bits) expect(guest.inputEvents[0]).not.toHaveProperty("text");
+			else expect(guest.inputEvents[0].text).toBe("+");
+		}
+	});
+
+	it("rejects malformed chords and modifiers before dispatch", async () => {
+		const { service, openAttached } = fixture();
+		const { guest } = await openAttached(sessionA);
+		for (const [args, message] of [
+			[{ key: "Ctrl+Missing" }, "key must be"],
+			[{ key: "Ctrl+" }, "key must be"],
+			[{ key: "Hyper+a" }, "modifiers may only include"],
+			[{ key: "a", modifiers: ["constructor"] }, "modifiers may only include"],
+			[{ key: "a", modifiers: "alt" }, "modifiers must be an array"],
+			[{ key: "x".repeat(41) }, "key is too long"],
+		] as const) {
+			await expect(service.pressKey(sessionA, args)).rejects.toThrow(message);
+		}
+		expect(guest.inputEvents).toEqual([]);
+	});
+
+	it("sends just one mouse move per extension click and ref focus across long distances", async () => {
+		const bridge = new ExtensionBrowserBridge();
+		vi.spyOn(bridge, "isConnected").mockReturnValue(true);
+		const moves: unknown[] = [];
+		vi.spyOn(bridge, "call").mockImplementation(async (method, args) => {
+			if (method === "create_tab") return 42;
+			if (method === "evaluate") return JSON.stringify({ x: 12, y: 15, readyState: "complete" });
+			if (method === "cdp" && args?.method === "Input.dispatchMouseEvent") {
+				const event = args.params as Record<string, unknown>;
+				if (event.type === "mouseMoved") moves.push(event);
+			}
+			return true;
+		});
+		const { service, pointerEvents } = fixture({ extensionBridge: bridge });
+		await service.openTab(sessionA, { url: "https://example.com/" });
+		await service.click(sessionA, { x: 10, y: 20 });
+		await service.click(sessionA, { x: 600, y: 400 });
+		await service.type(sessionA, { ref: 1, text: "hi" });
+		expect(moves).toMatchObject([{ x: 10, y: 20 }, { x: 600, y: 400 }, { x: 12, y: 15 }]);
+		expect(pointerEvents.map(event => event.durationMs)).toEqual([0, 0, 0]);
+	});
+
 	it("preserves the physical tab queue when a running tab is paired to another session", async () => {
 		const bridge = new ExtensionBrowserBridge();
 		vi.spyOn(bridge, "isConnected").mockReturnValue(true);
@@ -691,6 +753,38 @@ describe("AgentBrowserService", () => {
 		expect(guest.inputEvents).toEqual([]);
 	});
 
+	it("focuses a ref and clears with select-all and Backspace before inserting text", async () => {
+		const { service, openAttached } = fixture();
+		const { guest } = await openAttached(sessionA);
+		guest.scriptResult = () => JSON.stringify({ x: 100, y: 120 });
+		const send = vi.spyOn(guest.debugger, "sendCommand");
+		const focus = vi.spyOn(guest, "focus");
+		await service.type(sessionA, { ref: 1, text: "replacement", clear: true });
+		expect(guest.executedScripts.some(code => code.includes("el.focus()"))).toBe(true);
+		expect(focus.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[1]);
+		const select = process.platform === "darwin" ? 4 : 2;
+		expect(send.mock.calls).toMatchObject([
+			["Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 120 }],
+			["Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", modifiers: select, commands: ["selectAll"] }],
+			["Input.dispatchKeyEvent", { type: "keyUp", key: "a", modifiers: select }],
+			["Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Backspace", modifiers: 0 }],
+			["Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", modifiers: 0 }],
+			["Input.insertText", { text: "replacement" }],
+		]);
+		send.mockClear();
+		await service.type(sessionA, { text: "more", clear: false });
+		expect(send.mock.calls).toEqual([["Input.insertText", { text: "more" }]]);
+	});
+
+	it("rejects invalid clear flags before touching the input", async () => {
+		const { service, openAttached } = fixture();
+		const { guest } = await openAttached(sessionA);
+		for (const clear of ["true", null, 1])
+			await expect(service.type(sessionA, { text: "hi", clear })).rejects.toThrow("clear must be a boolean");
+		expect(guest.inputEvents).toEqual([]);
+		expect(guest.insertedText).toEqual([]);
+	});
+
 	it("types into the page and submits with Enter", async () => {
 		const { service, openAttached } = fixture();
 		const { guest } = await openAttached(
@@ -745,6 +839,32 @@ describe("AgentBrowserService", () => {
 		expect(
 			guest.executedScripts.some((code) => code.includes("marker.remove()")),
 		).toBe(true);
+	});
+
+	it("bounds both stalled cursor scripts without blocking Preview capture or leaking guards", async () => {
+		const { service, newGuest } = fixture();
+		const preview = newGuest();
+		preview.url = "https://dev.local/app";
+		service.setPreviewContext(preview.id, sessionA);
+		await service.click(sessionA, { x: 10, y: 10 });
+		const capture = vi.spyOn(preview, "capturePage");
+		const original = preview.scriptResult;
+		const stalled = deferred<void>();
+		preview.scriptResult = code => code.includes("__apexAgentCursorMarker") ? stalled.promise : original(code);
+		const before = preview.listenerCount("did-start-navigation");
+		vi.useFakeTimers();
+		try {
+			const shot = service.screenshot(sessionA, {});
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(capture).toHaveBeenCalledOnce();
+			await expect(shot).resolves.toMatchObject({ mimeType: "image/jpeg" });
+			expect(preview.listenerCount("did-start-navigation")).toBe(before + 1);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(preview.listenerCount("did-start-navigation")).toBe(before);
+		} finally {
+			stalled.resolve();
+			vi.useRealTimers();
+		}
 	});
 
 	it("rejects a guest call that never answers after actionTimeoutMs", async () => {

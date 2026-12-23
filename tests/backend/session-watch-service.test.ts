@@ -25,7 +25,7 @@ afterEach(() => {
   for (const service of services.splice(0)) service.dispose()
   vi.useRealTimers()
 })
-function fixture() {
+function fixture(cooldownMs?: number) {
   vi.useFakeTimers()
   const state: DesktopState = {
     version: 4,
@@ -41,10 +41,12 @@ function fixture() {
   const runtimes: RuntimeInfo[] = catalog.map((s) => ({ runtimeId: s.id, sessionFile: s.filePath, isStreaming: false, cwd: s.projectPath, harness: 'pi' }))
   const dialogs: Record<string, unknown>[] = []
   const messages: TranscriptMessage[] = []
+  const workerMessages: TranscriptMessage[] = []
   const listeners = new Set<(event: ApexEventEnvelope) => void>()
   const followUp = vi.fn(async (_path: unknown, _envelope: unknown, _intent: unknown) => true)
   const alerts: CoordinatorAlertEvent[] = []
   const service = new SessionWatchService({
+    cooldownMs,
     store: { snapshot: () => structuredClone(state), update: async (mutator) => mutator(state), getProjects: () => [] },
     agents: {
       subscribe: (listener) => {
@@ -55,7 +57,7 @@ function fixture() {
       getForSession: (path) => runtimes.find((r) => r.sessionFile === path),
       sessionSnapshot: (id) => ({
         runtime: runtimes.find((r) => r.runtimeId === id)!,
-        messages: id === chief.id ? messages : [],
+        messages: id === chief.id ? messages : id === worker.id ? workerMessages : [],
         dialogs: id === worker.id ? dialogs : [],
         statuses: {},
         eventSequence: 0,
@@ -86,11 +88,122 @@ function fixture() {
     )
     emit('agent_end', {}, chief.id)
   }
-  return { service, state, emit, answer, dialogs, alerts, followUp, runtimes, catalog }
+  return { service, state, emit, answer, dialogs, alerts, followUp, runtimes, catalog, workerMessages }
 }
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 describe('session watches', () => {
+  it('claims a batch before asynchronous dispatch and ignores concurrent and late attempts', async () => {
+    const { service, emit, followUp, answer, alerts } = fixture()
+    await service.watch({ targetSessionIds })
+    emit('agent_start')
+    emit('agent_end')
+    await tick(0)
+    const [[id, batch]] = service['pending']
+    const entries = batch.actor.getSnapshot().context.entries
+    const retry = () => service['wake'](id, batch.scope, entries)
+    await Promise.all([retry(), retry()])
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledWith(chief.filePath, expect.stringContaining(id), 'queue')
+    answer()
+    await retry()
+    expect(followUp).toHaveBeenCalledTimes(1)
+    expect(alerts.map((alert) => alert.batchId)).toEqual([id])
+  })
+  it('keeps the freshest entry per watch and preserves an earlier urgent deadline', async () => {
+    const { service, emit, followUp, answer, alerts } = fixture()
+    await service.watch({ targetSessionIds, persistent: true })
+    emit('agent_start')
+    emit('extension_ui_request', { method: 'confirm', id: 'a', title: 'First', deadline: Date.now() + 5000 })
+    await tick(200)
+    emit('extension_ui_request', { method: 'confirm', id: 'b', title: 'Second' })
+    await tick(0)
+    expect(service['collecting'].get('global')?.getSnapshot().context.entries).toMatchObject([{ urgent: true, dialogTitle: 'Second' }])
+    await tick(300)
+    expect(followUp).toHaveBeenCalledTimes(1)
+    expect(followUp.mock.calls[0][1]).not.toContain('First')
+    answer()
+    expect(alerts[0].items).toMatchObject([{ summary: 'Design needs your input: Second' }])
+  })
+  it('suppresses persistent turn storms per watch, but passes fresh evidence and dialogs', async () => {
+    const { service, emit, followUp, workerMessages } = fixture()
+    await service.watch({ targetSessionIds: [worker.id, other.id], persistent: true })
+    const complete = (text: string) => {
+      emit('agent_start')
+      workerMessages.push({ id: String(workerMessages.length), role: 'assistant', parts: [{ type: 'text', text }] })
+      emit('agent_end')
+    }
+    complete('initial')
+    complete('latest')
+    await tick(2000)
+    expect(followUp.mock.calls[0][1]).toContain('latest')
+    expect(followUp.mock.calls[0][1]).not.toContain('initial')
+    for (let i = 0; i < 42; i++) complete('chatter ' + i)
+    emit('agent_start', {}, other.id)
+    emit('agent_end', {}, other.id)
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(2)
+    expect(followUp.mock.calls[1][1]).not.toContain(worker.id)
+    // Cooldown expires and flushes the latest coalesced trailing-edge completion ('chatter 41') once.
+    await tick(11_000)
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(3)
+    expect(followUp.mock.calls[2][1]).toContain('chatter 41')
+    expect(followUp.mock.calls[2][1]).not.toContain('chatter 0')
+    // Duplicate fingerprint inside the new cooldown window is suppressed.
+    complete('chatter 41')
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(3)
+    // A new failure during cooldown is flushed at cooldown expiry, and urgent dialogs still bypass immediately.
+    emit('agent_start')
+    emit('error', { error: 'Offline' })
+    await tick(13_000)
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(4)
+    expect(followUp.mock.calls[3][1]).toContain('Offline')
+    emit('extension_ui_request', { method: 'confirm', id: 'urgent', title: 'Approve?', deadline: Date.now() + 5000 })
+    await tick(500)
+    expect(followUp).toHaveBeenCalledTimes(5)
+    expect(followUp.mock.calls[4][1]).toContain('Approve?')
+  })
+  it('flushes trailing-edge failures after cooldown, delivers repeated errors after cooldown, and preserves dialogs alongside errors', async () => {
+    const { service, emit, followUp } = fixture(3000)
+    const fail = (error: string) => { emit('agent_start'); emit('error', { error }) }
+    await service.watch({ targetSessionIds, persistent: true })
+    fail('One')
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(1)
+    // Failure arriving inside cooldown is deferred and flushed once cooldown expires (without needing another event).
+    fail('Two')
+    await tick(999)
+    expect(followUp).toHaveBeenCalledTimes(1)
+    await tick(2001)
+    expect(followUp).toHaveBeenCalledTimes(2)
+    expect(followUp.mock.calls[1][1]).toContain('Two')
+    // Same error message arriving AFTER cooldown on a later turn must still be delivered.
+    await tick(3000)
+    fail('Two')
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(3)
+    // An extension_error arriving in the same collecting batch must not overwrite a pending waiting_for_user dialog.
+    await tick(3000)
+    emit('extension_ui_request', { method: 'confirm', id: 'keep-dialog', title: 'Approve deploy?', deadline: Date.now() + 5000 })
+    emit('extension_error', { error: 'Non-fatal warning' })
+    await tick(500)
+    expect(followUp).toHaveBeenCalledTimes(4)
+    expect(followUp.mock.calls[3][1]).toContain('Approve deploy?')
+    expect(followUp.mock.calls[3][1]).toContain('Non-fatal warning')
+    // A completed -> failed -> completed recovery with matching completion fingerprint clears the stale deferred failure.
+    await tick(3000)
+    const finish = () => { emit('agent_start'); emit('agent_end') }
+    finish()
+    await tick(2000)
+    expect(followUp).toHaveBeenCalledTimes(5)
+    fail('Transient')
+    finish()
+    await tick(5000)
+    expect(followUp).toHaveBeenCalledTimes(5)
+  })
   it('captures idle and dialog baselines, deduplicates, and does not alert on a matching cursor', async () => {
     const { service, emit, dialogs, followUp } = fixture()
     const [first] = await service.watch({ targetSessionIds })

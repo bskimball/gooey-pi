@@ -31,7 +31,7 @@ import {
 	type SelectionActionHost,
 } from "./selection";
 import { canonicalSessionPath } from "apex-core/session-paths";
-import { requireString } from "apex-core/validation";
+import { requireBoolean, requireString } from "apex-core/validation";
 import {
 	ACTION_REVOKED_MESSAGE,
 	type AgentBrowserServiceOptions as CoreBrowserServiceOptions,
@@ -91,6 +91,33 @@ import {
 	removeCursorMarkerScript,
 	scrollByScript,
 } from "apex-core/browser/page-scripts";
+
+const modifierAliases = new Map([
+	["ctrl", "control"],
+	["cmd", "meta"],
+	["command", "meta"],
+	["opt", "alt"],
+	["option", "alt"],
+]);
+
+function parseModifier(value: unknown): string {
+	const raw = requireString(value, "modifier", { min: 1, max: 12, trim: true }).toLowerCase();
+	const name = modifierAliases.get(raw) ?? raw;
+	if (!Object.hasOwn(PRESS_MODIFIER_BITS, name))
+		throw new TypeError("modifiers may only include shift, control, alt, meta");
+	return name;
+}
+
+function resolveKey(name: string): CdpKey {
+	if (name.length === 1)
+		return { key: name, code: "", keyCode: name.toUpperCase().charCodeAt(0), text: name };
+	const normalized = name.toLowerCase();
+	if (!Object.hasOwn(PRESS_KEYS, normalized))
+		throw new TypeError(
+			`key must be a single character or one of: ${Object.keys(PRESS_KEYS).join(", ")}`,
+		);
+	return PRESS_KEYS[normalized];
+}
 
 /**
  * Owns the agent-controlled browser tabs. The registry (which tabs exist, per
@@ -880,13 +907,14 @@ export class AgentBrowserService {
 		return this.withTab(sessionKey, params, async (tab, guest) => {
 			const info = await this.pageInfo(guest);
 			// Show the agent its own pointer in the capture so it can calibrate.
+			const markerTimeoutMs = Math.min(this.actionTimeoutMs, 2_000);
 			if (tab.pointer)
 				await guardGuestCall(
 					guest,
 					guest.executeJavaScript(
 						cursorMarkerScript(tab.pointer.x, tab.pointer.y),
 					),
-					this.actionTimeoutMs,
+					markerTimeoutMs,
 				).catch(() => undefined);
 			let image: Electron.NativeImage;
 			try {
@@ -900,7 +928,7 @@ export class AgentBrowserService {
 					void guardGuestCall(
 						guest,
 						guest.executeJavaScript(removeCursorMarkerScript()),
-						this.actionTimeoutMs,
+						markerTimeoutMs,
 					).catch(() => undefined);
 			}
 			const size = image.getSize();
@@ -1017,6 +1045,7 @@ export class AgentBrowserService {
 		return this.withTab(sessionKey, params, async (tab, guest) => {
 			if (params.glide !== undefined && typeof params.glide !== "boolean")
 				throw new TypeError("glide must be a boolean");
+			if (params.clear !== undefined) requireBoolean(params.clear, "clear");
 			const text = requireString(params.text, "text", {
 				min: 0,
 				max: MAX_TYPE_CHARS,
@@ -1026,6 +1055,15 @@ export class AgentBrowserService {
 				await this.glidePointer(tab, guest, point, "move", params.glide === false);
 			}
 			guest.focus();
+			if (params.clear === true) {
+				await this.sendKey(
+					guest,
+					resolveKey("a"),
+					[process.platform === "darwin" ? "meta" : "control"],
+					["selectAll"],
+				);
+				await this.sendKey(guest, PRESS_KEYS.backspace, []);
+			}
 			try {
 				await this.dispatchInput(guest, "Input.insertText", { text });
 			} catch {
@@ -1048,45 +1086,27 @@ export class AgentBrowserService {
 		return this.withTab(sessionKey, params, async (tab, guest) => {
 			const rawKey = requireString(params.key, "key", {
 				min: 1,
-				max: 24,
+				max: 40,
 				trim: true,
 			});
-			const key =
-				rawKey.length === 1
-					? {
-							key: rawKey,
-							code: "",
-							keyCode: rawKey.toUpperCase().charCodeAt(0),
-							text: rawKey,
-						}
-					: PRESS_KEYS[rawKey.toLowerCase()];
-			if (!key)
-				throw new TypeError(
-					`key must be a single character or one of: ${Object.keys(PRESS_KEYS).join(", ")}`,
-				);
-			const modifiers: string[] = [];
+			// Leave the final character intact so both "+" and "Control++" work.
+			const separator = rawKey.slice(0, -1).lastIndexOf("+");
+			const key = resolveKey(rawKey.slice(separator + 1).trim());
+			const chord = separator < 0 ? [] : rawKey.slice(0, separator).split("+");
+			const modifiers = new Set(chord.map(parseModifier));
 			if (params.modifiers !== undefined) {
 				if (!Array.isArray(params.modifiers))
 					throw new TypeError("modifiers must be an array");
-				for (const modifier of params.modifiers.slice(0, 4)) {
-					const name = requireString(modifier, "modifier", {
-						min: 1,
-						max: 12,
-						trim: true,
-					}).toLowerCase();
-					if (PRESS_MODIFIER_BITS[name] === undefined)
-						throw new TypeError(
-							"modifiers may only include shift, control, alt, meta",
-						);
-					modifiers.push(name);
-				}
+				for (const modifier of params.modifiers.slice(0, 4))
+					modifiers.add(parseModifier(modifier));
 			}
 			const repeat = params.repeat ?? 1;
 			if (typeof repeat !== "number" || !Number.isInteger(repeat) || repeat < 1 || repeat > 200)
 				throw new TypeError("repeat must be an integer from 1 to 200");
 			guest.focus();
-			for (let n = 0; n < repeat; n += 1) await this.sendKey(guest, key, modifiers);
-			if (key.key === "Enter" || key.key === " " || modifiers.length > 0) {
+			const names = [...modifiers];
+			for (let n = 0; n < repeat; n += 1) await this.sendKey(guest, key, names);
+			if (key.key === "Enter" || key.key === " " || modifiers.size > 0) {
 				await delay(SETTLE_MS);
 				await this.waitForLoad(guest, 2_000);
 			}
@@ -1662,7 +1682,7 @@ export class AgentBrowserService {
 		const from = tab.pointer;
 		const distance = from ? Math.hypot(to.x - from.x, to.y - from.y) : 0;
 		const durationMs =
-			!instant && from && distance > 2
+			!instant && tab.backend !== "extension" && from && distance > 2
 				? Math.min(
 						GLIDE_MAX_MS,
 						Math.max(GLIDE_MIN_MS, Math.round(distance * 0.9)),
@@ -1727,6 +1747,7 @@ export class AgentBrowserService {
 		guest: WebContents,
 		key: CdpKey,
 		modifiers: string[],
+		commands?: string[],
 	): Promise<void> {
 		const bits = modifiers.reduce(
 			(mask, name) => mask | (PRESS_MODIFIER_BITS[name] ?? 0),
@@ -1748,7 +1769,7 @@ export class AgentBrowserService {
 					PRESS_MODIFIER_BITS.control |
 					PRESS_MODIFIER_BITS.meta)) !==
 			0;
-		if (key.text && !chorded)
+		if (key.text && !chorded && !commands?.length)
 			await this.dispatchInput(guest, "Input.dispatchKeyEvent", {
 				...base,
 				type: "keyDown",
@@ -1758,6 +1779,7 @@ export class AgentBrowserService {
 			await this.dispatchInput(guest, "Input.dispatchKeyEvent", {
 				...base,
 				type: "rawKeyDown",
+				...(commands?.length ? { commands } : {}),
 			});
 		await this.dispatchInput(guest, "Input.dispatchKeyEvent", {
 			...base,

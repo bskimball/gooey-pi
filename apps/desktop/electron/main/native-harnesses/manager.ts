@@ -38,7 +38,7 @@ import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, type RelayGitReader } from './relay'
 import { buildCoordinatorInstructions } from '../collaboration/coordinator'
 import { DesktopSessionProjection } from '../desktop-link-projection'
-import { NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
+import { isEmptySession, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
 
 const nativeSlashCommand = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/
 
@@ -224,8 +224,24 @@ export class NativeHarnessManager {
     return this.delegation.sendMessage(taskId, message, scope)
   }
 
+  pruneOrphanedWorktrees(maxAgeMs?: number): Promise<{ removed: string[]; skipped: number }> {
+    return this.delegation.pruneOrphanedWorktrees(maxAgeMs)
+  }
+
+  pruneEmptySessions(): number {
+    let active: Set<RuntimeInfo['sessionFile']> | undefined
+    const contexts = this.coordinatorContexts?.()
+    return this.sessionStore.pruneEmpty(record => {
+      const file = toNativeSessionFile(record.engine, record.nativeSessionId)
+      if (contexts?.has(file)) return true
+      active ??= new Set(this.list().map(runtime => runtime.sessionFile))
+      return active.has(file)
+    })
+  }
+
   setCoordinatorContextProvider(provider: () => ReadonlyMap<string, CoordinatorContext>): void {
     this.coordinatorContexts = provider
+    this.pruneEmptySessions()
   }
 
   setCollaborationBridge(bridge: NativeMcpServices['collaboration']): void {
@@ -382,7 +398,7 @@ export class NativeHarnessManager {
       if (isolated.has(filePath) || this.childFiles.has(filePath) || record.isSubagent || (record.archived && !includeArchived) || (project && workspaceKey(record.cwd) !== project)) continue
       const runtime = live.get(filePath)
       const coordinator = record.coordinator || contexts?.has(filePath) || liveCoordinators.has(filePath)
-      if (!runtime && !coordinator && (record.messageCount ?? 0) === 0 && !record.title?.trim() && !record.firstPrompt?.trim()) continue
+      if (!runtime && !coordinator && isEmptySession(record)) continue
       const effectiveEngine = record.activeEngine ?? record.engine
       const outcome = runtime && this.projections.get(runtime.runtimeId)?.turn.value
       const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : !outcome || outcome === 'running' ? 'idle' : outcome === 'complete' ? 'complete' : 'failed'
@@ -1013,11 +1029,12 @@ export class NativeHarnessManager {
     const threadFile = this.projections.get(runtimeId)?.threadFile
     if (!threadFile) return false
     return this.withThreadMutation(threadFile, () => this.projections.get(runtimeId)?.threadFile === threadFile
-      ? this.stopRuntime(runtimeId) : Promise.resolve(false))
+      ? this.stopRuntime(runtimeId, { pruneEmpty: true }) : Promise.resolve(false))
   }
 
-  private async stopRuntime(runtimeId: string): Promise<boolean> {
-    const backendId = this.projections.get(runtimeId)?.backendId ?? runtimeId
+  private async stopRuntime(runtimeId: string, options?: { pruneEmpty?: boolean }): Promise<boolean> {
+    const live = this.projections.get(runtimeId)
+    const backendId = live?.backendId ?? runtimeId
     this.tenantReleases.get(runtimeId)?.()
     this.tenantReleases.delete(runtimeId)
     this.delegation.cancelChildrenOf(runtimeId)
@@ -1026,6 +1043,10 @@ export class NativeHarnessManager {
     const stopped = await driver.stop(backendId)
     if (stopped && (!driver.reportsStop || this.projections.has(runtimeId))) {
       this.forwardEvent({ runtimeId: backendId, event: { type: 'runtime_exit', expected: true } })
+    }
+    if (options?.pruneEmpty && stopped && live && !live.coordinator && !live.projection.messages.length &&
+      ![...this.projections.values()].some(other => other.threadFile === live.threadFile)) {
+      this.sessionStore.pruneEmpty(record => record.engine !== live.anchorEngine || record.nativeSessionId !== live.anchorId)
     }
     await this.sessionStore.flush()
     return stopped

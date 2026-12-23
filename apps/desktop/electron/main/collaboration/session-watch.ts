@@ -52,6 +52,7 @@ interface Options {
   coordinator: Pick<ActivityCoordinatorService, 'open' | 'close' | 'followUp'>
   clock?: typeof nativeClock
   slaMs?: number
+  cooldownMs?: number
 }
 interface Observation {
   status: SessionStatus
@@ -121,7 +122,9 @@ export class SessionWatchService {
   private readonly changes = new Set<(rows: SessionWatchRecord[]) => void>()
   private readonly alerts = new Set<(event: CoordinatorAlertEvent) => void>()
   private readonly collecting = new Map<string, Batch>()
-  private readonly pending = new Map<string, { actor: Batch; scope: string; path?: string; entries: WatchEvidence[] }>()
+  private readonly pending = new Map<string, { actor: Batch; scope: string; path?: string; entries: WatchEvidence[]; dispatched?: boolean }>()
+  private readonly recent = new Map<string, { fingerprint: string; at: number }>()
+  private readonly deferred = new Map<string, { timer: ReturnType<typeof setTimeout>; row: SessionWatchRecord; observation: Pick<Observation, 'dialog' | 'error' | 'assistant'>; fingerprint: string }>()
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   private readonly arming = new Set<string>()
   private queue = Promise.resolve()
@@ -144,8 +147,11 @@ export class SessionWatchService {
     for (const unsubscribe of this.subscriptions.splice(0)) unsubscribe()
     for (const { actor } of this.pending.values()) actor.stop()
     for (const timer of this.timers) this.clock.clearTimeout(timer)
+    for (const { timer } of this.deferred.values()) this.clock.clearTimeout(timer)
     this.timers.clear()
+    this.deferred.clear()
     this.pending.clear()
+    this.recent.clear()
     this.collecting.clear()
     this.changes.clear()
     this.alerts.clear()
@@ -182,6 +188,8 @@ export class SessionWatchService {
   }
   private publish() {
     const rows = this.rows()
+    const active = new Set(rows.map((row) => row.id))
+    for (const id of this.recent.keys()) if (!active.has(id)) this.recent.delete(id)
     for (const listener of this.changes) listener(rows)
   }
   list(space?: unknown) {
@@ -306,11 +314,20 @@ export class SessionWatchService {
     if (Boolean(input.all) === Boolean(requested)) throw new TypeError('Specify either target_session_ids or all: true')
     return this.run(async () => {
       await verify?.()
+      const removedIds: string[] = []
       const removed = await this.options.store.update((draft) => {
         const rows = draft.sessionWatches ?? []
-        draft.sessionWatches = rows.filter((row) => row.scopeId !== scope || (requested && !requested.includes(row.targetSessionId)))
+        draft.sessionWatches = rows.filter((row) => {
+          const keep = row.scopeId !== scope || (requested && !requested.includes(row.targetSessionId))
+          if (!keep) removedIds.push(row.id)
+          return keep
+        })
         return draft.sessionWatches.length < rows.length
       })
+      for (const watchId of removedIds) {
+        this.clearDeferred(watchId)
+        this.recent.delete(watchId)
+      }
       if (input.all) {
         this.collecting.delete(scope)
         for (const [id, batch] of this.pending)
@@ -407,7 +424,7 @@ export class SessionWatchService {
   private advance(row: SessionWatchRecord, observation: Observation) {
     const { start, dialog, error } = observation
     const previous = row.lastStatus
-    if (row.state === 'resolved' || (!start && (row.state === 'triggered' || previous === 'failed'))) return false
+    if (row.state === 'resolved' || (!start && (row.state === 'triggered' || (previous === 'failed' && !dialog)))) return false
     const id = typeof dialog?.id === 'string' ? dialog.id : undefined
     const active = previous === 'running' || previous === 'waiting'
     let status = observation.status
@@ -449,6 +466,7 @@ export class SessionWatchService {
       const session = catalog.find((s) => resolve(s.filePath) === path)
       if (session) {
         const messages = observation.messages ?? (await sessions.read(session.filePath).catch(() => []))
+        observation.assistant ??= text(latestAssistant(messages)).slice(-800)
         const snapshot = AgentCollaborationBridge.collaborationSnapshot(session, messages, agents, observation.error)
         for (const row of fired) row.baselineCursor = snapshot.cursor
       }
@@ -457,7 +475,69 @@ export class SessionWatchService {
       draft.sessionWatches = draft.sessionWatches?.map((row) => changed.find((next) => next.id === row.id) ?? row)
     })
     this.publish()
-    for (const row of fired) this.enqueue(row, observation)
+    for (const row of fired) {
+      // A cursor catch-up at registration is independent of the first live turn.
+      if (row.lastEventKind === 'waiting_for_user') {
+        this.clearDeferred(row.id)
+        this.enqueue(row, observation)
+        continue
+      }
+      if (row.persistent) {
+        const cooldownMs = this.options.cooldownMs ?? 15_000
+        const fingerprint = JSON.stringify([row.lastEventKind, row.lastEventSummary, observation.assistant?.slice(-800) ?? ''])
+        const previous = this.recent.get(row.id)
+        const at = this.clock.now()
+        const collecting = this.collecting.get(row.scopeId)?.getSnapshot().context.entries.some((entry) => entry.watch.id === row.id)
+        if (!collecting && previous && cooldownMs > 0 && at - previous.at < cooldownMs) {
+          if (previous.fingerprint === fingerprint) {
+            this.clearDeferred(row.id)
+            continue
+          }
+          this.scheduleDeferred(row, observation, fingerprint, cooldownMs - (at - previous.at))
+          continue
+        }
+        this.clearDeferred(row.id)
+        this.recent.set(row.id, { fingerprint, at })
+      }
+      this.enqueue(row, observation)
+    }
+  }
+
+  private clearDeferred(watchId: string) {
+    const existing = this.deferred.get(watchId)
+    if (!existing) return
+    this.clock.clearTimeout(existing.timer)
+    this.deferred.delete(watchId)
+  }
+
+  private scheduleDeferred(
+    row: SessionWatchRecord,
+    observation: Pick<Observation, 'dialog' | 'error' | 'assistant'>,
+    fingerprint: string,
+    delayMs: number,
+  ) {
+    const snapshot: Pick<Observation, 'dialog' | 'error' | 'assistant'> = {
+      dialog: observation.dialog,
+      error: observation.error,
+      assistant: observation.assistant,
+    }
+    const existing = this.deferred.get(row.id)
+    if (existing) {
+      existing.row = { ...row }
+      existing.observation = snapshot
+      existing.fingerprint = fingerprint
+      return
+    }
+    const timer = this.clock.setTimeout(() => {
+      const pending = this.deferred.get(row.id)
+      this.deferred.delete(row.id)
+      if (!pending || this.disposed) return
+      const current = this.rows().find((candidate) => candidate.id === row.id)
+      if (!current) return
+      this.recent.set(row.id, { fingerprint: pending.fingerprint, at: this.clock.now() })
+      this.enqueue(pending.row, pending.observation)
+    }, Math.max(1, delayMs))
+    this.deferred.set(row.id, { timer, row: { ...row }, observation: snapshot, fingerprint })
   }
 
   private enqueue(row: SessionWatchRecord, observation: Pick<Observation, 'dialog' | 'error' | 'assistant'>) {
@@ -511,7 +591,8 @@ export class SessionWatchService {
 
   private async wake(id: string, scope: string, entries: WatchEvidence[]) {
     const batch = this.pending.get(id)
-    if (!batch) return
+    if (!batch || batch.dispatched) return
+    batch.dispatched = true
     const { sessions, coordinator, store } = this.options
     const catalog = await sessions.list(undefined, false, true)
     const eligible = await Promise.all(

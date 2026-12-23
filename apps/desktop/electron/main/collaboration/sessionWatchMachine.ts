@@ -40,7 +40,20 @@ export const watchBatchMachine = setup({
   },
   delays: { sla: ({ context }) => context.sla },
   actions: {
-    append: assign({ entries: ({ context, event }) => (event.type === 'ADD' ? [...context.entries, event.entry] : context.entries) }),
+    append: assign({
+      entries: ({ context: { entries }, event }) => {
+        if (event.type !== 'ADD') return entries
+        const next = event.entry
+        const nextIsDialog = next.item.event === 'waiting_for_user'
+        const index = entries.findIndex(
+          (entry) => entry.watch.id === next.watch.id && (entry.item.event === 'waiting_for_user') === nextIsDialog,
+        )
+        if (index < 0) return [...entries, next]
+        const updated = entries.slice()
+        updated[index] = { ...next, urgent: entries[index].urgent || next.urgent }
+        return updated
+      },
+    }),
     wake: () => {},
     deliver: () => {},
   },

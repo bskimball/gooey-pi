@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
 import { AgentEventCoalescer } from '../../apps/desktop/electron/main/agent-event-coalescer'
 import { resolveEngineModel } from '../../packages/core/src/native-engines'
 import { NativeHarnessManager } from '../../apps/desktop/electron/main/native-harnesses/manager'
+import { NativeSessionStore } from '../../apps/desktop/electron/main/native-harnesses/session-store'
 import { createPiSessionFileFromTranscript, readPiTranscript } from '../../packages/core/src/sessions/pi'
 import { buildThreadContinuityPrompt } from '../../apps/desktop/electron/main/native-harnesses/continuity'
 import { buildRelayPacket } from '../../apps/desktop/electron/main/native-harnesses/relay'
@@ -463,6 +464,79 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
     expect(resolveEngineModel('antigravity-acp', 'google-ai-ultra/gemini-4-neon')).toBe('gemini-4-neon')
   })
 
+  it('keeps active records and never deletes transcript content when metadata is stale', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'apex-native-store-'))
+    const store = new NativeSessionStore(join(dir, 'native-sessions.json'))
+    const engine = 'codex-app-server'
+    const messages = [{ id: 'u', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Keep' }] }]
+    try {
+      for (const nativeSessionId of ['active', 'saved', 'pending']) {
+        store.upsert({ engine, cwd: '/repo', nativeSessionId, updatedAt: 1 })
+      }
+      store.saveTranscript(engine, 'saved', messages)
+      await store.flush()
+      store.saveTranscript(engine, 'pending', messages)
+      expect(store.pruneEmpty(record => record.nativeSessionId === 'active')).toBe(2)
+      await store.flush()
+      expect(store.list().map(row => row.nativeSessionId)).toEqual(['active'])
+      expect(store.readTranscript(engine, 'saved')).toEqual(messages)
+      expect(store.readTranscript(engine, 'pending')).toEqual(messages)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('prunes empty sessions at startup and stop while protecting attached and meaningful sessions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'apex-native-prune-'))
+    const sessionStorePath = join(dir, 'native-sessions.json')
+    const engine = 'codex-app-server'
+    const cwd = '/repo'
+    const store = new NativeSessionStore(sessionStorePath)
+    const base = { engine, cwd, updatedAt: 1, messageCount: 0 } as const
+    store.upsert({ ...base, nativeSessionId: 'empty', title: ' ', firstPrompt: ' ' })
+    store.upsert({ ...base, nativeSessionId: 'missing', messageCount: undefined })
+    store.upsert({ ...base, nativeSessionId: 'named', title: 'Saved' })
+    store.upsert({ ...base, nativeSessionId: 'prompt', firstPrompt: 'Hello' })
+    store.upsert({ ...base, nativeSessionId: 'messages', messageCount: 1 })
+    store.upsert({ ...base, nativeSessionId: 'chief', coordinator: { permissionMode: 'full' } })
+    store.upsert({ ...base, nativeSessionId: 'child', isSubagent: true })
+    store.saveTranscript(engine, 'empty', [])
+    await store.flush()
+    const runtime = { runtimeId: 'codex:idle', sessionId: 'idle', cwd, isStreaming: false }
+    const manager = new NativeHarnessManager({
+      authorizeCwd: async path => path, sessionStorePath,
+      codexClient: {
+        startThread: async () => runtime, listThreads: async () => [], listRuntimes: () => [runtime],
+        readThread: async () => [], stopThread: async () => true, dispose: vi.fn(),
+      } as unknown as CodexAppServerClient,
+      antigravityClient: {
+        startSession: async () => { throw new Error('agy unavailable') },
+        listRuntimes: () => [],
+        dispose: async () => undefined,
+      } as unknown as AntigravityAcpClient,
+    })
+    try {
+      manager.setCoordinatorContextProvider(() => new Map())
+      await manager.start({ cwd, engine })
+      await manager['sessionStore'].flush()
+      const reloaded = new NativeSessionStore(sessionStorePath)
+      expect(reloaded.list().map(row => row.nativeSessionId).sort())
+        .toEqual(['chief', 'idle', 'messages', 'named', 'prompt'])
+      expect(reloaded.get(engine, 'child')?.isSubagent).toBe(true)
+      expect(readdirSync(join(dir, 'native-transcripts', engine))).toEqual([])
+      // A failed engine switch on an empty thread must not prune its stored record.
+      await expect(manager.start({ cwd, engine: 'antigravity-acp', threadFile: 'native://codex/idle' })).rejects.toThrow('agy unavailable')
+      expect(new NativeSessionStore(sessionStorePath).get(engine, 'idle')).toBeDefined()
+      await manager.start({ cwd, engine, threadFile: 'native://codex/idle' })
+      expect(await manager.stop(runtime.runtimeId)).toBe(true)
+      expect(new NativeSessionStore(sessionStorePath).get(engine, 'idle')).toBeUndefined()
+      expect(readdirSync(join(dir, 'native-transcripts', engine))).toEqual([])
+    } finally {
+      await manager.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('injects loopback MCP bridge credentials and persists/resumes native session IDs', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'apex-native-mgr-'))
     const storePath = join(dir, 'native-sessions.json')
@@ -500,6 +574,7 @@ describe('Cross-Harness Relay & NativeHarnessManager', () => {
       const firstCall = startThread.mock.calls[0]?.[0]
       expect(firstCall?.mcpServers?.apex?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\//)
       expect(firstCall?.mcpServers?.apex?.http_headers?.Authorization).toMatch(/^Bearer /)
+      expect(await firstManager.renameSession('native://codex/thr_fresh', 'Saved thread')).toBe(true)
       await firstManager.dispose()
 
       // Second manager instance resumes the persisted threadId automatically when resume=true.
