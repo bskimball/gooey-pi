@@ -302,7 +302,10 @@ describe('Codex app-server', () => {
   it('initializes once, routes concurrent threads independently, forks, lists and unsubscribes', async () => {
     const { client, spawn, events, servers } = fixture()
     const [a, b] = await Promise.all([client.startThread({ cwd, model }), client.resumeThread('saved', { cwd })])
-    expect(spawn).toHaveBeenCalledExactlyOnceWith('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    expect(spawn).toHaveBeenCalledExactlyOnceWith('codex', ['app-server'], {
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      env: expect.objectContaining({ NO_PROXY: expect.stringContaining('127.0.0.1') }),
+    })
     const server = servers[0]
     expect(server.frames.slice(0, 2)).toEqual([
       { id: 1, method: 'initialize', params: { clientInfo: { name: 'apex', title: 'Apex Desktop', version: '1.2.3' }, capabilities: { experimentalApi: true } } },

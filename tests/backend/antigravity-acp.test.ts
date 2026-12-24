@@ -202,6 +202,7 @@ describe('Antigravity ACP environment hygiene & executable resolution', () => {
     })
 
     expect(cleaned.PATH).toBe('/usr/bin')
+    expect(cleaned.NO_PROXY).toBe('127.0.0.1,localhost')
     expect(cleaned.APEX_KEEP).toBe('ok')
     expect(cleaned.GEMINI_API_KEY).toBeUndefined()
     expect(cleaned.google_api_key).toBeUndefined()
@@ -541,6 +542,21 @@ describe('Pure translators: translateAcpSessionUpdate & mapAcpModelsToCatalog', 
         isError: false,
       },
     ])
+  })
+
+  it.each([
+    ['apex', 'apex'],
+    ['apex_4b41E2e4', 'apex'],
+    ['other_4b41e2e4', 'other_4b41e2e4'],
+    ['apex_4b41e2e', 'apex_4b41e2e'],
+    ['apex_4b41e2eg', 'apex_4b41e2eg'],
+  ])('translates MCP server %s consistently when ACP repeats rawInput', (serverName, expected) => {
+    const state = createAcpTranslationState([{ type: 'http', name: 'apex' }])
+    const call = { toolCallId: 'call', rawInput: { ServerName: serverName, ToolName: 'apex_task_wait' } }
+    const toolName = `mcp__${expected}__apex_task_wait`
+    expect(translateAcpSessionUpdate({ ...call, sessionUpdate: 'tool_call' }, state)[0]).toMatchObject({ type: 'tool_execution_start', toolName })
+    expect(translateAcpSessionUpdate({ ...call, sessionUpdate: 'tool_call_update' }, state)[0]).toMatchObject({ type: 'tool_execution_update', toolName })
+    expect(translateAcpSessionUpdate({ ...call, sessionUpdate: 'tool_call_update', status: 'completed' }, state)[0]).toMatchObject({ type: 'tool_execution_end', toolName })
   })
 
   it('unwraps Antigravity MCP execute tool calls and decodes ACP array content on tool_call_update', () => {

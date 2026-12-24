@@ -1,5 +1,6 @@
 import { AntigravityPrediction, predictionInstruction } from './antigravity-prediction'
 import { isContextOverflowError } from './continuity'
+import { withLoopbackNoProxy } from './child-environment'
 import { workspaceKey } from './session-store'
 import { isRecord } from 'apex-core/validation'
 import { spawn } from 'node:child_process'
@@ -72,6 +73,7 @@ export type AntigravityCommand =
 export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
 export interface TrackedAcpTool { output?: string; details?: unknown; toolCallId: string; toolName: string; title?: string; args: unknown }
 export interface AcpTranslationState {
+  mcpServerNames: ReadonlySet<string>
   prediction?: AntigravityPrediction
   tools: Map<string, TrackedAcpTool>; modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
   currentModelId?: string; currentThinkingLevel?: string; contextWindow?: number; contextUsage?: ApexContextUsage
@@ -188,10 +190,8 @@ export function isAntigravityAuthError(error: unknown): boolean {
 
 /** Strips Google/Gemini API key and Vertex env vars so `agy` uses subscription auth. */
 export function sanitizeAgyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const sanitized: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && !STRIPPED_AGY_ENV_PATTERN.test(key)) sanitized[key] = value
-  }
+  const sanitized = withLoopbackNoProxy(env)
+  for (const key of Object.keys(sanitized)) if (STRIPPED_AGY_ENV_PATTERN.test(key)) delete sanitized[key]
   return sanitized
 }
 
@@ -259,7 +259,7 @@ export function classifyAntigravitySubagentTool(
   return hasSubagentFields && (SUBAGENT_LIKE_TEXT_PATTERN.test(kind) || SUBAGENT_LIKE_TEXT_PATTERN.test(title))
 }
 
-function unwrapAcpMcpTool(rawInput: unknown): { toolName: string; args: unknown } | undefined {
+function unwrapAcpMcpTool(rawInput: unknown, registered: ReadonlySet<string>): { toolName: string; args: unknown } | undefined {
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined
   const rec = rawInput as Record<string, unknown>
   const toolName = typeof rec.ToolName === 'string' && rec.ToolName.trim()
@@ -268,11 +268,14 @@ function unwrapAcpMcpTool(rawInput: unknown): { toolName: string; args: unknown 
       ? rec.toolName.trim()
       : undefined
   if (!toolName) return undefined
-  const serverName = typeof rec.ServerName === 'string' && rec.ServerName.trim()
+  const rawServer = typeof rec.ServerName === 'string' && rec.ServerName.trim()
     ? rec.ServerName.trim()
     : typeof rec.serverName === 'string' && rec.serverName.trim()
       ? rec.serverName.trim()
       : undefined
+  // ACP may append an eight-hex session suffix to a registered HTTP server.
+  const base = rawServer?.replace(/_[0-9a-f]{8}$/i, '')
+  const serverName = rawServer && !registered.has(rawServer) && base && registered.has(base) ? base : rawServer
   const args = rec.Arguments !== undefined ? rec.Arguments : rec.arguments !== undefined ? rec.arguments : {}
   return {
     toolName: serverName ? `mcp__${serverName}__${toolName}` : toolName,
@@ -281,8 +284,7 @@ function unwrapAcpMcpTool(rawInput: unknown): { toolName: string; args: unknown 
 }
 
 function buildAcpToolArgs(update: AcpSessionUpdate, existingArgs: unknown, isSubagent: boolean): unknown {
-  const mcp = unwrapAcpMcpTool(update.rawInput)
-  const base = mcp ? mcp.args : update.rawInput !== undefined ? update.rawInput : existingArgs
+  const base = update.rawInput !== undefined ? update.rawInput : existingArgs
   if (isSubagent && update.title) {
     if (base && typeof base === 'object' && !Array.isArray(base)) {
       const record = base as Record<string, unknown>
@@ -305,7 +307,9 @@ function resolveAcpToolName(update: AcpSessionUpdate, existing?: string): string
   return update.title?.trim() || existing?.trim() || 'tool'
 }
 
-export const createAcpTranslationState = (): AcpTranslationState => ({ tools: new Map() })
+export const createAcpTranslationState = (servers: readonly AcpMcpServerConfig[] = []): AcpTranslationState => ({
+  tools: new Map(), mcpServerNames: new Set(servers.map(server => server.name)),
+})
 
 /**
  * Pure translator mapping a single ACP `session/update` payload to zero or more
@@ -329,10 +333,10 @@ export function translateAcpSessionUpdate(
     }
     case 'tool_call': {
       const toolCallId = update.toolCallId ?? `acp-tool-${state.tools.size + 1}`
-      const mcp = unwrapAcpMcpTool(update.rawInput)
+      const mcp = unwrapAcpMcpTool(update.rawInput, state.mcpServerNames)
       const isSubagent = !mcp && classifyAntigravitySubagentTool(update)
       const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : resolveAcpToolName(update)
-      const args = buildAcpToolArgs(update, undefined, isSubagent)
+      const args = mcp ? mcp.args : buildAcpToolArgs(update, undefined, isSubagent)
       state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
       const start = { type: 'tool_execution_start', toolCallId, toolName, args }
       if (update.status !== 'completed' && update.status !== 'failed' && update.status !== 'cancelled' && update.rawOutput === undefined && !update.content) return [start]
@@ -342,10 +346,10 @@ export function translateAcpSessionUpdate(
       const toolCallId = update.toolCallId ?? ''
       if (!toolCallId) return []
       const existing = state.tools.get(toolCallId)
-      const mcp = unwrapAcpMcpTool(update.rawInput)
+      const mcp = unwrapAcpMcpTool(update.rawInput, state.mcpServerNames)
       const isSubagent = !mcp && (existing?.toolName === ANTIGRAVITY_SUBAGENT_TOOL_NAME || classifyAntigravitySubagentTool(update))
       const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : resolveAcpToolName(update, existing?.toolName)
-      const args = buildAcpToolArgs(update, existing?.args, isSubagent)
+      const args = mcp ? mcp.args : buildAcpToolArgs(update, existing?.args, isSubagent)
       const reportedText =
         extractAcpOutputText(update.rawOutput) ||
         extractAcpOutputText(update.content) ||
@@ -869,7 +873,7 @@ class AcpDaemon {
     }
 
     const capabilities = this.daemon.getSnapshot().context.capabilities
-    const translation = createAcpTranslationState()
+    const translation = createAcpTranslationState(options.mcpServers)
     translation.resolveSpilledOutput = (text) => resolveAntigravitySpilledOutput(text)
     if (result.configOptions) {
       translateAcpSessionUpdate({ sessionUpdate: 'config_option_update', configOptions: result.configOptions }, translation)

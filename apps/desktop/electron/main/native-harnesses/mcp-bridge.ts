@@ -11,6 +11,7 @@ import { NATIVE_ENGINES } from 'apex-core/native-engines'
 import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService, type NativeComputerUse } from '../mcp-hub/service'
 import type { AgentCollaborationBridge } from '../collaboration/agent-bridge'
 import type { AcpMcpServerConfig } from './antigravity-acp'
+import { MCP_TOOL_TIMEOUT_MS } from './child-environment'
 import { delegationArgs, NativeToolError, timeoutSec, type NativeMcpOrchestrator } from './orchestration'
 import { isNativeSessionFile, type NativeSessionRecord } from './session-store'
 
@@ -62,7 +63,7 @@ export interface NativeMcpServices {
 export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
 type TenantScope = NativeMcpTenant
 const DEFAULT_WAIT_SEC = 300
-// Antigravity's MCP client aborts tool calls after 3 minutes; Codex and Claude are configured for 900 seconds.
+// Antigravity's MCP client aborts after 3 minutes. Keep delegation waits short even on longer-lived clients.
 const MAX_BLOCKING_WAIT_SEC: Record<NativeMcpTenant['engine'], number> = { 'antigravity-acp': 150, 'codex-app-server': 840, 'claude-agent-sdk': 840 }
 const MAX_BODY = 4 * 1024 * 1024
 const MAX_TEXT = 64 * 1024
@@ -674,7 +675,7 @@ export class ApexNativeMcpBridge {
       token,
       url,
       acpServerConfig: { type: 'http', name: 'apex', url, headers: [{ name: 'Authorization', value: authorization }] } satisfies AcpMcpServerConfig,
-      codexMcpConfig: { url, http_headers: { Authorization: authorization }, default_tools_approval_mode: input.permissionMode ? 'prompt' : 'approve', tool_timeout_sec: 900 },
+      codexMcpConfig: { url, http_headers: { Authorization: authorization }, default_tools_approval_mode: input.permissionMode ? 'prompt' : 'approve', tool_timeout_sec: MCP_TOOL_TIMEOUT_MS / 1000 },
       release: () => this.releaseTenant(tenantKey),
     }
   }

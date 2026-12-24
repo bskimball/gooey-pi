@@ -120,7 +120,8 @@ describe('Claude turns', () => {
     expect(process.options).toMatchObject({
       cwd, model: 'opus', effort: 'high', pathToClaudeCodeExecutable: '/bin/claude', permissionMode: 'bypassPermissions',
       systemPrompt: { preset: 'claude_code', append: 'Use Apex tools.' },
-      mcpServers: { apex: { type: 'http', headers: { Authorization: 'Bearer secret' } } },
+      env: { MCP_TOOL_TIMEOUT: '3600000' },
+      mcpServers: { apex: { type: 'http', timeout: 3_600_000, headers: { Authorization: 'Bearer secret' } } },
       settings: { deniedMcpServers: [{ serverName: 'github' }] },
     })
     expect(process.options.disallowedTools).toEqual(expect.arrayContaining(['Agent', 'Task', 'EnterWorktree']))
@@ -436,8 +437,12 @@ describe('Claude environment', () => {
   }
 
   it('drops an enclosing session but keeps the user\'s configuration', () => {
-    expect(claudeEnvironment({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ID: 'x', ELECTRON_RUN_AS_NODE: '1', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CONFIG_DIR: '/c' }))
-      .toEqual({ PATH: '/bin', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CONFIG_DIR: '/c' })
+    expect(claudeEnvironment({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ID: 'x', ELECTRON_RUN_AS_NODE: '1', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CONFIG_DIR: '/c', mcp_tool_timeout: '60000' }))
+      .toEqual({
+        PATH: '/bin', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_OAUTH_TOKEN: 't', CLAUDE_CONFIG_DIR: '/c',
+        MCP_TOOL_TIMEOUT: '3600000', NO_PROXY: '127.0.0.1,localhost',
+        ...(process.platform === 'win32' ? {} : { no_proxy: '127.0.0.1,localhost' }),
+      })
   })
 
   it('loads a folder\'s own settings only once the user trusts it in Claude Code', () => {

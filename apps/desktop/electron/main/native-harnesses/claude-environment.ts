@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import * as S from 'effect/Schema'
 import type { SettingSource } from '@anthropic-ai/claude-agent-sdk'
+import { MCP_TOOL_TIMEOUT_MS, withLoopbackNoProxy } from './child-environment'
 
 interface ClaudeLookupOptions {
   env?: NodeJS.ProcessEnv
@@ -15,7 +16,12 @@ interface ClaudeLookupOptions {
 const INHERITED_SESSION = /^(?:CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|ELECTRON_RUN_AS_NODE|CLAUDE_AGENT_SDK.*|CLAUDE_CODE_(?:ENTRYPOINT|EXECPATH|SSE_PORT|CHILD_.*|SESSION_.*|MESSAGING_.*|STARTER_.*))$/
 
 export function claudeEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && !INHERITED_SESSION.test(entry[0])))
+  const child = withLoopbackNoProxy(env)
+  for (const key of Object.keys(child)) {
+    if (INHERITED_SESSION.test(key) || key.toUpperCase() === 'MCP_TOOL_TIMEOUT') delete child[key]
+  }
+  child.MCP_TOOL_TIMEOUT = String(MCP_TOOL_TIMEOUT_MS)
+  return child
 }
 
 function isInside(root: string, candidate: string): boolean {

@@ -9,6 +9,7 @@ import { StrictJsonlDecoder } from 'apex-core/jsonl'
 import { RPC_WRITE_FRAME_LIMIT_BYTES } from 'apex-core/jsonl-limits'
 import type { ApexEventEnvelope, ApexServiceTier, RuntimeInfo, TranscriptMessage } from 'apex-core/types/api'
 import { probeComputerUse } from './codex-computer-use'
+import { withLoopbackNoProxy } from './child-environment'
 import { windowsComputerUseOverrides } from './codex-windows-computer-use'
 import { createCodexDaemon } from './codexDaemonMachine'
 import { startPromptPrediction } from './prompt-prediction'
@@ -59,7 +60,7 @@ interface Child extends Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' 
 interface ClientOptions {
   executable?: string
   version?: string
-  spawn?: (executable: string, args: string[], options: { stdio: ['pipe', 'pipe', 'pipe']; windowsHide: true }) => Child
+  spawn?: (executable: string, args: string[], options: { stdio: ['pipe', 'pipe', 'pipe']; windowsHide: true; env: NodeJS.ProcessEnv }) => Child
   onEvent: (event: ApexEventEnvelope) => void
   approvalPolicy?: 'never' | 'on-request'
   sandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
@@ -236,7 +237,7 @@ export class CodexAppServerClient {
   private async connect() {
     const executable = this.options.spawn ? (this.options.executable ?? 'codex') : resolveCodexExecutable(this.options.executable)
     const launch: NonNullable<ClientOptions['spawn']> = this.options.spawn ?? spawn
-    const child = launch(executable, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const child = launch(executable, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: withLoopbackNoProxy(process.env) })
     this.child = child
     const fail = (error: Error) => this.disconnect(child, error)
     const decoder = new StrictJsonlDecoder((line) => {

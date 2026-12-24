@@ -5,6 +5,7 @@ import { NATIVE_ENGINES } from 'apex-core/native-engines'
 import { createActor } from 'xstate'
 import { createClaudeTranslation, finishClaudeTools, translateClaudeMessage } from './claude-messages'
 import { claudeSessionMachine } from './claudeSessionMachine'
+import { MCP_TOOL_TIMEOUT_MS } from './child-environment'
 import { readOnlyApex } from './codex-app-server'
 import { predictionText } from './prompt-prediction'
 
@@ -172,7 +173,7 @@ export class ClaudeSession {
           ...(fast !== undefined ? { fastMode: fast } : {}),
           deniedMcpServers: hubServers.filter((name) => name !== 'apex').map((serverName) => ({ serverName })),
         },
-        mcpServers: { apex: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` }, timeout: 900_000 } },
+        mcpServers: { apex: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` }, timeout: MCP_TOOL_TIMEOUT_MS } },
         disallowedTools: DISALLOWED_TOOLS,
         // The flag only permits switching to full access later; the mode decides.
         permissionMode: permissionMode === 'full' ? 'bypassPermissions' : 'default',

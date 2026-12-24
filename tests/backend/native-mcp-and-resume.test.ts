@@ -51,7 +51,7 @@ describe('ApexNativeMcpBridge', () => {
       url: b.url,
       http_headers: { Authorization: `Bearer ${b.token}` },
       default_tools_approval_mode: 'approve',
-      tool_timeout_sec: 900,
+      tool_timeout_sec: 3600,
     })
     expect(await rpc(a, 'initialize')).toMatchObject({ jsonrpc: '2.0', id: 0, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} } } })
     expect((await post(a, { jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202)
