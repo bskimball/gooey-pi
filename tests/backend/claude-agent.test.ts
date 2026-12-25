@@ -81,7 +81,7 @@ const toolResult = (id: string, content: unknown, is_error = false) => ({ type: 
 
 const cwd = join(tmpdir(), 'claude-workspace')
 
-async function open(overrides: Partial<EngineLaunch> = {}, sdkOverrides: Partial<Record<keyof ClaudeSdk, unknown>> = {}, configure?: (process: FakeProcess) => void) {
+async function open(overrides: Partial<EngineLaunch> = {}, sdkOverrides: Partial<Record<keyof ClaudeSdk, unknown>> = {}, configure?: (process: FakeProcess) => void, promptPredictions = () => true) {
   const events: Event[] = []
   const processes: FakeProcess[] = []
   const sdk = {
@@ -97,7 +97,7 @@ async function open(overrides: Partial<EngineLaunch> = {}, sdkOverrides: Partial
     ...sdkOverrides,
   } as unknown as ClaudeSdk
   const driver = new ClaudeDriver(
-    { version: '1.0.0', resolve: () => '/bin/claude', loadSdk: async () => sdk, promptPredictions: () => true },
+    { version: '1.0.0', resolve: () => '/bin/claude', loadSdk: async () => sdk, promptPredictions },
     { onEvent: ({ event }) => events.push(event), assertActive: () => undefined },
   )
   cleanup.push(() => driver.dispose())
@@ -283,6 +283,24 @@ describe('Claude turns', () => {
     await send({ type: 'prompt', message: 'One' })
     await process.play(process.lifecycle(0, 'started'), init, { type: 'prompt_suggestion', suggestion: 'Too early' }, result(), { type: 'prompt_suggestion', suggestion: 'Run the tests' })
     expect(events.filter(({ type }) => type === 'prompt_prediction')).toEqual([{ type: 'prompt_prediction', text: 'Run the tests' }])
+  })
+
+  it('applies the predictions switch to an open conversation on its next prompt', async () => {
+    let enabled = false
+    const { process, processes, send } = await open({}, {}, undefined, () => enabled)
+    expect(process.options.promptSuggestions).toBe(false)
+    await send({ type: 'prompt', message: 'One' })
+    await process.play(process.lifecycle(0, 'started'), init, { type: 'system', subtype: 'background_tasks_changed', tasks: [{}] }, result())
+    enabled = true
+    await send({ type: 'prompt', message: 'Two' })
+    // A restart would kill the background task, so it waits.
+    expect(process.closed).toBe(false)
+    await process.play(process.lifecycle(1, 'started'), init, { type: 'system', subtype: 'background_tasks_changed', tasks: [] }, result())
+    await send({ type: 'prompt', message: 'Three' })
+    expect(process.closed).toBe(true)
+    expect(processes).toHaveLength(2)
+    expect(processes[1].options).toMatchObject({ promptSuggestions: true, resume: process.options.sessionId })
+    expect(processes[1].prompts.map(({ message }) => message.content)).toEqual(['Three'])
   })
 })
 

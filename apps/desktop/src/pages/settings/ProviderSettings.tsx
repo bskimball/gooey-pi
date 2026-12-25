@@ -384,7 +384,7 @@ export function ProvidersSettings({ settings, onUpdate, ...props }: ProviderSett
           <h2>Claude</h2>
           <SettingsToggle
             label="Prompt predictions"
-            description="Ask Claude to suggest your next message after each reply. Uses additional tokens. Applies to new and resumed threads. Press Tab to edit or Escape to dismiss."
+            description="Ask Claude to suggest your next message, starting with the second reply in a thread. Uses additional tokens. Applies from your next message. Press Tab to edit or Escape to dismiss."
             checked={settings.claudePromptPredictions}
             onChange={(claudePromptPredictions) => { void onUpdate({ claudePromptPredictions }) }}
           />

@@ -75,7 +75,7 @@ export class PromptStream implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-interface ClaudeProcess { query: Query; prompts: PromptStream; done: Promise<void>; stderr: { tail: string } }
+interface ClaudeProcess { query: Query; prompts: PromptStream; done: Promise<void>; stderr: { tail: string }; predictions: boolean }
 
 function userMessage(text: string, images: readonly ClaudeImage[] = [], priority?: SDKUserMessage['priority']): SDKUserMessage & { uuid: string } {
   type Content = Exclude<SDKUserMessage['message']['content'], string>
@@ -134,6 +134,8 @@ export class ClaudeSession {
   get lastError() { return this.lifecycle.getSnapshot().context.lastError }
   get streaming() { return this.is('running') || this.is('aborting') }
 
+  private get predictions() { return this.options.predictions?.() ?? false }
+
   private is(state: 'idle' | 'running' | 'aborting' | 'closed') { return this.lifecycle.getSnapshot().value === state }
 
   info(): RuntimeInfo {
@@ -158,6 +160,7 @@ export class ClaudeSession {
     const prompts = new PromptStream()
     const stderr = { tail: '' }
     const effort = claudeEffort(thinking)
+    const predictions = this.predictions
     const query = sdk.query({
       prompt: prompts,
       options: {
@@ -180,11 +183,11 @@ export class ClaudeSession {
         allowDangerouslySkipPermissions: true,
         canUseTool: (name, input, context) => this.approve(name, input, context),
         includePartialMessages: true,
-        promptSuggestions: this.options.predictions?.() ?? false,
+        promptSuggestions: predictions,
         stderr: (data) => { stderr.tail = (stderr.tail + data).slice(-2_000) },
       },
     })
-    const child: ClaudeProcess = { query, prompts, stderr, done: Promise.resolve() }
+    const child: ClaudeProcess = { query, prompts, stderr, predictions, done: Promise.resolve() }
     child.done = this.pump(child)
     try {
       const exited = child.done.then(() => { throw new Error(this.exitMessage(child)) })
@@ -212,6 +215,14 @@ export class ClaudeSession {
     child.query.close()
   }
 
+  /** Claude Code takes the predictions switch only at launch, so a change needs a new process, which resumes the conversation. */
+  private releaseOutdated() {
+    const child = this.process
+    if (!child || child.predictions === this.predictions) return
+    // Closing the process would also stop background tasks and drop messages it still holds.
+    if (!this.backgroundTasks && !this.doomed.size && !this.sent.size) this.release(child)
+  }
+
   private async pump(child: ClaudeProcess) {
     let failure: string | undefined
     try {
@@ -236,7 +247,7 @@ export class ClaudeSession {
     } else if (raw.type === 'system' && raw.subtype === 'background_tasks_changed') this.backgroundTasks = raw.tasks.length
     else if (raw.type === 'result') this.finishTurn(raw)
     else if (raw.type === 'prompt_suggestion') {
-      const text = this.is('idle') && this.options.predictions?.() ? predictionText(raw.suggestion) : undefined
+      const text = this.is('idle') && this.predictions ? predictionText(raw.suggestion) : undefined
       if (text) this.options.onEvent({ type: 'prompt_prediction', text })
     } else if (this.is('running')) for (const event of translateClaudeMessage(raw, this.translation)) this.options.onEvent(event)
   }
@@ -325,6 +336,7 @@ export class ClaudeSession {
   async prompt(text: string, images?: readonly ClaudeImage[]) {
     if (!this.is('idle')) throw new Error('Claude is already working on a turn')
     // Claimed before the process is up, so a second prompt cannot slip in while it starts.
+    this.releaseOutdated()
     this.beginTurn()
     let child: ClaudeProcess
     try {
