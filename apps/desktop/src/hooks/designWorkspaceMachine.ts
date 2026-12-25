@@ -1,5 +1,5 @@
 import { assign, setup } from 'xstate'
-import type { DesignAssetPayload, DesignBundle, DesignPin, DesignSelection, DesignWorkspaceInfo } from '@/types/api'
+import type { DesignAssetPayload, DesignBundle, DesignFrameDiagnostics, DesignPin, DesignSelection, DesignWorkspaceInfo } from '@/types/api'
 
 interface HistoryStack {
   past: string[]
@@ -21,6 +21,7 @@ interface WorkspaceContext extends WorkspaceList {
   imageAssets: Record<string, DesignAssetPayload>
   selection: DesignSelection | null
   pins: DesignPin[]
+  frameDiagnostics: Record<string, DesignFrameDiagnostics>
   history: Record<string, HistoryStack>
   error: string | null
   sendSignal: number
@@ -39,6 +40,7 @@ type WorkspaceEvent =
   | { type: 'SELECT_FILE'; file: string | null }
   | { type: 'SET_SELECTION'; selection: DesignSelection | null }
   | { type: 'SET_PINS'; pins: DesignPin[] }
+  | { type: 'SET_FRAME_DIAGNOSTICS'; file: string; diagnostics: DesignFrameDiagnostics }
   | { type: 'BUNDLE_UPDATED'; file: string; bundle: DesignBundle }
   | { type: 'FRAME_CONTENTS_LOADED'; bundles: WorkspaceContext['bundles']; imageAssets: WorkspaceContext['imageAssets'] }
   | { type: 'IMAGE_ASSET_UPDATED'; file: string; asset: DesignAssetPayload }
@@ -58,6 +60,7 @@ function initialContext(): WorkspaceContext {
     imageAssets: {},
     selection: null,
     pins: [],
+    frameDiagnostics: {},
     history: {},
     error: null,
     sendSignal: 0,
@@ -116,6 +119,7 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
         activeWorkspace: workspace,
         activeFile: preferredFile && workspace.frames.some((frame) => frame.file === preferredFile) ? preferredFile : (workspace.frames[0]?.file ?? null),
         selection: null,
+        frameDiagnostics: {},
         history: {},
         error: null,
       })),
@@ -127,13 +131,14 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
     LOAD_FAILED: { target: '.error', actions: assign(({ event }) => ({ error: event.error })) },
     WORKSPACE_UPDATED: { actions: assign(({ context, event }) => updateWorkspace(context, event.workspace)) },
     WORKSPACE_REMOVED: {
-      actions: assign({ activeWorkspace: null, activeFile: null, bundles: {}, imageAssets: {}, selection: null }),
+      actions: assign({ activeWorkspace: null, activeFile: null, bundles: {}, imageAssets: {}, selection: null, frameDiagnostics: {} }),
     },
     FRAME_DELETED: {
       actions: assign(({ context, event }) => ({
         ...updateWorkspace(context, event.workspace),
         bundles: moveFile(context.bundles, event.file),
         imageAssets: moveFile(context.imageAssets, event.file),
+        frameDiagnostics: moveFile(context.frameDiagnostics, event.file),
         history: moveFile(context.history, event.file),
         activeFile: context.activeFile === event.file ? (event.workspace.frames[0]?.file ?? null) : context.activeFile,
         selection: context.selection?.file === event.file ? null : context.selection,
@@ -148,12 +153,18 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
         pins: context.pins.map((pin) => pin.workspace === workspace.slug && pin.file === oldFile ? { ...pin, file: newFile } : pin),
         bundles: moveFile(context.bundles, oldFile, newFile, (bundle) => ({ ...bundle, file: newFile })),
         imageAssets: moveFile(context.imageAssets, oldFile, newFile),
+        frameDiagnostics: moveFile(context.frameDiagnostics, oldFile, newFile),
         history: moveFile(context.history, oldFile, newFile),
       })),
     },
     SELECT_FILE: { actions: assign(({ event }) => ({ activeFile: event.file })) },
     SET_SELECTION: { actions: assign(({ event }) => ({ selection: event.selection })) },
     SET_PINS: { actions: assign(({ event }) => ({ pins: event.pins })) },
+    SET_FRAME_DIAGNOSTICS: {
+      actions: assign(({ context, event }) => ({
+        frameDiagnostics: { ...context.frameDiagnostics, [event.file]: event.diagnostics },
+      })),
+    },
     BUNDLE_UPDATED: {
       actions: assign(({ context, event }) => ({ bundles: { ...context.bundles, [event.file]: event.bundle } })),
     },

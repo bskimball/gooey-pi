@@ -729,4 +729,102 @@ describe('DesignPanel & DesignPinTray', () => {
       ;(globalThis as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = prevMessageChannel
     }
   })
+
+  it('remounts scripted artboards cleanly on reload and surfaces live frame diagnostics', () => {
+    const prevApex = (window as unknown as { apex?: unknown }).apex
+    const prevMessageChannel = globalThis.MessageChannel
+
+    class FakePort extends EventTarget {
+      peer!: FakePort
+      posted: unknown[] = []
+      start() {}
+      close() {}
+      postMessage(data: unknown) {
+        this.posted.push(data)
+        this.peer.dispatchEvent(new MessageEvent('message', { data }))
+      }
+    }
+    class FakeMessageChannel {
+      port1 = new FakePort()
+      port2 = new FakePort()
+      constructor() {
+        this.port1.peer = this.port2
+        this.port2.peer = this.port1
+      }
+    }
+
+    ;(window as unknown as { apex?: unknown }).apex = {}
+    ;(globalThis as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = FakeMessageChannel as unknown as typeof MessageChannel
+
+    try {
+      const reportFrameDiagnostics = vi.fn()
+      const baseWs = {
+        slug: 'scripted-ws',
+        name: 'Scripted',
+        path: '/proj/.apex/designs/scripted-ws',
+        scope: 'project' as const,
+        createdAt: 1,
+        updatedAt: 2,
+        frames: [{ file: 'cards.html', kind: 'html' as const, label: 'Cards', x: 0, y: 0, width: 640, height: 480 }],
+      }
+      const renderWith = (html: string, revision: string, frameDiagnostics?: DesignWorkspaceApi['frameDiagnostics']) => {
+        const design = makeMockDesign({
+          activeWorkspace: baseWs,
+          activeFile: 'cards.html',
+          bundles: { 'cards.html': { file: 'cards.html', html, assets: {}, mtimeMs: 1, revision } },
+          frameDiagnostics,
+          reportFrameDiagnostics,
+        })
+        act(() => root.render(<DesignPanel design={design} />))
+      }
+
+      const boot = () => {
+        const iframe = container.querySelector('iframe')!
+        let hostPort: FakePort | null = null
+        const received: unknown[] = []
+        const fakeWin = {
+          postMessage: vi.fn((data: { type?: string }, _origin: string, transfer?: FakePort[]) => {
+            if (data?.type === 'apex-design-init' && transfer?.[0]) {
+              hostPort = transfer[0]
+              hostPort.addEventListener('message', (ev) => received.push((ev as MessageEvent).data))
+              hostPort.postMessage({ type: 'port-ready' })
+            }
+          }),
+        }
+        Object.defineProperty(iframe, 'contentWindow', { value: fakeWin, configurable: true })
+        act(() => {
+          window.dispatchEvent(new MessageEvent('message', { data: { type: 'apex-design-booted' }, source: fakeWin as unknown as MessageEventSource }))
+        })
+        return { iframe, hostPort: hostPort!, received }
+      }
+
+      renderWith('<!doctype html><html><body><h1>V1</h1><script>const x = 1;</script></body></html>', 'rev-1')
+      const first = boot()
+      expect(first.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
+
+      // Emit a live diagnostic from the iframe and verify it propagates
+      act(() => {
+        first.hostPort.postMessage({
+          type: 'rendered',
+          file: 'cards.html',
+          externalScripts: [],
+          diagnostics: { errors: ['TypeError: null is not an object'] },
+        })
+      })
+      expect(reportFrameDiagnostics).toHaveBeenCalledWith('cards.html', expect.objectContaining({ errors: ['TypeError: null is not an object'] }))
+
+      // Reloading a scripted artboard with a new revision remounts the iframe for a clean JS realm
+      renderWith('<!doctype html><html><body><h1>V2</h1><script>const x = 2;</script></body></html>', 'rev-2', {
+        'cards.html': { errors: ['TypeError: null is not an object'] },
+      })
+      expect(container.textContent).toContain('Artboard script error: TypeError: null is not an object')
+      const secondIframe = container.querySelector('iframe')!
+      expect(secondIframe).not.toBe(first.iframe)
+      const second = boot()
+      expect(second.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
+    } finally {
+      ;(window as unknown as { apex?: unknown }).apex = prevApex
+      ;(globalThis as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = prevMessageChannel
+    }
+  })
 })

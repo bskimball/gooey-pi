@@ -28,7 +28,9 @@ import {
   designFrameKind,
   extractArtboardMeta,
   extractCssUrls,
+  hasDiagnosticIssues,
   inlineStandaloneHtml,
+  inspectDesignHtml,
   isDesignHtmlFile,
   isDesignImageFile,
   nextFramePosition,
@@ -37,6 +39,7 @@ import {
   slugifyWorkspaceName,
   type DesignAssetPayload,
   type DesignBundle,
+  type DesignFrameDiagnostics,
   type DesignFrameLayout,
   type DesignPreset,
   type DesignWorkspaceInfo,
@@ -1118,6 +1121,33 @@ export class DesignStoreService {
   buildStandaloneHtml(cwd: string | undefined, slug: string, file: string): string {
     const bundle = this.readBundle(cwd, slug, file)
     return inlineStandaloneHtml(bundle.html, bundle.file, bundle.assets)
+  }
+
+  preflightWorkspace(cwd: string | undefined, slug: string): Record<string, DesignFrameDiagnostics> {
+    const ws = this.readWorkspace(cwd, slug)
+    if (!ws) return {}
+    const out: Record<string, DesignFrameDiagnostics> = {}
+    for (const frame of ws.frames) {
+      if (frame.kind !== 'html') continue
+      try {
+        const bundle = this.readBundle(cwd, ws.slug, frame.file)
+        const diag = inspectDesignHtml(bundle.html, bundle.file, bundle.assets)
+        const meta = extractArtboardMeta(bundle.html)
+        if (meta.width && meta.height && (meta.width !== frame.width || meta.height !== frame.height)) {
+          const warnings = [...(diag.warnings ?? [])]
+          warnings.push(
+            `Frame is ${frame.width}×${frame.height} in workspace.json while <meta name="apex-artboard"> declares ${meta.width}×${meta.height}.`,
+          )
+          diag.warnings = warnings
+        }
+        if (hasDiagnosticIssues(diag)) out[frame.file] = diag
+      } catch (error) {
+        out[frame.file] = {
+          errors: [error instanceof Error ? error.message : String(error)],
+        }
+      }
+    }
+    return out
   }
 
   writeExportBytes(cwd: string | undefined, slug: string, fileName: string, bytes: Buffer): string {

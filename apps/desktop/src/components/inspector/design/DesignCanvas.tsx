@@ -7,6 +7,7 @@ import {
   type DesignAssetPayload,
   type DesignBundle,
   type DesignExportFormat,
+  type DesignFrameDiagnostics,
   type DesignFrameLayout,
   type DesignPin,
   type DesignPreset,
@@ -102,6 +103,7 @@ export interface DesignCanvasProps {
   onRequestSend(): void
   onDropFiles(files: FileList): void
   onExternalScripts(scripts: string[]): void
+  onFrameDiagnostics?(file: string, diagnostics: DesignFrameDiagnostics): void
 }
 
 export function DesignCanvas({
@@ -129,6 +131,7 @@ export function DesignCanvas({
   onRequestSend,
   onDropFiles,
   onExternalScripts,
+  onFrameDiagnostics,
 }: DesignCanvasProps) {
   const { popup } = useContext(InspectorWindowContext)
   const ownerWindow = popup && !popup.closed ? popup : window
@@ -610,6 +613,7 @@ export function DesignCanvas({
               onCommitResize={(nodeId, width, height) => onCommitResize(frame.file, nodeId, width, height)}
               onWheelZoom={zoomByWheel}
               onExternalScripts={onExternalScripts}
+              onDiagnostics={(diag) => onFrameDiagnostics?.(frame.file, diag)}
               onRenameFrame={() => onRenameFrame(frame.file)}
               onDuplicateFrame={() => onDuplicateFrame(frame.file)}
               onApplyPreset={(preset: DesignPreset) => {

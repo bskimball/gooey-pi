@@ -1,7 +1,14 @@
 // Shared Design view types, presets, sanitizers, templates, and prompt formatters.
 // No Node imports so both Electron main and renderer can import directly.
 
-import { cleanDesignFilePath } from './design-html'
+import {
+  cleanDesignFilePath,
+  collectRelativeAssets,
+  extractArtboardMeta,
+  extractCssUrls,
+  isExecutableScriptType,
+  parseHtmlSource,
+} from './design-html'
 export * from './design-html'
 
 export const DESIGN_FRAME_SCHEME = 'apex-design'
@@ -161,11 +168,26 @@ export interface DesignBundle {
 
 export type DesignExportFormat = 'html' | 'png' | 'pdf'
 
+export interface DesignFrameDiagnostics {
+  errors?: string[]
+  cspViolations?: string[]
+  missingAssets?: string[]
+  externalResources?: string[]
+  warnings?: string[]
+  emptyRender?: boolean
+  scrollWidth?: number
+  scrollHeight?: number
+  viewportWidth?: number
+  viewportHeight?: number
+  updatedAt?: number
+}
+
 export interface DesignExportResult {
   format: DesignExportFormat
   file: string
   outputPath: string
   bytes: number
+  diagnostics?: DesignFrameDiagnostics
 }
 
 export interface DesignState {
@@ -175,6 +197,7 @@ export interface DesignState {
   activeFile?: string
   selection?: DesignSelection
   pins: DesignPin[]
+  frameDiagnostics?: Record<string, DesignFrameDiagnostics>
   updatedAt: number
 }
 
@@ -362,9 +385,224 @@ function singleLine(value: string | undefined, max = 400): string {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
 }
 
+const REMOTE_URL_RE = /^(?:https?:|\/\/)/i
+const VISUAL_CONTENT_TAGS = new Set(['svg', 'canvas', 'img', 'video', 'audio', 'iframe', 'input', 'textarea', 'select', 'hr', 'table'])
+const NON_CONTENT_TAGS = new Set(['script', 'style', 'template', 'link', 'meta', 'title', 'noscript'])
+
+function dedupeBounded(items: Iterable<string>, limit = 12, maxLen = 240): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of items) {
+    const clean = singleLine(raw, maxLen)
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+export function hasDiagnosticIssues(diag?: DesignFrameDiagnostics): boolean {
+  if (!diag) return false
+  return Boolean(
+    diag.errors?.length
+    || diag.cspViolations?.length
+    || diag.missingAssets?.length
+    || diag.externalResources?.length
+    || diag.warnings?.length
+    || diag.emptyRender,
+  )
+}
+
+export function mergeFrameDiagnostics(
+  base?: DesignFrameDiagnostics,
+  live?: DesignFrameDiagnostics,
+): DesignFrameDiagnostics | undefined {
+  if (!base && !live) return undefined
+  const errors = dedupeBounded([...(base?.errors ?? []), ...(live?.errors ?? [])])
+  const cspViolations = dedupeBounded([...(base?.cspViolations ?? []), ...(live?.cspViolations ?? [])])
+  const missingAssets = dedupeBounded([...(base?.missingAssets ?? []), ...(live?.missingAssets ?? [])])
+  const externalResources = dedupeBounded([...(base?.externalResources ?? []), ...(live?.externalResources ?? [])])
+  const warnings = dedupeBounded([...(base?.warnings ?? []), ...(live?.warnings ?? [])])
+  const emptyRender = live?.emptyRender ?? base?.emptyRender
+  const scrollWidth = live?.scrollWidth ?? base?.scrollWidth
+  const scrollHeight = live?.scrollHeight ?? base?.scrollHeight
+  const viewportWidth = live?.viewportWidth ?? base?.viewportWidth
+  const viewportHeight = live?.viewportHeight ?? base?.viewportHeight
+  const updatedAt = live?.updatedAt ?? base?.updatedAt
+  const merged: DesignFrameDiagnostics = {
+    ...(errors.length ? { errors } : {}),
+    ...(cspViolations.length ? { cspViolations } : {}),
+    ...(missingAssets.length ? { missingAssets } : {}),
+    ...(externalResources.length ? { externalResources } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(emptyRender ? { emptyRender: true } : {}),
+    ...(scrollWidth !== undefined ? { scrollWidth } : {}),
+    ...(scrollHeight !== undefined ? { scrollHeight } : {}),
+    ...(viewportWidth !== undefined ? { viewportWidth } : {}),
+    ...(viewportHeight !== undefined ? { viewportHeight } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+  return Object.keys(merged).length ? merged : undefined
+}
+
+/**
+ * Pure static preflight for a Design artboard HTML document against the offline sandbox rules.
+ * Catches missing relative assets, blocked remote CDN URLs, missing artboard dimensions,
+ * opaque-origin storage/network APIs, and empty script-only bodies before rendering.
+ */
+export function inspectDesignHtml(
+  html: string,
+  baseFile: string,
+  availableAssets?: ReadonlySet<string> | Record<string, unknown>,
+): DesignFrameDiagnostics {
+  const parsed = parseHtmlSource(html)
+  const meta = extractArtboardMeta(html)
+  const missingAssets: string[] = []
+  const externalResources: string[] = []
+  const warnings: string[] = []
+
+  if (availableAssets) {
+    const hasAsset = availableAssets instanceof Set
+      ? (key: string) => availableAssets.has(key)
+      : (key: string) => Object.prototype.hasOwnProperty.call(availableAssets, key)
+    for (const rel of collectRelativeAssets(html, baseFile)) {
+      if (!hasAsset(rel)) missingAssets.push(rel)
+    }
+  }
+
+  let hasExecutableScripts = false
+  let scriptCode = ''
+
+  for (const node of parsed.nodes) {
+    if (node.tag === 'script') {
+      const typeAttr = node.attrs.find((a) => a.name === 'type')?.value
+      if (!isExecutableScriptType(typeAttr)) continue
+      hasExecutableScripts = true
+      const srcAttr = node.attrs.find((a) => a.name === 'src')
+      if (srcAttr && REMOTE_URL_RE.test(srcAttr.value.trim())) {
+        externalResources.push(`script: ${srcAttr.value.trim()}`)
+      }
+      if (!srcAttr && node.closeStart !== undefined) {
+        scriptCode += `\n${html.slice(node.openEnd, node.closeStart)}`
+      }
+      continue
+    }
+    if (node.tag === 'style' && node.closeStart !== undefined) {
+      const css = html.slice(node.openEnd, node.closeStart)
+      for (const url of extractCssUrls(css)) {
+        if (REMOTE_URL_RE.test(url)) externalResources.push(`css: ${url}`)
+      }
+      continue
+    }
+    for (const attr of node.attrs) {
+      if ((attr.name === 'src' || attr.name === 'poster' || attr.name === 'xlink:href') && REMOTE_URL_RE.test(attr.value.trim())) {
+        externalResources.push(`${node.tag}: ${attr.value.trim()}`)
+      } else if (attr.name === 'href' && node.tag === 'link' && REMOTE_URL_RE.test(attr.value.trim())) {
+        const rel = node.attrs.find((a) => a.name === 'rel')?.value.toLowerCase() ?? ''
+        if (!rel || rel.includes('stylesheet') || rel.includes('icon') || rel.includes('preload')) {
+          externalResources.push(`link: ${attr.value.trim()}`)
+        }
+      } else if (attr.name === 'style' && attr.value.includes('url(')) {
+        for (const url of extractCssUrls(attr.value)) {
+          if (REMOTE_URL_RE.test(url)) externalResources.push(`style: ${url}`)
+        }
+      }
+    }
+  }
+
+  if (!meta.width || !meta.height) {
+    warnings.push('Missing <meta name="apex-artboard" content="WxH" data-label="Label"> dimensions.')
+  }
+
+  if (hasExecutableScripts) {
+    if (/\b(?:localStorage|sessionStorage)\b/.test(scriptCode) || /\bdocument\.cookie\b/.test(scriptCode)) {
+      warnings.push('Script references localStorage/sessionStorage/document.cookie, which throw SecurityError inside the opaque sandbox iframe.')
+    }
+    if (/\bfetch\s*\(|\bnew\s+XMLHttpRequest\b|\bnew\s+WebSocket\b|\bnew\s+EventSource\b/.test(scriptCode)) {
+      warnings.push('Script references network APIs (fetch/XHR/WebSocket), which are blocked by connect-src \'none\' in the offline Design sandbox.')
+    }
+    if (/\bnew\s+(?:Shared)?Worker\b/.test(scriptCode)) {
+      warnings.push('Script references Web Workers, which are blocked by worker-src \'none\' in the Design sandbox.')
+    }
+    const bodyNode = parsed.nodes.find((n) => n.tag === 'body')
+    if (bodyNode && bodyNode.closeStart !== undefined) {
+      let hasStaticVisual = false
+      for (const node of parsed.nodes) {
+        if (node.start <= bodyNode.openEnd || node.end > bodyNode.closeStart) continue
+        if (VISUAL_CONTENT_TAGS.has(node.tag)) {
+          hasStaticVisual = true
+          break
+        }
+      }
+      if (!hasStaticVisual) {
+        // Strip non-content raw tags inside body to see if there is visible static text
+        const bodyInner = html
+          .slice(bodyNode.openEnd, bodyNode.closeStart)
+          .replace(/<(script|style|template|noscript)\b[\s\S]*?<\/\1\s*>/gi, '')
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<[^>]+>/g, '')
+          .trim()
+        if (!bodyInner) {
+          warnings.push('Initial <body> has no static HTML content and relies entirely on scripts to render; include complete default markup so the artboard never appears blank.')
+        }
+      }
+    }
+  }
+
+  // Flag empty static body when there are no scripts either
+  if (!hasExecutableScripts) {
+    const bodyNode = parsed.nodes.find((n) => n.tag === 'body')
+    if (bodyNode && bodyNode.closeStart !== undefined) {
+      let hasVisual = false
+      for (const node of parsed.nodes) {
+        if (node.start <= bodyNode.openEnd || node.end > bodyNode.closeStart) continue
+        if (VISUAL_CONTENT_TAGS.has(node.tag) || (!NON_CONTENT_TAGS.has(node.tag) && node.children.length === 0 && node.closeStart !== undefined && html.slice(node.openEnd, node.closeStart).trim().length > 0)) {
+          hasVisual = true
+          break
+        }
+      }
+      if (!hasVisual) {
+        const bodyText = html.slice(bodyNode.openEnd, bodyNode.closeStart).replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').trim()
+        if (!bodyText) warnings.push('Artboard <body> appears empty.')
+      }
+    }
+  }
+
+  return {
+    ...(missingAssets.length ? { missingAssets: dedupeBounded(missingAssets) } : {}),
+    ...(externalResources.length ? { externalResources: dedupeBounded(externalResources) } : {}),
+    ...(warnings.length ? { warnings: dedupeBounded(warnings) } : {}),
+  }
+}
+
+export function formatFrameDiagnosticsLines(file: string, diag: DesignFrameDiagnostics): string[] {
+  const lines: string[] = []
+  if (diag.emptyRender) {
+    lines.push(`  - ${file}: EMPTY RENDER (no visible text or media rendered in frame)`)
+  }
+  for (const err of diag.errors ?? []) {
+    lines.push(`  - ${file}: JS error: ${singleLine(err, 240)}`)
+  }
+  for (const csp of diag.cspViolations ?? []) {
+    lines.push(`  - ${file}: CSP blocked: ${singleLine(csp, 240)}`)
+  }
+  if (diag.missingAssets?.length) {
+    lines.push(`  - ${file}: Missing relative asset(s): ${diag.missingAssets.join(', ')}`)
+  }
+  if (diag.externalResources?.length) {
+    lines.push(`  - ${file}: Blocked external resource(s) (offline sandbox): ${diag.externalResources.join(', ')}`)
+  }
+  for (const warn of diag.warnings ?? []) {
+    lines.push(`  - ${file}: Warning: ${singleLine(warn, 240)}`)
+  }
+  return lines
+}
+
 export function formatDesignStatus(
   state: DesignState,
   workspaceInfo?: DesignWorkspaceInfo,
+  staticDiagnostics?: Record<string, DesignFrameDiagnostics>,
 ): string {
   if (!state.open && !workspaceInfo) {
     return 'Design view is currently closed. Call design({ action: "list" }) to see workspaces.'
@@ -387,6 +625,23 @@ export function formatDesignStatus(
   } else if (state.workspace) {
     lines.push(`Workspace: ${state.workspace}`)
     if (state.workspacePath) lines.push(`Directory: ${state.workspacePath}`)
+  }
+
+  const diagFiles = new Set<string>([
+    ...Object.keys(staticDiagnostics ?? {}),
+    ...Object.keys(state.frameDiagnostics ?? {}),
+  ])
+  const diagLines: string[] = []
+  for (const file of diagFiles) {
+    const merged = mergeFrameDiagnostics(staticDiagnostics?.[file], state.frameDiagnostics?.[file])
+    if (merged && hasDiagnosticIssues(merged)) {
+      diagLines.push(...formatFrameDiagnosticsLines(file, merged))
+    }
+  }
+  if (diagLines.length) {
+    lines.push('')
+    lines.push('Render diagnostics (fix before presenting to user):')
+    lines.push(...diagLines)
   }
 
   if (state.selection) {

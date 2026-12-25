@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { BrowserWindow, session } from 'electron'
-import type { DesignExportFormat, DesignExportResult } from 'apex-core/design'
+import {
+  hasDiagnosticIssues,
+  inspectDesignHtml,
+  mergeFrameDiagnostics,
+  type DesignExportFormat,
+  type DesignExportResult,
+  type DesignFrameDiagnostics,
+} from 'apex-core/design'
 import type { DesignStoreService } from './store'
 
 const EXPORT_TIMEOUT_MS = 15_000
@@ -39,6 +46,8 @@ export async function renderDesignExport(
     throw new Error(`Exporting "${opts.file}" is only supported for HTML artboards.`)
   }
 
+  const bundle = store.readBundle(opts.cwd, opts.workspace, opts.file)
+  const staticDiag = inspectDesignHtml(bundle.html, bundle.file, bundle.assets)
   const standalone = store.buildStandaloneHtml(opts.cwd, opts.workspace, opts.file)
   const stem = basename(opts.file, extname(opts.file))
 
@@ -47,12 +56,20 @@ export async function renderDesignExport(
     const outputPath = opts.targetPath
       ? (writeFileSync(opts.targetPath, bytes), opts.targetPath)
       : store.writeExportBytes(opts.cwd, opts.workspace, `${stem}-standalone.html`, bytes)
-    return { format: 'html', file: opts.file, outputPath, bytes: bytes.length }
+    return {
+      format: 'html',
+      file: opts.file,
+      outputPath,
+      bytes: bytes.length,
+      ...(hasDiagnosticIssues(staticDiag) ? { diagnostics: staticDiag } : {}),
+    }
   }
 
   const width = Math.max(200, Math.min(4096, Math.round(frame.width)))
   const height = Math.max(200, Math.min(4096, Math.round(frame.height)))
   const scale = opts.scale === 1 ? 1 : 2
+  const blockedUrls: string[] = []
+  const consoleErrors: string[] = []
 
   // Ephemeral isolated partition with all external network traffic, downloads, and permissions blocked.
   const partition = `apex-design-export-${randomUUID()}`
@@ -66,6 +83,7 @@ export async function renderDesignExport(
       details.url.startsWith('data:')
       || details.url.startsWith('blob:')
       || details.url === 'about:blank'
+    if (!allowed && blockedUrls.length < 12) blockedUrls.push(details.url.slice(0, 200))
     callback({ cancel: !allowed })
   })
 
@@ -90,13 +108,40 @@ export async function renderDesignExport(
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== dataUrl) event.preventDefault()
   })
+  win.webContents.on('console-message', (_event, level, message) => {
+    if (level >= 3 && consoleErrors.length < 10) consoleErrors.push(message.slice(0, 240))
+  })
 
-  const renderTask = async (): Promise<Buffer> => {
+  const renderTask = async (): Promise<{ bytes: Buffer; runtimeDiag: DesignFrameDiagnostics }> => {
     await win.loadURL(dataUrl)
     await win.webContents.executeJavaScript(
       'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))',
       true,
     )
+    const probe = await win.webContents.executeJavaScript(
+      `(() => {
+        const text = (document.body?.innerText || document.body?.textContent || '').trim();
+        const hasVisual = Boolean(document.body?.querySelector('svg, canvas, img, video, audio, input, textarea, select, hr, table'));
+        return {
+          emptyRender: text.length === 0 && !hasVisual,
+          scrollWidth: document.documentElement?.scrollWidth ?? 0,
+          scrollHeight: document.documentElement?.scrollHeight ?? 0,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+        };
+      })()`,
+      true,
+    ) as { emptyRender?: boolean; scrollWidth?: number; scrollHeight?: number; viewportWidth?: number; viewportHeight?: number }
+
+    const runtimeDiag: DesignFrameDiagnostics = {
+      ...(consoleErrors.length ? { errors: consoleErrors } : {}),
+      ...(blockedUrls.length ? { externalResources: blockedUrls.map((u) => `blocked: ${u}`) } : {}),
+      ...(probe.emptyRender ? { emptyRender: true } : {}),
+      scrollWidth: probe.scrollWidth,
+      scrollHeight: probe.scrollHeight,
+      viewportWidth: probe.viewportWidth,
+      viewportHeight: probe.viewportHeight,
+    }
 
     if (opts.format === 'png') {
       if (scale !== 1) {
@@ -114,25 +159,33 @@ export async function renderDesignExport(
         )
       }
       const image = await win.webContents.capturePage({ x: 0, y: 0, width, height })
-      return image.toPNG()
+      return { bytes: image.toPNG(), runtimeDiag }
     }
-    return win.webContents.printToPDF({
+    const pdf = await win.webContents.printToPDF({
       printBackground: true,
       preferCSSPageSize: false,
       pageSize: { width: width / 96, height: height / 96 },
       margins: { top: 0, bottom: 0, left: 0, right: 0 },
     })
+    return { bytes: pdf, runtimeDiag }
   }
 
   try {
-    const bytes = await withDeadline(renderTask(), EXPORT_TIMEOUT_MS, () => {
+    const { bytes, runtimeDiag } = await withDeadline(renderTask(), EXPORT_TIMEOUT_MS, () => {
       if (!win.isDestroyed()) win.destroy()
     })
+    const diagnostics = mergeFrameDiagnostics(staticDiag, runtimeDiag)
     const ext = opts.format === 'png' ? 'png' : 'pdf'
     const outputPath = opts.targetPath
       ? (writeFileSync(opts.targetPath, bytes), opts.targetPath)
       : store.writeExportBytes(opts.cwd, opts.workspace, `${stem}.${ext}`, bytes)
-    return { format: opts.format, file: opts.file, outputPath, bytes: bytes.length }
+    return {
+      format: opts.format,
+      file: opts.file,
+      outputPath,
+      bytes: bytes.length,
+      ...(diagnostics && hasDiagnosticIssues(diagnostics) ? { diagnostics } : {}),
+    }
   } finally {
     if (!win.isDestroyed()) win.destroy()
     try {

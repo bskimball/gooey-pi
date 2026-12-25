@@ -18,6 +18,7 @@ export type {
   DesignBundle,
   DesignExportFormat,
   DesignExportResult,
+  DesignFrameDiagnostics,
   DesignFrameKind,
   DesignFrameLayout,
   DesignPin,

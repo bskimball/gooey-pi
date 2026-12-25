@@ -51,7 +51,7 @@ export function buildNativeOrchestrationInstructions(
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
   const bundledSkillGuidance = formatBundledSkillGuidance(options?.bundledSkills, Boolean(options?.isSubagent))
   if (options?.isSubagent) {
-    return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, write HTML files and relative assets inside .apex/designs/<slug>/. Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
+    return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, read the design-tab skill and write self-contained offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, complete static first-paint, no external URLs/CDN/fetch/storage) + relative assets inside .apex/designs/<slug>/, then verify with apex_design_export(format:"png"). Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
   return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
@@ -59,7 +59,7 @@ First call apex_orchestrator_capabilities once/thread. Use live keys only, no su
 ${engine === 'antigravity-acp' ? 'Blocking waits cap at 150s. For multi-minute sub-agents or parallel work, prefer' : 'Parallel:'} wait: false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel: apex_task_cancel.
 Drive tasks to resolution and recover stalled subagents. Verify UI/editor fixes via live browser or dev:inspect. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
-apex_design_list: .apex/designs/<slug>/ HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens) + relative assets. apex_design_open, apex_design_status, apex_design_clear_pins, apex_design_export (HTML/PNG/PDF), apex_design_close.
+apex_design_list: .apex/designs/<slug>/ offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, static first-paint, no external URLs/fetch/storage) + local assets. Read design-tab skill; verify diagnostics + PNG export; note Preview mode (R). apex_design_open, apex_design_status, apex_design_clear_pins, apex_design_export, apex_design_close.
 ${nativeComputerUse ? '' : 'Browser/Preview: apex_browser_*. '}VS Code: apex_editor_*. apex_terminal_read. apex_desktop_ui_get, apex_desktop_ui_set.`
 }
 

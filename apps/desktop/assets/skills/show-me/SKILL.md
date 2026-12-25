@@ -117,7 +117,7 @@ function expandSkill(command: string): string {
 ```
 
 - For a visual UI, layout, state comparison, or concept too dense for Mermaid, write one focused HTML file — a diagram, an infographic, or a short slide deck, whichever fits the point. Match the product's colors, type, spacing, and components; use real labels and data; support desktop and mobile.
-  - Inside Apex, write the HTML artboard (with `<meta name="apex-artboard" content="WxH" data-label="Label">` and `:root` design tokens) plus any relative assets inside `.apex/designs/show-me-{description}/`, then open it in the Design tab via `apex_design_open` (which also enables pan/zoom, pins, and PNG/PDF export via `apex_design_export`).
+  - Inside Apex, follow the `design-tab` skill: write self-contained offline HTML (with `<meta name="apex-artboard" content="WxH" data-label="Label">`, `:root` design tokens, complete static first-paint markup, and no external CDN URLs/fetch/storage) plus any relative assets inside `.apex/designs/show-me-{description}/`, open it with workspace-relative filenames via `apex_design_open`, check `open`/`status` render diagnostics, and visually verify `apex_design_export` (`format: "png"`, `scale: 1`) before presenting. Remind the user to switch to **Preview** mode (`R`) if the artboard has interactive controls.
   - Outside Apex (or if the Design tab is unavailable), open the HTML file with the OS opener (`open` on macOS, `Start-Process` on Windows, `xdg-open` on Linux).
 
 ### Guidance

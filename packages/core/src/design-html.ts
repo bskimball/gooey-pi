@@ -71,6 +71,27 @@ const VOID_TAGS = new Set([
 
 const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title'])
 
+const EXECUTABLE_SCRIPT_TYPES = new Set([
+  '',
+  'module',
+  'text/javascript',
+  'application/javascript',
+  'text/ecmascript',
+  'application/ecmascript',
+  'application/x-javascript',
+  'text/javascript1.0',
+  'text/javascript1.1',
+  'text/javascript1.2',
+  'text/javascript1.3',
+  'text/javascript1.4',
+  'text/javascript1.5',
+])
+
+export function isExecutableScriptType(typeAttr: string | undefined): boolean {
+  const mime = (typeAttr ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? ''
+  return EXECUTABLE_SCRIPT_TYPES.has(mime)
+}
+
 function computeLineOffsets(src: string): number[] {
   const offsets = [0]
   for (let i = 0; i < src.length; i += 1) {
@@ -390,6 +411,10 @@ export function extractCssUrls(css: string): string[] {
   while ((m = re.exec(css))) {
     if (m[2]) urls.push(m[2].trim())
   }
+  const importRe = /@import\s+(?:url\(\s*)?(['"])([^'"]+)\1/gi
+  while ((m = importRe.exec(css))) {
+    if (m[2]) urls.push(m[2].trim())
+  }
   return urls
 }
 
@@ -474,6 +499,8 @@ export function instrumentHtml(
 
   for (const node of parsed.nodes) {
     if (node.tag === 'script') {
+      const typeAttr = node.attrs.find((a) => a.name === 'type')?.value
+      if (!isExecutableScriptType(typeAttr)) continue
       hasScripts = true
       const srcAttr = node.attrs.find((a) => a.name === 'src')
       const isRemote = Boolean(srcAttr && /^(?:https?:|\/\/)/i.test(srcAttr.value.trim()))

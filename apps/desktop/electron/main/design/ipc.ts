@@ -6,6 +6,7 @@ import {
   isDesignPreset,
   MAX_DESIGN_PINS,
   type DesignExportFormat,
+  type DesignFrameDiagnostics,
   type DesignFrameLayout,
   type DesignPin,
   type DesignPreset,
@@ -105,6 +106,53 @@ function sanitizeReportedState(raw: unknown): DesignState {
     }
   }
 
+  const boundedStrings = (rawList: unknown): string[] | undefined => {
+    if (!Array.isArray(rawList)) return undefined
+    const out = rawList
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, 12)
+      .map((item) => item.trim().slice(0, 240))
+    return out.length ? out : undefined
+  }
+  const boundedDim = (val: unknown): number | undefined =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.min(32_768, Math.round(val))) : undefined
+
+  let frameDiagnostics: Record<string, DesignFrameDiagnostics> | undefined
+  if (rec.frameDiagnostics && typeof rec.frameDiagnostics === 'object' && !Array.isArray(rec.frameDiagnostics)) {
+    const cleanMap: Record<string, DesignFrameDiagnostics> = {}
+    for (const [rawFile, rawDiag] of Object.entries(rec.frameDiagnostics as Record<string, unknown>).slice(0, 40)) {
+      const file = cleanDesignFile(rawFile)
+      if (!file || !rawDiag || typeof rawDiag !== 'object' || Array.isArray(rawDiag)) continue
+      const d = rawDiag as Record<string, unknown>
+      const errors = boundedStrings(d.errors)
+      const cspViolations = boundedStrings(d.cspViolations)
+      const missingAssets = boundedStrings(d.missingAssets)
+      const externalResources = boundedStrings(d.externalResources)
+      const warnings = boundedStrings(d.warnings)
+      const emptyRender = d.emptyRender === true ? true : undefined
+      const scrollWidth = boundedDim(d.scrollWidth)
+      const scrollHeight = boundedDim(d.scrollHeight)
+      const viewportWidth = boundedDim(d.viewportWidth)
+      const viewportHeight = boundedDim(d.viewportHeight)
+      const updatedAt = typeof d.updatedAt === 'number' && Number.isFinite(d.updatedAt) ? d.updatedAt : undefined
+      const entry: DesignFrameDiagnostics = {
+        ...(errors ? { errors } : {}),
+        ...(cspViolations ? { cspViolations } : {}),
+        ...(missingAssets ? { missingAssets } : {}),
+        ...(externalResources ? { externalResources } : {}),
+        ...(warnings ? { warnings } : {}),
+        ...(emptyRender ? { emptyRender } : {}),
+        ...(scrollWidth !== undefined ? { scrollWidth } : {}),
+        ...(scrollHeight !== undefined ? { scrollHeight } : {}),
+        ...(viewportWidth !== undefined ? { viewportWidth } : {}),
+        ...(viewportHeight !== undefined ? { viewportHeight } : {}),
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
+      }
+      if (Object.keys(entry).length) cleanMap[file] = entry
+    }
+    if (Object.keys(cleanMap).length) frameDiagnostics = cleanMap
+  }
+
   return {
     open,
     ...(workspace ? { workspace } : {}),
@@ -112,6 +160,7 @@ function sanitizeReportedState(raw: unknown): DesignState {
     ...(activeFile ? { activeFile } : {}),
     ...(selection ? { selection } : {}),
     pins,
+    ...(frameDiagnostics ? { frameDiagnostics } : {}),
     updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : Date.now(),
   }
 }

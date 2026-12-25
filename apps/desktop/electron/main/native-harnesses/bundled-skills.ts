@@ -38,6 +38,14 @@ const BUNDLED_NATIVE_SKILLS: readonly BundledNativeSkillSpec[] = [
     promptSummary: 'Visual diagrams, sketches, or HTML when asked to show/visualize.',
     subagentVisible: false,
   },
+  {
+    id: 'skill:bundled:design-tab',
+    slug: 'design-tab',
+    name: 'design-tab',
+    description: 'Author and verify HTML artboards for the Apex Design tab offline sandbox without rendering errors.',
+    promptSummary: 'Design tab artboard rules (offline sandbox, first-paint HTML, PNG + diagnostics verification).',
+    subagentVisible: true,
+  },
 ]
 
 export function bundledNativeSkillPath(skillsRoot: string, slug: string): string {

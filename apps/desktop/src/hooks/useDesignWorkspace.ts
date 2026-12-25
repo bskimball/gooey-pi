@@ -10,6 +10,7 @@ import type {
   DesignBundle,
   DesignExportFormat,
   DesignExportResult,
+  DesignFrameDiagnostics,
   DesignFrameLayout,
   DesignPin,
   DesignPreset,
@@ -28,6 +29,7 @@ export interface DesignWorkspaceApi {
   imageAssets: Record<string, DesignAssetPayload>
   selection: DesignSelection | null
   pins: DesignPin[]
+  frameDiagnostics?: Record<string, DesignFrameDiagnostics>
   loading: boolean
   error: string | null
   canUndo: boolean
@@ -36,6 +38,7 @@ export interface DesignWorkspaceApi {
   focusSignal: number
   setActiveFile(file: string | null): void
   setSelection(selection: DesignSelection | null): void
+  reportFrameDiagnostics?(file: string, diagnostics: DesignFrameDiagnostics): void
   refreshWorkspaces(): Promise<DesignWorkspaceInfo[]>
   openWorkspace(slug: string, preferredFile?: string): Promise<DesignWorkspaceInfo | null>
   createWorkspace(input?: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }): Promise<DesignWorkspaceInfo | null>
@@ -96,11 +99,15 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const designApi = bridge?.design
 
   const [snapshot, send, actor] = useMachine(designWorkspaceMachine)
-  const { workspaces, root, scope, activeWorkspace, activeFile, bundles, imageAssets, selection, pins, error, sendSignal, focusSignal, history } = snapshot.context
+  const { workspaces, root, scope, activeWorkspace, activeFile, bundles, imageAssets, selection, pins, frameDiagnostics, error, sendSignal, focusSignal, history } = snapshot.context
   const loading = snapshot.matches('loading')
   const current = useCallback(() => actor.getSnapshot().context, [actor])
   const setActiveFile = useCallback((file: string | null) => send({ type: 'SELECT_FILE', file }), [send])
   const setSelection = useCallback((selection: DesignSelection | null) => send({ type: 'SET_SELECTION', selection }), [send])
+  const reportFrameDiagnostics = useCallback(
+    (file: string, diagnostics: DesignFrameDiagnostics) => send({ type: 'SET_FRAME_DIAGNOSTICS', file, diagnostics }),
+    [send],
+  )
   const clearPins = useCallback(
     (ids?: string[]) => {
       send({ type: 'SET_PINS', pins: ids?.length ? current().pins.filter((pin) => !ids.includes(pin.id)) : [] })
@@ -356,6 +363,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         ...(activeFile ? { activeFile } : {}),
         ...(selection ? { selection } : {}),
         pins,
+        ...(Object.keys(frameDiagnostics).length ? { frameDiagnostics } : {}),
         updatedAt: Date.now(),
       }
       lastReport.current = { open: isOpen, slug }
@@ -364,7 +372,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     if (lastReport.current?.open !== isOpen || lastReport.current.slug !== slug) return report()
     const timer = setTimeout(report, 150)
     return () => clearTimeout(timer)
-  }, [designApi, sessionFile, isOpen, slug, workspacePath, activeFile, selection, pins])
+  }, [designApi, sessionFile, isOpen, slug, workspacePath, activeFile, selection, pins, frameDiagnostics])
 
   const createWorkspace = useCallback(
     async (input?: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }) => {
@@ -640,6 +648,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       imageAssets,
       selection,
       pins,
+      frameDiagnostics,
       loading,
       error,
       canUndo,
@@ -648,6 +657,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       focusSignal,
       setActiveFile,
       setSelection,
+      reportFrameDiagnostics,
       refreshWorkspaces,
       openWorkspace,
       createWorkspace,
@@ -682,6 +692,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       imageAssets,
       selection,
       pins,
+      frameDiagnostics,
       loading,
       error,
       canUndo,
@@ -690,6 +701,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       focusSignal,
       setActiveFile,
       setSelection,
+      reportFrameDiagnostics,
       refreshWorkspaces,
       openWorkspace,
       createWorkspace,

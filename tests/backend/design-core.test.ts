@@ -11,8 +11,11 @@ import {
   extractTokens,
   formatDesignStatus,
   getNodeEditableText,
+  hasDiagnosticIssues,
   inlineStandaloneHtml,
+  inspectDesignHtml,
   instrumentHtml,
+  mergeFrameDiagnostics,
   parseHtmlSource,
   patchNodeAttrs,
   patchNodeStyles,
@@ -183,5 +186,60 @@ describe('core design HTML engine', () => {
     expect(status).toContain('Design view: open')
     expect(status).toContain('Pinned annotations (1)')
     expect(blankDesignHtml({ title: 'Test', preset: 'slide' })).toContain('content="1280x720"')
+  })
+
+  it('runs static preflight diagnostics for offline sandbox rules, missing assets, and script-only empty bodies', () => {
+    const brokenHtml = `<!doctype html>
+<html>
+<head>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter" />
+  <link rel="stylesheet" href="./missing.css" />
+  <style>@import "https://cdn.example/reset.css";</style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="application/json" id="seed">{"ok":true}</script>
+  <script>
+    const saved = localStorage.getItem('theme')
+    fetch('/api/data')
+  </script>
+</body>
+</html>`
+    const diag = inspectDesignHtml(brokenHtml, 'index.html', {})
+    expect(hasDiagnosticIssues(diag)).toBe(true)
+    expect(diag.missingAssets).toEqual(['missing.css'])
+    expect(diag.externalResources).toEqual(expect.arrayContaining([
+      'link: https://fonts.googleapis.com/css2?family=Inter',
+      'css: https://cdn.example/reset.css',
+    ]))
+    expect(diag.warnings?.some((w) => w.includes('apex-artboard'))).toBe(true)
+    expect(diag.warnings?.some((w) => w.includes('localStorage'))).toBe(true)
+    expect(diag.warnings?.some((w) => w.includes('connect-src'))).toBe(true)
+    expect(diag.warnings?.some((w) => w.includes('no static HTML content'))).toBe(true)
+
+    // Data-only JSON script does not trigger hasScripts in instrumentHtml
+    const dataOnly = '<!doctype html><html><head><meta name="apex-artboard" content="800x600" data-label="Data"></head><body><h1>Ready</h1><script type="application/json">{"a":1}</script></body></html>'
+    expect(instrumentHtml(dataOnly).hasScripts).toBe(false)
+    expect(hasDiagnosticIssues(inspectDesignHtml(dataOnly, 'index.html', {}))).toBe(false)
+
+    // formatDesignStatus surfaces merged static + live diagnostics
+    const mergedStatus = formatDesignStatus(
+      {
+        open: true,
+        workspace: 'hero',
+        pins: [],
+        frameDiagnostics: {
+          'index.html': { errors: ["SyntaxError: Identifier 'logos' has already been declared"], emptyRender: true },
+        },
+        updatedAt: 1,
+      },
+      undefined,
+      { 'index.html': diag },
+    )
+    expect(mergedStatus).toContain('Render diagnostics')
+    expect(mergedStatus).toContain('EMPTY RENDER')
+    expect(mergedStatus).toContain("Identifier 'logos' has already been declared")
+    expect(mergedStatus).toContain('Missing relative asset(s): missing.css')
+    expect(mergeFrameDiagnostics(diag, { errors: ['Boom'] })?.errors).toEqual(['Boom'])
   })
 })

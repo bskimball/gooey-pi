@@ -49,6 +49,69 @@ export function buildDesignFrameHtml(): string {
 
   const blobCache = new Map();
   const scriptBlobUrls = [];
+  let renderDiag = null;
+  let diagTimer = null;
+
+  const EXEC_SCRIPT_TYPES = new Set([
+    '', 'module', 'text/javascript', 'application/javascript',
+    'text/ecmascript', 'application/ecmascript', 'application/x-javascript',
+  ]);
+  function isExecScript(el) {
+    const raw = (el.getAttribute('type') || '').trim().toLowerCase().split(';')[0].trim();
+    return EXEC_SCRIPT_TYPES.has(raw);
+  }
+  function pushUnique(arr, val, max = 10) {
+    if (!val || arr.length >= max) return false;
+    const s = String(val).replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!s || arr.includes(s)) return false;
+    arr.push(s);
+    return true;
+  }
+  function snapshotDiagnostics() {
+    if (!renderDiag) return null;
+    const d = renderDiag;
+    const bodyText = (document.body.innerText || document.body.textContent || '').trim();
+    const hasVisual = Boolean(document.body.querySelector('svg, canvas, img, video, audio, input, textarea, select, hr, table'));
+    const emptyRender = bodyText.length === 0 && !hasVisual;
+    return {
+      ...(d.errors.length ? { errors: d.errors.slice() } : {}),
+      ...(d.cspViolations.length ? { cspViolations: d.cspViolations.slice() } : {}),
+      ...(d.missingAssets.length ? { missingAssets: d.missingAssets.slice() } : {}),
+      ...(d.externalResources.length ? { externalResources: d.externalResources.slice() } : {}),
+      ...(emptyRender ? { emptyRender: true } : {}),
+      scrollWidth: document.documentElement.scrollWidth,
+      scrollHeight: document.documentElement.scrollHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      updatedAt: Date.now(),
+    };
+  }
+  function scheduleDiagnostics() {
+    if (diagTimer || !currentFile) return;
+    diagTimer = setTimeout(() => {
+      diagTimer = null;
+      const diagnostics = snapshotDiagnostics();
+      if (diagnostics) tell({ type: 'diagnostics', file: currentFile, diagnostics });
+    }, 60);
+  }
+  window.addEventListener('error', (ev) => {
+    if (!renderDiag) return;
+    const loc = ev.lineno ? ' (L' + ev.lineno + (ev.colno ? ':' + ev.colno : '') + ')' : '';
+    const msg = (ev.message || (ev.error && ev.error.message) || 'Uncaught script error') + loc;
+    if (pushUnique(renderDiag.errors, msg)) scheduleDiagnostics();
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    if (!renderDiag) return;
+    const reason = ev.reason;
+    const msg = 'Unhandled rejection: ' + (reason && reason.message ? reason.message : String(reason || 'unknown'));
+    if (pushUnique(renderDiag.errors, msg)) scheduleDiagnostics();
+  });
+  document.addEventListener('securitypolicyviolation', (ev) => {
+    if (!renderDiag) return;
+    const uri = ev.blockedURI || 'inline';
+    const dir = ev.effectiveDirective || ev.violatedDirective || 'csp';
+    if (pushUnique(renderDiag.cspViolations, dir + ' blocked ' + uri)) scheduleDiagnostics();
+  });
 
   function idOf(el) {
     const staticId = el.getAttribute('data-apex-id');
@@ -315,6 +378,7 @@ export function buildDesignFrameHtml(): string {
 
   async function renderDocument(msg) {
     const seq = ++renderSeq;
+    if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
     finishInlineEdit(false);
     currentFile = msg.file || '';
     mode = msg.mode || 'select';
@@ -322,12 +386,23 @@ export function buildDesignFrameHtml(): string {
     pinNodeIds = msg.pinNodeIds || [];
     dynById.clear();
     dynSeq = 0;
+    renderDiag = { errors: [], cspViolations: [], missingAssets: [], externalResources: [] };
 
     while (scriptBlobUrls.length) URL.revokeObjectURL(scriptBlobUrls.pop());
     const urlMap = syncAssets(msg.assets || {});
 
     const parser = new DOMParser();
     const doc = parser.parseFromString(msg.html || '', 'text/html');
+
+    // Preserve <html> attributes (e.g., data-theme, data-layout, class, lang)
+    for (const a of Array.from(document.documentElement.attributes)) {
+      if (a.name === 'data-apex-shell') continue;
+      document.documentElement.removeAttribute(a.name);
+    }
+    for (const a of Array.from(doc.documentElement.attributes)) {
+      if (a.name === 'data-apex-shell') continue;
+      try { document.documentElement.setAttribute(a.name, a.value); } catch {}
+    }
 
     // Clear previous head nodes except shell style
     for (const child of Array.from(document.head.children)) {
@@ -337,19 +412,31 @@ export function buildDesignFrameHtml(): string {
 
     const scriptsToRun = [];
     const externalScripts = [];
+    const isRemoteRef = (ref) => /^(?:https?:|\/\/)/i.test((ref || '').trim());
+    const isRelativeRef = (ref) => {
+      const t = (ref || '').trim();
+      return Boolean(t) && !/^(?:https?:|data:|blob:|mailto:|tel:|#|javascript:|vbscript:|\/\/)/i.test(t) && !t.startsWith('/');
+    };
 
     const rewriteNode = (el) => {
       const tag = el.tagName.toLowerCase();
       if (tag === 'script') {
+        if (!isExecScript(el)) return;
         const src = el.getAttribute('src');
-        if (src && /^(?:https?:|\/\/)/i.test(src.trim())) {
+        if (src && isRemoteRef(src)) {
           externalScripts.push(src.trim());
+          pushUnique(renderDiag.externalResources, 'script: ' + src.trim());
           el.remove();
           return;
         }
         const type = el.getAttribute('type') || '';
         const mapped = src ? resolveAssetUrl(currentFile, src, urlMap) : null;
-        scriptsToRun.push({ src: mapped, code: mapped ? null : (el.textContent || ''), type });
+        if (src && !mapped) {
+          if (isRelativeRef(src)) pushUnique(renderDiag.missingAssets, src.trim());
+          el.remove();
+          return;
+        }
+        scriptsToRun.push({ src: mapped, ref: src || 'inline', code: mapped ? null : (el.textContent || ''), type });
         el.remove();
         return;
       }
@@ -359,7 +446,13 @@ export function buildDesignFrameHtml(): string {
         if (rel.includes('stylesheet')) {
           const mapped = resolveAssetUrl(currentFile, href, urlMap);
           if (mapped) el.setAttribute('href', mapped);
-          else if (/^(?:https?:|\/\/)/i.test(href.trim())) { el.remove(); return; }
+          else if (isRemoteRef(href)) {
+            pushUnique(renderDiag.externalResources, 'stylesheet: ' + href.trim());
+            el.remove();
+            return;
+          } else if (isRelativeRef(href)) {
+            pushUnique(renderDiag.missingAssets, href.trim());
+          }
         }
       }
       if (tag === 'style' && el.textContent) {
@@ -370,6 +463,8 @@ export function buildDesignFrameHtml(): string {
         if (val) {
           const mapped = resolveAssetUrl(currentFile, val, urlMap);
           if (mapped) el.setAttribute(attrName, mapped);
+          else if (isRemoteRef(val)) pushUnique(renderDiag.externalResources, tag + ': ' + val.trim());
+          else if (isRelativeRef(val)) pushUnique(renderDiag.missingAssets, val.trim());
         }
       }
       const inlineStyle = el.getAttribute('style');
@@ -381,8 +476,9 @@ export function buildDesignFrameHtml(): string {
 
     for (const child of Array.from(doc.head.children)) {
       const clone = document.importNode(child, true);
+      const keepInDom = !(clone.tagName.toLowerCase() === 'script' && isExecScript(clone));
       rewriteNode(clone);
-      if (clone.parentNode === null && clone.tagName.toLowerCase() !== 'script') {
+      if (clone.parentNode === null && keepInDom) {
         document.head.appendChild(clone);
       }
     }
@@ -393,8 +489,9 @@ export function buildDesignFrameHtml(): string {
     document.body.innerHTML = '';
     for (const child of Array.from(doc.body.childNodes)) {
       const clone = document.importNode(child, true);
+      const keepInDom = !(clone instanceof Element && clone.tagName.toLowerCase() === 'script' && isExecScript(clone));
       if (clone instanceof Element) rewriteNode(clone);
-      if (!(clone instanceof Element && clone.tagName.toLowerCase() === 'script')) {
+      if (keepInDom) {
         document.body.appendChild(clone);
       }
     }
@@ -415,21 +512,30 @@ export function buildDesignFrameHtml(): string {
       }
       await new Promise((res) => {
         el.onload = res;
-        el.onerror = res;
+        el.onerror = () => {
+          pushUnique(renderDiag.errors, 'Failed to load script: ' + s.ref);
+          res();
+        };
         document.body.appendChild(el);
       });
     }
 
     if (seq !== renderSeq) return;
+    if (scriptsToRun.length > 0) {
+      try { document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true })); } catch {}
+      try { window.dispatchEvent(new Event('load')); } catch {}
+    }
     requestAnimationFrame(() => {
       if (seq !== renderSeq) return;
       const curEl = findEl(selectedId);
       const curRect = curEl ? rectOf(curEl) : null;
+      const diagnostics = snapshotDiagnostics();
       tell({
         type: 'rendered',
         file: currentFile,
         hasScripts: scriptsToRun.length > 0,
         externalScripts,
+        diagnostics,
         scrollWidth: document.documentElement.scrollWidth,
         scrollHeight: document.documentElement.scrollHeight,
         selected: curEl && curRect ? { nodeId: selectedId, rect: curRect, label: labelOf(curEl, curRect), dynamic: String(selectedId || '').startsWith('dyn') } : null,

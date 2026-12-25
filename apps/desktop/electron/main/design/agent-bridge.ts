@@ -3,6 +3,8 @@ import {
   cleanDesignFile,
   cleanWorkspaceSlug,
   formatDesignStatus,
+  formatFrameDiagnosticsLines,
+  hasDiagnosticIssues,
   isDesignPreset,
   type DesignBridgeEvent,
   type DesignExportFormat,
@@ -75,6 +77,7 @@ export class DesignBridge extends CapabilityBridge {
       ...(state.activeFile ? { activeFile: state.activeFile } : {}),
       ...(state.selection ? { selection: state.selection } : {}),
       pins: Array.isArray(state.pins) ? state.pins : [],
+      ...(state.frameDiagnostics && Object.keys(state.frameDiagnostics).length ? { frameDiagnostics: state.frameDiagnostics } : {}),
       updatedAt: typeof state.updatedAt === 'number' ? state.updatedAt : Date.now(),
     }
     this.stateBySession.set(sessionFile, cleanState)
@@ -129,10 +132,12 @@ export class DesignBridge extends CapabilityBridge {
     if (action === 'status') {
       const state = this.stateFor(sessionFile)
       const wsInfo = state.workspace ? (store.readWorkspace(cwd, state.workspace) ?? undefined) : undefined
+      const staticDiagnostics = wsInfo ? store.preflightWorkspace(cwd, wsInfo.slug) : undefined
       return {
-        text: formatDesignStatus(state, wsInfo),
+        text: formatDesignStatus(state, wsInfo, staticDiagnostics),
         state,
         ...(wsInfo ? { workspace: wsInfo } : {}),
+        ...(staticDiagnostics && Object.keys(staticDiagnostics).length ? { diagnostics: staticDiagnostics } : {}),
       }
     }
 
@@ -145,10 +150,21 @@ export class DesignBridge extends CapabilityBridge {
       if (!slug) throw new TypeError(`Invalid workspace slug: "${rawSlug}"`)
       const preset: DesignPreset | undefined = isDesignPreset(params.preset) ? params.preset : undefined
 
+      // Strip accidental `.apex/designs/<slug>/` prefix when agents pass project-relative paths.
+      const normalizeFileForSlug = (raw: string): string | undefined => {
+        const clean = cleanDesignFile(raw)
+        if (!clean) return undefined
+        const prefix = `.apex/designs/${slug}/`
+        if (clean.toLowerCase().startsWith(prefix)) {
+          return cleanDesignFile(clean.slice(prefix.length))
+        }
+        return clean
+      }
+
       let ws = store.readWorkspace(cwd, slug)
       const wantedSet = new Set<string>()
       if (typeof params.file === 'string' && params.file.trim()) {
-        const clean = cleanDesignFile(params.file)
+        const clean = normalizeFileForSlug(params.file)
         if (!clean) throw new TypeError(`Invalid file path: "${params.file}"`)
         wantedSet.add(clean)
       }
@@ -156,25 +172,30 @@ export class DesignBridge extends CapabilityBridge {
         if (params.files.length > 100) throw new TypeError('files must contain at most 100 entries')
         for (const item of params.files) {
           if (typeof item !== 'string') continue
-          const clean = cleanDesignFile(item)
+          const clean = normalizeFileForSlug(item)
           if (clean) wantedSet.add(clean)
         }
       }
       const wantedFiles = [...wantedSet]
+      const requestedName = typeof params.name === 'string' && params.name.trim() ? params.name.trim() : undefined
 
       if (!ws) {
         ws = store.createWorkspace(cwd, {
           slug,
-          name: typeof params.name === 'string' && params.name.trim() ? params.name.trim() : slug,
+          name: requestedName || slug,
           preset,
           blank: wantedFiles.length === 0,
         })
+      } else if (requestedName && requestedName !== ws.name) {
+        ws = store.renameWorkspace(cwd, ws.slug, requestedName)
       }
       if (wantedFiles.length) {
         ws = store.registerExistingFrames(cwd, ws.slug, wantedFiles, preset)
       }
 
-      const activeFile = wantedFiles[0] ?? ws.frames[0]?.file
+      const registered = new Set(ws.frames.map((f) => f.file))
+      const missingRequested = wantedFiles.filter((f) => !registered.has(f))
+      const activeFile = wantedFiles.find((f) => registered.has(f)) ?? ws.frames[0]?.file
       emitEvent({
         type: 'open',
         ...(cwd ? { cwd } : {}),
@@ -188,12 +209,25 @@ export class DesignBridge extends CapabilityBridge {
         workspace: ws.slug,
         workspacePath: ws.path,
         ...(activeFile ? { activeFile } : {}),
+        ...(state.workspace !== ws.slug ? { selection: undefined, frameDiagnostics: undefined } : {}),
         updatedAt: Date.now(),
       }
       this.reportState(sessionFile, nextState)
+      const staticDiagnostics = store.preflightWorkspace(cwd, ws.slug)
+      const parts = [
+        `Opened design workspace "${ws.slug}" at ${ws.path}`,
+        formatDesignStatus(nextState, ws, staticDiagnostics),
+      ]
+      if (missingRequested.length) {
+        parts.push(
+          `Warning: requested file(s) were not found in ${ws.path}: ${missingRequested.join(', ')}. Pass paths relative to the workspace folder (e.g. "index.html").`,
+        )
+      }
       return {
-        text: `Opened design workspace "${ws.slug}" at ${ws.path}\n${formatDesignStatus(nextState, ws)}`,
+        text: parts.join('\n'),
         workspace: ws,
+        ...(Object.keys(staticDiagnostics).length ? { diagnostics: staticDiagnostics } : {}),
+        ...(missingRequested.length ? { missingFiles: missingRequested } : {}),
       }
     }
 
@@ -216,12 +250,23 @@ export class DesignBridge extends CapabilityBridge {
         ? params.file.trim()
         : (state.activeFile ?? ws.frames.find((f) => f.kind === 'html')?.file)
       if (!rawFile) throw new Error(`No HTML frame found in workspace "${slug}"`)
-      const file = cleanDesignFile(rawFile)
+      const cleanedRaw = cleanDesignFile(rawFile)
+      const prefix = `.apex/designs/${slug}/`
+      const file = cleanedRaw && cleanedRaw.toLowerCase().startsWith(prefix)
+        ? cleanDesignFile(cleanedRaw.slice(prefix.length))
+        : cleanedRaw
       if (!file) throw new TypeError(`Invalid file path: "${rawFile}"`)
       const scale = params.scale === 1 ? 1 : 2
       const result = await renderDesignExport(store, { cwd, workspace: slug, file, format, scale })
+      const lines = [
+        `Exported ${result.file} as ${result.format.toUpperCase()} (${result.bytes} bytes) -> ${result.outputPath}`,
+      ]
+      if (result.diagnostics && hasDiagnosticIssues(result.diagnostics)) {
+        lines.push('Render diagnostics:')
+        lines.push(...formatFrameDiagnosticsLines(result.file, result.diagnostics))
+      }
       return {
-        text: `Exported ${result.file} as ${result.format.toUpperCase()} (${result.bytes} bytes) -> ${result.outputPath}`,
+        text: lines.join('\n'),
         export: result,
       }
     }

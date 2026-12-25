@@ -90,7 +90,7 @@ it('lists orchestration first, exposes live models and rejects scope overrides',
 it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role routing from default instructions and indexes bundled skills for %s', async engine => {
   const skillsRoot = join(cwd, 'apps', 'desktop', 'assets', 'skills')
   const bundledSkills = await resolveEnabledNativeBundledSkills(skillsRoot)
-  expect(bundledSkills.map((skill) => skill.name)).toEqual(['orchestrate', 'oracle', 'show-me'])
+  expect(bundledSkills.map((skill) => skill.name)).toEqual(['orchestrate', 'oracle', 'show-me', 'design-tab'])
 
   const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32', bundledSkills })
   if (engine === 'antigravity-acp') {
@@ -101,7 +101,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
     expect(parent).not.toContain('150s')
     expect(parent).toContain('Use apex_browser_* for web pages, Preview tabs, and shared browser tabs.')
   }
-  expect(Buffer.byteLength(parent)).toBeLessThan(1800)
+  expect(Buffer.byteLength(parent)).toBeLessThan(2000)
   for (const phrase of [
     'Always use apex_delegate_task for sub-agents',
     engine === 'codex-app-server' ? 'never spawn_agent' : 'never invoke_subagent/define_subagent/start_subagent',
@@ -111,6 +111,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
     '- orchestrate:',
     '- oracle:',
     '- show-me:',
+    '- design-tab:',
   ]) expect(parent).toContain(phrase)
   expect(parent).not.toContain('Same model, shared: prefer')
   for (const removed of [
@@ -119,9 +120,11 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   ]) expect(parent).not.toContain(removed)
 
   const subagent = buildNativeOrchestrationInstructions(engine, { isSubagent: true, bundledSkills })
-  expect(subagent).toContain(`- oracle (${join(skillsRoot, 'oracle', 'SKILL.md')}):`)
-  expect(subagent).not.toContain('orchestrate (')
-  expect(subagent).not.toContain('show-me (')
+  expect(subagent).toContain(`Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`)
+  expect(subagent).toContain('- oracle:')
+  expect(subagent).toContain('- design-tab:')
+  expect(subagent).not.toContain('- orchestrate:')
+  expect(subagent).not.toContain('- show-me:')
 
   // Role routing, Oracle review rubric, and show-me visual guide live in the bundled SKILL.md files.
   const orchestrateDoc = readFileSync(join(skillsRoot, 'orchestrate', 'SKILL.md'), 'utf8')
@@ -143,6 +146,10 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   const showMeDoc = readFileSync(join(skillsRoot, 'show-me', 'SKILL.md'), 'utf8')
   expect(showMeDoc).toContain('name: show-me')
   expect(showMeDoc).toContain('apex_design_open')
+  const designTabDoc = readFileSync(join(skillsRoot, 'design-tab', 'SKILL.md'), 'utf8')
+  expect(designTabDoc).toContain('name: design-tab')
+  expect(designTabDoc).toContain('apex_design_export')
+  expect(designTabDoc).toContain('Preview')
 })
 
 it('resolves bundled native skills through SkillPreferencesStore and forwards enabled entries to native sessions', async () => {
@@ -152,6 +159,7 @@ it('resolves bundled native skills through SkillPreferencesStore and forwards en
     { id: 'skill:bundled:orchestrate', name: 'orchestrate', location: 'bundled', kind: 'skill' },
     { id: 'skill:bundled:oracle', name: 'oracle', location: 'bundled', kind: 'skill' },
     { id: 'skill:bundled:show-me', name: 'show-me', location: 'bundled', kind: 'skill' },
+    { id: 'skill:bundled:design-tab', name: 'design-tab', location: 'bundled', kind: 'skill' },
   ])
 
   const tempDir = mkdtempSync(join(tmpdir(), 'apex-bundled-skills-'))
@@ -160,7 +168,7 @@ it('resolves bundled native skills through SkillPreferencesStore and forwards en
   await prefs.setEnabled({ skillId: 'skill:bundled:orchestrate', scope: 'user', enabled: false })
 
   const enabled = await resolveEnabledNativeBundledSkills(skillsRoot, prefs, cwd)
-  expect(enabled.map((skill) => skill.name)).toEqual(['oracle', 'show-me'])
+  expect(enabled.map((skill) => skill.name)).toEqual(['oracle', 'show-me', 'design-tab'])
 
   const parent = { runtimeId: 'codex:p', sessionId: 'p', cwd, isStreaming: false }
   const startThread = vi.fn(async (_opts: ThreadOptions) => parent)
@@ -176,7 +184,11 @@ it('resolves bundled native skills through SkillPreferencesStore and forwards en
   expect(instructions).toContain(`Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`)
   expect(instructions).toContain('- oracle:')
   expect(instructions).toContain('- show-me:')
+  expect(instructions).toContain('- design-tab:')
   expect(instructions).not.toContain('- orchestrate:')
+  const subagentInstructions = buildNativeOrchestrationInstructions('codex-app-server', { isSubagent: true, bundledSkills: enabled })
+  expect(subagentInstructions).toContain('- design-tab:')
+  expect(subagentInstructions).toContain('complete static first-paint')
 })
 
 it.each([true, false])('limits PowerShell guidance to Codex Windows sessions (subagent=%s)', isSubagent => {

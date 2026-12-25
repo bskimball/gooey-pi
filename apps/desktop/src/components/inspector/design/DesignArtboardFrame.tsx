@@ -7,6 +7,7 @@ import {
   instrumentHtml,
   type DesignBundle,
   type DesignExportFormat,
+  type DesignFrameDiagnostics,
   type DesignFrameLayout,
   type DesignPin,
   type DesignPreset,
@@ -103,6 +104,7 @@ export interface DesignArtboardFrameProps {
   onCommitResize(nodeId: string, width: string, height: string): void
   onWheelZoom?(deltaY: number, deltaMode: number, clientX: number, clientY: number): void
   onExternalScripts?(scripts: string[]): void
+  onDiagnostics?(diagnostics: DesignFrameDiagnostics): void
   onRenameFrame(): void
   onDuplicateFrame(): void
   onApplyPreset(preset: DesignPreset): void
@@ -131,6 +133,7 @@ export function DesignArtboardFrame({
   onCommitResize,
   onWheelZoom,
   onExternalScripts,
+  onDiagnostics,
   onRenameFrame,
   onDuplicateFrame,
   onApplyPreset,
@@ -150,6 +153,9 @@ export function DesignArtboardFrame({
   const requestedNode = useRef<string | undefined>(undefined)
   const bootstrappedRef = useRef(false)
   const pendingInlineEditRef = useRef<{ file: string; revision: string } | null>(null)
+  const scriptedRenderRef = useRef(false)
+  const renderedSigRef = useRef<string | null>(null)
+  const [iframeKey, setIframeKey] = useState(0)
   const [portReady, setPortReady] = useState(false)
   const [hovered, setHovered] = useState<HoverTarget | null>(null)
   const [selectedRect, setSelectedRect] = useState<{ nodeId: string; rect: DesignRect; label: string; dynamic?: boolean } | null>(null)
@@ -165,6 +171,7 @@ export function DesignArtboardFrame({
     onCommitResize,
     onWheelZoom,
     onExternalScripts,
+    onDiagnostics,
     instrumented,
     mode,
     zoom,
@@ -177,6 +184,7 @@ export function DesignArtboardFrame({
     onCommitResize,
     onWheelZoom,
     onExternalScripts,
+    onDiagnostics,
     instrumented,
     mode,
     zoom,
@@ -224,13 +232,33 @@ export function DesignArtboardFrame({
       }
       if (msg.type === 'rendered') {
         const ext = Array.isArray(msg.externalScripts) ? (msg.externalScripts as string[]) : []
-        callbacksRef.current.onExternalScripts?.(ext)
+        const staticExt = callbacksRef.current.instrumented?.externalScripts ?? []
+        const allExt = [...new Set([...staticExt, ...ext])]
+        callbacksRef.current.onExternalScripts?.(allExt)
+        if (msg.diagnostics && typeof msg.diagnostics === 'object') {
+          const diag = msg.diagnostics as DesignFrameDiagnostics
+          const externalResources = [...new Set([...(diag.externalResources ?? []), ...staticExt.map((s) => `script: ${s}`)])]
+          callbacksRef.current.onDiagnostics?.({
+            ...diag,
+            ...(externalResources.length ? { externalResources } : {}),
+          })
+        }
         if (msg.selected && typeof msg.selected === 'object') {
           setSelectedRect(msg.selected as { nodeId: string; rect: DesignRect; label: string; dynamic?: boolean })
         }
         if (msg.pinRects && typeof msg.pinRects === 'object') {
           setPinRects(msg.pinRects as Record<string, DesignRect>)
         }
+        return
+      }
+      if (msg.type === 'diagnostics' && msg.diagnostics && typeof msg.diagnostics === 'object') {
+        const diag = msg.diagnostics as DesignFrameDiagnostics
+        const staticExt = callbacksRef.current.instrumented?.externalScripts ?? []
+        const externalResources = [...new Set([...(diag.externalResources ?? []), ...staticExt.map((s) => `script: ${s}`)])]
+        callbacksRef.current.onDiagnostics?.({
+          ...diag,
+          ...(externalResources.length ? { externalResources } : {}),
+        })
         return
       }
       if (msg.type === 'hovered') {
@@ -295,6 +323,8 @@ export function DesignArtboardFrame({
   // Attached in useLayoutEffect on ownerWindow so detached popups catch apex-design-booted immediately.
   useLayoutEffect(() => {
     bootstrappedRef.current = false
+    scriptedRenderRef.current = false
+    renderedSigRef.current = null
     if (!frameReady) return
     const onWindowMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current
@@ -310,10 +340,12 @@ export function DesignArtboardFrame({
       portRef.current?.close()
       portRef.current = null
       bootstrappedRef.current = false
+      scriptedRenderRef.current = false
+      renderedSigRef.current = null
       pendingInlineEditRef.current = null
       setPortReady(false)
     }
-  }, [bootstrapIframe, frameReady, ownerWindow])
+  }, [bootstrapIframe, frameReady, iframeKey, ownerWindow])
 
   // Render document into iframe whenever bundle changes or port boots
   const pinNodeIds = useMemo(() => pins.map((p) => p.nodeId).filter((id): id is string => Boolean(id)), [pins])
@@ -322,8 +354,27 @@ export function DesignArtboardFrame({
   const renderState = useRef({ mode, selectedId: activeSelectedId, pinNodeIds })
   renderState.current = { mode, selectedId: activeSelectedId, pinNodeIds }
 
+  const bundleSig = useMemo(() => {
+    if (!bundle) return null
+    const assetKey = Object.keys(bundle.assets)
+      .sort()
+      .map((k) => `${k}:${bundle.assets[k]?.data.length ?? 0}`)
+      .join('|')
+    return `${bundle.revision}#${assetKey}`
+  }, [bundle])
+
   useEffect(() => {
-    if (!portReady || !portRef.current || !instrumented || !bundle) return
+    if (!portReady || !portRef.current || !instrumented || !bundle || !bundleSig) return
+    // Remount the iframe cleanly when reloading a scripted artboard so top-level const/let/class
+    // declarations never collide and previous timers/listeners are discarded with the old realm.
+    if (scriptedRenderRef.current && renderedSigRef.current !== null && renderedSigRef.current !== bundleSig) {
+      scriptedRenderRef.current = false
+      renderedSigRef.current = null
+      setIframeKey((k) => k + 1)
+      return
+    }
+    renderedSigRef.current = bundleSig
+    if (instrumented.hasScripts) scriptedRenderRef.current = true
     portRef.current.postMessage({
       type: 'render',
       file: frame.file,
@@ -331,7 +382,7 @@ export function DesignArtboardFrame({
       assets: bundle.assets,
       ...renderState.current,
     })
-  }, [portReady, instrumented, bundle, frame.file])
+  }, [portReady, instrumented, bundle, bundleSig, frame.file])
 
   useEffect(() => {
     if (!portReady || !portRef.current) return
@@ -597,6 +648,7 @@ export function DesignArtboardFrame({
       <div {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)} style={{ width: frame.width, height: frame.height }}>
         {frameReady ? (
           <iframe
+            key={iframeKey}
             ref={iframeRef}
             title={frame.label || frame.file}
             sandbox="allow-scripts"

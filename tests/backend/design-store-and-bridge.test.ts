@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopUiBridge } from '../../apps/desktop/electron/main/desktop-ui-bridge'
 import { DesignBridge } from '../../apps/desktop/electron/main/design/agent-bridge'
+import { buildDesignFrameHtml } from '../../apps/desktop/electron/main/design/frame-protocol'
 import { DesignConflictError, DesignStoreService, readImageDimensions } from '../../apps/desktop/electron/main/design/store'
 import { applyDesignGuideline, DESIGN_GUIDELINE_SECTION } from '../../apps/desktop/assets/extensions/apex-design'
 import type { DesignBridgeEvent } from '../../packages/core/src/design'
@@ -351,5 +352,60 @@ describe('DesignStoreService & DesignBridge', () => {
     const afterFirst = event.systemPromptOptions.appendSystemPrompt
     applyDesignGuideline(event)
     expect(event.systemPromptOptions.appendSystemPrompt).toBe(afterFirst)
+  })
+
+  it('normalizes workspace-prefixed paths, reports missing files, and surfaces static and live diagnostics', async () => {
+    const projectDir = makeTempDir('apex-design-diag-')
+    const store = new DesignStoreService()
+    const wsDir = join(projectDir, '.apex', 'designs', 'cards')
+    mkdirSync(wsDir, { recursive: true })
+    writeFileSync(
+      join(wsDir, '01-option.html'),
+      `<!doctype html><html><head><meta name="apex-artboard" content="880x788" data-label="Option A"><link rel="stylesheet" href="./missing.css"></head><body><section></section><script>const x = 1</script></body></html>`,
+    )
+    const emitEvent = vi.fn()
+    const bridge = new DesignBridge({ store, emitEvent })
+    const scope = { cwd: projectDir, sessionFile: 'native://codex/diag' }
+
+    const opened = (await bridge.execute(scope, {
+      action: 'open',
+      workspace: 'cards',
+      name: 'Card Options',
+      files: ['.apex/designs/cards/01-option.html', 'does-not-exist.html'],
+    })) as { text: string; workspace: { name: string; frames: Array<{ file: string }> }; missingFiles?: string[]; diagnostics?: Record<string, unknown> }
+
+    expect(opened.workspace.name).toBe('Card Options')
+    expect(opened.workspace.frames.map((f) => f.file)).toEqual(['01-option.html'])
+    expect(opened.missingFiles).toEqual(['does-not-exist.html'])
+    expect(opened.text).toContain('Missing relative asset(s): missing.css')
+    expect(opened.text).toContain('no static HTML content')
+    expect(opened.text).toContain('does-not-exist.html')
+
+    // Resize frame in workspace.json away from <meta> dimensions -> preflight flags mismatch
+    store.updateFrame(projectDir, 'cards', '01-option.html', { width: 390, height: 844 })
+    bridge.reportState(scope.sessionFile, {
+      open: true,
+      workspace: 'cards',
+      activeFile: '01-option.html',
+      pins: [],
+      frameDiagnostics: {
+        '01-option.html': { errors: ['ReferenceError: render is not defined'], cspViolations: ["connect-src blocked https://api.example"] },
+      },
+      updatedAt: Date.now(),
+    })
+    const status = (await bridge.execute(scope, { action: 'status' })) as { text: string }
+    expect(status.text).toContain('390×844 in workspace.json while <meta name="apex-artboard"> declares 880×788')
+    expect(status.text).toContain('ReferenceError: render is not defined')
+    expect(status.text).toContain('CSP blocked: connect-src blocked https://api.example')
+  })
+
+  it('builds a frame shell that preserves html attributes, json scripts, lifecycle events, and diagnostics', () => {
+    const html = buildDesignFrameHtml()
+    expect(html).toContain('document.documentElement.setAttribute')
+    expect(html).toContain('isExecScript')
+    expect(html).toContain("new Event('DOMContentLoaded'")
+    expect(html).toContain("new Event('load')")
+    expect(html).toContain("addEventListener('securitypolicyviolation'")
+    expect(html).toContain('snapshotDiagnostics')
   })
 })

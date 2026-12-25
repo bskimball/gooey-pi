@@ -112,6 +112,16 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   const activeFrame = design.activeWorkspace?.frames.find((frame) => frame.file === activeFile)
   const selection = design.selection?.file === activeFile ? design.selection : null
   const activeBundle = design.activeFile ? design.bundles[design.activeFile] : undefined
+  const activeDiagnostics = design.activeFile ? design.frameDiagnostics?.[design.activeFile] : undefined
+  const activeDiagSummary = (() => {
+    if (activeDiagnostics?.errors?.length) return `Artboard script error: ${activeDiagnostics.errors[0]}`
+    if (activeDiagnostics?.missingAssets?.length) return `Missing local asset in artboard: ${activeDiagnostics.missingAssets[0]}`
+    if (activeDiagnostics?.cspViolations?.length) return `Offline sandbox blocked: ${activeDiagnostics.cspViolations[0]}`
+    if (blockedExternalScripts.length > 0) {
+      return `Blocked ${blockedExternalScripts.length} remote script${blockedExternalScripts.length === 1 ? '' : 's'} for offline sandbox safety (${blockedExternalScripts[0]}).`
+    }
+    return null
+  })()
   const mutateActiveHtml = useCallback(
     (file: string, mutator: (html: string) => string) => {
       const bundle = bundles[file]
@@ -336,9 +346,9 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
           <DesignInputModal key={modal.value} file={modal.context.file} selection={modal.context.selection} close={closeModal} submit={submitModal} />
         )}
       </AnimatePresence>
-      {blockedExternalScripts.length > 0 ? (
+      {activeDiagSummary ? (
         <div {...stylex.props(designStyles.bannerWarning)} role="status">
-          Blocked {blockedExternalScripts.length} remote script{blockedExternalScripts.length === 1 ? '' : 's'} for offline sandbox safety ({blockedExternalScripts[0]}).
+          {activeDiagSummary}
         </div>
       ) : null}
 
@@ -372,6 +382,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             onRequestSend={design.requestSend}
             onDropFiles={(files) => void design.importDroppedFiles(files)}
             onExternalScripts={setBlockedExternalScripts}
+            onFrameDiagnostics={(file, diag) => design.reportFrameDiagnostics?.(file, diag)}
           />
           <div {...stylex.props(designStyles.overlays)}>
             <DesignFloatingHud hasActiveFrame={Boolean(activeFrame)} mode={mode} onMode={setMode} zoom={zoom} canvas={canvasRef} pinCount={design.pins.length} />

@@ -350,11 +350,11 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     const call = design.call?.bind(design)
     if (call) {
       const sessionAction = (action: string) => (args: Record<string, unknown>) => call({ cwd, sessionFile: sessionKey() }, { action, ...args })
-      tools.push(tool('apex_design_status', 'Inspect the Design selection and pins.', noArgs, sessionAction('status'), READ_ONLY))
-      tools.push(tool('apex_design_export', 'Export an HTML artboard.', exportArgs,
+      tools.push(tool('apex_design_status', 'Inspect the Design selection, pins, and live artboard render diagnostics (JS errors, CSP blocks, missing assets, empty render).', noArgs, sessionAction('status'), READ_ONLY))
+      tools.push(tool('apex_design_export', 'Export an HTML artboard offline (html/png/pdf) with render diagnostics. Pass workspace-relative file names and use format="png" to visually verify artboards before presenting them.', exportArgs,
         args => call({ cwd, sessionFile: isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined }, { action: 'export', ...args }), SAFE_ACTION))
       if (!child) {
-        tools.push(tool('apex_design_open', 'Open a Design workspace and register artboards.', openArgs, sessionAction('open'), SAFE_ACTION))
+        tools.push(tool('apex_design_open', 'Open a Design workspace and register artboards. Pass workspace-relative file/files (e.g. "01-option.html"). Returns frame layout and preflight diagnostics.', openArgs, sessionAction('open'), SAFE_ACTION))
         tools.push(tool('apex_design_clear_pins', 'Clear the given Design pins or all pins if omitted.', clearPinsArgs, sessionAction('clear_pins'), SAFE_ACTION))
         tools.push(tool('apex_design_close', 'Close the Design view.', noArgs, sessionAction('close'), SAFE_ACTION))
       }
