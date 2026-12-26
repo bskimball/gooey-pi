@@ -44,17 +44,21 @@ export function buildNativeOrchestrationInstructions(
   },
 ): string {
   const { nativeComputerUse, subagentTools, windowsPowerShell } = NATIVE_ENGINES[engine]
-  const shell = windowsPowerShell && (options?.platform ?? process.platform) === 'win32'
+  const isWin32 = (options?.platform ?? process.platform) === 'win32'
+  const shell = windowsPowerShell && isWin32
     ? 'Windows PowerShell 5.1: avoid &&, || and POSIX flags. Use ; and check $LASTEXITCODE.\n'
+    : ''
+  const agyCommands = engine === 'antigravity-acp'
+    ? `Set NotificationTimeoutSeconds on run_command calls that may background${isWin32 ? '; avoid piping multiline stdin to Windows CLIs (use --base64 or temp files)' : ''}.\n`
     : ''
   const computerUse = nativeComputerUse ? 'Use apex_browser_* for web pages, Preview tabs, and shared browser tabs. For native desktop apps outside the browser, use native Computer Use first; if missing, try apex_mcp_search({"server":"computer-use"}). Never bypass a denial.\n' : ''
   const mcpServerGuidance = formatMcpHubServerGuidance(options?.mcpServers)
   const bundledSkillGuidance = formatBundledSkillGuidance(options?.bundledSkills, Boolean(options?.isSubagent))
   if (options?.isSubagent) {
-    return `${computerUse}${shell}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, read the design-tab skill and write self-contained offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, complete static first-paint, no external URLs/CDN/fetch/storage) + relative assets inside .apex/designs/<slug>/, then verify with apex_design_export(format:"png"). Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
+    return `${computerUse}${shell}${agyCommands}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, read the design-tab skill and write self-contained offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, complete static first-paint, no external URLs/CDN/fetch/storage) + relative assets inside .apex/designs/<slug>/, then verify with apex_design_export(format:"png"). Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
-  return `${computerUse}${shell}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
+  return `${computerUse}${shell}${agyCommands}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
 First call apex_orchestrator_capabilities once/thread. Use live keys only, no substitutions. Args: model, task, role, thinking (live, default medium), isolation (shared/worktree), wait (default true).
 ${engine === 'antigravity-acp' ? 'Blocking waits cap at 150s. For multi-minute sub-agents or parallel work, prefer' : 'Parallel:'} wait: false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel: apex_task_cancel.
 Drive tasks to resolution and recover stalled subagents. Verify UI/editor fixes via live browser or dev:inspect. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}

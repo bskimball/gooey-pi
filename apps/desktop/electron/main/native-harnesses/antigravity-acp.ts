@@ -1,5 +1,19 @@
 import { AntigravityPrediction, predictionInstruction } from './antigravity-prediction'
-import { isContextOverflowError } from './continuity'
+import {
+  DEFAULT_STALLED_TOOL_TIMEOUT_MS,
+  createStalledToolWatchdogState,
+  findWatchableTools,
+  formatPromptTimeoutError,
+  formatStalledToolNudge,
+  formatStalledToolUpdateNote,
+  stepStalledToolWatchdog,
+  type StalledToolWatchdogSnapshot,
+} from './antigravity-watchdog'
+import {
+  PROMPT_TIMEOUT_ERROR_CODE,
+  PromptTimeoutError,
+  isContextOverflowError,
+} from './continuity'
 import { withLoopbackNoProxy } from './child-environment'
 import { workspaceKey } from './session-store'
 import { isRecord } from 'apex-core/validation'
@@ -54,7 +68,7 @@ export interface AntigravityClientOptions {
   executablePath?: string; cwd?: string; clientVersion?: string; autoApprove?: boolean
   deferOverflow?: boolean
   spawner?: AcpProcessSpawner; onEvent?: (envelope: ApexEventEnvelope) => void
-  requestTimeoutMs?: number; promptTimeoutMs?: number
+  requestTimeoutMs?: number; promptTimeoutMs?: number; stalledToolTimeoutMs?: number
 }
 export interface AntigravityStartSessionOptions {
   permissionMode?: 'full' | 'supervised'
@@ -71,11 +85,23 @@ export type AntigravityCommand =
   | { type: 'set_model'; modelId: string; provider?: string }
   | { type: 'set_thinking_level'; level: string }
 export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
-export interface TrackedAcpTool { output?: string; details?: unknown; toolCallId: string; toolName: string; title?: string; args: unknown }
+export interface TrackedAcpTool {
+  output?: string
+  details?: unknown
+  toolCallId: string
+  toolName: string
+  nameFromTitle?: boolean
+  isDaemon?: boolean
+  title?: string
+  args: unknown
+  lastActivityAt?: number
+}
 export interface AcpTranslationState {
   mcpServerNames: ReadonlySet<string>
   prediction?: AntigravityPrediction
-  tools: Map<string, TrackedAcpTool>; modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
+  tools: Map<string, TrackedAcpTool>
+  daemonToolIds?: Set<string>
+  modelConfig?: AcpConfigOption; thoughtConfig?: AcpConfigOption
   currentModelId?: string; currentThinkingLevel?: string; contextWindow?: number; contextUsage?: ApexContextUsage
   /** Replaces an Antigravity spill-file reference with the tool output it points to. */
   resolveSpilledOutput?(text: string): string | undefined
@@ -143,7 +169,19 @@ interface PendingPermission {
   dialogId: string; runtimeId: string; sessionId: string
   options: readonly AcpPermissionOption[]; resolve: (result: PermissionOutcome) => void
 }
-interface ActiveTurn { controller: AbortController; activeRequest: Promise<AcpPromptResult>; steers: number }
+interface ActiveTurn {
+  controller: AbortController
+  activeRequest: Promise<AcpPromptResult>
+  steers: number
+  turnToolIds: Set<string>
+  watchdogState: StalledToolWatchdogSnapshot
+  watchdogTimer?: ReturnType<typeof setTimeout>
+  watchdogDeadlineAt?: number
+  watchdogPausedAt?: number
+  watchdogPendingRefresh?: Set<string>
+  watchdogSteerRequest?: Promise<AcpPromptResult>
+  watchdogError?: PromptTimeoutError
+}
 interface ManagedSession {
   promptActivity: AcpRequestActivity
   predicts: boolean
@@ -300,15 +338,17 @@ function isPlaceholderToolName(name?: string): boolean {
   return !normalized || normalized === 'other' || normalized === 'tool'
 }
 
-function resolveAcpToolName(update: AcpSessionUpdate, existing?: string): string {
-  if (existing && !isPlaceholderToolName(existing)) return existing
+function resolveAcpToolName(update: AcpSessionUpdate, existing?: string): { toolName: string; nameFromTitle: boolean } {
+  if (existing && !isPlaceholderToolName(existing)) return { toolName: existing, nameFromTitle: false }
   const kind = update.kind?.trim()
-  if (kind && !isPlaceholderToolName(kind)) return kind
-  return update.title?.trim() || existing?.trim() || 'tool'
+  if (kind && !isPlaceholderToolName(kind)) return { toolName: kind, nameFromTitle: false }
+  const title = update.title?.trim()
+  if (title) return { toolName: title, nameFromTitle: true }
+  return { toolName: existing?.trim() || 'tool', nameFromTitle: false }
 }
 
 export const createAcpTranslationState = (servers: readonly AcpMcpServerConfig[] = []): AcpTranslationState => ({
-  tools: new Map(), mcpServerNames: new Set(servers.map(server => server.name)),
+  tools: new Map(), daemonToolIds: new Set(), mcpServerNames: new Set(servers.map(server => server.name)),
 })
 
 /**
@@ -335,9 +375,25 @@ export function translateAcpSessionUpdate(
       const toolCallId = update.toolCallId ?? `acp-tool-${state.tools.size + 1}`
       const mcp = unwrapAcpMcpTool(update.rawInput, state.mcpServerNames)
       const isSubagent = !mcp && classifyAntigravitySubagentTool(update)
-      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : resolveAcpToolName(update)
+      const resolved = mcp
+        ? { toolName: mcp.toolName, nameFromTitle: false }
+        : isSubagent
+          ? { toolName: ANTIGRAVITY_SUBAGENT_TOOL_NAME, nameFromTitle: false }
+          : resolveAcpToolName(update)
+      const toolName = resolved.toolName
       const args = mcp ? mcp.args : buildAcpToolArgs(update, undefined, isSubagent)
-      state.tools.set(toolCallId, { toolCallId, toolName, title: update.title, args })
+      const isDaemon = [args, update.rawInput].some((input) => isRecord(input) && input.IsDaemon === true)
+        || state.daemonToolIds?.has(toolCallId) === true
+      if (isDaemon) state.daemonToolIds?.add(toolCallId)
+      state.tools.set(toolCallId, {
+        toolCallId,
+        toolName,
+        nameFromTitle: resolved.nameFromTitle,
+        isDaemon,
+        title: update.title,
+        args,
+        lastActivityAt: Date.now(),
+      })
       const start = { type: 'tool_execution_start', toolCallId, toolName, args }
       if (update.status !== 'completed' && update.status !== 'failed' && update.status !== 'cancelled' && update.rawOutput === undefined && !update.content) return [start]
       return [start, ...translateAcpSessionUpdate({ ...update, toolCallId, sessionUpdate: 'tool_call_update' }, state)]
@@ -348,8 +404,22 @@ export function translateAcpSessionUpdate(
       const existing = state.tools.get(toolCallId)
       const mcp = unwrapAcpMcpTool(update.rawInput, state.mcpServerNames)
       const isSubagent = !mcp && (existing?.toolName === ANTIGRAVITY_SUBAGENT_TOOL_NAME || classifyAntigravitySubagentTool(update))
-      const toolName = mcp ? mcp.toolName : isSubagent ? ANTIGRAVITY_SUBAGENT_TOOL_NAME : resolveAcpToolName(update, existing?.toolName)
+      const resolved = mcp
+        ? { toolName: mcp.toolName, nameFromTitle: false }
+        : isSubagent
+          ? { toolName: ANTIGRAVITY_SUBAGENT_TOOL_NAME, nameFromTitle: false }
+          : resolveAcpToolName(update, existing?.toolName)
+      const toolName = resolved.toolName
+      const nameFromTitle = mcp || isSubagent
+        ? false
+        : existing && !isPlaceholderToolName(existing.toolName)
+          ? existing.nameFromTitle === true
+          : resolved.nameFromTitle
       const args = mcp ? mcp.args : buildAcpToolArgs(update, existing?.args, isSubagent)
+      const isDaemon = existing?.isDaemon === true
+        || state.daemonToolIds?.has(toolCallId) === true
+        || [args, existing?.args, update.rawInput].some((input) => isRecord(input) && input.IsDaemon === true)
+      if (isDaemon) state.daemonToolIds?.add(toolCallId)
       const reportedText =
         extractAcpOutputText(update.rawOutput) ||
         extractAcpOutputText(update.content) ||
@@ -363,11 +433,20 @@ export function translateAcpSessionUpdate(
       }
       if (terminal) {
         state.tools.delete(toolCallId)
-        const daemonStopped = update.status === 'cancelled' &&
-          [args, existing?.args, update.rawInput].some(input => isRecord(input) && input.IsDaemon === true)
+        const daemonStopped = update.status === 'cancelled' && isDaemon
         return [{ type: 'tool_execution_end', toolCallId, toolName, result: payload, isError: update.status !== 'completed' && !daemonStopped }]
       }
-      state.tools.set(toolCallId, { toolCallId, toolName, args, title: update.title ?? existing?.title, output: outputText, details })
+      state.tools.set(toolCallId, {
+        toolCallId,
+        toolName,
+        nameFromTitle,
+        isDaemon,
+        args,
+        title: update.title ?? existing?.title,
+        output: outputText,
+        details,
+        lastActivityAt: Date.now(),
+      })
       return [{ type: 'tool_execution_update', toolCallId, toolName, args, partialResult: payload }]
     }
     case 'usage_update': {
@@ -574,6 +653,7 @@ class AcpDaemon {
   private readonly defaultCwd: string
   private readonly requestTimeoutMs: number
   private readonly promptTimeoutMs: number
+  private readonly stalledToolTimeoutMs: number
 
   constructor(options: AntigravityClientOptions = {}) {
     this.executablePath = options.executablePath
@@ -585,6 +665,7 @@ class AcpDaemon {
     this.eventSink = options.onEvent ?? (() => undefined)
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
     this.promptTimeoutMs = options.promptTimeoutMs ?? (options.requestTimeoutMs || 30 * 60_000)
+    this.stalledToolTimeoutMs = options.stalledToolTimeoutMs ?? DEFAULT_STALLED_TOOL_TIMEOUT_MS
   }
 
   getDaemonSnapshot() { return this.daemon.getSnapshot() }
@@ -692,9 +773,28 @@ class AcpDaemon {
     const session = decoded ? this.sessions.get(decoded.sessionId) : undefined
     if (!decoded || !session) return
     session.promptActivity.refresh?.()
-    for (const event of translateAcpSessionUpdate(decoded.update, session.translation)) {
+    const update = decoded.update
+    const turn = session.activeTurn
+    const prevOutput = update.sessionUpdate === 'tool_call_update' && update.toolCallId
+      ? session.translation.tools.get(update.toolCallId)?.output
+      : undefined
+    const events = translateAcpSessionUpdate(update, session.translation)
+    if (turn && update.sessionUpdate === 'tool_call') {
+      const startedId = typeof events[0]?.toolCallId === 'string' ? events[0].toolCallId : update.toolCallId
+      if (startedId) turn.turnToolIds.add(startedId)
+    } else if (turn && update.sessionUpdate === 'tool_call_update' && update.toolCallId) {
+      const freshOutput = extractAcpOutputText(update.rawOutput) || extractAcpOutputText(update.content)
+      if (freshOutput && freshOutput !== prevOutput && turn.turnToolIds.has(update.toolCallId)) {
+        turn.watchdogState = stepStalledToolWatchdog(turn.watchdogState, {
+          type: 'PROGRESS',
+          toolCallId: update.toolCallId,
+        })
+      }
+    }
+    for (const event of events) {
       this.emit(session.runtimeId, event)
     }
+    this.syncTurnWatchdog(session)
   }
 
   private async handleIncomingRequest(method: string, params: unknown): Promise<unknown> {
@@ -704,6 +804,7 @@ class AcpDaemon {
     if (!request || !session) return { outcome: { outcome: 'cancelled' } }
     session.promptActivity.refresh?.()
     if (this.autoApprove) {
+      this.syncTurnWatchdog(session, request.toolCall?.toolCallId)
       const options = request.options ?? []
       const preferred =
         options.find((opt) => opt.kind === 'allow_once') ??
@@ -726,9 +827,11 @@ class AcpDaemon {
         resolve: (result) => {
           resolve(result)
           session.promptActivity.refresh?.()
+          this.syncTurnWatchdog(session, request.toolCall?.toolCallId)
         },
       })
       session.promptActivity.refresh?.()
+      this.syncTurnWatchdog(session)
       this.emit(session.runtimeId, {
         type: 'extension_ui_request',
         id: dialogId,
@@ -967,6 +1070,10 @@ class AcpDaemon {
         return this.buildRuntimeInfo(session)
       case 'abort':
         peer.notify('session/cancel', { sessionId: session.sessionId })
+        if (session.activeTurn) {
+          session.activeTurn.watchdogState = stepStalledToolWatchdog(session.activeTurn.watchdogState, { type: 'CANCEL' })
+          this.clearTurnWatchdog(session.activeTurn)
+        }
         this.finishTools(session)
         this.cancelPermissions(session.sessionId)
         // Reusable sessions need the daemon's terminal reply before accepting another prompt.
@@ -981,19 +1088,11 @@ class AcpDaemon {
         if (command.images?.length && !capabilities.image) throw new Error('Antigravity CLI does not advertise image prompt support')
         const turn = session.activeTurn
         if (!turn || turn.controller.signal.aborted || !capabilities.promptSteer || promptBlocks.length === 0) return { accepted: false }
-        const controller = new AbortController()
-        if (session.predicts) session.translation.prediction = new AntigravityPrediction()
-        const steerRequest = peer.request(
-          'session/prompt',
-          { sessionId: session.sessionId, prompt: promptBlocks },
-          { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs, activity: session.promptActivity },
-        )
-        void steerRequest.catch(() => undefined)
-        // Retire only the superseded local RPC. The daemon may never reply to it.
-        turn.activeRequest = steerRequest
-        turn.controller.abort()
-        turn.controller = controller
-        turn.steers += 1
+        this.steerActiveTurn(peer, session, turn, promptBlocks)
+        turn.watchdogSteerRequest = undefined
+        const now = Date.now()
+        for (const tool of findWatchableTools(session.translation.tools, turn.turnToolIds)) tool.lastActivityAt = now
+        this.syncTurnWatchdog(session)
         return { accepted: true, steers: turn.steers }
       }
       case 'prompt': {
@@ -1013,7 +1112,13 @@ class AcpDaemon {
           { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs, activity: session.promptActivity },
         )
         void initialRequest.catch(() => undefined)
-        const turn: ActiveTurn = { controller, activeRequest: initialRequest, steers: 0 }
+        const turn: ActiveTurn = {
+          controller,
+          activeRequest: initialRequest,
+          steers: 0,
+          turnToolIds: new Set(),
+          watchdogState: createStalledToolWatchdogState(),
+        }
         session.activeTurn = turn
 
         try {
@@ -1029,6 +1134,7 @@ class AcpDaemon {
             if (turn.activeRequest === current) break
           }
           if (this.sessions.get(session.sessionId) !== session) throw new JsonRpcClosedError('Session closed')
+          this.clearTurnWatchdog(turn)
           this.finishTools(session)
           this.cancelPermissions(session.sessionId)
           const prediction = session.translation.prediction?.finish()
@@ -1043,26 +1149,217 @@ class AcpDaemon {
           }
           return result
         } catch (error) {
+          this.clearTurnWatchdog(turn)
           if (this.sessions.get(session.sessionId) !== session) throw error
+          const openTools = [...session.translation.tools.values()].filter((tool) => turn.turnToolIds.has(tool.toolCallId))
           this.finishTools(session)
           this.cancelPermissions(session.sessionId)
+          if (turn.watchdogError) {
+            peer.notify('session/cancel', { sessionId: session.sessionId })
+            const message = turn.watchdogError.message
+            this.emit(session.runtimeId, { type: 'error', error: message, errorCode: PROMPT_TIMEOUT_ERROR_CODE })
+            this.emit(session.runtimeId, {
+              type: 'agent_end',
+              stopReason: 'error',
+              errorMessage: message,
+              errorCode: PROMPT_TIMEOUT_ERROR_CODE,
+            })
+            throw turn.watchdogError
+          }
           if (turn.controller.signal.aborted) {
             this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'aborted' })
             return { stopReason: 'aborted' }
           }
-          if (error instanceof Error && error.message.includes('no response within')) peer.notify('session/cancel', { sessionId: session.sessionId })
-          if (this.deferOverflow && isContextOverflowError(error)) throw error
-          const message = error instanceof Error ? error.message : String(error)
-          this.emit(session.runtimeId, { type: 'error', error: message })
-          this.emit(session.runtimeId, { type: 'agent_end', stopReason: 'error', errorMessage: message })
-          throw error
+          const isTimeout = error instanceof Error && error.message.includes('no response within')
+          const failedWatchdogSteer = turn.watchdogSteerRequest !== undefined && turn.activeRequest === turn.watchdogSteerRequest
+          if (isTimeout || failedWatchdogSteer) peer.notify('session/cancel', { sessionId: session.sessionId })
+          if (!isTimeout && this.deferOverflow && isContextOverflowError(error)) throw error
+          const baseMessage = error instanceof Error ? error.message : String(error)
+          const nudged = openTools.some((tool) => turn.watchdogState.context.nudgedToolIds.includes(tool.toolCallId))
+          const message = isTimeout
+            ? formatPromptTimeoutError(baseMessage, openTools, { nudged })
+            : baseMessage
+          const surfaced = isTimeout ? new PromptTimeoutError(message) : error
+          this.emit(session.runtimeId, {
+            type: 'error',
+            error: message,
+            ...(isTimeout ? { errorCode: PROMPT_TIMEOUT_ERROR_CODE } : {}),
+          })
+          this.emit(session.runtimeId, {
+            type: 'agent_end',
+            stopReason: 'error',
+            errorMessage: message,
+            ...(isTimeout ? { errorCode: PROMPT_TIMEOUT_ERROR_CODE } : {}),
+          })
+          throw surfaced
         } finally {
+          this.clearTurnWatchdog(turn)
           if (session.activeTurn === turn) {
             session.activeTurn = undefined
             session.translation.prediction = undefined
           }
         }
       }
+    }
+  }
+
+  private steerActiveTurn(
+    peer: AcpJsonRpcPeer,
+    session: ManagedSession,
+    turn: ActiveTurn,
+    promptBlocks: Array<Record<string, unknown>>,
+  ): void {
+    const controller = new AbortController()
+    if (session.predicts) session.translation.prediction = new AntigravityPrediction()
+    const steerRequest = peer.request(
+      'session/prompt',
+      { sessionId: session.sessionId, prompt: promptBlocks },
+      { decode: decodeAcpPromptResult, signal: controller.signal, timeoutMs: this.promptTimeoutMs, activity: session.promptActivity },
+    )
+    void steerRequest.catch(() => undefined)
+    // Retire only the superseded local RPC. The daemon may never reply to it.
+    const previousController = turn.controller
+    turn.activeRequest = steerRequest
+    turn.controller = controller
+    turn.steers += 1
+    previousController.abort()
+  }
+
+  private effectiveStalledToolTimeoutMs(): number | undefined {
+    if (!Number.isFinite(this.stalledToolTimeoutMs) || this.stalledToolTimeoutMs <= 0) return undefined
+    if (this.promptTimeoutMs > 0 && this.stalledToolTimeoutMs >= this.promptTimeoutMs) return undefined
+    return this.stalledToolTimeoutMs
+  }
+
+  private clearTurnWatchdog(turn: ActiveTurn): void {
+    if (turn.watchdogTimer) {
+      clearTimeout(turn.watchdogTimer)
+      turn.watchdogTimer = undefined
+    }
+    turn.watchdogDeadlineAt = undefined
+  }
+
+  private syncTurnWatchdog(session: ManagedSession, refreshedToolCallId?: string): void {
+    const turn = session.activeTurn
+    if (!turn || turn.controller.signal.aborted) return
+    const timeoutMs = this.effectiveStalledToolTimeoutMs()
+    if (!timeoutMs) return
+    const now = Date.now()
+    const paused = session.promptActivity.isPaused()
+    const watchable = findWatchableTools(session.translation.tools, turn.turnToolIds)
+    if (paused) {
+      if (turn.watchdogPausedAt === undefined) turn.watchdogPausedAt = now
+      if (refreshedToolCallId) {
+        turn.watchdogPendingRefresh ??= new Set()
+        turn.watchdogPendingRefresh.add(refreshedToolCallId)
+      }
+    } else {
+      if (turn.watchdogPausedAt !== undefined) {
+        const pausedMs = Math.max(0, now - turn.watchdogPausedAt)
+        turn.watchdogPausedAt = undefined
+        for (const tool of watchable) {
+          tool.lastActivityAt = Math.min(now, (tool.lastActivityAt ?? now) + pausedMs)
+        }
+      }
+      if (turn.watchdogPendingRefresh) {
+        for (const id of turn.watchdogPendingRefresh) {
+          const refreshed = session.translation.tools.get(id)
+          if (refreshed) refreshed.lastActivityAt = now
+        }
+        turn.watchdogPendingRefresh.clear()
+      }
+      if (refreshedToolCallId) {
+        const refreshed = session.translation.tools.get(refreshedToolCallId)
+        if (refreshed) refreshed.lastActivityAt = now
+      }
+    }
+    turn.watchdogState = stepStalledToolWatchdog(turn.watchdogState, {
+      type: 'SYNC',
+      watchableToolIds: watchable.map((tool) => tool.toolCallId),
+      paused,
+    })
+    this.armTurnWatchdogTimer(session, turn, timeoutMs, watchable, now)
+  }
+
+  private armTurnWatchdogTimer(
+    session: ManagedSession,
+    turn: ActiveTurn,
+    timeoutMs: number,
+    watchable: readonly TrackedAcpTool[],
+    now = Date.now(),
+  ): void {
+    if (turn.watchdogState.value !== 'armed' || watchable.length === 0) {
+      this.clearTurnWatchdog(turn)
+      return
+    }
+    let earliestActivityAt = Infinity
+    for (const tool of watchable) {
+      const activityAt = tool.lastActivityAt ?? now
+      if (tool.lastActivityAt === undefined) tool.lastActivityAt = activityAt
+      if (activityAt < earliestActivityAt) earliestActivityAt = activityAt
+    }
+    const deadlineAt = earliestActivityAt + timeoutMs
+    // Do not reset an already-scheduled timer when unrelated notifications leave the deadline unchanged.
+    if (turn.watchdogTimer && turn.watchdogDeadlineAt === deadlineAt) return
+    this.clearTurnWatchdog(turn)
+    turn.watchdogDeadlineAt = deadlineAt
+    const delayMs = Math.max(0, deadlineAt - now)
+    turn.watchdogTimer = setTimeout(() => this.onTurnWatchdogTimeout(session, turn, timeoutMs), delayMs)
+    turn.watchdogTimer.unref?.()
+  }
+
+  private onTurnWatchdogTimeout(session: ManagedSession, turn: ActiveTurn, timeoutMs: number): void {
+    turn.watchdogTimer = undefined
+    turn.watchdogDeadlineAt = undefined
+    if (this.sessions.get(session.sessionId) !== session || session.activeTurn !== turn) return
+    if (turn.controller.signal.aborted || session.promptActivity.isPaused()) return
+    const peer = this.peer
+    if (!peer || peer.isClosed) return
+    const now = Date.now()
+    const watchable = findWatchableTools(session.translation.tools, turn.turnToolIds)
+    const stalled = watchable.filter((tool) => now - (tool.lastActivityAt ?? now) >= timeoutMs)
+    if (stalled.length === 0) {
+      this.armTurnWatchdogTimer(session, turn, timeoutMs, watchable, now)
+      return
+    }
+    const canSteer = this.daemon.getSnapshot().context.capabilities.promptSteer
+    turn.watchdogState = stepStalledToolWatchdog(turn.watchdogState, {
+      type: 'TIMEOUT',
+      stalledToolIds: stalled.map((tool) => tool.toolCallId),
+      canSteer,
+    })
+    if (turn.watchdogState.context.action === 'nudge') {
+      const note = formatStalledToolUpdateNote(timeoutMs)
+      for (const tool of stalled) {
+        tool.lastActivityAt = now
+        const displayBase = tool.output && !tool.output.trim().startsWith('file://') ? tool.output : ''
+        const text = displayBase ? `${displayBase}\n${note}` : note
+        this.emit(session.runtimeId, {
+          type: 'tool_execution_update',
+          toolCallId: tool.toolCallId,
+          toolName: tool.toolName,
+          args: tool.args,
+          partialResult: {
+            content: [{ type: 'text', text }],
+            ...(tool.details !== undefined ? { details: tool.details } : {}),
+          },
+        })
+      }
+      this.steerActiveTurn(peer, session, turn, buildPromptBlocks(formatStalledToolNudge(stalled, timeoutMs)))
+      turn.watchdogSteerRequest = turn.activeRequest
+      this.armTurnWatchdogTimer(session, turn, timeoutMs, watchable, now)
+      return
+    }
+    if (turn.watchdogState.context.action === 'abort') {
+      const nudged = stalled.some((tool) => turn.watchdogState.context.nudgedToolIds.includes(tool.toolCallId))
+      const message = formatPromptTimeoutError(
+        `session/prompt: no response within ${timeoutMs}ms`,
+        stalled,
+        { nudged },
+      )
+      const watchdogError = new PromptTimeoutError(message)
+      turn.watchdogError = watchdogError
+      turn.controller.abort(watchdogError)
     }
   }
 
@@ -1075,6 +1372,7 @@ class AcpDaemon {
   private retire(session: ManagedSession, replacing: boolean, error?: string) {
     if (this.sessions.get(session.sessionId) !== session) return
     this.sessions.delete(session.sessionId)
+    if (session.activeTurn) this.clearTurnWatchdog(session.activeTurn)
     session.activeTurn?.controller.abort()
     this.finishTools(session)
     this.cancelPermissions(session.sessionId)

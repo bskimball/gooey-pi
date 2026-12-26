@@ -69,13 +69,37 @@ const terminalMessage = S.decodeUnknownOption(S.Struct({
 }))
 const failedReasons = new Set(['error', 'failed', 'abort', 'aborted', 'interrupted', 'cancelled', 'canceled', 'max_tokens'])
 
+export const PROMPT_TIMEOUT_ERROR_CODE = 'PROMPT_TIMEOUT'
+const PROMPT_TIMEOUT_MESSAGE_PREFIX = 'session/prompt: no response within '
+
+export class PromptTimeoutError extends Error {
+  readonly code = PROMPT_TIMEOUT_ERROR_CODE
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'PromptTimeoutError'
+  }
+}
+
+export function isPromptTimeoutError(error: unknown): boolean {
+  if (error instanceof PromptTimeoutError) return true
+  if (typeof error === 'string') return error.startsWith(PROMPT_TIMEOUT_MESSAGE_PREFIX)
+  const details = errorDetails(error)
+  if (details._tag !== 'Some') return false
+  return details.value.code === PROMPT_TIMEOUT_ERROR_CODE
+    || (typeof details.value.message === 'string' && details.value.message.startsWith(PROMPT_TIMEOUT_MESSAGE_PREFIX))
+}
+
 export function trackTurn(turn: typeof initialTurn, event: ApexEventEnvelope['event']) {
   if (event.type === 'agent_start') return initialTurn
   if (event.type !== 'message_end' && event.type !== 'agent_end' && event.type !== 'error' && event.type !== 'transport_error') return turn
   const decoded = event.message ? terminalMessage(event.message) : undefined
   const message = decoded?._tag === 'Some' ? decoded.value : undefined
   const error = event.errorMessage ?? message?.errorMessage ?? event.error
-  if (event.contextWindowExceeded || message?.contextWindowExceeded || (error && isContextOverflowError(error))) return transition(turnMachine, turn, { type: 'OVERFLOW' })[0]
+  const isTimeout = event.errorCode === PROMPT_TIMEOUT_ERROR_CODE || (error !== undefined && isPromptTimeoutError(error))
+  if (!isTimeout && (event.contextWindowExceeded || message?.contextWindowExceeded || (error && isContextOverflowError(error)))) {
+    return transition(turnMachine, turn, { type: 'OVERFLOW' })[0]
+  }
   if (event.type === 'error' || event.type === 'transport_error' || error || [event.stopReason, message?.stopReason].some(reason => typeof reason === 'string' && failedReasons.has(reason))) {
     return transition(turnMachine, turn, { type: 'FAIL' })[0]
   }
@@ -85,6 +109,7 @@ export function trackTurn(turn: typeof initialTurn, event: ApexEventEnvelope['ev
 const errorDetails = S.decodeUnknownOption(S.Struct({ code: S.optional(S.Unknown), message: S.optional(S.String) }))
 
 export function isContextOverflowError(error: unknown): boolean {
+  if (isPromptTimeoutError(error)) return false
   const details = errorDetails(error)
   const message = typeof error === 'string' ? error : details._tag === 'Some' ? [details.value.code, details.value.message].filter(value => typeof value === 'string').join(' ') : ''
   return /contextWindowExceeded|context_length_exceeded|maximum context length|context window|(?:prompt|input) is too long|token limit|exceeds the maximum number of tokens/i.test(message) ||

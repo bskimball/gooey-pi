@@ -198,6 +198,18 @@ it.each([true, false])('limits PowerShell guidance to Codex Windows sessions (su
   expect(buildNativeOrchestrationInstructions('antigravity-acp', { isSubagent, platform: 'win32' })).not.toContain('PowerShell')
 })
 
+it.each([true, false])('adds run_command timeout and Windows stdin guidance only for Antigravity (subagent=%s)', isSubagent => {
+  const agyWin = buildNativeOrchestrationInstructions('antigravity-acp', { isSubagent, platform: 'win32' })
+  expect(agyWin).toContain('NotificationTimeoutSeconds')
+  expect(agyWin).toContain('multiline stdin')
+  expect(agyWin).toContain('--base64')
+  const agyLinux = buildNativeOrchestrationInstructions('antigravity-acp', { isSubagent, platform: 'linux' })
+  expect(agyLinux).toContain('NotificationTimeoutSeconds')
+  expect(agyLinux).not.toContain('Windows CLIs')
+  const codexWin = buildNativeOrchestrationInstructions('codex-app-server', { isSubagent, platform: 'win32' })
+  expect(codexWin).not.toContain('NotificationTimeoutSeconds')
+})
+
 it.each([true, false])('collects Gemini reports for Codex with wait=%s without awaiting the ACP prompt RPC', async (wait) => {
   const { tenant, startChild, sendPrompt, emit } = await setup()
   const api = tenant()

@@ -14,6 +14,13 @@ import {
   MAX_ACP_FRAME_BYTES,
 } from '../../apps/desktop/electron/main/native-harnesses/acp-jsonrpc'
 import {
+  initialTurn,
+  isContextOverflowError,
+  PROMPT_TIMEOUT_ERROR_CODE,
+  PromptTimeoutError,
+  trackTurn,
+} from '../../apps/desktop/electron/main/native-harnesses/continuity'
+import {
   ANTIGRAVITY_PROVIDER_ID,
   ANTIGRAVITY_SUBAGENT_TOOL_NAME,
   AntigravityAcpClient,
@@ -743,6 +750,470 @@ describe('Antigravity prompt inactivity', () => {
     await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(cancels()).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('Antigravity stalled-tool watchdog and timeout diagnostics', () => {
+  let client: AntigravityAcpClient | undefined
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await client?.dispose()
+    client = undefined
+  })
+
+  async function startWatchdogTurn(options: {
+    promptTimeoutMs?: number
+    stalledToolTimeoutMs?: number
+    autoApprove?: boolean
+    agentVersion?: string
+  } = {}) {
+    const server = new FakeAgyServer()
+    server.onRequest('initialize', (_, id) =>
+      server.respond(
+        id,
+        defaultInitResult(options.agentVersion ? { agentInfo: { name: 'antigravity', version: options.agentVersion } } : {}),
+      ),
+    )
+    server.onRequest('session/new', (_, id) => server.respond(id, defaultSessionResult()))
+    const prompts: Array<{ id: number | string; params: Record<string, unknown> }> = []
+    server.onRequest('session/prompt', (params, id) => prompts.push({ id, params }))
+    const events: ApexEventEnvelope[] = []
+    const dialogs: string[] = []
+    const activeClient = new AntigravityAcpClient({
+      spawner: server.spawner,
+      autoApprove: options.autoApprove ?? false,
+      requestTimeoutMs: 5_000,
+      promptTimeoutMs: options.promptTimeoutMs ?? 500,
+      stalledToolTimeoutMs: options.stalledToolTimeoutMs ?? 50,
+      onEvent: (env) => {
+        events.push(env)
+        if (env.event.type === 'extension_ui_request' && typeof env.event.id === 'string') dialogs.push(env.event.id)
+      },
+    })
+    client = activeClient
+    const { runtimeId } = await activeClient.startSession({ cwd: '/repo' })
+    vi.useFakeTimers()
+    const turn = activeClient.sendCommand(runtimeId, { type: 'prompt', message: 'Inspect live UI' })
+    const notify = (update: Record<string, unknown>) =>
+      server.notify('session/update', { sessionId: 'sess-1', update })
+    const permission = (toolCallId: string) => server.sendServerRequest('session/request_permission', {
+      sessionId: 'sess-1',
+      toolCall: { toolCallId, title: 'Run eval', kind: 'execute' },
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+    })
+    const cancels = () => server.received.filter((m) => m.method === 'session/cancel')
+    return { client: activeClient, server, runtimeId, prompts, events, dialogs, turn, notify, permission, cancels }
+  }
+
+  it('nudges once via prompt steer without leaking raw commands or contaminating provider tool output', async () => {
+    const { server, prompts, events, turn, notify, cancels } = await startWatchdogTurn()
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-hung',
+      kind: 'execute',
+      rawInput: {
+        CommandLine: 'curl -H "Authorization: Bearer super-secret-token" https://example.test | agent-browser --cdp 9333 eval --stdin',
+        toolSummary: 'Inspect live EditCard rows',
+      },
+    })
+    notify({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-hung',
+      status: 'in_progress',
+      rawOutput: 'partial stdout',
+    })
+
+    await vi.advanceTimersByTimeAsync(49)
+    expect(prompts).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(prompts).toHaveLength(2)
+    const steerPayload = JSON.stringify(prompts[1]!.params)
+    expect(steerPayload).toContain('[Apex watchdog]')
+    expect(steerPayload).toContain('Inspect live EditCard rows')
+    expect(steerPayload).not.toContain('super-secret-token')
+    expect(steerPayload).not.toContain('Authorization')
+    expect(events).toContainEqual(expect.objectContaining({
+      event: expect.objectContaining({
+        type: 'tool_execution_update',
+        toolCallId: 'call-hung',
+        partialResult: {
+          content: [{ type: 'text', text: expect.stringContaining('partial stdout\n[Apex watchdog]') }],
+          details: 'partial stdout',
+        },
+      }),
+    }))
+
+    // Subsequent completion without fresh output must preserve original provider output, not the watchdog note.
+    notify({ sessionUpdate: 'tool_call_update', toolCallId: 'call-hung', status: 'completed' })
+    expect(events).toContainEqual(expect.objectContaining({
+      event: expect.objectContaining({
+        type: 'tool_execution_end',
+        toolCallId: 'call-hung',
+        isError: false,
+        result: {
+          content: [{ type: 'text', text: 'partial stdout' }],
+          details: 'partial stdout',
+        },
+      }),
+    }))
+    server.respond(prompts[1]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(cancels()).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('triggers recovery even under periodic unrelated notifications and cancels if tool stays stuck', async () => {
+    const { prompts, events, turn, notify, cancels } = await startWatchdogTurn()
+    const rejected = expect(turn).rejects.toThrow(
+      /session\/prompt: no response within 50ms \(stalled while running execute \("Inspect live DOM"\); did not recover after automatic nudge and was cancelled\)/,
+    )
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-stuck',
+      kind: 'execute',
+      rawInput: {
+        CommandLine: 'TOKEN=secret-123 agent-browser --cdp 9333 eval --stdin',
+        toolSummary: 'Inspect live DOM',
+      },
+    })
+
+    // Periodic usage_update and daemon updates must not starve the stalled-tool watchdog.
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'daemon-noisy',
+      kind: 'execute',
+      rawInput: { CommandLine: 'npm run dev:inspect', IsDaemon: true },
+    })
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(10)
+      notify({ sessionUpdate: 'usage_update', used: 100 + i, size: 1000 })
+      notify({ sessionUpdate: 'tool_call_update', toolCallId: 'daemon-noisy', status: 'in_progress', rawOutput: `tick ${i}` })
+    }
+    await vi.advanceTimersByTimeAsync(10)
+    expect(prompts).toHaveLength(2)
+    expect(cancels()).toHaveLength(0)
+
+    // Even if unrelated updates and thinking continue without closing the stuck tool, the second interval aborts.
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(10)
+      notify({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Still waiting...' } })
+    }
+    await vi.advanceTimersByTimeAsync(10)
+    await rejected
+    expect(prompts).toHaveLength(2)
+    expect(cancels()).toMatchObject([{ params: { sessionId: 'sess-1' } }])
+    const errorEvent = events.find((e) => e.event.type === 'error')?.event
+    expect(errorEvent).toMatchObject({
+      type: 'error',
+      errorCode: PROMPT_TIMEOUT_ERROR_CODE,
+      error: expect.stringContaining('Inspect live DOM'),
+    })
+    expect(String(errorEvent?.error)).not.toContain('secret-123')
+    expect(events).toContainEqual(expect.objectContaining({
+      event: expect.objectContaining({
+        type: 'agent_end',
+        stopReason: 'error',
+        errorCode: PROMPT_TIMEOUT_ERROR_CODE,
+        errorMessage: expect.stringContaining('Inspect live DOM'),
+      }),
+    }))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('never misclassifies overflow-looking timeout diagnostics as context overflow', async () => {
+    const { events, turn, notify } = await startWatchdogTurn({ agentVersion: '1.4.0' })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'ctx-1',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Check context window token limit' },
+    })
+    const settled = turn.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(50)
+    const error = await settled
+    expect(error).toBeInstanceOf(PromptTimeoutError)
+    expect(isContextOverflowError(error)).toBe(false)
+    let state = initialTurn
+    for (const { event } of events) state = trackTurn(state, event)
+    expect(state.matches('failed')).toBe(true)
+    expect(state.matches('overflow')).toBe(false)
+  })
+
+  it('ignores IsDaemon and Apex delegation waits while still watching unrelated servers with matching suffixes', async () => {
+    const { server, prompts, turn, notify, cancels } = await startWatchdogTurn({ promptTimeoutMs: 300, stalledToolTimeoutMs: 50 })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'daemon-1',
+      kind: 'execute',
+      rawInput: { CommandLine: 'npm run dev:inspect', IsDaemon: true },
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'wait-1',
+      kind: 'execute',
+      rawInput: { ServerName: 'apex', ToolName: 'apex_task_wait', Arguments: { taskId: 'ntask_1' } },
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'wait-bare',
+      kind: 'execute',
+      rawInput: { ToolName: 'apex_delegate_task', Arguments: { task: 'x' } },
+    })
+
+    await vi.advanceTimersByTimeAsync(150)
+    expect(prompts).toHaveLength(1)
+    expect(cancels()).toHaveLength(0)
+
+    // An unrelated MCP server whose tool name ends with __apex_task_wait is still watchable.
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'other-server-wait',
+      kind: 'execute',
+      rawInput: { ServerName: 'thirdparty', ToolName: 'apex_task_wait', Arguments: {} },
+    })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(prompts).toHaveLength(2)
+
+    server.respond(prompts[1]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not re-arm the watchdog on late updates after abort with waitForEnd', async () => {
+    const { client: activeClient, server, runtimeId, prompts, turn, notify } = await startWatchdogTurn({
+      promptTimeoutMs: 300,
+      stalledToolTimeoutMs: 50,
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-1',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Long command' },
+    })
+    await activeClient.sendCommand(runtimeId, { type: 'abort', waitForEnd: true })
+    // Late nonterminal tool update arrives before daemon sends terminal prompt reply.
+    notify({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call-1',
+      status: 'in_progress',
+      rawOutput: 'late output',
+    })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(prompts).toHaveLength(1)
+
+    server.respond(prompts[0]!.id, { stopReason: 'cancelled' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels the daemon turn and settles cleanly without leaking timers if an automatic watchdog steer is rejected', async () => {
+    const { server, prompts, turn, notify, cancels } = await startWatchdogTurn()
+    const rejected = expect(turn).rejects.toThrow('steer rejected')
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-reject',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Hung command' },
+    })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(prompts).toHaveLength(2)
+    server.respondError(prompts[1]!.id, -32000, 'steer rejected')
+    await rejected
+    expect(cancels()).toMatchObject([{ params: { sessionId: 'sess-1' } }])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not leak Turn 1 daemon tools or late non-terminal updates into Turn 2 watchdog deadlines', async () => {
+    const { client: activeClient, server, runtimeId, prompts, turn, notify, cancels } = await startWatchdogTurn({
+      promptTimeoutMs: 500,
+      stalledToolTimeoutMs: 50,
+    })
+    // Turn 1 starts an IsDaemon tool and finishes.
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'daemon-turn-1',
+      kind: 'execute',
+      rawInput: { CommandLine: 'npm run dev:inspect', IsDaemon: true },
+    })
+    server.respond(prompts[0]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    // Late non-terminal daemon output arrives after Turn 1 ended without original rawInput.
+    notify({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'daemon-turn-1',
+      status: 'in_progress',
+      rawOutput: 'dev server ready',
+    })
+    await vi.advanceTimersByTimeAsync(100)
+
+    // Turn 2 streams normally and must never be nudged or cancelled by Turn 1's daemon.
+    const turn2 = activeClient.sendCommand(runtimeId, { type: 'prompt', message: 'Next turn' })
+    expect(prompts).toHaveLength(2)
+    notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working...' } })
+    await vi.advanceTimersByTimeAsync(150)
+    expect(prompts).toHaveLength(2)
+    expect(cancels()).toHaveLength(0)
+
+    server.respond(prompts[1]!.id, { stopReason: 'end_turn' })
+    await expect(turn2).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('resets nudged state when a stalled tool resumes real output, and omits single-token ACP titles from diagnostics', async () => {
+    const { server, prompts, turn, notify, cancels } = await startWatchdogTurn()
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'token-title',
+      kind: 'other',
+      title: 'ghp_SecretSingleTokenTitle123456',
+      rawInput: { toolSummary: 'Sync repo' },
+    })
+
+    // First stall triggers nudge #1 without leaking single-token title.
+    await vi.advanceTimersByTimeAsync(50)
+    expect(prompts).toHaveLength(2)
+    const steerText = (prompts[1]!.params.prompt as Array<{ text?: string }>)[0]?.text ?? ''
+    expect(steerText).toContain('tool ("Sync repo")')
+    expect(steerText).not.toContain('ghp_SecretSingleTokenTitle123456')
+
+    // Tool resumes producing fresh output -> clears nudged state for this tool.
+    notify({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'token-title',
+      status: 'in_progress',
+      rawOutput: 'fetched 50 objects',
+    })
+
+    // A later stall gets a fresh nudge (#2) instead of aborting prematurely.
+    await vi.advanceTimersByTimeAsync(50)
+    expect(prompts).toHaveLength(3)
+    expect(cancels()).toHaveLength(0)
+
+    server.respond(prompts[2]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('pauses the stalled-tool watchdog while waiting on a permission dialog', async () => {
+    const { client: activeClient, server, prompts, dialogs, turn, notify, permission } = await startWatchdogTurn()
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'perm-tool',
+      kind: 'execute',
+      rawInput: { CommandLine: 'npm test', toolSummary: 'Run unit tests' },
+    })
+    await vi.advanceTimersByTimeAsync(30)
+    const pendingPerm = permission('perm-tool')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(prompts).toHaveLength(1)
+
+    activeClient.respondToPermission(dialogs[0]!, { optionId: 'allow' })
+    await pendingPerm
+    await vi.advanceTimersByTimeAsync(49)
+    expect(prompts).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(prompts).toHaveLength(2)
+
+    server.respond(prompts[1]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('preserves activity refresh for every tool approved across overlapping permission dialogs', async () => {
+    const { client: activeClient, server, prompts, dialogs, turn, notify, permission } = await startWatchdogTurn()
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'perm-one',
+      kind: 'execute',
+      rawInput: { toolSummary: 'First command' },
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'perm-two',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Second command' },
+    })
+    await vi.advanceTimersByTimeAsync(45)
+    const first = permission('perm-one')
+    const second = permission('perm-two')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(dialogs).toHaveLength(2)
+
+    // Approving perm-one while perm-two is still open must preserve perm-one's full fresh budget on resume.
+    activeClient.respondToPermission(dialogs[0]!, { optionId: 'allow' })
+    await first
+    await vi.advanceTimersByTimeAsync(100)
+    expect(prompts).toHaveLength(1)
+
+    activeClient.respondToPermission(dialogs[1]!, { optionId: 'allow' })
+    await second
+    await vi.advanceTimersByTimeAsync(49)
+    expect(prompts).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(prompts).toHaveLength(2)
+
+    server.respond(prompts[1]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('never leaks command-bearing ACP titles into watchdog steers or timeout diagnostics', async () => {
+    const { prompts, turn, notify, cancels } = await startWatchdogTurn()
+    const rejected = expect(turn).rejects.toThrow(
+      /session\/prompt: no response within 50ms \(stalled while running tool \("Fetch profile"\); did not recover after automatic nudge and was cancelled\)/,
+    )
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'title-secret',
+      kind: 'other',
+      title: 'curl -H "Authorization: Bearer top-secret-jwt" https://api.example/me',
+      rawInput: { toolSummary: 'Fetch profile' },
+    })
+
+    await vi.advanceTimersByTimeAsync(50)
+    expect(prompts).toHaveLength(2)
+    expect(JSON.stringify(prompts[1]!.params)).not.toContain('top-secret-jwt')
+    expect(JSON.stringify(prompts[1]!.params)).not.toContain('Authorization')
+
+    await vi.advanceTimersByTimeAsync(50)
+    await rejected
+    expect(cancels()).toHaveLength(1)
+  })
+
+  it('aborts with tool diagnostics when daemon lacks promptSteer support', async () => {
+    const { prompts, turn, notify, cancels } = await startWatchdogTurn({ agentVersion: '1.4.0' })
+    const rejected = expect(turn).rejects.toThrow(
+      /session\/prompt: no response within 50ms \(stalled while running execute \("Long script"\); cancelled the stalled turn\)/,
+    )
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'legacy-1',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Long script' },
+    })
+
+    await vi.advanceTimersByTimeAsync(50)
+    await rejected
+    expect(prompts).toHaveLength(1)
+    expect(cancels()).toHaveLength(1)
+  })
+
+  it('enriches hard promptTimeoutMs errors with sanitized safe tool labels without raw commands', async () => {
+    const { turn, notify, cancels } = await startWatchdogTurn({ promptTimeoutMs: 100, stalledToolTimeoutMs: 0 })
+    const rejected = expect(turn).rejects.toThrow(
+      /session\/prompt: no response within 100ms \(stalled while running execute \("Run \\u202ebad"\); cancelled the stalled turn\)/,
+    )
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'hard-1',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Run \u202ebad', CommandLine: 'echo SECRET_VALUE' },
+    })
+
+    await vi.advanceTimersByTimeAsync(100)
+    await rejected
+    expect(cancels()).toHaveLength(1)
   })
 })
 
