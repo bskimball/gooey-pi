@@ -507,6 +507,64 @@ describe('NativeSessionStore', () => {
     expect(await reopened.readTranscriptAsync(base.engine, 'missing')).toEqual([])
   })
 
+  it('keeps oversized JSON tool results valid JSON when compacting for transcript storage', () => {
+    const longReportA = `## Audit A\n${'line with "quotes" and \\slashes\\\n'.repeat(1_200)}FINAL_TAIL_A`
+    const longReportB = `## Audit B\n${'another long finding\n'.repeat(1_200)}FINAL_TAIL_B`
+    const waitPayload = {
+      settled: [
+        {
+          taskId: 'ntask_8ab4782c-089',
+          status: 'completed',
+          engine: 'codex-app-server',
+          model: 'codex/gpt-6.3-astra',
+          thinking: 'high',
+          role: 'Harness Reliability Audit',
+          childThreadFile: 'native://codex/01a2b05d-414c-7d10-b9c7-71b189e0ee01',
+          report: longReportA,
+        },
+        {
+          taskId: 'ntask_22b42e04-315',
+          status: 'completed',
+          engine: 'antigravity-acp',
+          model: 'antigravity/gemini-4-neon',
+          role: 'UX Audit',
+          report: longReportB,
+        },
+      ],
+      stillRunning: ['ntask_c36f43d0-df4'],
+    }
+    const rawJson = JSON.stringify(waitPayload)
+    expect(rawJson.length).toBeGreaterThan(32_768)
+
+    const live = [{
+      id: 'm1',
+      role: 'assistant' as const,
+      parts: [
+        { type: 'toolResult' as const, toolCallId: 'wait-1', name: 'mcp__apex__apex_task_wait', text: rawJson },
+      ],
+    }]
+    const compact = compactTranscriptForStorage(live)
+    const result = compact[0]?.parts[0]
+    expect(result?.type).toBe('toolResult')
+    if (result?.type !== 'toolResult') throw new Error('expected toolResult')
+    expect(result.text.length).toBeLessThanOrEqual(32_768)
+
+    const parsed = JSON.parse(result.text) as typeof waitPayload
+    expect(parsed.stillRunning).toEqual(['ntask_c36f43d0-df4'])
+    expect(parsed.settled).toHaveLength(2)
+    expect(parsed.settled[0]).toMatchObject({
+      taskId: 'ntask_8ab4782c-089',
+      status: 'completed',
+      role: 'Harness Reliability Audit',
+      childThreadFile: 'native://codex/01a2b05d-414c-7d10-b9c7-71b189e0ee01',
+    })
+    expect(parsed.settled[0]!.report).toContain('## Audit A')
+    expect(parsed.settled[0]!.report).toContain('truncated ')
+    expect(parsed.settled[0]!.report).toContain('FINAL_TAIL_A')
+    expect(parsed.settled[1]).toMatchObject({ taskId: 'ntask_22b42e04-315', status: 'completed', role: 'UX Audit' })
+    expect(parsed.settled[1]!.report).toContain('FINAL_TAIL_B')
+  })
+
   it('bounds transcript history and quarantines corrupt files', async () => {
     const store = new NativeSessionStore(fixture())
     const id = '../unsafe:thread'

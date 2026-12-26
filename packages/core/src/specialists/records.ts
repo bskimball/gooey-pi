@@ -25,7 +25,7 @@ import {
 import { handleNativeSubagentToolCall } from './native-records'
 
 export { extractStaticToolCalls, pairToolCalls, type ToolResultPart } from './tool-calls'
-export { cleanDelegatedRole, isNativeSpecialistTool, normalizeNativeToolName } from './native-records'
+export { cleanDelegatedRole, isNativeSpecialistTool, normalizeNativeToolName, parseNativeToolResultJson } from './native-records'
 
 export interface PiSpecialistSummary {
   /** Stable UI key. Recycled RPC handles get distinct keys. */

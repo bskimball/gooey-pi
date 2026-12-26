@@ -674,4 +674,95 @@ describe('Native-mode sub-agent tracking in session summary & specialist panel',
       status: 'error',
     })
   })
+
+  it('recovers completed sub-agent status and verdict from legacy storage-truncated apex_task_wait JSON', () => {
+    const rawWaitJson = JSON.stringify({
+      settled: [
+        {
+          taskId: 'ntask_8ab4782c-089',
+          status: 'completed',
+          engine: 'codex-app-server',
+          model: 'codex/gpt-6.3-astra',
+          thinking: 'high',
+          role: 'Harness Reliability Audit',
+          childThreadFile: 'native://codex/01a2b05d-414c-7d10-b9c7-71b189e0ee01',
+          report: `Verdict: PASS\n\n${'a'.repeat(25_000)}\n\\escaped tail ${'b'.repeat(9_000)}`,
+        },
+      ],
+      stillRunning: ['ntask_c36f43d0-df4'],
+    })
+    // Simulate legacy raw truncation splicing unescaped newlines directly into the JSON string
+    // (including a dangling backslash right before the truncation boundary).
+    const splitAt = rawWaitJson.indexOf('\\\\escaped') + 1
+    const legacyCorrupted = `${rawWaitJson.slice(0, splitAt)}\n…[truncated 50 chars for transcript storage]…\n${rawWaitJson.slice(splitAt + 50)}`
+    expect(() => JSON.parse(legacyCorrupted)).toThrow()
+
+    const messages: TranscriptMessage[] = [
+      message('m1', [
+        {
+          type: 'toolCall',
+          id: 'call-audit',
+          name: 'mcp__apex__apex_delegate_task',
+          args: { model: 'codex/gpt-6.3-astra', role: 'Harness Reliability Audit', task: 'Audit harness', wait: false },
+        },
+        {
+          type: 'toolResult',
+          toolCallId: 'call-audit',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({
+            taskId: 'ntask_8ab4782c-089',
+            status: 'running',
+            model: 'codex/gpt-6.3-astra',
+            role: 'Harness Reliability Audit',
+            childThreadFile: 'native://codex/01a2b05d-414c-7d10-b9c7-71b189e0ee01',
+          }),
+        },
+        {
+          type: 'toolCall',
+          id: 'call-other',
+          name: 'mcp__apex__apex_delegate_task',
+          args: { model: 'antigravity/gemini-4-carbon', role: 'Run Forensics Analyst', task: 'Forensics', wait: false },
+        },
+        {
+          type: 'toolResult',
+          toolCallId: 'call-other',
+          name: 'mcp__apex__apex_delegate_task',
+          text: JSON.stringify({ taskId: 'ntask_c36f43d0-df4', status: 'running', role: 'Run Forensics Analyst' }),
+        },
+        {
+          type: 'toolCall',
+          id: 'call-wait',
+          name: 'mcp__apex__apex_task_wait',
+          args: { taskIds: ['ntask_c36f43d0-df4', 'ntask_8ab4782c-089'] },
+        },
+        {
+          type: 'toolResult',
+          toolCallId: 'call-wait',
+          name: 'mcp__apex__apex_task_wait',
+          text: legacyCorrupted,
+        },
+      ]),
+    ]
+
+    const specialists = extractPiSpecialistSessions(messages)
+    expect(specialists).toHaveLength(2)
+    expect(specialists[0]).toMatchObject({
+      taskId: 'ntask_8ab4782c-089',
+      agent: 'Harness Reliability Audit',
+      status: 'done',
+    })
+    expect(specialists[0]?.finalReport).toContain('Verdict: PASS')
+    expect(specialists[0]?.messages.some((m) => m.streaming)).toBe(false)
+    expect(specialists[1]).toMatchObject({
+      taskId: 'ntask_c36f43d0-df4',
+      status: 'running',
+    })
+
+    const readiness = createReadinessSelector()(messages)
+    expect(readiness.reviews).toContainEqual(expect.objectContaining({
+      agent: 'oracle',
+      label: 'Harness Reliability Audit',
+      verdict: 'PASS',
+    }))
+  })
 })

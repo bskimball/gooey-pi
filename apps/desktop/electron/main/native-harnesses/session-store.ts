@@ -109,6 +109,123 @@ const decodeTranscript = Schema.decodeUnknownOption(Schema.fromJsonString(Schema
 const headChars = 24_576
 const tailChars = 8_192
 const storageLimit = headChars + tailChars
+const jsonSmallStringLimit = 512
+
+function truncateStorageText(value: string, head: number, tail: number, suffix: string): string {
+  const omitted = value.length - (head + tail)
+  if (omitted <= 0) return value
+  return `${value.slice(0, head)}\n…[truncated ${omitted} chars${suffix}]…\n${value.slice(-tail)}`
+}
+
+function measureLongStrings(value: unknown, threshold: number): { count: number; totalLen: number; maxLen: number } {
+  if (typeof value === 'string') {
+    return value.length > threshold ? { count: 1, totalLen: value.length, maxLen: value.length } : { count: 0, totalLen: 0, maxLen: 0 }
+  }
+  if (Array.isArray(value)) {
+    let count = 0
+    let totalLen = 0
+    let maxLen = 0
+    for (const item of value) {
+      const m = measureLongStrings(item, threshold)
+      count += m.count
+      totalLen += m.totalLen
+      if (m.maxLen > maxLen) maxLen = m.maxLen
+    }
+    return { count, totalLen, maxLen }
+  }
+  if (value && typeof value === 'object') {
+    let count = 0
+    let totalLen = 0
+    let maxLen = 0
+    for (const item of Object.values(value)) {
+      const m = measureLongStrings(item, threshold)
+      count += m.count
+      totalLen += m.totalLen
+      if (m.maxLen > maxLen) maxLen = m.maxLen
+    }
+    return { count, totalLen, maxLen }
+  }
+  return { count: 0, totalLen: 0, maxLen: 0 }
+}
+
+function compactJsonTree(value: unknown, maxStringChars: number, suffix: string, depth = 0): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= maxStringChars) return value
+    if (depth < 4) {
+      const nested = compactJsonText(value, maxStringChars, suffix, depth + 1)
+      if (nested !== undefined) return nested
+    }
+    const head = Math.max(64, Math.floor(maxStringChars * 0.75))
+    const tail = Math.max(32, maxStringChars - head)
+    return truncateStorageText(value, head, tail, suffix)
+  }
+  if (Array.isArray(value)) {
+    let changed = false
+    const next = value.map((item) => {
+      const compact = compactJsonTree(item, maxStringChars, suffix, depth + 1)
+      if (compact !== item) changed = true
+      return compact
+    })
+    return changed ? next : value
+  }
+  if (value && typeof value === 'object') {
+    let changed = false
+    const next: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      const compact = compactJsonTree(item, maxStringChars, suffix, depth + 1)
+      if (compact !== item) changed = true
+      next[key] = compact
+    }
+    return changed ? next : value
+  }
+  return value
+}
+
+/**
+ * Compacts an oversized JSON object/array string by truncating its long string leaves
+ * while keeping the JSON structure and short metadata fields valid and parseable.
+ */
+export function compactJsonText(
+  raw: string,
+  limit = storageLimit,
+  suffix = ' for transcript storage',
+  depth = 0,
+): string | undefined {
+  const trimmed = raw.trim()
+  if (
+    !((trimmed.startsWith('{') && trimmed.endsWith('}'))
+      || (trimmed.startsWith('[') && trimmed.endsWith(']')))
+  ) {
+    return undefined
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined
+  const { count, totalLen, maxLen } = measureLongStrings(parsed, jsonSmallStringLimit)
+  if (count === 0) return undefined
+  const nonLongOverhead = Math.max(0, trimmed.length - totalLen)
+  const available = Math.max(256, limit - nonLongOverhead)
+  let perStringBudget = Math.max(
+    256,
+    Math.min(maxLen > 256 ? maxLen - 1 : 256, Math.floor((available * 0.85) / count)),
+  )
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const compacted = compactJsonTree(parsed, perStringBudget, suffix, depth)
+    const serialized = JSON.stringify(compacted)
+    if (serialized.length <= limit) return serialized
+    const nextBudget = Math.floor(perStringBudget * (limit / serialized.length) * 0.85)
+    if (nextBudget >= perStringBudget || nextBudget < 128) {
+      const minimal = JSON.stringify(compactJsonTree(parsed, 128, suffix, depth))
+      return minimal.length <= limit ? minimal : undefined
+    }
+    perStringBudget = nextBudget
+  }
+  return undefined
+}
 
 function compactPayload(value: unknown) {
   if (value === undefined) return value
@@ -131,7 +248,7 @@ function compactPart(part: MessagePart): MessagePart {
   const omitted = part.text.length - storageLimit
   if (omitted <= 0 && details === part.details) return part
   const text = omitted > 0
-    ? `${part.text.slice(0, headChars)}\n…[truncated ${omitted} chars for transcript storage]…\n${part.text.slice(-tailChars)}`
+    ? (compactJsonText(part.text) ?? truncateStorageText(part.text, headChars, tailChars, ' for transcript storage'))
     : part.text
   return details === part.details ? { ...part, text } : { ...part, text, details }
 }

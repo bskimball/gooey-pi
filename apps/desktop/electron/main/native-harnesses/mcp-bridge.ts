@@ -13,7 +13,7 @@ import type { AgentCollaborationBridge } from '../collaboration/agent-bridge'
 import type { AcpMcpServerConfig } from './antigravity-acp'
 import { MCP_TOOL_TIMEOUT_MS } from './child-environment'
 import { delegationArgs, NativeToolError, timeoutSec, type NativeMcpOrchestrator } from './orchestration'
-import { isNativeSessionFile, type NativeSessionRecord } from './session-store'
+import { compactJsonText, isNativeSessionFile, type NativeSessionRecord } from './session-store'
 
 type BrowserAction = (sessionKey: string, params: Record<string, unknown>) => unknown
 
@@ -292,7 +292,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
       })
       if (!images.length) return summary
       let text = JSON.stringify(summary)
-      if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}\n[truncated]`
+      if (text.length > MAX_TEXT) text = compactJsonText(text, MAX_TEXT, '') ?? `${text.slice(0, MAX_TEXT)}\n[truncated]`
       return { __mcpContent: [{ type: 'text' as const, text }, ...images], isError: results.every(item => !item.ok) }
     }, SAFE_ACTION))
     tools.push(tool('apex_mcp_list_servers', 'List configured global and project MCP Hub servers and connection status without credentials.', noArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_list_servers', args, context(signal)), READ_ONLY))
@@ -562,7 +562,7 @@ async function callTool(res: ServerResponse, id: string | number, name: string, 
       isError = Boolean(value.isError)
     } else {
       let text = typeof value === 'string' ? value : JSON.stringify(value ?? null)
-      if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}\n[truncated]`
+      if (text.length > MAX_TEXT) text = compactJsonText(text, MAX_TEXT, '') ?? `${text.slice(0, MAX_TEXT)}\n[truncated]`
       content = [{ type: 'text', text }]
     }
   } catch (error) {

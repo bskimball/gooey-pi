@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { arrivalMotionProps, collapseMotionProps, MorphInline, prefersInstantMotion, useInstantMotion } from '../ContentMotion'
 import { createContext, memo, useContext, useId, useState } from 'react'
 import type { PiSpecialistSummary } from '../inspector/session-summary'
-import { cleanDelegatedRole, normalizeNativeToolName } from '@/lib/specialist-records'
+import { cleanDelegatedRole, normalizeNativeToolName, parseNativeToolResultJson } from '@/lib/specialist-records'
 import { isLiveSpecialist, shortModelName, specialistOutcome, workerDetails, type SpecialistStatus } from '@/lib/specialist-status'
 import { ArrowUpRight, CaretRight } from '../icons'
 import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
@@ -66,21 +66,6 @@ function unwrapSubagentCall(part: ToolCall): { name: string; norm: string; args:
 
 export const isSubagentCall = (part: ToolCall) => isSubagentTool(unwrapSubagentCall(part).name)
 export const isSubagentWaitCall = (part: ToolCall) => isSubagentWaitTool(unwrapSubagentCall(part).name)
-
-function parseJsonResult(result?: ToolResult): Record<string, unknown> | undefined {
-  if (!result) return undefined
-  const raw = result.text.trim()
-  if (raw.startsWith('{') && raw.endsWith('}')) {
-    try {
-      const parsed = JSON.parse(raw) as unknown
-      const rec = record(parsed)
-      if (rec) return rec
-    } catch {
-      // ignore non-JSON output
-    }
-  }
-  return record(result.details)
-}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -176,7 +161,7 @@ function chainStatus(steps: PiSpecialistSummary[]): SpecialistStatus {
 }
 
 function startedTaskId(result?: ToolResult): string | undefined {
-  const native = parseJsonResult(result)
+  const native = parseNativeToolResultJson(result)
   return text(native?.taskId) ?? text(workerDetails(result?.details)?.id) ?? /\b((?:n)?task_\d+)\b/.exec(result?.text ?? '')?.[1]
 }
 
@@ -218,7 +203,7 @@ export function pairSubagentCalls(parts: MessagePart[]): SubagentPairs {
     if (Array.isArray(callArgs.ids)) {
       for (const item of callArgs.ids) pushId(item)
     }
-    const parsedResult = parseJsonResult(result)
+    const parsedResult = parseNativeToolResultJson(result)
     pushId(parsedResult?.taskId)
     if (Array.isArray(parsedResult?.settled)) {
       for (const item of parsedResult.settled) pushId(record(item)?.taskId)
@@ -277,7 +262,7 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   // Failed operations stay in the timeline; keep the last received report in the lane.
   const latest = [...followUps].reverse().find((followUp) => isSubagentWaitCall(followUp.call) && !followUp.result?.isError) ?? { call: part, result }
   const latestOutput = latest.result?.text ?? ''
-  const latestNative = parseJsonResult(latest.result)
+  const latestNative = parseNativeToolResultJson(latest.result)
   const latestSettledNative = Array.isArray(latestNative?.settled)
     ? latestNative.settled.map(record).find((item) => text(item?.taskId) === taskId)
     : latestNative

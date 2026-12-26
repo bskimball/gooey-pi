@@ -1,5 +1,5 @@
 import { setup, transition, type SnapshotFrom } from 'xstate'
-import { cleanDelegatedRole, normalizeNativeToolName } from '@/lib/specialist-records'
+import { cleanDelegatedRole, normalizeNativeToolName, parseNativeToolResultJson } from '@/lib/specialist-records'
 import type { MessagePart, TranscriptMessage } from '@/types/api'
 
 export type CheckKind = 'test' | 'lint' | 'typecheck' | 'build' | 'format'
@@ -344,23 +344,11 @@ export function extractReadiness(messages: TranscriptMessage[]): Readiness {
   return readinessFromParts(parts, boundaries)
 }
 
-function parseJsonPayload(result: ToolResultPart | undefined): Record<string, unknown> | undefined {
-  if (!result) return undefined
-  const raw = result.text.trim()
-  if (!raw.startsWith('{') || !raw.endsWith('}')) return undefined
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
-  } catch {
-    return undefined
-  }
-}
-
 function receiptWorkerId(result: ToolResultPart | undefined): string | undefined {
   const details: unknown = result?.details
   const worker = details && typeof details === 'object' && 'worker' in details ? details.worker : undefined
   if (worker && typeof worker === 'object' && 'id' in worker && typeof worker.id === 'string') return worker.id
-  const payload = parseJsonPayload(result)
+  const payload = parseNativeToolResultJson(result)
   return typeof payload?.taskId === 'string' ? payload.taskId : undefined
 }
 
@@ -369,7 +357,7 @@ function settledWorkerIds(name: string, result: ToolResultPart | undefined): str
   if (name === 'async task settled' || name === 'async-task-settled') {
     return [...result.text.matchAll(/^(task_\d+):\s*settled\b/gm)].map((match) => match[1])
   }
-  const payload = parseJsonPayload(result)
+  const payload = parseNativeToolResultJson(result)
   if (Array.isArray(payload?.settled)) {
     return payload.settled.flatMap((entry) =>
       entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).taskId === 'string'
@@ -486,7 +474,7 @@ function readinessFromParts(parts: readonly MessagePart[], boundaries: readonly 
       const reviewRole = agents.find((agent) => reviewAgentFor(agent) !== undefined)
       const reviewAgent = reviewAgentFor(reviewRole)
       if (VERDICT_TOOLS.has(name) && reviewAgent && found && !found.part.streaming && !RECEIPT.test(found.part.text)) {
-        const payload = parseJsonPayload(found.part)
+        const payload = parseNativeToolResultJson(found.part)
         const settledText = typeof payload?.report === 'string'
           ? payload.report
           : Array.isArray(payload?.settled)

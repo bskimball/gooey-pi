@@ -29,15 +29,45 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function parseJsonRecord(result: ToolResultPart | undefined): Record<string, unknown> | undefined {
+const STORAGE_TRUNCATION_MARKER = /(\\*)\n…\[truncated (\d+) chars for transcript storage\]…\n/g
+const STORAGE_TRUNCATION_CLOSURES = ['"', '"}', '"}]'] as const
+
+function decodeJsonRecord(raw: string | undefined): Record<string, unknown> | undefined {
+  if (!raw) return undefined
+  const direct = decodeJson(raw)
+  if (direct._tag === 'Some') return direct.value
+  // Legacy native transcript storage spliced raw newlines into oversized JSON strings.
+  if (!raw.includes('chars for transcript storage]…')) return undefined
+  const escaped = raw.replace(STORAGE_TRUNCATION_MARKER, (_, slashes: string, count: string) => {
+    const kept = slashes.length % 2 === 1 ? slashes.slice(0, -1) : slashes
+    return `${kept}\\n…[truncated ${count} chars for transcript storage]…\\n`
+  })
+  if (escaped === raw) return undefined
+  const repaired = decodeJson(escaped)
+  if (repaired._tag === 'Some') return repaired.value
+  const first = new RegExp(STORAGE_TRUNCATION_MARKER.source).exec(raw)
+  if (!first) return undefined
+  const slashes = first[1] ?? ''
+  const count = first[2] ?? '0'
+  const kept = slashes.length % 2 === 1 ? slashes.slice(0, -1) : slashes
+  const prefix = raw.slice(0, first.index)
+  const suffix = raw.slice(first.index + first[0].length)
+  const escapedMarker = `${kept}\\n…[truncated ${count} chars for transcript storage]…\\n`
+  for (const closure of STORAGE_TRUNCATION_CLOSURES) {
+    const candidate = decodeJson(`${prefix}${escapedMarker}${closure}${suffix}`)
+    if (candidate._tag === 'Some') return candidate.value
+  }
+  return undefined
+}
+
+export function parseNativeToolResultJson(result: ToolResultPart | undefined): Record<string, unknown> | undefined {
   if (!result) return undefined
-  const parsed = decodeJson(result.text)
-  const value = parsed._tag === 'Some' ? parsed.value : asRecord(result.details)
+  const value = decodeJsonRecord(result.text) ?? asRecord(result.details)
   const blocks = decodeContent(value)
   if (blocks._tag === 'Some') {
     for (const block of blocks.value.content) {
-      const inner = decodeJson(block.text)
-      if (inner._tag === 'Some') return inner.value
+      const inner = decodeJsonRecord(block.text)
+      if (inner) return inner
     }
   }
   return value
@@ -240,7 +270,7 @@ export function handleNativeSubagentToolCall(
   if (toolName === 'apex_delegate_task') {
     const result = ctx.getPairedResult(index, true)
     const finalResult = result && !result.streaming ? result : undefined
-    const parsed = parseJsonRecord(finalResult)
+    const parsed = parseNativeToolResultJson(finalResult)
     const agent = deriveDelegatedAgentName(args, parsed)
     const status = deriveDelegatedStatus(finalResult, parsed)
     const taskId = nonEmptyString(parsed?.taskId)
@@ -293,7 +323,7 @@ export function handleNativeSubagentToolCall(
     const result = ctx.getPairedResult(index, true)
     const finalResult = result && !result.streaming ? result : undefined
     if (!finalResult) return true
-    const parsed = parseJsonRecord(finalResult)
+    const parsed = parseNativeToolResultJson(finalResult)
     const fallbackTaskId = nonEmptyString(args?.taskId) ?? nonEmptyString(args?.id)
     const settledList = Array.isArray(parsed?.settled) ? parsed.settled : undefined
     const stillRunningList = Array.isArray(parsed?.stillRunning) ? parsed.stillRunning : undefined
@@ -324,7 +354,7 @@ export function handleNativeSubagentToolCall(
 
   if (toolName === 'apex_task_cancel') {
     const result = ctx.getPairedResult(index, false)
-    const parsed = parseJsonRecord(result)
+    const parsed = parseNativeToolResultJson(result)
     const taskId = nonEmptyString(parsed?.taskId) ?? nonEmptyString(args?.taskId) ?? nonEmptyString(args?.id)
     if (!taskId) return true
     const target = ctx.nativeByTaskId.get(taskId)
@@ -345,7 +375,7 @@ export function handleNativeSubagentToolCall(
   }
 
   if (toolName === 'waitAgent') {
-    const parsed = parseJsonRecord(ctx.getPairedResult(index, false))
+    const parsed = parseNativeToolResultJson(ctx.getPairedResult(index, false))
     for (const [receiver, raw] of Object.entries(asRecord(parsed?.agentsStates) ?? {})) {
       const state = asRecord(raw)
       if (state) applyNativeTaskUpdate(ctx, { status: state.status, report: state.message }, `codex:${receiver}`, false)
@@ -368,7 +398,7 @@ export function handleNativeSubagentToolCall(
       ''
     const rawPrompt = fullPrompt.replace(/\s+/g, ' ')
     const mission = rawPrompt.slice(0, 120) || 'Codex sub-agent'
-    const parsed = parseJsonRecord(finalResult)
+    const parsed = parseNativeToolResultJson(finalResult)
     const model = nonEmptyString(parsed?.model) ?? nonEmptyString(args?.model)
     const thinking = nonEmptyString(parsed?.reasoningEffort) ?? nonEmptyString(args?.reasoningEffort)
     const ids = decodeIds(parsed?.receiverThreadIds ?? args?.receiverThreadIds)
