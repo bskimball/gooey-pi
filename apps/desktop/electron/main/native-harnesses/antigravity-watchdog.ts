@@ -4,6 +4,7 @@ import { sanitizeAcpDisplayText } from './acp-jsonrpc'
 
 export const DEFAULT_STALLED_TOOL_TIMEOUT_MS = 4 * 60_000
 export const MAX_WATCHDOG_NUDGES_PER_TURN = 3
+const MAX_NOTIFICATION_TIMEOUT_GRACE_MS = 30_000
 
 const MAX_TOOL_LABEL_CHARS = 80
 const SAFE_TOOL_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63}$/
@@ -14,6 +15,7 @@ export interface WatchableToolSnapshot {
   readonly toolName: string
   readonly nameFromTitle?: boolean
   readonly isDaemon?: boolean
+  readonly backgrounded?: boolean
   readonly title?: string
   readonly args: unknown
   readonly output?: string
@@ -224,9 +226,41 @@ export function stepStalledToolWatchdog(
   return next
 }
 
-/** Excludes intentional background daemons and Apex delegation waits that manage their own timeouts. */
+function positiveFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
+  return undefined
+}
+
+/** True when a command tool is configured with Antigravity async backgrounding parameters. */
+export function canToolBackground(tool: WatchableToolSnapshot): boolean {
+  if (!isRecord(tool.args)) return false
+  return positiveFiniteNumber(tool.args.WaitMsBeforeAsync) !== undefined
+    || positiveFiniteNumber(tool.args.NotificationTimeoutSeconds) !== undefined
+}
+
+/**
+ * Returns the stall timeout for a specific tool, honoring `NotificationTimeoutSeconds`
+ * (plus a short grace window) so Antigravity's own background-task notification fires first.
+ */
+export function toolWatchdogTimeoutMs(
+  tool: WatchableToolSnapshot,
+  defaultTimeoutMs: number,
+  maxTimeoutMs?: number,
+): number {
+  const args = isRecord(tool.args) ? tool.args : undefined
+  const notifySec = positiveFiniteNumber(args?.NotificationTimeoutSeconds)
+  if (notifySec === undefined) return defaultTimeoutMs
+  const graceMs = Math.min(MAX_NOTIFICATION_TIMEOUT_GRACE_MS, defaultTimeoutMs)
+  const requested = Math.max(defaultTimeoutMs, Math.round(notifySec * 1_000) + graceMs)
+  if (maxTimeoutMs !== undefined && Number.isFinite(maxTimeoutMs) && maxTimeoutMs > 0) {
+    return Math.min(requested, maxTimeoutMs)
+  }
+  return requested
+}
+
+/** Excludes intentional background daemons, backgrounded async commands, and Apex delegation waits. */
 export function isWatchableStalledTool(tool: WatchableToolSnapshot): boolean {
-  if (tool.isDaemon === true) return false
+  if (tool.isDaemon === true || tool.backgrounded === true) return false
   if (isRecord(tool.args) && tool.args.IsDaemon === true) return false
   return !APEX_WAIT_TOOL_PATTERN.test(tool.toolName.trim())
 }

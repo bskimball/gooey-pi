@@ -1215,6 +1215,107 @@ describe('Antigravity stalled-tool watchdog and timeout diagnostics', () => {
     await rejected
     expect(cancels()).toHaveLength(1)
   })
+
+  it('does not falsely nudge or cancel a backgrounded run_command once the model moves on', async () => {
+    const { server, prompts, turn, notify, cancels } = await startWatchdogTurn({
+      promptTimeoutMs: 5_000,
+      stalledToolTimeoutMs: 50,
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'bg-build-1',
+      kind: 'execute',
+      rawInput: {
+        CommandLine: 'npm run package:win',
+        WaitMsBeforeAsync: 10_000,
+        NotificationTimeoutSeconds: 300,
+        toolSummary: 'Build Windows installer',
+      },
+    })
+    // Command backgrounds and the model tells the user it is waiting for completion.
+    await vi.advanceTimersByTimeAsync(10)
+    notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Building the Windows installer now.' } })
+
+    // Even well past 2x stalledToolTimeoutMs (with no updates on bg-build-1), the watchdog stays quiet.
+    await vi.advanceTimersByTimeAsync(400)
+    expect(prompts).toHaveLength(1)
+    expect(cancels()).toHaveLength(0)
+
+    notify({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-build-1', status: 'completed', rawOutput: 'Built installer' })
+    server.respond(prompts[0]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('honors NotificationTimeoutSeconds on silent run_command calls before firing the stalled-tool watchdog', async () => {
+    const { server, prompts, turn, notify, cancels } = await startWatchdogTurn({
+      promptTimeoutMs: 5_000,
+      stalledToolTimeoutMs: 50,
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'silent-bg-1',
+      kind: 'execute',
+      rawInput: {
+        CommandLine: 'npm run package:win',
+        WaitMsBeforeAsync: 10_000,
+        NotificationTimeoutSeconds: 0.2,
+        toolSummary: 'Build silent installer',
+      },
+    })
+
+    // Default 50ms timeout passes without nudging because NotificationTimeoutSeconds (200ms) + grace (50ms) = 250ms.
+    await vi.advanceTimersByTimeAsync(249)
+    expect(prompts).toHaveLength(1)
+    expect(cancels()).toHaveLength(0)
+
+    // At 250ms, if still completely silent, the watchdog nudges.
+    await vi.advanceTimersByTimeAsync(1)
+    expect(prompts).toHaveLength(2)
+    expect(cancels()).toHaveLength(0)
+
+    server.respond(prompts[1]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('treats active post-nudge agent responses as recovery instead of aborting prematurely', async () => {
+    const { server, prompts, turn, notify, cancels } = await startWatchdogTurn({
+      promptTimeoutMs: 5_000,
+      stalledToolTimeoutMs: 50,
+    })
+    notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'slow-1',
+      kind: 'execute',
+      rawInput: { toolSummary: 'Long packaging step' },
+    })
+
+    // First stall triggers nudge #1.
+    await vi.advanceTimersByTimeAsync(50)
+    expect(prompts).toHaveLength(2)
+    expect(cancels()).toHaveLength(0)
+
+    // Agent responds to the nudge by checking status with another tool and reporting progress.
+    await vi.advanceTimersByTimeAsync(20)
+    notify({ sessionUpdate: 'tool_call', toolCallId: 'check-1', kind: 'other', rawInput: { Action: 'status' } })
+    notify({ sessionUpdate: 'tool_call_update', toolCallId: 'check-1', status: 'completed', rawOutput: 'RUNNING' })
+    notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Still packaging, waiting for completion.' } })
+
+    // Advancing 49ms from the agent's last response must not abort (fresh interval + nudged state cleared).
+    await vi.advanceTimersByTimeAsync(49)
+    expect(prompts).toHaveLength(2)
+    expect(cancels()).toHaveLength(0)
+
+    // Only after a full new 50ms stall does nudge #2 fire (not an immediate abort).
+    await vi.advanceTimersByTimeAsync(1)
+    expect(prompts).toHaveLength(3)
+    expect(cancels()).toHaveLength(0)
+
+    server.respond(prompts[2]!.id, { stopReason: 'end_turn' })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 describe('AntigravityAcpClient end-to-end protocol lifecycle', () => {

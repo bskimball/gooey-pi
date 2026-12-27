@@ -1,12 +1,14 @@
 import { AntigravityPrediction, predictionInstruction } from './antigravity-prediction'
 import {
   DEFAULT_STALLED_TOOL_TIMEOUT_MS,
+  canToolBackground,
   createStalledToolWatchdogState,
   findWatchableTools,
   formatPromptTimeoutError,
   formatStalledToolNudge,
   formatStalledToolUpdateNote,
   stepStalledToolWatchdog,
+  toolWatchdogTimeoutMs,
   type StalledToolWatchdogSnapshot,
 } from './antigravity-watchdog'
 import {
@@ -92,6 +94,7 @@ export interface TrackedAcpTool {
   toolName: string
   nameFromTitle?: boolean
   isDaemon?: boolean
+  backgrounded?: boolean
   title?: string
   args: unknown
   lastActivityAt?: number
@@ -790,6 +793,14 @@ class AcpDaemon {
           toolCallId: update.toolCallId,
         })
       }
+      const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
+      const terminal = status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'canceled' || status === 'error'
+      if (terminal && turn.turnToolIds.has(update.toolCallId)) {
+        this.recordAgentProgressWithOpenTools(session, turn, update.toolCallId)
+      }
+    } else if (turn && update.sessionUpdate === 'agent_message_chunk') {
+      const text = extractAcpOutputText(update.content)
+      if (text.trim()) this.recordAgentProgressWithOpenTools(session, turn)
     }
     for (const event of events) {
       this.emit(session.runtimeId, event)
@@ -1281,6 +1292,26 @@ class AcpDaemon {
     this.armTurnWatchdogTimer(session, turn, timeoutMs, watchable, now)
   }
 
+  private recordAgentProgressWithOpenTools(session: ManagedSession, turn: ActiveTurn, excludeToolCallId?: string): void {
+    const now = Date.now()
+    for (const tool of findWatchableTools(session.translation.tools, turn.turnToolIds)) {
+      if (tool.toolCallId === excludeToolCallId) continue
+      if (canToolBackground(tool)) {
+        // Once the model emits visible text or completes another tool while an async-capable
+        // command remains open, that command has backgrounded and is no longer blocking the turn.
+        tool.backgrounded = true
+        continue
+      }
+      if (turn.watchdogState.context.nudgedToolIds.includes(tool.toolCallId)) {
+        tool.lastActivityAt = now
+        turn.watchdogState = stepStalledToolWatchdog(turn.watchdogState, {
+          type: 'PROGRESS',
+          toolCallId: tool.toolCallId,
+        })
+      }
+    }
+  }
+
   private armTurnWatchdogTimer(
     session: ManagedSession,
     turn: ActiveTurn,
@@ -1292,13 +1323,14 @@ class AcpDaemon {
       this.clearTurnWatchdog(turn)
       return
     }
-    let earliestActivityAt = Infinity
+    let earliestDeadlineAt = Infinity
     for (const tool of watchable) {
       const activityAt = tool.lastActivityAt ?? now
       if (tool.lastActivityAt === undefined) tool.lastActivityAt = activityAt
-      if (activityAt < earliestActivityAt) earliestActivityAt = activityAt
+      const deadlineAt = activityAt + toolWatchdogTimeoutMs(tool, timeoutMs, this.promptTimeoutMs)
+      if (deadlineAt < earliestDeadlineAt) earliestDeadlineAt = deadlineAt
     }
-    const deadlineAt = earliestActivityAt + timeoutMs
+    const deadlineAt = earliestDeadlineAt
     // Do not reset an already-scheduled timer when unrelated notifications leave the deadline unchanged.
     if (turn.watchdogTimer && turn.watchdogDeadlineAt === deadlineAt) return
     this.clearTurnWatchdog(turn)
@@ -1317,11 +1349,17 @@ class AcpDaemon {
     if (!peer || peer.isClosed) return
     const now = Date.now()
     const watchable = findWatchableTools(session.translation.tools, turn.turnToolIds)
-    const stalled = watchable.filter((tool) => now - (tool.lastActivityAt ?? now) >= timeoutMs)
+    const stalled = watchable.filter(
+      (tool) => now - (tool.lastActivityAt ?? now) >= toolWatchdogTimeoutMs(tool, timeoutMs, this.promptTimeoutMs),
+    )
     if (stalled.length === 0) {
       this.armTurnWatchdogTimer(session, turn, timeoutMs, watchable, now)
       return
     }
+    const stalledTimeoutMs = Math.max(
+      timeoutMs,
+      ...stalled.map((tool) => toolWatchdogTimeoutMs(tool, timeoutMs, this.promptTimeoutMs)),
+    )
     const canSteer = this.daemon.getSnapshot().context.capabilities.promptSteer
     turn.watchdogState = stepStalledToolWatchdog(turn.watchdogState, {
       type: 'TIMEOUT',
@@ -1329,7 +1367,7 @@ class AcpDaemon {
       canSteer,
     })
     if (turn.watchdogState.context.action === 'nudge') {
-      const note = formatStalledToolUpdateNote(timeoutMs)
+      const note = formatStalledToolUpdateNote(stalledTimeoutMs)
       for (const tool of stalled) {
         tool.lastActivityAt = now
         const displayBase = tool.output && !tool.output.trim().startsWith('file://') ? tool.output : ''
@@ -1345,7 +1383,7 @@ class AcpDaemon {
           },
         })
       }
-      this.steerActiveTurn(peer, session, turn, buildPromptBlocks(formatStalledToolNudge(stalled, timeoutMs)))
+      this.steerActiveTurn(peer, session, turn, buildPromptBlocks(formatStalledToolNudge(stalled, stalledTimeoutMs)))
       turn.watchdogSteerRequest = turn.activeRequest
       this.armTurnWatchdogTimer(session, turn, timeoutMs, watchable, now)
       return
@@ -1353,7 +1391,7 @@ class AcpDaemon {
     if (turn.watchdogState.context.action === 'abort') {
       const nudged = stalled.some((tool) => turn.watchdogState.context.nudgedToolIds.includes(tool.toolCallId))
       const message = formatPromptTimeoutError(
-        `session/prompt: no response within ${timeoutMs}ms`,
+        `session/prompt: no response within ${stalledTimeoutMs}ms`,
         stalled,
         { nudged },
       )
