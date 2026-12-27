@@ -486,19 +486,6 @@
 	visibility: visible;
 }
 
-/* Synthetic cursor mirroring the agent's real input glide */
-.agent-cursor-trail__line {
-	stroke: var(--annotation);
-	stroke-width: 2;
-	stroke-linecap: round;
-	opacity: 0.8;
-}
-.agent-cursor.is-active {
-	opacity: 1;
-}
-.agent-cursor.is-idle {
-	opacity: 0;
-}
 /* Arrow tip is at path point (4,1.4); offset so the translate origin is the hotspot. */
 .agent-cursor__arrow path {
 	fill: #17171a;

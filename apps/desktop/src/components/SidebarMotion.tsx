@@ -30,6 +30,30 @@ export function SidebarRowMenu({ kind, label, instant, children }: { kind: 'proj
   )
 }
 
+/** Open space before fading in the contents, without translating the title or its hit target. */
+export function sidebarRowMotion(skipMotion: boolean, menuOpen = false) {
+  if (skipMotion) return { initial: false, transition: { duration: 0 } } as const
+  return {
+    initial: { height: 0, opacity: 0, overflow: 'hidden' },
+    animate: {
+      height: 'auto', opacity: 1, overflow: menuOpen ? 'visible' : 'hidden',
+      transitionEnd: { overflow: 'visible' },
+    },
+    exit: {
+      height: 0, opacity: 0, overflow: 'hidden', pointerEvents: 'none',
+      transition: {
+        opacity: { duration: 0.09, ease: [0.2, 0, 0, 1] },
+        height: { duration: 0.14, delay: 0.03, ease: [0.2, 0, 0, 1] },
+      },
+    },
+    transition: {
+      layout: SIDEBAR_SELECTION_TRANSITION,
+      height: { duration: 0.17, ease: ROW_ENTER_EASE },
+      opacity: { duration: 0.12, delay: 0.09, ease: ROW_ENTER_EASE },
+    },
+  } as const
+}
+
 /** Keep exiting controls inert until their visual exit finishes. */
 export function SidebarPresenceRow({ skipMotion, index, menuOpen = false, children }: { skipMotion: boolean; index?: number; menuOpen?: boolean; children: ReactNode }) {
   const isPresent = useIsPresent()
@@ -38,32 +62,7 @@ export function SidebarPresenceRow({ skipMotion, index, menuOpen = false, childr
       inert={!isPresent}
       layout={skipMotion || index === undefined ? false : 'position'}
       layoutDependency={index}
-      initial={skipMotion ? false : { height: 0, opacity: 0, x: -8, overflow: 'hidden' }}
-      animate={skipMotion ? undefined : {
-        height: 'auto',
-        opacity: 1,
-        x: 0,
-        overflow: menuOpen ? 'visible' : 'hidden',
-        transitionEnd: { overflow: 'visible' },
-      }}
-      exit={skipMotion ? undefined : {
-        height: 0,
-        opacity: 0,
-        x: -12,
-        overflow: 'hidden',
-        pointerEvents: 'none',
-        transition: {
-          x: { duration: 0.15, ease: ROW_EXIT_EASE },
-          opacity: { duration: 0.14, ease: ROW_EXIT_EASE },
-          height: { duration: 0.14, delay: 0.03, ease: [0.2, 0, 0, 1] },
-        },
-      }}
-      transition={skipMotion ? { duration: 0 } : {
-        layout: SIDEBAR_SELECTION_TRANSITION,
-        height: { duration: 0.17, ease: ROW_ENTER_EASE },
-        opacity: { duration: 0.18, delay: 0.02, ease: ROW_ENTER_EASE },
-        x: { duration: 0.19, ease: ROW_ENTER_EASE },
-      }}
+      {...sidebarRowMotion(skipMotion, menuOpen)}
     >
       {children}
     </motion.div>

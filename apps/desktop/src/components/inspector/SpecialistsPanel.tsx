@@ -1,21 +1,23 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as agentsStyles } from 'apex-ui/styles/agents.stylex'
+import { shimmer } from 'apex-ui/styles/motion.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { type CSSProperties, type FormEvent, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMachine } from '@xstate/react'
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { assign, fromPromise, setup } from 'xstate'
-import { isLiveSpecialist, reconcileSpecialists, shortModelName, specialistMarkState, specialistStatusLabel } from '@/lib/specialist-status'
+import { isLiveSpecialist, reconcileSpecialists, shortModelName, specialistStatusLabel } from '@/lib/specialist-status'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { ApexButton } from '../ui'
 import { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
-import { ArrowUp, CaretRight, CircleNotch, Question, WarningCircle } from '../icons'
+import { ArrowUp, CaretRight, CircleNotch, WarningCircle } from '../icons'
 import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
-import { StatusMark } from '../activity/StatusMark'
+import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
+import { SpecialistEngineMark, specialistTone } from './SpecialistEngineMark'
 import type { MessagePart, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
 import { coalesceAssistantTurns } from '../transcript/grouping'
 import { MarkdownScopeContext, MarkdownText } from '../MarkdownText'
@@ -287,11 +289,7 @@ interface SpecialistsPanelProps {
 function WorkOrderTurn({ text }: { text: string }) {
   const [open, setOpen] = useState(false)
   const [keyboardToggle, setKeyboardToggle] = useState(false)
-  const prefersReducedMotion = useReducedMotion()
-  const instant = Boolean(prefersReducedMotion)
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
-    || keyboardToggle
+  const instant = useInstantMotion() || keyboardToggle
   const { label, body, lineCount } = useMemo(() => {
     const modeMatch = /^\*\*\[([^\]]+)\]\*\*\n\n([\s\S]*)$/.exec(text)
     const rawBody = (modeMatch ? modeMatch[2] : text) ?? text
@@ -363,15 +361,10 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
   sessionKey,
   cwd,
 }: SpecialistsPanelProps) {
-  const prefersReducedMotion = useReducedMotion()
+  const shouldReduceMotion = useInstantMotion()
   const tabLayoutId = useId()
   const [instantSelection, setInstantSelection] = useState<boolean | null>(null)
-  const actualReducedMotion = Boolean(prefersReducedMotion)
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-  const shouldReduceMotion = actualReducedMotion
-    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
   const instantTabs = shouldReduceMotion || instantSelection === true
-  const instantCssTabs = actualReducedMotion || instantSelection === true
   const tabTransition = { layout: instantTabs ? { duration: 0 } : TAB_SPRING, opacity: { duration: instantTabs ? 0 : 0.14 } }
   const parsedSpecialists = useMemo(() => extractPiSpecialistSessions(messages), [messages])
   const specialists = useMemo(() => reconcileSpecialists(parsedSpecialists, trackedSpecialists), [parsedSpecialists, trackedSpecialists])
@@ -580,6 +573,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
   ].filter((item): item is string => Boolean(item))
   const hasUserTurn = renderedMessages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text' && Boolean(p.text.trim())))
   const activeStatus = specialistStatusLabel[active.status]
+  const activeEngine = nativeEngineForSpecialist(active)
   let assistantTurnCount = 0
 
   return (
@@ -590,7 +584,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
         className={`specialist-tabstrip scroll-area ${stylex.props(baseStyles.scrollArea, agentsStyles.specialistTabstrip).className ?? ""}`}
         role="tablist"
         aria-label="Session specialists"
-        data-instant={instantCssTabs ? 'true' : undefined}
+        data-instant={instantTabs ? 'true' : undefined}
         onFocusCapture={(event) => {
           if (event.target instanceof Element && event.target.matches(':focus-visible')) {
             event.currentTarget.setAttribute('data-instant', 'true')
@@ -598,10 +592,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
           }
         }}
         onPointerOverCapture={(event) => {
-          const reduceNow = document.documentElement.classList.contains('reduce-motion')
-            || matchMedia('(prefers-reduced-motion: reduce)').matches
-            || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
-          if (reduceNow) return
+          if (prefersInstantMotion()) return
           event.currentTarget.removeAttribute('data-instant')
           setInstantSelection(false)
         }}
@@ -619,6 +610,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
             {tabs.flatMap((spec, index) => {
               const isSelected = spec.id === active.id
               const status = specialistStatusLabel[spec.status]
+              const animateRunning = spec.status === 'running' && !shouldReduceMotion
               const model = shortModelName(spec.model)
               const nodes = []
               if (index === liveTabCount && liveTabCount > 0) {
@@ -666,12 +658,13 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
                     onSelect(spec.id)
                   }}
                 >
-                  {spec.status === 'waiting' ? <Question size={12} /> : <StatusMark state={specialistMarkState(spec.status)} size={12} />}
-                  {(() => {
-                    const logo = nativeEngineForSpecialist({ agent: spec.agent, model: spec.model, sessionFile: spec.sessionFile })
-                    return logo ? <NativeEngineLogo engine={logo} size={12} /> : null
-                  })()}
-                  <strong>{spec.agent}</strong>
+                  <SpecialistEngineMark specialist={spec} glow={animateRunning} />
+                  <strong {...stylex.props(
+                    spec.status === 'running' && agentsStyles.running,
+                    animateRunning && shimmer.text,
+                    animateRunning && shimmer.agentName,
+                    animateRunning && index % 2 === 1 && shimmer.staggered,
+                  )}>{spec.agent}</strong>
                   {model ? <span>{model}</span> : spec.taskId ? <span>{spec.taskId}</span> : null}
                 </motion.button>,
               )
@@ -684,14 +677,11 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
         <details className={`specialist-header__details ${stylex.props(agentsStyles.specialistHeaderDetails).className ?? ""}`}>
           <summary title="Show run details">
             <CaretRight size={12} aria-hidden="true" className={`specialist-header__caret ${stylex.props(agentsStyles.specialistHeaderCaret).className ?? ""}`} />
-            {(() => {
-              const logo = nativeEngineForSpecialist({ agent: active.agent, model: active.model, sessionFile: active.sessionFile })
-              return logo ? <NativeEngineLogo engine={logo} size={13} /> : null
-            })()}
+            {activeEngine ? <NativeEngineLogo engine={activeEngine} size={13} /> : null}
             <strong className={`specialist-header__agent ${stylex.props(agentsStyles.specialistHeaderAgent).className ?? ""}`}>{active.agent}</strong>
             {active.taskId ? <span className={`specialist-header__handle mono ${stylex.props(agentsStyles.specialistHeaderHandle, activityStyles.mono).className ?? ""}`}>{active.taskId}</span> : null}
             {turnsBadge ? <span className={`specialist-header__turns ${stylex.props(agentsStyles.specialistHeaderTurns).className ?? ""}`}>{turnsBadge}</span> : null}
-            <span className={[`run-state is-${active.status}`, stylex.props(agentsStyles.runState, ((active.status === "running")) && agentsStyles.runStateIsRunning, ((active.status === "waiting")) && agentsStyles.runStateIsWaiting, ((active.status === "error")) && agentsStyles.runStateIsError, ((active.status === "stopped")) && agentsStyles.runStateIsStopped, ((active.status === "closed")) && agentsStyles.runStateIsClosed).className].filter(Boolean).join(' ')}>{active.status === 'running' ? <StatusMark state="running" size={11} /> : null}{activeStatus}</span>
+            <span className={`run-state is-${active.status} ${stylex.props(agentsStyles.runState, specialistTone(active.status)).className ?? ''}`}>{activeStatus}</span>
           </summary>
           <div className={`specialist-header__body ${stylex.props(agentsStyles.specialistHeaderBody).className ?? ""}`}>
             {detailBadges.length > 0 ? (
@@ -749,8 +739,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
                 </div></MarkdownScopeContext.Provider>
                 {streaming && !message.parts.length ? (
                   <div className={`specialist-turn__working ${stylex.props(agentsStyles.specialistTurnWorking).className ?? ""}`}>
-                    <StatusMark state="running" size={13} />
-                    <span>Awaiting a recorded update…</span>
+                    Awaiting a recorded update…
                   </div>
                 ) : null}
               </article>

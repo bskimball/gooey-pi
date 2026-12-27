@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
-import { createElement, memo, useContext, useEffect, useRef, useState } from "react";
+import { createElement, memo, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useInstantMotion } from "./ContentMotion";
 import { InspectorWindowContext } from "./InspectorWindow";
 import type { StampedPointerEvent } from "@/hooks/useAgentBrowserTabs";
 import { type AgentBrowserTabRecord, BROWSER_PARTITION } from "@/types/api";
@@ -46,6 +47,20 @@ interface AgentBrowserLayerProps {
 
 const CURSOR_EASING = "cubic-bezier(.32,.72,.35,1)";
 const CURSOR_IDLE_MS = 3_500;
+const TRAIL_EXIT_MS = 144;
+const CLICK_RING_MS = 252;
+
+const cursorStyles = stylex.create({
+	active: { opacity: 1 },
+	instant: { transition: "none" },
+	trail: {
+		stroke: "var(--annotation)",
+		strokeWidth: "2.5px",
+		strokeLinecap: "round",
+		strokeDasharray: "16 110",
+		opacity: 0,
+	},
+});
 
 /**
  * Hosts one webview guest per agent browser tab, for every session. This
@@ -122,125 +137,90 @@ interface AgentTabViewProps {
 	onAttach(tabId: string, webContentsId: number): void;
 }
 
-/**
- * Synthetic cursor overlay: an arrow pointer that animates along the exact
- * path and duration the main process used for the real input glide, a trail
- * line that draws and fades behind it, and a ripple pulse on clicks. Mounted
- * over both agent tabs and the user's Preview webview.
- */
+/** Shared by agent tabs and the user's Preview webview. */
 export function AgentCursorOverlay({
 	pointerEvent,
 }: {
 	pointerEvent: StampedPointerEvent | null;
 }) {
 	const cursorRef = useRef<HTMLDivElement | null>(null);
-	const overlayRef = useRef<HTMLDivElement | null>(null);
-	const trailRef = useRef<SVGSVGElement | null>(null);
-	const idleTimerRef = useRef<number | null>(null);
+	const trailRef = useRef<SVGLineElement | null>(null);
+	const ringRef = useRef<HTMLDivElement | null>(null);
+	const travelRef = useRef<Animation[]>([]);
+	const instant = useInstantMotion();
+	const [idleSeq, setIdleSeq] = useState<number | null>(null);
+	const activeSeq = pointerEvent?.seq === idleSeq ? undefined : pointerEvent?.seq;
+	const from = pointerEvent?.from;
+	const to = pointerEvent?.to;
+	const destination = to && `translate(${to.x}px, ${to.y}px)`;
 
-	useEffect(() => {
-		const event = pointerEvent;
+	// Read the current motion preference without replaying an old click when it changes.
+	const play = useEffectEvent(() => {
 		const cursor = cursorRef.current;
-		const overlay = overlayRef.current;
 		const trail = trailRef.current;
-		if (
-			!event ||
-			!cursor ||
-			!overlay ||
-			!trail ||
-			typeof cursor.animate !== "function"
-		)
-			return;
-		const { from, to, durationMs } = event;
-		cursor.classList.add("is-active");
-		cursor.classList.remove("is-idle");
-		if (idleTimerRef.current !== null)
-			window.clearTimeout(idleTimerRef.current);
-		idleTimerRef.current = window.setTimeout(
-			() => cursor.classList.add("is-idle"),
-			CURSOR_IDLE_MS,
-		);
-		const glide = from !== null && durationMs > 0;
-		if (glide) {
-			cursor.animate(
+		const ring = ringRef.current;
+		if (!pointerEvent || !cursor || typeof cursor.animate !== "function") return;
+		const { durationMs } = pointerEvent;
+		if (from && trail) {
+			const glide = cursor.animate(
 				[
 					{ transform: `translate(${from.x}px, ${from.y}px)` },
-					{ transform: `translate(${to.x}px, ${to.y}px)` },
+					{ transform: destination },
 				],
-				{ duration: durationMs, easing: CURSOR_EASING, fill: "forwards" },
+				{ duration: durationMs, easing: CURSOR_EASING },
 			);
-			const line = document.createElementNS(
-				"http://www.w3.org/2000/svg",
-				"line",
-			);
-			line.setAttribute("x1", String(from.x));
-			line.setAttribute("y1", String(from.y));
-			line.setAttribute("x2", String(to.x));
-			line.setAttribute("y2", String(to.y));
-			line.setAttribute("class", "agent-cursor-trail__line");
-			const length = Math.max(1, Math.hypot(to.x - from.x, to.y - from.y));
-			line.style.strokeDasharray = String(length);
-			trail.appendChild(line);
-			line.animate([{ strokeDashoffset: length }, { strokeDashoffset: 0 }], {
-				duration: durationMs,
-				easing: CURSOR_EASING,
-				fill: "forwards",
-			});
-			const fade = line.animate([{ opacity: 1 }, { opacity: 0 }], {
-				duration: 450,
-				delay: durationMs,
-				fill: "forwards",
-			});
-			fade.finished.then(
-				() => line.remove(),
-				() => line.remove(),
-			);
-		} else {
-			cursor.animate(
+			// On a 100-unit path, keep the leading edge of the 16-unit dash at the tip.
+			const duration = durationMs + TRAIL_EXIT_MS;
+			const dash = trail.animate(
 				[
-					{ transform: `translate(${to.x}px, ${to.y}px)`, opacity: 0 },
-					{ transform: `translate(${to.x}px, ${to.y}px)`, opacity: 1 },
+					{ strokeDashoffset: 16, opacity: 0.5, easing: CURSOR_EASING },
+					{ strokeDashoffset: -84, opacity: 0.8, offset: durationMs / duration },
+					{ strokeDashoffset: -100, opacity: 0 },
 				],
-				{ duration: 140, fill: "forwards" },
+				{ duration },
 			);
+			travelRef.current = [glide, dash];
 		}
-		if (event.action === "click") {
-			const ripple = document.createElement("div");
-			ripple.className = "agent-cursor-ripple";
-			ripple.style.left = `${to.x}px`;
-			ripple.style.top = `${to.y}px`;
-			overlay.appendChild(ripple);
-			const pulse = ripple.animate(
-				[
-					{ transform: "translate(-50%, -50%) scale(.3)", opacity: 0.55 },
-					{ transform: "translate(-50%, -50%) scale(1.6)", opacity: 0 },
-				],
-				{
-					duration: 450,
-					delay: glide ? durationMs : 0,
-					easing: "ease-out",
-					fill: "forwards",
-				},
-			);
-			pulse.finished.then(
-				() => ripple.remove(),
-				() => ripple.remove(),
-			);
-		}
-	}, [pointerEvent]);
+		return ring?.animate(
+			[
+				{ transform: "translate(-50%, -50%) scale(.56)", opacity: 0.9 },
+				{ transform: `translate(-50%, -50%) scale(${instant ? ".56" : ".65"})`, opacity: 0 },
+			],
+			{ duration: CLICK_RING_MS, delay: durationMs },
+		);
+	});
 
-	useEffect(
-		() => () => {
-			if (idleTimerRef.current !== null)
-				window.clearTimeout(idleTimerRef.current);
-		},
-		[],
-	);
+	useLayoutEffect(() => {
+		if (activeSeq === undefined) return;
+		const ring = play();
+		const timer = window.setTimeout(() => setIdleSeq(activeSeq), CURSOR_IDLE_MS);
+		return () => {
+			window.clearTimeout(timer);
+			ring?.cancel();
+		};
+	}, [activeSeq]);
 
+	// Enabling reduced motion mid-glide stops both moving elements but preserves click timing.
+	useLayoutEffect(() => () => {
+		for (const animation of travelRef.current) animation.cancel();
+		travelRef.current = [];
+	}, [activeSeq, instant]);
+
+	if (!pointerEvent || !to) return null;
+	const active = activeSeq !== undefined;
 	return (
-		<div ref={overlayRef} className={`agent-cursor-layer ${stylex.props(inspectorStyles.agentCursorLayer).className ?? ""}`} aria-hidden>
-			<svg ref={trailRef} className={`agent-cursor-trail ${stylex.props(inspectorStyles.agentCursorTrail).className ?? ""}`} aria-hidden="true" />
-			<div ref={cursorRef} className={`agent-cursor ${stylex.props(inspectorStyles.agentCursor).className ?? ""}`}>
+		<div className={`agent-cursor-layer ${stylex.props(inspectorStyles.agentCursorLayer).className ?? ""}`} aria-hidden>
+			{active && !instant && from && pointerEvent.durationMs > 0 && (
+				<svg className={`agent-cursor-trail ${stylex.props(inspectorStyles.agentCursorTrail).className ?? ""}`} aria-hidden="true">
+					<line ref={trailRef} pathLength={100} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+						className={`agent-cursor-trail__line ${stylex.props(cursorStyles.trail).className ?? ""}`} />
+				</svg>
+			)}
+			{active && pointerEvent.action === "click" && (
+				<div ref={ringRef} className="agent-cursor-ripple" style={{ left: to.x, top: to.y }} />
+			)}
+			<div ref={cursorRef} style={{ transform: destination }}
+				className={`agent-cursor ${stylex.props(inspectorStyles.agentCursor, active && cursorStyles.active, (active || instant) && cursorStyles.instant).className ?? ""}`}>
 				<svg
 					className={`agent-cursor__arrow ${stylex.props(inspectorStyles.agentCursorArrow).className ?? ""}`}
 					viewBox="0 0 20 22"

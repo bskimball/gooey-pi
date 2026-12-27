@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect } from 'react'
 import { useMachine } from '@xstate/react'
 import type { ApexApi, VoiceTranscriptionProvider } from '@/types/api'
-import { dictationMachine } from './dictationMachine'
+import { dictationMachine, observeDictationLevel } from './dictationMachine'
 
 export type DictationState = 'idle' | 'connecting' | 'recording' | 'transcribing'
 
@@ -25,5 +25,11 @@ export function useDictation(voice: ApexApi['voice'] | null | undefined, provide
     return new Promise<string>((resolve) => send({ type: 'FINISH', options: { voice, provider, onError }, resolve }))
   }, [voice, provider, onError, actor, send])
 
-  return { state, start, finish, cancel }
+  const capture = snapshot.context.capture
+  const observeLevel = useCallback((listener: (level: number) => void) => {
+    if (capture) return observeDictationLevel(capture, listener)
+    return undefined
+  }, [capture])
+
+  return { state, start, finish, cancel, ...(state === 'recording' && { observeLevel }) }
 }

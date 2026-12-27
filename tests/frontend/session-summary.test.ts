@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { observedPath, specialistEvidence } from '../../apps/desktop/src/lib/specialist-evidence'
 import { createSessionSummarySelector, extractPiSessionWidgets, summarizeTranscript } from '../../apps/desktop/src/components/inspector/session-summary'
 import { createReadinessSelector, extractReadiness } from '../../apps/desktop/src/components/inspector/readiness'
-import { reconcileSpecialists, specialistMarkState, specialistOutcome, specialistStatusLabel, specialistStepStatus, type SpecialistStatus } from '../../apps/desktop/src/lib/specialist-status'
+import { reconcileSpecialists, specialistOutcome, specialistStatusLabel, specialistStepStatus } from '../../apps/desktop/src/lib/specialist-status'
 import { extractPiSpecialistSessions } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
 import type { MessagePart, TranscriptMessage } from '../../apps/desktop/src/types/api'
 
@@ -895,10 +895,11 @@ describe('specialist status rules', () => {
     { type: 'toolResult', name: 'task_start', text: 'started task_1', details: { worker: { id: 'task_1' } } },
   ]
 
-  it('maps each status to one mark, with stopped and closed reading as stale rather than pending', () => {
-    const statuses: SpecialistStatus[] = ['running', 'waiting', 'done', 'error', 'stopped', 'closed']
-    expect(statuses.map(specialistMarkState)).toEqual(['running', 'running', 'done', 'failed', 'stale', 'stale'])
-    expect(specialistStatusLabel.waiting).toBe('Waiting for input')
+  it('distinguishes waiting and settled states in the text labels for engine marks', () => {
+    expect(specialistStatusLabel).toEqual({
+      running: 'Reported running', waiting: 'Waiting for input', done: 'Finished',
+      error: 'Failed', stopped: 'Stopped', closed: 'Closed',
+    })
   })
 
   it('reads step status words, and treats unknown words as absent', () => {

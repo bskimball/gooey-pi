@@ -32,7 +32,6 @@
 /* The caret hangs left by its padding plus the glyph's own inset, so its point lines up with the reply text. */
 .work-disclosure__button { width: 100%; min-height: 26px; display: flex; align-items: center; gap: 6px; margin-left: 0; padding: 0 2px; color: var(--text-tertiary); background: transparent; text-align: left; font-size: var(--chat-ui); font-weight: 550; transition: color var(--fast); }
 .work-disclosure__button:hover { color: var(--text); }
-/* Live status reads as a quiet activity row: the elapsed clock only; the composer ribbon carries the motion. */
 .work-disclosure.is-running .work-timeline:empty { display: none; }
 /* Live elapsed clock on running work rows: tabular digits keep the 1-second
    updates from shifting adjacent text. */
@@ -47,9 +46,6 @@
 .activity-line--compaction.is-failed .activity-line__icon, .activity-line--compaction.is-failed .activity-tool__state, .activity-line--compaction.is-cancelled .activity-line__icon, .activity-line--compaction.is-cancelled .activity-tool__state { color: var(--danger); }
 .activity-line--compaction .activity-tool__state { margin-left: 6px; }
 .activity-line--question .activity-line__icon, .activity-line--question .activity-line__kind, .activity-line--question .activity-tool__state { color: var(--warning); }
-/* A running call stays neutral: the spinner and a brighter name carry the state. */
-.activity-line.is-running .activity-line__icon, .activity-line.is-running .activity-tool__state { color: var(--text-secondary); }
-.activity-run.is-running .activity-line__icon { color: var(--apex); }
 .activity-line--tool.is-running .activity-line__kind { color: var(--text); }
 /* Every call stays listed; a settled call's "done" only surfaces on hover so failures and live work stand out. */
 .activity-line--tool.is-done .activity-tool__state { color: var(--text-tertiary); opacity: 0; transition: opacity var(--duration-fast) ease-out; }
@@ -142,7 +138,6 @@ article.message--user:last-of-type { animation: row-in 240ms cubic-bezier(.23, 1
 .activity-run__summary .disclosure-caret { margin-left: auto; color: var(--text-tertiary); }
 .activity-run__summary[aria-expanded="true"] .disclosure-caret { transform: rotate(90deg); }
 /* A run of agent work condenses to one summary row; live, only the step in progress shows beneath it. */
-.work-group.is-running>.work-group__summary .activity-line__icon { color: var(--apex); }
 .work-group__summary .disclosure-caret { margin-left: 2px; color: var(--text-tertiary); opacity: .7; }
 .work-group__summary:hover .disclosure-caret, .work-group__summary:focus-visible .disclosure-caret, .work-group__summary[aria-expanded="true"] .disclosure-caret { color: var(--text-secondary); opacity: 1; }
 .work-group__summary[aria-expanded="true"] .disclosure-caret { transform: rotate(90deg); }

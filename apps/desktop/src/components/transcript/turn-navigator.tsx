@@ -3,7 +3,6 @@ import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { useEffect, useState, type RefObject } from 'react'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowUp } from '../icons'
-import { StatusMark } from '../activity/StatusMark'
 import { useInstantMotion } from '../ContentMotion'
 import { isOverlayOpen } from '@/lib/app-shortcuts'
 import { shortcutLabel, detectRendererPlatform } from '@/lib/platform-shortcuts'
@@ -139,7 +138,7 @@ export function TurnNavigator({ scrollRef, active, inline = false }: { scrollRef
             <ArrowUp size={12} />
           </button>
           <span className={`turn-header__prompt ${stylex.props(transcriptStyles.turnHeaderPrompt, styles.prompt).className}`} title={current.text}>{current.text}</span>
-          {running ? <span className={`turn-header__state ${stylex.props(transcriptStyles.turnHeaderState).className}`}><StatusMark state="running" size={12} /> running</span> : null}
+          {running ? <span className={`turn-header__state ${stylex.props(transcriptStyles.turnHeaderState).className}`}>running</span> : null}
         </motion.div>
       ) : null}
     </AnimatePresence>

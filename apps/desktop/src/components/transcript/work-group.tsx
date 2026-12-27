@@ -1,4 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
+import { shimmer } from 'apex-ui/styles/motion.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -10,7 +11,7 @@ import { normalizeNativeToolName } from '@/lib/specialist-records'
 import { isEditTool } from './edit-diff'
 import { ImageParts } from './TranscriptImage'
 import { isSubagentTool, type SubagentPairs } from './subagent-lane'
-import { activeWorkLabel, classifyTool, isExploreTool, SEARCH_TOOLS, toolIcon, WorkTimeline } from './timeline'
+import { activeWorkStep, ActiveWorkText, classifyTool, isExploreTool, SEARCH_TOOLS, toolIcon, WorkTimeline } from './timeline'
 
 type ToolCall = Extract<MessagePart, { type: 'toolCall' }>
 
@@ -152,16 +153,6 @@ export function summarizeWork(parts: MessagePart[], steps: number[], streaming: 
   return { label: sentence[0].toUpperCase() + sentence.slice(1), running, failures, thoughtsOnly: thoughts > 0 && phrases.length === 1 }
 }
 
-/** Index of the pending tool call that activeWorkLabel describes; mirrors its scan. */
-function activeToolIndex(parts: MessagePart[]): number {
-  for (let index = parts.length - 1; index >= 0; index -= 1) {
-    const part = parts[index]
-    const next = parts[index + 1]
-    if (part.type === 'toolCall' && !(next?.type === 'toolResult' && !next.streaming)) return index
-  }
-  return -1
-}
-
 /** A tool-only disclosure between narrative boundaries; replies never enter its scroll region. */
 export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showTools, streaming, live, subagents, presentation = 'summary', turnFailed = false }: WorkGroupProps) {
   const [open, setOpen] = useState(false)
@@ -188,21 +179,21 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
   const current = presentation === 'current-step' && live ? steps.at(-1) : undefined
   const summarized = current === undefined ? steps : steps.slice(0, -1)
   const summary = summarizeWork(parts, summarized, streaming, turnFailed)
-  const currentLabel = live && presentation === 'summary' ? activeWorkLabel(showTools ? parts : []) : undefined
+  const activeStep = live && presentation === 'summary' && showTools ? activeWorkStep(parts) : undefined
   const latestStep = steps.at(-1)
-  // Transition identity is the step, not its text: streamed args update the label in place.
-  const labelKey = currentLabel !== undefined ? `tool-${activeToolIndex(parts)}` : live && latestStep !== undefined ? `step-${latestStep}` : 'settled'
-  const label = currentLabel ?? (presentation === 'summary' && live && latestStep !== undefined && parts[latestStep].type === 'thinking' ? 'Thinking' : summary.label)
-  // A completed command shouldn't keep pulsing while the model prepares its next step.
-  const running = summary.running || (live && latestStep !== undefined && parts[latestStep].type === 'thinking')
+  const liveThought = live && latestStep !== undefined && parts[latestStep].type === 'thinking'
+  const thinking = presentation === 'summary' && liveThought && !activeStep
+  const label = activeStep?.label ?? (thinking ? 'Thinking' : summary.label)
+  const labelKey = activeStep ? 'tool' : thinking ? 'thinking' : 'summary'
+  const running = summary.running || liveThought
   const state = running ? 'is-running' : 'is-done'
   const toolKinds = new Set(summarized.flatMap((index) => {
     const part = parts[index]
     if ((part.type === 'toolCall' || part.type === 'toolResult') && part.name) return [classifyTool(part.name)]
     return []
   }))
-  const summaryKind = toolKinds.size === 1 ? [...toolKinds][0] : 'mcp'
-  const iconKey = running ? 'running' : summary.thoughtsOnly ? 'brain' : summaryKind
+  const summaryKind = activeStep?.kind ?? (toolKinds.size === 1 ? [...toolKinds][0] : 'mcp')
+  const iconKey = summary.thoughtsOnly ? 'brain' : summaryKind
   const foldedImages = open ? [] : partImages(current === undefined ? parts : parts.slice(0, current))
 
   return <div className={[`work-group ${state}${live ? ' is-live' : ''}`, stylex.props(transcriptStyles.workGroup).className].filter(Boolean).join(' ')}>
@@ -216,7 +207,7 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
         transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
       >
         <button type="button" className={`work-group__summary ${stylex.props(transcriptStyles.workGroupSummary).className ?? ""}`} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => { following.current = true; setOpen((value) => !value) }}>
-          <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}>
+          {!thinking && <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon, activeStep && transcriptStyles.activeTool).className ?? ""}`}>
             <AnimatePresence mode="wait" initial={false}>
               <motion.span
                 key={iconKey}
@@ -226,22 +217,26 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
                 exit={instant ? undefined : { opacity: 0, transition: { duration: 0.08, ease: [0.2, 0, 0, 1] } }}
                 transition={instant ? { duration: 0 } : { duration: 0.15, ease: [0.23, 1, 0.32, 1] }}
               >
-                {running ? <StatusMark state="running" size={14} /> : summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind)}
+                {summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind, Boolean(activeStep))}
               </motion.span>
             </AnimatePresence>
-          </span>
+          </span>}
           <span style={{ position: 'relative', display: 'grid', minWidth: 0, overflow: 'hidden' }}>
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.span
                 key={labelKey}
-                className={`work-group__label ${stylex.props(transcriptStyles.workGroupLabel).className ?? ""}`}
+                className={`work-group__label ${stylex.props(
+                  transcriptStyles.workGroupLabel,
+                  thinking && transcriptStyles.thinkingLabel,
+                  thinking && !instant && shimmer.text,
+                ).className ?? ""}`}
                 title={label}
-                initial={instant ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={instant ? undefined : { opacity: 0, y: -4, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
+                initial={instant ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={instant ? undefined : { opacity: 0, transition: { duration: 0.07, ease: [0.2, 0, 0, 1] } }}
                 transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
               >
-                {label}
+                {activeStep ? <ActiveWorkText step={activeStep} instant={instant} /> : label}
               </motion.span>
             </AnimatePresence>
           </span>
@@ -275,9 +270,9 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
         key={`current-${current}`}
         className="work-group__current"
         style={{ overflow: 'hidden' }}
-        initial={instant ? false : { opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={instant ? undefined : { opacity: 0, y: -4, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
+        initial={instant ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={instant ? undefined : { opacity: 0, transition: { duration: 0.07, ease: [0.2, 0, 0, 1] } }}
         transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
       >
         {timeline(parts.slice(current))}

@@ -1,5 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
 
+const engineGlow = stylex.keyframes({
+  '50%': { color: 'color-mix(in srgb, var(--apex) 30%, var(--text))' },
+})
+
 export const styles = stylex.create({
   "sidebar": {
     "position": "relative",
@@ -750,8 +754,18 @@ export const styles = stylex.create({
     "outlineOffset": { "default": null, ":focus-visible": "-2px" },
   },
   "subagentRowSelected": { "color": { "default": "var(--interaction-accent, var(--text))", ":hover": "var(--interaction-accent, var(--text))" }, "backgroundColor": "var(--surface-hover)" },
-  "subagentMark": { "display": "inline-grid", "placeItems": "center", "flexShrink": 0, "color": "var(--text-tertiary)" },
+  subagentMark: {
+    display: 'inline-grid', placeItems: 'center', flexShrink: 0, width: 21, height: 21, borderRadius: 6,
+    color: 'var(--text-tertiary)', fontSize: 'var(--fs-micro)', fontWeight: 650,
+  },
+  subagentMarkRunning: { color: 'var(--apex)', backgroundColor: 'color-mix(in srgb, var(--apex) 14%, transparent)' },
+  subagentMarkGlow: {
+    animationName: { default: engineGlow, '@media (prefers-reduced-motion: reduce)': 'none' },
+    animationDuration: '2.4s', animationTimingFunction: 'ease-in-out', animationIterationCount: 'infinite',
+  },
   "subagentMarkWaiting": { "color": "var(--warning)" },
+  subagentMarkDone: { color: 'var(--success)' },
+  subagentMarkError: { color: 'var(--danger)' },
   "subagentAgent": { "flexShrink": 0, "maxWidth": "45%", "overflowX": "hidden", "color": "var(--text-secondary)", "fontWeight": 550, "whiteSpace": "nowrap", "textOverflow": "ellipsis" },
   "subagentAgentSelected": { "color": "var(--interaction-accent, var(--text))" },
   "subagentMission": { "minWidth": "36px", "flexGrow": 1, "flexShrink": 1, "flexBasis": "0%", "overflowX": "hidden", "whiteSpace": "nowrap", "textOverflow": "ellipsis" },

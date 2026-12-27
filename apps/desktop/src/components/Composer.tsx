@@ -85,6 +85,7 @@ import type {
 import { ActiveConfigOverview } from "./ActiveConfigOverview";
 import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPicker";
 import { ComposerQueue } from "./ComposerQueue";
+import { DictationButton, DictationLevels } from "./ComposerDictation";
 import { arrivalMotionProps, useInstantMotion } from "./ContentMotion";
 import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
@@ -96,17 +97,14 @@ import {
 	Brain,
 	GitBranch,
 	CaretDown,
-	CircleNotch,
 	Gauge,
 	SlidersHorizontal,
 	CaretRight,
 	Image as ImageIcon,
 	Lightning,
-	Microphone,
 	Waveform,
 	Paperclip,
 	Plus,
-	Square,
 	TerminalWindow,
 	X,
 } from "./icons";
@@ -1686,6 +1684,7 @@ export const Composer = memo(function Composer({
 					<LayoutGroup id={actionClusterId}>
 					<div className={`composer__actions ${stylex.props(styles.actions).className}`}>
 						{!showUtilities && shortcutHint}
+						<DictationLevels observeLevel={dictation.observeLevel} instant={instant} />
 						{dictation.state === "connecting" ||
 						dictation.state === "recording" ? (
 							<motion.button
@@ -1720,68 +1719,17 @@ export const Composer = memo(function Composer({
 								<Waveform size={16} />
 							</IconButton>
 						)}
-						<motion.button
-							type="button"
-							layout={instant ? false : "position"}
+						<DictationButton
+							state={dictation.state}
+							instant={instant}
 							layoutDependency={`${dictation.state}:${busy}`}
-							transition={{ layout: slideTransition }}
-							{...stylex.props(styles.actionSize, styles.dictation, dictation.state === 'recording' && styles.recording)}
-							aria-label={
-								dictation.state === "recording"
-									? "Stop and transcribe dictation"
-									: dictation.state === "connecting"
-										? "Connecting microphone"
-										: dictation.state === "transcribing"
-											? "Transcribing dictation"
-											: "Start dictation"
-							}
-							disabled={
-								!voice ||
-								loading ||
-								disabled ||
-								admitting ||
-								dictation.state === "connecting" ||
-								dictation.state === "transcribing"
-							}
+							slideTransition={slideTransition}
+							disabled={Boolean(!voice || loading || disabled || admitting)}
 							onClick={() => {
-								if (dictation.state === "recording")
-									void finishDictation(false);
+								if (dictation.state === "recording") void finishDictation(false);
 								else void dictation.start();
 							}}
-						>
-							<AnimatePresence mode="popLayout" initial={false}>
-								<motion.span
-									key={dictation.state}
-									initial={instant ? false : { scale: 0.8, opacity: 0, filter: "blur(2px)" }}
-									animate={{
-										scale: 1,
-										opacity: 1,
-										filter: "blur(0px)",
-										transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] },
-									}}
-									exit={
-										instant
-											? undefined
-											: {
-													scale: 0.8,
-													opacity: 0,
-													filter: "blur(2px)",
-													transition: { duration: 0.12, ease: [0.2, 0, 0, 1] },
-												}
-									}
-									{...stylex.props(styles.dictationIcon)}
-								>
-									{dictation.state === "recording" ? (
-										<Square size={10} fill="currentColor" />
-									) : dictation.state === "connecting" ||
-										dictation.state === "transcribing" ? (
-										<CircleNotch {...stylex.props(styles.spinning)} size={15} />
-									) : (
-										<Microphone size={15} />
-									)}
-								</motion.span>
-							</AnimatePresence>
-						</motion.button>
+						/>
 						{dictation.state === "recording" ? (
 							<motion.button
 								type="button"

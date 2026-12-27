@@ -16,7 +16,36 @@ import { MarkdownText } from '../MarkdownText'
 
 const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
 const DISCLOSURE_TRANSITION = { height: DISCLOSURE_SPRING, y: DISCLOSURE_SPRING, opacity: { duration: 0.14 } } as const
+const relayTransition = { duration: 3.6, repeat: Infinity, ease: 'linear' } as const
+
+// Sample one smooth lap per dot, a quarter turn apart. The speed peaks opposite
+// the top of the avatar, where each dot also grows and brightens.
+const relayDots = Array.from({ length: 4 }, (_, index) => {
+  const frames = Array.from({ length: 49 }, (_, frame) => {
+    const angle = 2 * Math.PI * (frame / 48 - index / 4)
+    const sprint = ((1 - Math.cos(angle)) / 2) ** 3
+    const drift = -1.5 * Math.sin(angle) + 0.3 * Math.sin(2 * angle) - Math.sin(3 * angle) / 30
+    const degrees = (angle + 0.76 * drift) * 180 / Math.PI
+    return {
+      transform: `rotate(${degrees}deg) translateY(-11.5px) scale(${0.87 + 0.29 * sprint})`,
+      opacity: 0.69 + 0.31 * sprint,
+    }
+  })
+  return { initial: frames[0], animate: { transform: frames.map(f => f.transform), opacity: frames.map(f => f.opacity) } }
+})
+
 const laneStyles = stylex.create({
+  relayTrack: {
+    position: 'relative', borderColor: 'color-mix(in srgb, var(--apex) 22%, transparent)',
+    borderTopWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderLeftWidth: 1,
+  },
+  relayDot: {
+    position: 'absolute', inset: 0, margin: 'auto', pointerEvents: 'none',
+    width: 3, height: 3, borderRadius: '50%', backgroundColor: 'var(--apex)',
+  },
+  relayLead: {
+    width: 3.4, height: 3.4, backgroundColor: 'color-mix(in srgb, var(--apex) 35%, var(--text))',
+  },
   body: { animationName: 'none' },
   instantCaret: { transitionProperty: 'none' },
   summary: { paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, columnGap: 0, alignItems: 'stretch' },
@@ -323,8 +352,17 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
     setInstantDisclosure(keyboard || prefersInstantMotion())
     setOpen((value) => !value)
   }
+  const showRelay = state === 'running' && !instant
   const summaryContent = <>
-    <span className={`subagent-lane__avatar is-${state} ${stylex.props(transcriptStyles.subagentLaneAvatar).className ?? ''}`} aria-hidden="true">
+    <span className={`subagent-lane__avatar is-${state} ${stylex.props(transcriptStyles.subagentLaneAvatar, showRelay && laneStyles.relayTrack).className ?? ''}`} aria-hidden="true">
+      {showRelay && relayDots.map((dot, index) => (
+        <motion.span
+          key={index}
+          {...stylex.props(laneStyles.relayDot, index === 0 && laneStyles.relayLead)}
+          {...dot}
+          transition={relayTransition}
+        />
+      ))}
       {nativeLogoEngine ? (
         <NativeEngineLogo engine={nativeLogoEngine} size={13} />
       ) : (

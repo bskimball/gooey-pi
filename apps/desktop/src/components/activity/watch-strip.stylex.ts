@@ -3,9 +3,8 @@ import * as stylex from '@stylexjs/stylex'
 const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)'
 const HOVER_FINE = '@media (hover: hover) and (pointer: fine)'
 
-const pulse = stylex.keyframes({
-  '0%, 100%': { opacity: 0.45, transform: 'scale(0.92)' },
-  '50%': { opacity: 1, transform: 'scale(1)' },
+const glow = stylex.keyframes({
+  '40%': { color: 'color-mix(in srgb, var(--apex) 30%, var(--text))', filter: 'drop-shadow(0 0 3px var(--apex))' },
 })
 
 export const styles = stylex.create({
@@ -81,10 +80,11 @@ export const styles = stylex.create({
     backgroundColor: 'var(--text-tertiary)',
     flexShrink: 0,
   },
-  dotRunning: {
-    backgroundColor: 'var(--apex)',
-    animationName: { default: pulse, [REDUCED_MOTION]: 'none' },
-    animationDuration: '1.8s',
+  dotRunning: { backgroundColor: 'var(--apex)' },
+  bellRunning: { color: 'var(--apex)' },
+  bellGlow: {
+    animationName: { default: glow, [REDUCED_MOTION]: 'none' },
+    animationDuration: '3.4s',
     animationTimingFunction: 'ease-in-out',
     animationIterationCount: 'infinite',
   },

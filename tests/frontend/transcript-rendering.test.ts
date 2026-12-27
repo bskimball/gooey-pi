@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
 import { LiveElapsed, WorkTimeline } from '../../apps/desktop/src/components/transcript/timeline'
-import { cleanGoal, cleanOutcome } from '../../apps/desktop/src/components/transcript/subagent-lane'
+import { cleanGoal, cleanOutcome, SubagentLane } from '../../apps/desktop/src/components/transcript/subagent-lane'
 import { splitDeliveryFooter } from '../../apps/desktop/src/components/transcript/delivery-card'
 import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
@@ -81,14 +81,21 @@ describe('transcript rendering', () => {
       expect(container.querySelectorAll('.work-group.is-live')).toHaveLength(1)
       const group = container.querySelector('.work-group.is-live')!
       expect(group.querySelector('.work-group__label')?.textContent).toBe('Running read: after.ts')
-      const firstLabel = group.querySelector('.work-group__label')
+      const firstLabel = group.querySelector('.work-group__label')!
+      const verb = firstLabel.firstElementChild
+      const preview = firstLabel.lastElementChild?.firstElementChild
+      expect(verb?.textContent).toBe('Running')
+      expect(preview?.textContent).toBe('after.ts')
       messages[3] = { ...messages[3], parts: [messages[3].parts[0], { type: 'toolCall', id: 'read-after', name: 'read', args: { path: 'after.tsx' } }] }
       await update(true)
       expect(group.querySelector('.work-group__label')).toBe(firstLabel)
-      expect(firstLabel?.textContent).toBe('Running read: after.tsx')
+      expect(firstLabel.textContent).toBe('Running read: after.tsx')
+      expect(preview?.textContent).toBe('after.tsx')
       expect(group.querySelector('.work-group__body')).toBeNull()
       await act(async () => group.querySelector<HTMLButtonElement>('.work-group__summary')!.click())
       expect(group.querySelector('.work-group__body')?.textContent).toContain('after.ts')
+      expect(container.querySelector('.status-mark--running')).toBeNull()
+      expect(group.querySelector('.activity-tool__state')?.textContent).toBe('running')
       expect(group.querySelector('.work-group__body')?.textContent).not.toContain('before.ts')
       const reply = [...container.querySelectorAll('.prose')].find(node => node.textContent === 'I will focus on keyboard navigation.')!
       expect(reply).toBeDefined()
@@ -101,7 +108,9 @@ describe('transcript rendering', () => {
       await update(true)
       expect(container.querySelector('.work-group.is-live .work-group__summary')?.getAttribute('aria-expanded')).toBe('true')
       const nextLabel = container.querySelector('.work-group.is-live .work-group__label')
-      expect(nextLabel).not.toBe(firstLabel)
+      expect(nextLabel).toBe(firstLabel)
+      expect(nextLabel?.firstElementChild).toBe(verb)
+      expect(nextLabel?.lastElementChild?.firstElementChild).not.toBe(preview)
       expect(nextLabel?.textContent).toBe('Running read: next.ts')
       expect(container.querySelectorAll('.message--assistant .turn-receipt')).toHaveLength(1)
       const historicReceipt = container.querySelector('.message--assistant .turn-receipt')
@@ -368,7 +377,10 @@ describe('transcript rendering', () => {
     }])
 
     expect(html).not.toContain('activity-line--reasoning')
-    expect(new DOMParser().parseFromString(html, 'text/html').querySelector('.work-group__summary[aria-expanded="false"]')?.textContent).toBe('Thinking')
+    const summary = new DOMParser().parseFromString(html, 'text/html').querySelector('.work-group__summary[aria-expanded="false"]')!
+    expect(summary.textContent).toBe('Thinking')
+    expect(summary.querySelector('.activity-line__icon')).toBeNull()
+    expect(summary.querySelector('.disclosure-caret')).not.toBeNull()
     expect(html).not.toContain('work-disclosure__rail')
     expect(html).not.toContain('assistant-mark')
     expect(html).toContain('work-disclosure__status')
@@ -732,6 +744,29 @@ describe('transcript rendering', () => {
     expect(html).toContain('turn-receipt__copy')
     expect(html).toContain('aria-label="Copy assistant message"')
     expect(html).not.toContain('message-actions')
+  })
+
+  it('orbits four dots around the engine logo only while running with motion enabled', () => {
+    function avatar(done = false) {
+      const html = renderToStaticMarkup(createElement(SubagentLane, {
+        part: { type: 'toolCall', name: 'task', args: { agent: 'reviewer', model: 'codex' } },
+        result: done ? { type: 'toolResult', text: 'Reviewed' } : undefined,
+      }))
+      return new DOMParser().parseFromString(html, 'text/html').querySelector('.subagent-lane__avatar')!
+    }
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    try {
+      const running = avatar()
+      expect(running.querySelector('svg')).not.toBeNull()
+      expect(running.querySelectorAll(':scope > span')).toHaveLength(4)
+      expect(avatar(true).querySelectorAll(':scope > span')).toHaveLength(0)
+      document.documentElement.classList.add('reduce-motion')
+      expect(avatar().querySelectorAll(':scope > span')).toHaveLength(0)
+    } finally {
+      document.documentElement.classList.remove('reduce-motion')
+      vi.unstubAllGlobals()
+    }
   })
 
   it('renders subagent calls as inline lanes and plan updates as step headers', () => {

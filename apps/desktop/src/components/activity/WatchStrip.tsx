@@ -142,6 +142,9 @@ export function WatchStrip({
 
   const inlineWatches = visibleWatches.slice(0, MAX_INLINE_PILLS)
   const overflowWatches = visibleWatches.slice(MAX_INLINE_PILLS)
+  const hasRunning = visibleWatches.some((watch) =>
+    resolveWatchVisualKind(watch, sessionsById.get(watch.targetSessionId), liveBySession) === 'running',
+  )
   const activeWatchCount = visibleWatches.filter((watch) => watch.state !== 'resolved').length
 
   useEffect(() => {
@@ -185,7 +188,7 @@ export function WatchStrip({
         >
           <div {...stylex.props(styles.inner)}>
             <span {...stylex.props(styles.label)}>
-              <Bell size={12} aria-hidden="true" />
+              <Bell size={12} aria-hidden="true" {...stylex.props(hasRunning && styles.bellRunning, hasRunning && !instant && styles.bellGlow)} />
               <span>Watching</span>
             </span>
             {inlineWatches.map((watch) => {

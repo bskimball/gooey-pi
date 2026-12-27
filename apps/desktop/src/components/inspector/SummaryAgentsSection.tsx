@@ -1,26 +1,32 @@
 import * as stylex from '@stylexjs/stylex'
+import { styles as agentsStyles } from 'apex-ui/styles/agents.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, animate, motion, useInstantLayoutTransition, useMotionValue, type AnimationPlaybackControls, type Transition } from 'motion/react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
 import { CaretRight } from '../icons'
-import { StatusMark } from '../activity/StatusMark'
+import { SpecialistEngineMark } from './SpecialistEngineMark'
 import type { PiSpecialistSummary } from './session-summary'
-import { isLiveSpecialist, specialistMarkState, specialistStatusLabel } from '@/lib/specialist-status'
+import { isLiveSpecialist, specialistStatusLabel } from '@/lib/specialist-status'
 
 /** Finished agents listed before the rest collapse into a "+N" entry; the Agents tab holds them all. */
 const FINISHED_LIMIT = 8
 const EASE_OUT: Transition['ease'] = [0.23, 1, 0.32, 1]
 const EASE_IN: Transition['ease'] = [0.2, 0, 0, 1]
 const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
-const styles = stylex.create({ instantTransition: { transitionProperty: 'none' } })
+const styles = stylex.create({
+  instantTransition: { transitionProperty: 'none' },
+  heading: { justifyContent: 'flex-start', columnGap: 10 },
+  name: { minWidth: 0, flexShrink: 1, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  needsInput: { flex: '0 0 auto', fontWeight: 550, fontSize: 'var(--fs-micro)' },
+})
 
 interface FinishedItem {
   key: string
   index: number
   className: string
-  avatar: string
+  avatar: ReactNode
   label: string
   title: string
   onClick(): void
@@ -100,6 +106,8 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
   const animateEntry = mounted.current && !skipMotion
 
   const live = specialists.filter((specialist) => isLiveSpecialist(specialist.status))
+  const runningCount = live.filter((specialist) => specialist.status === 'running').length
+  const waitingCount = live.length - runningCount
   const finished = specialists.filter((specialist) => !isLiveSpecialist(specialist.status)).reverse()
   const shownFinished = finished.slice(0, FINISHED_LIMIT)
   const hiddenFinished = finished.length - shownFinished.length
@@ -125,9 +133,10 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
       exit={exit}
       transition={enter(index)}
     >
-      <StatusMark state={specialistMarkState(specialist.status)} size={14} />
-      <strong>{specialist.agent}</strong>
+      <SpecialistEngineMark specialist={specialist} />
+      <strong {...stylex.props(styles.name)}>{specialist.agent}</strong>
       <span>{specialist.activity || specialist.mission}</span>
+      {specialist.status === 'waiting' ? <span {...stylex.props(styles.needsInput, agentsStyles.waiting)}>Needs input</span> : null}
       <CaretRight size={11} aria-hidden="true" />
     </motion.button>
   )
@@ -175,12 +184,13 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
 
   return (
     <section className={`summary-section summary-agents ${stylex.props(inspectorStyles.summarySection).className ?? ''}`}>
-      <h3 className={`summary-agents__heading ${stylex.props(inspectorStyles.summaryAgentsHeading).className ?? ''}`}>
+      <h3 className={`summary-agents__heading ${stylex.props(inspectorStyles.summaryAgentsHeading, styles.heading).className ?? ''}`}>
         <span>Agents</span>
-        {live.length ? <span className="summary-agents__count">{live.length} running</span> : null}
+        {runningCount ? <span className="summary-agents__count">{runningCount} running</span> : null}
+        {waitingCount ? <span className={`summary-agents__count ${stylex.props(agentsStyles.waiting).className ?? ''}`}>{waitingCount} waiting</span> : null}
       </h3>
       {live.length ? (
-        <div className={`summary-agent-list ${stylex.props(inspectorStyles.summaryAgentList).className ?? ''}`} aria-label="Running agents">
+        <div className={`summary-agent-list ${stylex.props(inspectorStyles.summaryAgentList).className ?? ''}`} aria-label={waitingCount ? (runningCount ? 'Running and waiting agents' : 'Waiting agents') : 'Running agents'}>
           <AnimatePresence initial={false} mode="popLayout">
             {live.map((specialist, index) => row(specialist, index))}
           </AnimatePresence>
@@ -233,7 +243,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
                 key: specialist.id,
                 index,
                 className: `is-${specialist.status}`,
-                avatar: specialist.agent.charAt(0).toUpperCase(),
+                avatar: <SpecialistEngineMark specialist={specialist} />,
                 label: `${specialist.agent}: ${specialistStatusLabel[specialist.status]}. ${specialist.activity || specialist.mission}`,
                 title: `${specialist.agent} · ${specialistStatusLabel[specialist.status]}\n${specialist.activity || specialist.mission}`,
                 onClick: () => onOpenSpecialist(specialist.id),

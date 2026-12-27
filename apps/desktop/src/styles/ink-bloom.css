@@ -80,7 +80,7 @@
   }
 
   /* Keep the wash below the transcript and anchored to the editor even as the
-     dock grows. The pane clips it independently of the busy ribbon and menus. */
+     dock grows. The pane clips it independently of the busy indicator and menus. */
   .conversation-pane::before {
     inset: auto 0 0;
     height: min(100%, clamp(170px, 31cqw, 270px));

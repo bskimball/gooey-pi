@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sidebar, type SidebarProps } from '../../apps/desktop/src/components/Sidebar'
-import { sidebarSubagentRows } from '../../apps/desktop/src/components/SidebarSubagents'
+import { SidebarSubagents, sidebarSubagentRows } from '../../apps/desktop/src/components/SidebarSubagents'
 import { orderSpecialistTabs, SpecialistsPanel } from '../../apps/desktop/src/components/inspector/SpecialistsPanel'
 import { MAX_SIDEBAR_ROSTERS, nextLiveSpecialistId, sidebarRosterTargets, useOpenSessionSpecialist, useSpecialistRosters, type SpecialistRosters } from '../../apps/desktop/src/hooks/useSpecialistRosters'
 import { shortModelName } from '../../apps/desktop/src/lib/specialist-status'
@@ -96,6 +96,23 @@ describe('sidebar sub-agent rows', () => {
     expect(shortModelName(undefined)).toBeUndefined()
   })
 
+  it('uses the engine logo alone for each status and keeps the state accessible', async () => {
+    const roster = [
+      agent('1', 'running', { model: 'codex' }),
+      agent('2', 'waiting', { model: 'claude' }),
+      agent('3', 'done', { model: 'gemini' }),
+      agent('4', 'error', { model: 'codex' }),
+    ]
+    await act(async () => root.render(<SidebarSubagents session={session('lead')} specialists={roster} selected onOpen={noop} />))
+    for (const [status, label] of Object.entries({ running: 'Reported running', waiting: 'Waiting for input', done: 'Finished', error: 'Failed' })) {
+      const row = container.querySelector<HTMLButtonElement>(`.session-subagent.is-${status}`)!
+      expect(row.querySelectorAll('svg')).toHaveLength(1)
+      expect(row.querySelector('.status-mark')).toBeNull()
+      expect(row.title).toContain(label)
+      expect(row.getAttribute('aria-label')).toContain(label)
+    }
+  })
+
   it('renders sub-agents under their session and opens the clicked one', async () => {
     const lead = session('lead', { status: 'running' })
     const onOpenSpecialist = vi.fn()
@@ -114,6 +131,7 @@ describe('sidebar sub-agent rows', () => {
     const rows = [...list!.querySelectorAll<HTMLButtonElement>('.session-subagent')]
     expect(rows.map((row) => row.querySelector('.session-subagent__agent')?.textContent)).toEqual(['agent-task_1', 'agent-task_2'])
     expect(rows[0]!.querySelector('.session-subagent__model')?.textContent).toBe('claude-haiku-5-5')
+    expect(rows[1]!.querySelector('[aria-hidden="true"]')?.textContent).toBe('A')
     expect(rows[1]!.getAttribute('aria-current')).toBe('true')
     await act(async () => rows[0]!.click())
     expect(onOpenSpecialist).toHaveBeenCalledWith(lead, 'task_1')

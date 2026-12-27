@@ -10,7 +10,7 @@ import { useId, useState } from 'react'
 import { activityLabel } from '@/lib/session-discovery'
 import { useInstantMotion } from './ContentMotion'
 import { CaretDown, Clock } from './icons'
-import { SidebarPresenceRow, SidebarSelectionMark } from './SidebarMotion'
+import { SidebarPresenceRow, sidebarRowMotion, SidebarSelectionMark } from './SidebarMotion'
 import { StatusMark } from './activity/StatusMark'
 
 const dotStyles = stylex.create({
@@ -41,37 +41,25 @@ const dotStyles = stylex.create({
   },
 })
 
-/** Small pulsing dot for live work; static under reduced motion. Decorative: callers carry the label. */
 export function WorkingDot() {
-  const skipMotion = useInstantMotion()
-  return (
-    <motion.span
-      {...stylex.props(dotStyles.workingDot)}
-      aria-hidden="true"
-      animate={skipMotion ? undefined : { opacity: [1, 0.35, 1], scale: [1, 0.8, 1] }}
-      transition={skipMotion ? undefined : { duration: 1.4, ease: 'easeInOut', repeat: Infinity }}
-    />
-  )
+  return <span {...stylex.props(dotStyles.workingDot)} aria-hidden="true" />
 }
 
 /** Distinct amber clock icon for sessions paused waiting on user input. */
 export function WaitingClockBadge() {
-  const skipMotion = useInstantMotion()
   return (
-    <motion.span
+    <span
       className={`session-row__waiting ${stylex.props(dotStyles.waitingClock).className ?? ''}`}
       title="Waiting for your answer"
       aria-hidden="true"
-      animate={skipMotion ? undefined : { opacity: [1, 0.55, 1] }}
-      transition={skipMotion ? undefined : { duration: 2, ease: 'easeInOut', repeat: Infinity }}
     >
       <Clock size={13} weight="bold" aria-hidden="true" />
-    </motion.span>
+    </span>
   )
 }
 
 /**
- * Trailing status for a session row: a pulsing dot while running, an amber clock badge while waiting
+ * Trailing status for a session row: a blue dot while running, an amber clock badge while waiting
  * on a question/approval, a crossed crest for a failure that still needs review, and an amber dot for
  * unread completed sessions. The wrapper always takes its slot so titles never shift.
  */
@@ -97,10 +85,6 @@ interface SidebarAttentionGroupsProps {
   onOpenSession(session: SessionRecord, projectId?: string): void
 }
 
-const ROW_ENTER_EASE = [0.23, 1, 0.32, 1] as const
-const ROW_EXIT_EASE = [0.23, 1, 0.32, 1] as const
-const HEIGHT_EXIT_EASE = [0.2, 0, 0, 1] as const
-
 /** Cross-project groups shown above the project tree. Empty groups render nothing. */
 export function SidebarAttentionGroups({ attention, running, ...shared }: SidebarAttentionGroupsProps) {
   const skipMotion = useInstantMotion()
@@ -112,7 +96,7 @@ export function SidebarAttentionGroups({ attention, running, ...shared }: Sideba
   )
 }
 
-/** Keep exiting rows inert until their slide, fade, and height collapse complete. */
+/** Keep exiting rows inert until their fade and height collapse complete. */
 function AttentionPresenceRow({ skipMotion, index, scope, instant, session, projectId, projectName, selected, attention, live, specialists, onOpenSession }: {
   skipMotion: boolean
   index: number
@@ -170,25 +154,7 @@ function AttentionGroup({ label, sessions, attention, skipMotion, instant = fals
       className={`sidebar-attention ${stylex.props(dotStyles.attentionGroup).className ?? ''}`}
       aria-label={label}
       inert={!isPresent}
-      initial={skipMotion ? false : { height: 0, opacity: 0, overflow: 'hidden' }}
-      animate={skipMotion ? undefined : { height: 'auto', opacity: 1, x: 0, overflow: 'hidden', transitionEnd: { overflow: 'visible' } }}
-      exit={skipMotion ? undefined : {
-        height: 0,
-        opacity: 0,
-        x: -12,
-        overflow: 'hidden',
-        pointerEvents: 'none',
-        transition: {
-          x: { duration: 0.15, ease: ROW_EXIT_EASE },
-          opacity: { duration: 0.14, ease: ROW_EXIT_EASE },
-          height: { duration: 0.14, delay: 0.03, ease: HEIGHT_EXIT_EASE },
-        },
-      }}
-      transition={skipMotion ? { duration: 0 } : {
-        height: { duration: 0.17, ease: ROW_ENTER_EASE },
-        opacity: { duration: 0.18, delay: 0.02, ease: ROW_ENTER_EASE },
-        x: { duration: 0.19, ease: ROW_ENTER_EASE },
-      }}
+      {...sidebarRowMotion(skipMotion)}
     >
       <h2 className={`sidebar__label ${stylex.props(sidebarStyles.sidebarLabel).className ?? ""}`}>
         <button type="button" {...stylex.props(dotStyles.toggle)} aria-expanded={!collapsed} aria-controls={scope} onClick={() => setCollapsed((value) => !value)}>

@@ -1,7 +1,7 @@
 import type { MessagePart, TranscriptMessage } from '@/types/api'
-import { extractStaticToolCalls, isNativeSpecialistTool, pairToolCalls, parseSpecialistRecords, type PiSpecialistSummary } from '@/lib/specialist-records'
+import { extractStaticToolCalls, isNativeSpecialistTool, pairToolCalls, parseSpecialistRecords, type PiSpecialistSummary as SpecialistSummary, type PiSpecialistSession } from '@/lib/specialist-records'
 
-export type { PiSpecialistSummary } from '@/lib/specialist-records'
+export type PiSpecialistSummary = SpecialistSummary & Pick<PiSpecialistSession, 'sessionFile'>
 
 export interface TranscriptSummary {
   toolCount: number
@@ -78,7 +78,7 @@ function extractWidgetsFromParts(flatParts: MessagePart[]): SessionWidgets {
       }
     }
   }
-  const specialists = parseSpecialistRecords(flatParts).map(({ id, taskId, launchCallId, instanceId, agent, mission, status, generation, activity, model, thinking }): PiSpecialistSummary => ({
+  const specialists = parseSpecialistRecords(flatParts).map(({ id, taskId, launchCallId, instanceId, agent, mission, status, generation, activity, model, thinking, sessionFile }): PiSpecialistSummary => ({
     id,
     ...(taskId && (taskId !== id || instanceId) ? { taskId } : {}),
     ...(launchCallId ? { launchCallId } : {}),
@@ -88,6 +88,7 @@ function extractWidgetsFromParts(flatParts: MessagePart[]): SessionWidgets {
     status,
     ...(generation !== undefined ? { generation } : {}),
     ...(activity ? { activity } : {}),
+    ...(sessionFile?.startsWith('native://') ? { sessionFile } : {}),
     ...(model ? { model } : {}),
     ...(thinking ? { thinking } : {}),
   }))

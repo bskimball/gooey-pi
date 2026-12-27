@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as contentMotion from '@/components/ContentMotion'
+import { SpecialistsPanel } from '@/components/inspector/SpecialistsPanel'
+import { SummaryAgentsSection } from '@/components/inspector/SummaryAgentsSection'
+import { SummaryPlan } from '@/components/inspector/SummaryPlan'
+import { extractPiSessionWidgets } from '@/components/inspector/session-summary'
+import type { TranscriptMessage } from '@/types/api'
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const messages: TranscriptMessage[] = [{
+  id: 'parent',
+  role: 'assistant',
+  parts: [
+    { type: 'toolCall', name: 'task_start', args: { agent: 'Explorer', prompt: 'Trace saved sessions' } },
+    { type: 'toolResult', name: 'task_start', text: 'started task_1', details: { worker: { model: 'codex/astra' } } },
+    { type: 'toolCall', name: 'task_start', args: { agent: 'Reviewer', prompt: 'Confirm export format' } },
+    { type: 'toolResult', name: 'task_start', text: 'started task_2', details: {
+      worker: { sessionFile: 'native://claude/review', waiting_ui_requests: [{ id: 'question' }] },
+    } },
+  ],
+}]
+
+let root: Root
+let container: HTMLDivElement
+beforeEach(() => {
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  vi.restoreAllMocks()
+})
+
+it('limits running effects to the tab engine and name and preserves the status and task labels', async () => {
+  const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+  const render = () => act(async () => root.render(<SpecialistsPanel messages={messages} selectedId="task_1" onSelect={vi.fn()} />))
+  await render()
+  const running = container.querySelector<HTMLButtonElement>('[role="tab"].is-running')!
+  const waiting = container.querySelector<HTMLButtonElement>('[role="tab"].is-waiting')!
+  expect(running.title).toBe('Trace saved sessions · astra · Reported running')
+  expect(waiting.getAttribute('aria-label')).toContain('Waiting for input. Confirm export format')
+  expect(container.querySelector('.run-state')?.textContent).toBe('Reported running')
+  expect(container.querySelector('.specialist-turn__working')?.textContent).toBe('Awaiting a recorded update…')
+  expect(container.querySelector('.status-mark')).toBeNull()
+  const logo = running.querySelector('svg')!.parentElement!
+  const name = running.querySelector('strong')!
+  const glow = logo.className
+  const shimmer = name.className
+  const waitingLogo = waiting.querySelector('svg')!.parentElement!
+  const waitingTone = waitingLogo.className
+  instant.mockReturnValue(true)
+  await render()
+  expect(logo.className).not.toBe(glow)
+  expect(name.className).not.toBe(shimmer)
+  expect(waitingLogo.className).toBe(waitingTone)
+  expect(logo.className).not.toBe(waitingTone)
+})
+
+it('keeps Overview names and logos steady while showing both the waiting task and its input label', async () => {
+  const { specialists } = extractPiSessionWidgets(messages)
+  const onOpen = vi.fn()
+  const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+  const render = () => act(async () => root.render(<SummaryAgentsSection specialists={specialists} onOpenSpecialist={onOpen} />))
+  await render()
+  expect([...container.querySelectorAll('.summary-agents__count')].map(el => el.textContent)).toEqual(['1 running', '1 waiting'])
+  const waiting = container.querySelector<HTMLButtonElement>('button.is-waiting')!
+  expect(waiting.title).toBe('Waiting for input')
+  expect(waiting.textContent).toContain('Confirm export format')
+  expect(waiting.textContent).toContain('Needs input')
+  expect(container.querySelector('.status-mark')).toBeNull()
+  const marks = () => [...container.querySelectorAll('button span[aria-hidden] > svg')].map(svg => svg.parentElement!.className)
+  const tones = marks()
+  expect(new Set(tones).size).toBe(2)
+  const name = container.querySelector('.is-running strong')!
+  const nameStyle = name.className
+  instant.mockReturnValue(true)
+  await render()
+  expect(marks()).toEqual(tones)
+  expect(name.className).toBe(nameStyle)
+  await act(async () => waiting.click())
+  expect(onOpen).toHaveBeenCalledWith('task_2')
+})
+
+it('distinguishes finished and failed engines without adding a second status icon', async () => {
+  const settled: TranscriptMessage = {
+    id: 'settled',
+    role: 'assistant',
+    parts: [
+      { type: 'toolCall', name: 'task_wait', args: { id: 'task_1' } },
+      { type: 'toolResult', name: 'task_wait', text: 'lifecycle: settled\n--- result ---\nDone' },
+      { type: 'toolCall', name: 'task_wait', args: { id: 'task_2' } },
+      { type: 'toolResult', name: 'task_wait', text: 'lifecycle: failed', isError: true },
+    ],
+  }
+  await act(async () => root.render(<SpecialistsPanel messages={[...messages, settled]} selectedId="task_1" onSelect={vi.fn()} />))
+  const done = container.querySelector<HTMLButtonElement>('[role="tab"].is-done')!
+  const failed = container.querySelector<HTMLButtonElement>('[role="tab"].is-error')!
+  expect(done.title).toContain('Finished')
+  expect(failed.title).toContain('Failed')
+  expect(done.querySelectorAll('svg')).toHaveLength(1)
+  expect(failed.querySelectorAll('svg')).toHaveLength(1)
+  expect(done.querySelector('svg')!.parentElement!.className).not.toBe(failed.querySelector('svg')!.parentElement!.className)
+})
+
+it('highlights only nonzero progress with an in-progress task and motion enabled', async () => {
+  const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+  const render = async (status: string, first = 'completed') => {
+    await act(async () => root.render(<SummaryPlan todos={[
+      { id: '1', content: 'Trace', status: first },
+      { id: '2', content: 'Verify', status },
+    ]} />))
+    return container.querySelector<HTMLElement>('.summary-plan > div[aria-hidden] > div')!
+  }
+  const fill = await render('in_progress')
+  const highlight = fill.className
+  expect(fill.style.transform).toBe('scaleX(0.5)')
+  expect(container.querySelector('.is-current')?.getAttribute('aria-label')).toBe('Verify, in progress')
+  expect(container.querySelector('.status-mark--running')).toBeNull()
+  expect(container.querySelectorAll('.is-current svg circle')).toHaveLength(2)
+  instant.mockReturnValue(true)
+  const steady = (await render('in_progress')).className
+  expect(steady).not.toBe(highlight)
+  instant.mockReturnValue(false)
+  expect((await render('in_progress', 'pending')).className).toBe(steady)
+  expect((await render('blocked')).className).toBe(steady)
+  expect((await render('pending')).className).toBe(steady)
+  expect((await render('completed')).className).not.toBe(highlight)
+})

@@ -5,16 +5,11 @@ const disclosureInAnimation = stylex.keyframes({
     transform: "translateY(-3px)"
   }
 });
-const sessionStatusBreatheAnimation = stylex.keyframes({
-  "0%": {
-    "opacity": 1
-  },
-  "100%": {
-    "opacity": 1
-  },
+const engineGlow = stylex.keyframes({
   "50%": {
-    "opacity": 0.45
-  }
+    color: "color-mix(in srgb, var(--apex) 30%, var(--text))",
+    filter: "drop-shadow(0 0 3px color-mix(in srgb, var(--apex) 60%, transparent))",
+  },
 });
 export const styles = stylex.create({
   "specialistsPanel": {
@@ -61,7 +56,7 @@ export const styles = stylex.create({
   /** Separates live agents from finished ones in the tab strip. */
   "specialistTabDivider": { "width": "1px", "height": "16px", "flexGrow": 0, "flexShrink": 0, "flexBasis": "auto", "marginTop": 0, "marginRight": "8px", "marginBottom": 0, "marginLeft": "8px", "backgroundColor": "var(--border)" },
   "specialistTabstripItem": {
-    "height": "26px",
+    "height": "28px",
     "flexGrow": 0,
     "flexShrink": 0,
     "flexBasis": "auto",
@@ -70,9 +65,9 @@ export const styles = stylex.create({
     "rowGap": "5px",
     "columnGap": "5px",
     "paddingTop": 0,
-    "paddingRight": "9px",
+    "paddingRight": "14px",
     "paddingBottom": 0,
-    "paddingLeft": "9px",
+    "paddingLeft": "12px",
     "borderTopWidth": "1px",
     "borderTopStyle": "solid",
     "borderTopColor": {
@@ -113,13 +108,9 @@ export const styles = stylex.create({
       },
       ":focus-visible": "var(--border-strong)"
     },
-    "borderTopLeftRadius": "999px",
-    "borderTopRightRadius": "999px",
-    "borderBottomRightRadius": "999px",
-    "borderBottomLeftRadius": "999px",
+    "borderRadius": "999px",
     "position": "relative",
     "isolation": "isolate",
-    "--status-tint": "transparent",
     "color": {
       "default": "var(--text-secondary)",
       "@media (hover: hover) and (pointer: fine)": {
@@ -205,28 +196,6 @@ export const styles = stylex.create({
       ":focus-visible": "0 -2px",
       ":active": "0 0"
     },
-    "::before": {
-      "position": "absolute",
-      "top": 0,
-      "right": 0,
-      "bottom": 0,
-      "left": 0,
-      "zIndex": -1,
-      "borderTopLeftRadius": "inherit",
-      "borderTopRightRadius": "inherit",
-      "borderBottomRightRadius": "inherit",
-      "borderBottomLeftRadius": "inherit",
-      "content": "\"\"",
-      "backgroundColor": "transparent",
-      "backgroundImage": "linear-gradient(135deg, var(--status-tint), transparent 72%)",
-      "backgroundPosition": "0% 0%",
-      "backgroundSize": "auto auto",
-      "backgroundRepeat": "repeat",
-      "backgroundAttachment": "scroll",
-      "backgroundOrigin": "padding-box",
-      "backgroundClip": "border-box",
-      "pointerEvents": "none"
-    },
     "outlineWidth": {
       "default": null,
       ":focus-visible": "2px"
@@ -274,165 +243,51 @@ export const styles = stylex.create({
     "fontWeight": 550
   },
   "specialistTabstripItemIsRunning": {
-    "--status-tint": "color-mix(in srgb, var(--apex) 14%, transparent)",
     "borderTopColor": "color-mix(in srgb, var(--apex) 36%, var(--border))",
     "borderRightColor": "color-mix(in srgb, var(--apex) 36%, var(--border))",
     "borderBottomColor": "color-mix(in srgb, var(--apex) 36%, var(--border))",
     "borderLeftColor": "color-mix(in srgb, var(--apex) 36%, var(--border))",
-    "::before": {
-      "animationName": {
-        "default": sessionStatusBreatheAnimation,
-        "@media (prefers-reduced-motion: reduce)": "none"
-      },
-      "animationDuration": {
-        "default": "2.4s",
-        "@media (prefers-reduced-motion: reduce)": "0s"
-      },
-      "animationDelay": {
-        "default": "0s",
-        "@media (prefers-reduced-motion: reduce)": "0s"
-      },
-      "animationTimingFunction": {
-        "default": "ease-in-out",
-        "@media (prefers-reduced-motion: reduce)": "ease"
-      },
-      "animationIterationCount": {
-        "default": "infinite",
-        "@media (prefers-reduced-motion: reduce)": 1
-      },
-      "animationDirection": {
-        "default": "normal",
-        "@media (prefers-reduced-motion: reduce)": "normal"
-      },
-      "animationFillMode": {
-        "default": "none",
-        "@media (prefers-reduced-motion: reduce)": "none"
-      },
-      "animationPlayState": {
-        "default": "running",
-        "@media (prefers-reduced-motion: reduce)": "running"
-      }
-    }
   },
   "specialistTabstripItemIsWaiting": {
-    "--status-tint": "color-mix(in srgb, var(--warning) 12%, transparent)",
-    "borderTopColor": "color-mix(in srgb, var(--warning) 40%, var(--border))",
-    "borderRightColor": "color-mix(in srgb, var(--warning) 40%, var(--border))",
-    "borderBottomColor": "color-mix(in srgb, var(--warning) 40%, var(--border))",
-    "borderLeftColor": "color-mix(in srgb, var(--warning) 40%, var(--border))"
+    "borderTopColor": "color-mix(in srgb, var(--warning) 25%, var(--border))",
+    "borderRightColor": "color-mix(in srgb, var(--warning) 25%, var(--border))",
+    "borderBottomColor": "color-mix(in srgb, var(--warning) 25%, var(--border))",
+    "borderLeftColor": "color-mix(in srgb, var(--warning) 25%, var(--border))"
   },
   "specialistTabstripItemIsError": {
-    "--status-tint": "color-mix(in srgb, var(--danger) 12%, transparent)",
     "borderTopColor": "color-mix(in srgb, var(--danger) 38%, var(--border))",
     "borderRightColor": "color-mix(in srgb, var(--danger) 38%, var(--border))",
     "borderBottomColor": "color-mix(in srgb, var(--danger) 38%, var(--border))",
     "borderLeftColor": "color-mix(in srgb, var(--danger) 38%, var(--border))"
   },
-  "runState": {
-    "height": "20px",
-    "flexGrow": 0,
-    "flexShrink": 0,
-    "flexBasis": "auto",
-    "display": "inline-flex",
-    "alignItems": "center",
-    "rowGap": "5px",
-    "columnGap": "5px",
-    "paddingTop": 0,
-    "paddingRight": "8px",
-    "paddingBottom": 0,
-    "paddingLeft": "7px",
-    "borderTopLeftRadius": "999px",
-    "borderTopRightRadius": "999px",
-    "borderBottomRightRadius": "999px",
-    "borderBottomLeftRadius": "999px",
-    "color": "var(--success)",
-    "backgroundColor": "var(--success-soft)",
-    "backgroundImage": "none",
-    "backgroundPosition": "0% 0%",
-    "backgroundSize": "auto auto",
-    "backgroundRepeat": "repeat",
-    "backgroundAttachment": "scroll",
-    "backgroundOrigin": "padding-box",
-    "backgroundClip": "border-box",
-    "fontSize": "var(--fs-micro)",
-    "fontWeight": 550,
-    "lineHeight": 1,
-    "whiteSpace": "nowrap",
-    "::before": {
-      "width": "5px",
-      "height": "5px",
-      "borderTopLeftRadius": "50%",
-      "borderTopRightRadius": "50%",
-      "borderBottomRightRadius": "50%",
-      "borderBottomLeftRadius": "50%",
-      "backgroundColor": "currentColor",
-      "backgroundImage": "none",
-      "backgroundPosition": "0% 0%",
-      "backgroundSize": "auto auto",
-      "backgroundRepeat": "repeat",
-      "backgroundAttachment": "scroll",
-      "backgroundOrigin": "padding-box",
-      "backgroundClip": "border-box",
-      "content": "\"\""
-    }
+  engineMark: {
+    display: "inline-grid",
+    placeItems: "center",
+    flex: "0 0 auto",
+    width: 12,
+    height: 12,
+    overflow: "visible",
+    fontFamily: "inherit",
+    fontSize: 11,
+    fontWeight: 650,
+    lineHeight: 1,
   },
-  "runStateIsRunning": {
-    "color": "var(--apex)",
-    "backgroundColor": "var(--apex-soft)",
-    "backgroundImage": "none",
-    "backgroundPosition": "0% 0%",
-    "backgroundSize": "auto auto",
-    "backgroundRepeat": "repeat",
-    "backgroundAttachment": "scroll",
-    "backgroundOrigin": "padding-box",
-    "backgroundClip": "border-box",
-    "::before": {
-      "display": "none"
-    }
+  engineGlow: {
+    animationName: { default: engineGlow, "@media (prefers-reduced-motion: reduce)": "none" },
+    animationDuration: "2.4s",
+    animationTimingFunction: "ease-in-out",
+    animationIterationCount: "infinite",
   },
-  "runStateIsWaiting": {
-    "color": "var(--warning)",
-    "backgroundColor": "var(--warning-soft)",
-    "backgroundImage": "none",
-    "backgroundPosition": "0% 0%",
-    "backgroundSize": "auto auto",
-    "backgroundRepeat": "repeat",
-    "backgroundAttachment": "scroll",
-    "backgroundOrigin": "padding-box",
-    "backgroundClip": "border-box"
-  },
-  "runStateIsError": {
-    "color": "var(--danger)",
-    "backgroundColor": "var(--danger-soft)",
-    "backgroundImage": "none",
-    "backgroundPosition": "0% 0%",
-    "backgroundSize": "auto auto",
-    "backgroundRepeat": "repeat",
-    "backgroundAttachment": "scroll",
-    "backgroundOrigin": "padding-box",
-    "backgroundClip": "border-box"
-  },
-  "runStateIsStopped": {
-    "color": "var(--text-secondary)",
-    "backgroundColor": "var(--surface-hover)",
-    "backgroundImage": "none",
-    "backgroundPosition": "0% 0%",
-    "backgroundSize": "auto auto",
-    "backgroundRepeat": "repeat",
-    "backgroundAttachment": "scroll",
-    "backgroundOrigin": "padding-box",
-    "backgroundClip": "border-box"
-  },
-  "runStateIsClosed": {
-    "color": "var(--text-secondary)",
-    "backgroundColor": "var(--surface-hover)",
-    "backgroundImage": "none",
-    "backgroundPosition": "0% 0%",
-    "backgroundSize": "auto auto",
-    "backgroundRepeat": "repeat",
-    "backgroundAttachment": "scroll",
-    "backgroundOrigin": "padding-box",
-    "backgroundClip": "border-box"
+  running: { color: "var(--apex)" },
+  waiting: { color: "var(--warning)" },
+  done: { color: "var(--success)" },
+  error: { color: "var(--danger)" },
+  inactive: { color: "var(--text-tertiary)" },
+  runState: {
+    flexShrink: 0,
+    fontSize: "var(--fs-micro)",
+    fontWeight: 550,
+    whiteSpace: "nowrap",
   },
   "specialistHeader": {
     "flexGrow": 0,
@@ -777,15 +632,11 @@ export const styles = stylex.create({
     }
   },
   "specialistTurnWorking": {
-    "display": "flex",
-    "alignItems": "center",
-    "rowGap": "6px",
-    "columnGap": "6px",
     "paddingTop": "4px",
     "paddingRight": "6px",
     "paddingBottom": "4px",
     "paddingLeft": "6px",
-    "color": "var(--text-secondary)",
+    "color": "var(--text-tertiary)",
     "fontSize": "var(--fs-meta)"
   },
   "specialistResult": {

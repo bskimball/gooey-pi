@@ -1,4 +1,4 @@
-/* Agents tab: inspector Specialists panel, run-state pill, and dense timeline layout. */
+/* Agents tab: inspector Specialists panel and dense timeline layout. */
 
 /* Match app-wide thin scrollbars on every scrollable region inside the Agents tab. */
 .specialists-panel :is(.scroll-area,.activity-tool__details,.activity-edit-diff__lines,.activity-compaction__details,.subagent-lane__body,.user-annotations>pre) {
@@ -18,7 +18,7 @@
 
 /* Horizontal specialist selector strip */
 .specialist-tabstrip__item { z-index: var(--tab-z, 1); }
-.specialist-tabstrip__item:not(:first-child) { margin-left: -8px; }
+.specialist-tabstrip__item:not(:first-child) { margin-left: -6px; }
 .specialist-tabstrip__divider + .specialist-tabstrip__item { margin-left: 0; }
 @media (hover: hover) and (pointer: fine) {
 	.specialist-tabstrip__item:hover { z-index: var(--tab-z-front, 100); }
@@ -33,16 +33,10 @@
 .specialist-tabstrip[data-instant] .specialist-tabstrip__item,
 .specialist-tabstrip[data-instant] .specialist-tabstrip__divider,
 .specialist-tabstrip__item:focus-visible { transition-duration: 0ms !important; }
-.specialist-tabstrip__item.is-waiting svg:not(.status-mark) { color: var(--warning); }
-.specialist-tabstrip__item.is-stopped svg:not(.status-mark), .specialist-tabstrip__item.is-closed svg:not(.status-mark) { color: var(--text-tertiary); }
-@keyframes session-status-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) {
 	.specialist-tabstrip__item { transform: none !important; translate: none !important; transition: none !important; }
 }
 .reduce-motion .specialist-tabstrip__item { transform: none !important; translate: none !important; transition: none !important; }
-.reduce-motion .specialist-tabstrip__item.is-running::before { animation: none; }
-
-/* Run-state pill */
 
 /* Specialist info bar & collapsible run details */
 .specialist-header__details, .specialist-files {

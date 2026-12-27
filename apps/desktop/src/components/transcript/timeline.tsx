@@ -1,9 +1,10 @@
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import * as stylex from '@stylexjs/stylex'
+import { shimmer } from 'apex-ui/styles/motion.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { classifyTool, type ToolKind } from '@/lib/tool-kind'
 import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import {
@@ -54,9 +55,9 @@ export function formatWorkedDuration(milliseconds: number): string {
 
 export { classifyTool, type ToolKind } from '@/lib/tool-kind'
 
-export function toolIcon(kind: ToolKind): ReactNode {
+export function toolIcon(kind: ToolKind, active = false): ReactNode {
   if (kind === 'question') return <ChatCircleDots size={14} />
-  if (kind === 'terminal') return <TerminalWindow size={14} />
+  if (kind === 'terminal') return active ? <Terminal size={14} /> : <TerminalWindow size={14} />
   if (kind === 'web') return <Globe size={14} />
   if (kind === 'git') return <GitFork size={14} />
   if (kind === 'file') return <FileCode size={14} />
@@ -95,8 +96,8 @@ function ToolRun({ members, children, animateArrival = false }: { members: RunMe
   return (
     <motion.div className={[`activity-run activity-line--file ${running ? 'is-running' : 'is-done'}`, stylex.props(transcriptStyles.activityRun).className].filter(Boolean).join(' ')} {...arrivalMotionProps(instant, animateArrival)}>
       <button type="button" className={`activity-run__summary ${stylex.props(transcriptStyles.activityRunSummary).className ?? ""}`} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => setOpen((value) => !value)}>
-        <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}>
-          <MorphInline morphKey={running ? 'running' : 'done'} instant={instant}>{running ? <StatusMark state="running" size={14} /> : toolIcon('file')}</MorphInline>
+        <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon, running && transcriptStyles.activeTool).className ?? ""}`}>
+          {toolIcon('file')}
         </span>
         <span className={`activity-run__label ${stylex.props(transcriptStyles.activityRunLabel).className ?? ""}`}>
           <MorphInline morphKey={label} instant={instant}>{label}</MorphInline>
@@ -293,9 +294,9 @@ const ToolPart = memo(function ToolPart({ part, result, animateArrival = false }
             {range ? <span className={`activity-tool__range ${stylex.props(transcriptStyles.activityToolRange).className ?? ""}`}>{range}</span> : null}
           </>}
         {showDiff ? <span className={`activity-tool__diff-counts ${stylex.props(transcriptStyles.activityToolDiffCounts).className ?? ""}`}><span className={`diff-count diff-count--add ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountAdd).className ?? ""}`}>+{additions}</span><span className={`diff-count diff-count--remove ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountRemove).className ?? ""}`}>−{deletions}</span></span> : null}
-        <span className={`activity-tool__state ${stylex.props(transcriptStyles.activityToolState, [responsiveStyles.activityToolState, responsiveLayoutStyles.activityToolState]).className ?? ""}`}>
+        <span className={`activity-tool__state ${stylex.props(transcriptStyles.activityToolState, state === 'running' && transcriptStyles.activeTool, [responsiveStyles.activityToolState, responsiveLayoutStyles.activityToolState]).className ?? ""}`}>
           <MorphInline morphKey={interrupted ? 'interrupted' : state} instant={instant}>
-            {interrupted ? <><WarningCircle size={12} /> interrupted</> : failed ? <><WarningCircle size={12} /> failed</> : finished ? <><Check size={12} /> done</> : kind === 'question' ? 'needs input' : <><StatusMark state="running" size={12} /> running</>}
+            {interrupted ? <><WarningCircle size={12} /> interrupted</> : failed ? <><WarningCircle size={12} /> failed</> : finished ? <><Check size={12} /> done</> : kind === 'question' ? 'needs input' : 'running'}
           </MorphInline>
         </span>
         {canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}
@@ -475,15 +476,24 @@ export function WorkTimeline({ id, parts, showReasoning, showTools, streaming = 
 }
 
 
-/** What the live turn is waiting on right now, named from the newest unsettled tool call. */
-export function activeWorkLabel(parts: MessagePart[]): string | undefined {
+interface ActiveWorkStep {
+  key: string
+  kind: ToolKind
+  label: string
+  tool?: string
+  preview?: string
+}
+
+/** Keep the call identity separate from its arguments, which can stream in over many updates. */
+export function activeWorkStep(parts: MessagePart[]): ActiveWorkStep | undefined {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
     const part = parts[index]
     const next = parts[index + 1]
     if (part.type !== 'toolCall' || (next?.type === 'toolResult' && !next.streaming)) continue
-    if (part.title) return part.title
-    if (part.name === 'todo_write') return 'Updating the plan'
-    if (classifyTool(part.name) === 'question') return 'Waiting for your answer'
+    const step = { key: partKey(part, index), kind: classifyTool(part.name) }
+    if (part.title) return { ...step, label: part.title }
+    if (part.name === 'todo_write') return { ...step, label: 'Updating the plan' }
+    if (step.kind === 'question') return { ...step, label: 'Waiting for your answer' }
     const args = (part.args && typeof part.args === 'object' ? part.args : {}) as { agent?: unknown; role?: unknown; steps?: unknown; Arguments?: { role?: unknown; agent?: unknown } }
     if (isSubagentCall(part)) {
       const role = typeof args.role === 'string' ? args.role : typeof args.Arguments?.role === 'string' ? args.Arguments.role : undefined
@@ -494,12 +504,49 @@ export function activeWorkLabel(parts: MessagePart[]): string | undefined {
           : role
             ? [role]
             : []
-      return `Running ${roles.length ? roles.join(' → ') : 'sub-agent'}`
+      const tool = roles.length ? roles.join(' → ') : 'sub-agent'
+      return { ...step, tool, label: `Running ${tool}` }
     }
-    const preview = toolPreview(part)
-    return `Running ${part.name}${preview ? `: ${boundText(preview, 60, '…')}` : ''}`
+    const preview = boundText(toolPreview(part), 60, '…')
+    return { ...step, tool: part.name, preview, label: `Running ${part.name}${preview ? `: ${preview}` : ''}` }
   }
   return undefined
+}
+
+export function activeWorkLabel(parts: MessagePart[]): string | undefined {
+  return activeWorkStep(parts)?.label
+}
+
+const workStyles = stylex.create({
+  preview: { position: 'relative' },
+  outgoing: { position: 'absolute', insetInlineStart: 0, pointerEvents: 'none' },
+})
+
+function CommandPreview({ preview, instant }: { preview: string; instant: boolean }) {
+  const present = useIsPresent()
+  return (
+    <motion.span
+      {...stylex.props(!present && workStyles.outgoing)}
+      aria-hidden={!present || undefined}
+      initial={instant ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={instant ? undefined : { opacity: 0, transition: { duration: 0.07, ease: [0.2, 0, 0, 1] } }}
+      transition={{ duration: instant ? 0 : 0.1, ease: [0.23, 1, 0.32, 1] }}
+    >{preview}</motion.span>
+  )
+}
+
+/** Reuse the same verb and tool name when the next command arrives. */
+export function ActiveWorkText({ step, instant }: { step: ActiveWorkStep; instant: boolean }) {
+  if (!step.tool) return step.label
+  return <>
+    <span {...stylex.props(instant ? transcriptStyles.activeTool : shimmer.text)}>Running</span> {step.tool}
+    {step.preview && <>: <span {...stylex.props(workStyles.preview)}>
+      <AnimatePresence initial={false}>
+        <CommandPreview key={step.key} preview={step.preview} instant={instant} />
+      </AnimatePresence>
+    </span></>}
+  </>
 }
 
 export function liveWorkStatus(parts: MessagePart[], showReasoning: boolean, showTools: boolean): 'Thinking' | 'Working' {

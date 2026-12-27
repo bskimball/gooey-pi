@@ -1,10 +1,10 @@
 import * as stylex from '@stylexjs/stylex'
 
 export const composerMarker = stylex.defineMarker()
-export const flow = stylex.defineVars({ angle: stylex.types.angle('0deg') })
-const orbit = stylex.keyframes({ from: { [flow.angle]: '0deg' }, to: { [flow.angle]: '360deg' } })
-const pulse = stylex.keyframes({ '50%': { boxShadow: '0 0 0 5px color-mix(in srgb, var(--danger) 14%, transparent)', transform: 'scale(1.05)' } })
-export const spin = stylex.keyframes({ to: { transform: 'rotate(360deg)' } })
+const micGlow = stylex.keyframes({
+  '50%': { color: 'color-mix(in srgb, var(--apex) 40%, var(--text))', filter: 'drop-shadow(0 0 4px var(--apex))' },
+})
+const spin = stylex.keyframes({ to: { transform: 'rotate(360deg)' } })
 
 export const styles = stylex.create({
   composer: {
@@ -26,36 +26,16 @@ export const styles = stylex.create({
     transition: 'border-color 140ms ease-out, box-shadow 140ms ease-out',
   },
   dragging: { borderColor: 'var(--focus)', boxShadow: '0 0 0 2px color-mix(in srgb, var(--focus) 28%, transparent)' },
-  halo: {
+  busyEdge: {
     position: 'absolute',
     pointerEvents: 'none',
-    zIndex: -1,
-    inset: -5,
-    borderRadius: 19,
-    backgroundImage: 'conic-gradient(color-mix(in srgb, var(--apex) 55%, transparent), color-mix(in srgb, var(--focus) 45%, transparent), color-mix(in srgb, var(--apex) 55%, transparent))',
-    filter: 'blur(7px)',
-    opacity: 0.14,
+    top: -1,
+    left: 19,
+    width: 112,
+    height: 2,
+    borderRadius: 4,
+    backgroundImage: 'linear-gradient(90deg, transparent, var(--apex), transparent)',
   },
-  ribbon: {
-    position: 'absolute',
-    pointerEvents: 'none',
-    zIndex: 2,
-    inset: -1.5,
-    padding: 1.5,
-    borderRadius: 15.5,
-    backgroundImage: `conic-gradient(from ${flow.angle}, transparent 0 12%, color-mix(in srgb, var(--apex) 22%, transparent) 26%, color-mix(in srgb, var(--apex) 55%, transparent) 36%, color-mix(in srgb, var(--focus) 40%, transparent) 44%, transparent 60%)`,
-    maskImage: 'linear-gradient(#fff 0 0), linear-gradient(#fff 0 0)',
-    maskClip: 'content-box, border-box',
-    maskComposite: 'exclude',
-    filter: 'blur(0.4px)',
-    animationName: { default: orbit, '@media (prefers-reduced-motion: reduce)': 'none' },
-    animationDuration: '6s',
-    animationTimingFunction: 'steps(180, end)',
-    animationIterationCount: 'infinite',
-    [flow.angle]: { default: '0deg', '@media (prefers-reduced-motion: reduce)': '210deg' },
-    opacity: { default: 1, '@media (prefers-reduced-motion: reduce)': 0.6 },
-  },
-  reducedRibbon: { animationName: 'none', [flow.angle]: '210deg', opacity: 0.6 },
   dropFeedback: {
     position: 'absolute',
     zIndex: 80,
@@ -301,24 +281,41 @@ export const styles = stylex.create({
   },
   dictationIcon: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
   dictation: {
+    position: 'relative',
     display: 'grid',
     placeItems: 'center',
     padding: 0,
     borderWidth: 0,
     borderRadius: '50%',
+  },
+  idleMic: {
     color: { default: 'var(--text-secondary)', ':hover:not(:disabled)': 'var(--text)', ':disabled': 'var(--text-tertiary)' },
     backgroundColor: { default: 'transparent', ':hover:not(:disabled)': 'var(--surface-hover)' },
     opacity: { default: 1, ':disabled': 0.65 },
   },
-  recording: {
-    color: 'white',
+  levels: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: { default: 2, '@container (max-width: 400px)': 1 },
+    height: 22,
+    pointerEvents: 'none',
+  },
+  level: {
+    width: { default: 3, '@container (max-width: 400px)': 2 },
+    height: 19,
+    borderRadius: 5,
     backgroundColor: 'var(--danger)',
-    animationName: { default: pulse, '@media (prefers-reduced-motion: reduce)': 'none' },
-    animationDuration: '1.2s',
+    transition: { default: 'transform 85ms ease-out', '@media (prefers-reduced-motion: reduce)': 'none' },
+  },
+  stationaryLevel: { height: 11, transition: 'none' },
+  transcribing: { opacity: 1, backgroundColor: 'transparent', color: 'var(--apex)', filter: 'drop-shadow(0 0 1px var(--apex))' },
+  glow: {
+    animationName: { default: micGlow, '@media (prefers-reduced-motion: reduce)': 'none' },
+    animationDuration: '1.9s',
     animationTimingFunction: 'ease-in-out',
     animationIterationCount: 'infinite',
   },
-  spinning: { animationName: spin, animationDuration: '900ms', animationTimingFunction: 'linear', animationIterationCount: 'infinite' },
+  spinning: { animationName: { default: spin, '@media (prefers-reduced-motion: reduce)': 'none' }, animationDuration: '900ms', animationTimingFunction: 'linear', animationIterationCount: 'infinite' },
   send: {
     position: 'relative',
     zIndex: 1,

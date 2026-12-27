@@ -12,6 +12,7 @@ interface BatchCapture {
   frames: number
   sampleRate: number
   overflowed: boolean
+  onSamples?: (samples: Float32Array) => void
 }
 
 interface LiveCapture {
@@ -25,6 +26,47 @@ interface LiveCapture {
 }
 
 type Capture = BatchCapture | LiveCapture
+
+export function observeDictationLevel(capture: Capture, onLevel: (level: number) => void) {
+  const measure = (samples: Float32Array) => {
+    let energy = 0
+    for (const sample of samples) energy += sample * sample
+    // Map speech between -54 and -12 dBFS onto the meter.
+    const decibels = 10 * Math.log10(energy / samples.length)
+    onLevel(Math.min(1, Math.max(0, (decibels + 54) / 42)))
+  }
+  if (capture.kind === 'batch') {
+    capture.onSamples = measure
+    return () => { delete capture.onSamples }
+  }
+
+  // WebRTC sends the stream directly. Tap it without connecting to speakers.
+  let context: AudioContext | undefined
+  const close = () => { void context?.close().catch(() => undefined) }
+  try {
+    context = new AudioContext()
+    const source = context.createMediaStreamSource(capture.stream)
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 4096
+    source.connect(analyser)
+    const samples = new Float32Array(analyser.fftSize)
+    void context.resume().catch(() => undefined)
+    const timer = window.setInterval(() => {
+      analyser.getFloatTimeDomainData(samples)
+      measure(samples)
+    }, 85)
+    return () => {
+      window.clearInterval(timer)
+      source.disconnect()
+      close()
+    }
+  } catch {
+    // A missing analyser must not interrupt realtime transcription.
+    close()
+    return undefined
+  }
+}
+
 interface Options {
   voice: ApexApi['voice']
   provider: VoiceTranscriptionProvider
@@ -128,6 +170,7 @@ async function createCapture(options: Options, signal: AbortSignal): Promise<Cap
       if (signal.aborted) throw new Error('Dictation cancelled.')
       processor.onaudioprocess = (event) => {
         const samples = event.inputBuffer.getChannelData(0)
+        batch.onSamples?.(samples)
         if (batch.frames + samples.length > batch.sampleRate * 4 * 60) { batch.overflowed = true; return }
         batch.chunks.push(new Float32Array(samples))
         batch.frames += samples.length

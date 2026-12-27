@@ -2,8 +2,6 @@ import * as stylex from '@stylexjs/stylex'
 
 const workRailBeaconAnimation = stylex.keyframes({ "0%": { "opacity": 0.55 }, "100%": { "opacity": 0.55 }, "50%": { "opacity": 1 } })
 
-
-
 const disclosureInAnimation = stylex.keyframes({ "from": { "opacity": 0, "transform": "translateY(-3px)" } })
 
 const fadeInAnimation = stylex.keyframes({ "from": { "opacity": 0 } })
@@ -363,6 +361,7 @@ export const styles = stylex.create({
   },
   "activityLine": { "position": "relative", "minWidth": 0, "color": "var(--text-secondary)", "fontSize": "var(--chat-ui)", "lineHeight": 1.5 },
   "activityLineReasoning": { "paddingTop": "4px", "paddingRight": 0, "paddingBottom": "10px", "paddingLeft": 0, "color": "var(--text-secondary)", "fontSize": "var(--chat-code)", "lineHeight": 1.65 },
+  activeTool: { color: 'var(--apex)' },
   "activityLineIcon": { "width": "14px", "height": "20px", "display": "inline-grid", "placeItems": "center", "flexGrow": 0, "flexShrink": 0, "flexBasis": "auto", "color": "var(--text-tertiary)" },
   "activityLineKind": { "flexGrow": 0, "flexShrink": 0, "flexBasis": "auto", "color": "var(--text-secondary)", "fontWeight": 550, "whiteSpace": "nowrap" },
   "activityLineTool": {
@@ -1963,7 +1962,7 @@ export const styles = stylex.create({
     "animationPlayState": "running",
   },
   "turnHeaderPrompt": { "minWidth": 0, "overflowX": "hidden", "overflowY": "hidden", "fontSize": "var(--chat-ui)", "lineHeight": 1.4, "textOverflow": "ellipsis", "whiteSpace": "nowrap" },
-  "turnHeaderState": { "display": "inline-flex", "alignItems": "center", "rowGap": "4px", "columnGap": "4px", "color": "var(--text-tertiary)", "fontSize": "var(--chat-meta)" },
+  turnHeaderState: { color: 'var(--apex)', fontSize: 'var(--chat-meta)' },
   "turnHeaderJump": {
     "width": "26px",
     "height": "26px",
@@ -2098,6 +2097,7 @@ export const styles = stylex.create({
     "outlineColor": { "default": null, ":focus-visible": "var(--focus)" },
     "outlineOffset": { "default": null, ":focus-visible": "-2px" },
   },
+  thinkingLabel: { transitionProperty: 'none' },
   "workGroupLabel": {
     "minWidth": 0, "overflowX": "hidden", "overflowY": "hidden", "color": "var(--text-tertiary)", "fontWeight": 500, "textOverflow": "ellipsis", "whiteSpace": "nowrap",
     "transition": "color 120ms ease-out",

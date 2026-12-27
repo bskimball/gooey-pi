@@ -1,15 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
 
 const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)'
-const shimmer = stylex.keyframes({ from: { backgroundPosition: '150% 0' }, to: { backgroundPosition: '-50% 0' } })
-const breathe = stylex.keyframes({
-  '0%, 100%': { boxShadow: '0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent)' },
-  '50%': { boxShadow: '0 0 0 6px color-mix(in srgb, var(--accent) 12%, transparent)', borderColor: 'color-mix(in srgb, var(--accent) 45%, var(--border))' },
+const typing = stylex.keyframes({
+  '0%, 60%, 100%': { opacity: 0.32 },
+  '26%': { opacity: 1 },
 })
 const enter = stylex.keyframes({ from: { opacity: 0, transform: 'translateY(4px)' } })
 
-// The opening placeholder and the ready empty state share one layout, so the title and copy
-// fade in where the skeleton stood instead of replacing a spinner.
 export const styles = stylex.create({
   empty: {
     display: 'flex',
@@ -97,31 +94,13 @@ export const styles = stylex.create({
   noticeCopy: { margin: 0, lineHeight: 1.45, textWrap: 'pretty' },
   dockBanner: { marginTop: 8 },
   enter: { animationName: { default: enter, [REDUCED_MOTION]: 'none' }, animationDuration: '260ms', animationTimingFunction: 'cubic-bezier(0.2, 0, 0, 1)', animationFillMode: 'both' },
-  openingIcon: { animationName: { default: breathe, [REDUCED_MOTION]: 'none' }, animationDuration: '1.8s', animationTimingFunction: 'ease-in-out', animationIterationCount: 'infinite' },
-  openingTitle: {
-    width: 220,
-    maxWidth: '80%',
-    height: 14,
-    marginBlock: 6,
-    borderRadius: 7,
-    backgroundImage: 'linear-gradient(90deg, var(--surface-subtle) 0%, color-mix(in srgb, var(--text) 9%, var(--surface-subtle)) 50%, var(--surface-subtle) 100%)',
-    backgroundSize: '200% 100%',
-    animationName: { default: shimmer, [REDUCED_MOTION]: 'none' },
-    animationDuration: '1.6s',
-    animationTimingFunction: 'linear',
+  typingDot: {
+    animationName: { default: typing, [REDUCED_MOTION]: 'none' },
+    animationDuration: '1.65s',
+    animationTimingFunction: 'ease-in-out',
     animationIterationCount: 'infinite',
+    animationFillMode: 'backwards',
   },
-  // Two lines tall, like the ready copy it gives way to.
-  openingCopy: {
-    minHeight: '3.3em',
-    color: 'transparent',
-    backgroundImage: 'linear-gradient(90deg, var(--text-tertiary) 0%, var(--text-tertiary) 40%, var(--text) 50%, var(--text-tertiary) 60%, var(--text-tertiary) 100%)',
-    backgroundSize: '200% 100%',
-    backgroundClip: 'text',
-    WebkitBackgroundClip: 'text',
-    animationName: { default: shimmer, [REDUCED_MOTION]: 'none' },
-    animationDuration: '1.6s',
-    animationTimingFunction: 'linear',
-    animationIterationCount: 'infinite',
-  },
+  secondDot: { animationDelay: '160ms' },
+  thirdDot: { animationDelay: '320ms' },
 })
