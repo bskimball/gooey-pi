@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showReasoningSummaries: true,
   showToolCalls: true,
   messageEnterAction: DEFAULT_MESSAGE_ENTER_ACTION,
+  promptShortcuts: [],
   runtimePaths: { pi: '', native: '' },
   enabledHarnesses: ['pi', 'native'],
   telemetry: false,

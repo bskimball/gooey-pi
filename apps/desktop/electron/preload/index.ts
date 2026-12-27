@@ -244,6 +244,9 @@ const api: ApexApi = {
 		list: (sessionFile) => invoke("specialists:list", sessionFile),
 		track: (sessionFiles) => invoke("specialists:track", sessionFiles),
 		watchWorkers: (workerFiles) => invoke("specialists:watch-workers", workerFiles),
+		cancelNativeTask: (request) => invoke("specialists:cancel-native-task", request),
+		retryNativeTask: (request) => invoke("specialists:retry-native-task", request),
+		refreshNativeTask: (request) => invoke("specialists:refresh-native-task", request),
 		messageNativeTask: (taskId, message, parentSessionFile, childThreadFile) =>
 			invoke("specialists:message-native-task", taskId, message, parentSessionFile, childThreadFile),
 		onChanged: (callback) =>

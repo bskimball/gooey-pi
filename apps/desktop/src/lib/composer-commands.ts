@@ -51,6 +51,15 @@ const GOAL_FALLBACK_COMMANDS: readonly ComposerCommand[] = [
   { name: 'goal', description: 'Set or update the active goal', source: 'runtime' },
 ]
 
+const reservedCommands = new Set([
+  ...BUILTIN_COMPOSER_COMMANDS, ...PI_TASK_COMMANDS, ...PI_MODE_COMMANDS,
+  ...NATIVE_FALLBACK_COMMANDS, ...GOAL_FALLBACK_COMMANDS,
+].map(command => command.name))
+
+export function isReservedShortcutName(name: string): boolean {
+  return reservedCommands.has(name) || name === 'mcp-auth'
+}
+
 /** Commands Apex executes itself instead of sending them to the agent. `/compact` keeps its RPC route. */
 export type LocalCommandName = 'model' | 'thinking' | 'new' | 'resume' | 'name' | 'session' | 'design' | 'copy' | 'settings' | 'login' | 'logout'
 
@@ -280,8 +289,8 @@ export function resolveLocalCommand(name: LocalCommandName, args: string, contex
 }
 
 /** Matches `skill:` commands by their bare name first, like the TUI's command menu. */
-export function filterCommands(commands: readonly ComposerCommand[], query: string): ComposerCommand[] {
-  const bare = (command: ComposerCommand) => command.name.startsWith('skill:') ? command.name.slice('skill:'.length) : command.name
+export function filterCommands<T extends { name: string }>(commands: readonly T[], query: string): T[] {
+  const bare = (command: T) => command.name.startsWith('skill:') ? command.name.slice('skill:'.length) : command.name
   const bareMatches = fuzzyFilter(commands, query, bare)
   const matched = new Set(bareMatches)
   const fullMatches = fuzzyFilter(commands.filter((command) => command.name.startsWith('skill:') && !matched.has(command)), query, (command) => command.name)

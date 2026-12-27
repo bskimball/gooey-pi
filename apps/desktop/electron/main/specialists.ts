@@ -91,6 +91,7 @@ export interface SpecialistRegistryDeps {
   read(filePath: string): Promise<TranscriptMessage[]>
   /** Canonical, authorized session path; throws for anything outside the session root. */
   requireSessionPath(filePath: string): Promise<string>
+  reconcileNative?(parent: string, receipts: SpecialistRosterEntry[]): SpecialistRosterEntry[]
   watchDirectory?: SpecialistWatchFactory
   readWorkerSidecar?: WorkerSidecarReader
   isProcessAlive?: ProcessLivenessCheck
@@ -120,6 +121,7 @@ export function rosterFromMessages(messages: TranscriptMessage[]): SpecialistRos
     agent: specialist.agent,
     mission: specialist.mission,
     status: specialist.status,
+    ...(specialist.lastActivityAt ? { lastActivityAt: specialist.lastActivityAt } : {}),
     ...(specialist.generation !== undefined ? { generation: specialist.generation } : {}),
     ...(specialist.activity ? { activity: specialist.activity } : {}),
     ...(specialist.model ? { model: specialist.model } : {}),
@@ -129,7 +131,8 @@ export function rosterFromMessages(messages: TranscriptMessage[]): SpecialistRos
 }
 
 /** Session events and authorized paths can differ in drive-letter case on Windows. */
-const pathKey = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+const pathKey = (path: string) => path.startsWith('native://') ? path
+  : process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
 
 const signature = (roster: readonly SpecialistRosterEntry[]) => JSON.stringify(roster)
 
@@ -283,6 +286,7 @@ export class SpecialistRegistry {
 
   private async loadRoster(canonical: string): Promise<SpecialistRosterEntry[]> {
     const roster = rosterFromMessages(await this.deps.read(canonical))
+    if (canonical.startsWith('native://') && this.deps.reconcileNative) return this.deps.reconcileNative(canonical, roster)
     const liveSidecarDirs = new Set<string>()
     await Promise.all(roster.map(async (entry) => {
       if (!isLiveSpecialist(entry.status)) return
@@ -375,12 +379,12 @@ export class SpecialistRegistry {
     this.rosterTimers.set(canonical, timer)
   }
 
-  private async refreshRoster(canonical: string): Promise<void> {
+  async refreshRoster(canonical: string, force = false): Promise<void> {
     if (!this.isTracked(canonical)) return
     let roster: SpecialistRosterEntry[]
     try { roster = await this.loadRoster(canonical) } catch { return }
     const next = signature(roster)
-    if (this.rosters.get(canonical) === next) return
+    if (!force && this.rosters.get(canonical) === next) return
     this.rosters.set(canonical, next)
     for (const subscriber of this.subscribers.values()) {
       for (const [path, tracked] of subscriber.sessions) {

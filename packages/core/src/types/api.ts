@@ -433,8 +433,28 @@ export interface ApexEventEnvelope {
   sequence?: number
 }
 
+export interface NativeTaskRequest {
+  taskId: string
+  parentSessionFile: string
+}
+
+export interface NativeRetryRequest extends NativeTaskRequest {
+  modelOverride?: string
+  thinkingOverride?: string
+}
+
+export interface SpecialistActivity {
+  lastActivityAt?: number
+  /** Present for Apex delegations checked against the native manager. */
+  nativeConfirmed?: boolean
+  retriedBy?: string
+  retryOf?: string
+}
+
 /** One sub-agent a session delegated to, as the main process reads it from the session's task_* receipts. */
-export interface SpecialistRosterEntry {
+export interface SpecialistRosterEntry extends SpecialistActivity {
+  thinking?: string
+  cwd?: string
   id: string
   /** Process-local RPC handle, for display only. */
   taskId?: string
@@ -713,6 +733,16 @@ export type LocalePreference = typeof LOCALE_PREFERENCES[number]
 export const PROJECT_SORT_MODES = ['recent', 'alphabetical'] as const
 export type ProjectSortMode = typeof PROJECT_SORT_MODES[number]
 
+export interface PromptShortcut {
+  id: string
+  name: string
+  prompt: string
+  scope: 'project' | 'global'
+  projectPath?: string
+  createdAt: string
+  updatedAt: string
+}
+
 export interface AppSettings {
   theme: ThemeMode
   locale: LocalePreference
@@ -737,6 +767,7 @@ export interface AppSettings {
   showReasoningSummaries: boolean
   showToolCalls: boolean
   messageEnterAction: MessageEnterAction
+  promptShortcuts: PromptShortcut[]
   /** Optional absolute executable overrides; blank keeps automatic discovery. */
   runtimePaths: Record<HarnessId, string>
   /** Legacy visibility preference retained for state compatibility; executable detection is authoritative. */
@@ -1558,6 +1589,9 @@ export interface ApexApi {
     /** Replaces the worker transcripts this window is showing (at most 8); changes arrive through onWorkerChanged. */
     watchWorkers(workerFiles: string[]): Promise<void>
     /** Send a follow-up prompt or steering message directly to a delegated Native sub-agent task. */
+    cancelNativeTask(request: NativeTaskRequest): Promise<void>
+    retryNativeTask(request: NativeRetryRequest): Promise<{ taskId: string }>
+    refreshNativeTask(request: NativeTaskRequest): Promise<{ confirmed: boolean }>
     messageNativeTask?(taskId: string, message: string, parentSessionFile?: string, childThreadFile?: string): Promise<{ ok: boolean; status: string; error?: string }>
     onChanged(callback: (event: SpecialistRosterChange) => void): () => void
     onWorkerChanged(callback: (event: SpecialistWorkerChange) => void): () => void

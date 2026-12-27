@@ -1,12 +1,11 @@
 import { Button } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
-import { shimmer } from 'apex-ui/styles/motion.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import type { TranscriptMessage } from '@/types/api'
 import { ArrowDown } from '../icons'
 import { StatusMark } from '../activity/StatusMark'
 import { useInstantMotion } from '../ContentMotion'
-import { activeWorkStep, ActiveWorkText, liveWorkStatus, toolIcon } from './timeline'
+import { LiveActivityText, toolIcon, useLiveActivity } from './timeline'
 
 const styles = stylex.create({
   row: {
@@ -18,7 +17,7 @@ const styles = stylex.create({
     color: 'var(--text-secondary)', fontSize: 'var(--fs-meta)',
   },
   status: { display: 'flex', alignItems: 'center', minWidth: 0, gap: 6, overflow: 'hidden' },
-  label: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  label: { position: 'relative', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   jump: {
     gridColumn: '2', height: 30, paddingInline: 10, borderRadius: 'var(--radius-md)',
     fontWeight: 550, fontSize: 'var(--fs-meta)', color: 'var(--text)',
@@ -36,26 +35,20 @@ interface LatestOutputProps {
   onJump(behavior: ScrollBehavior): void
 }
 
-function activityLabel({ latest, live, newOutput, showTools, showReasoning }: LatestOutputProps) {
-  if (!live) return newOutput ? 'New output' : undefined
-  if (latest?.role !== 'assistant') return 'Working'
-  if (latest.parts.at(-1)?.type === 'text') return 'Writing reply'
-  return liveWorkStatus(latest.parts, showReasoning, showTools)
-}
-
 /** A sibling of the scroller, so even a long command never obscures the line being read. */
 export function LatestOutput(props: LatestOutputProps) {
   const instant = useInstantMotion()
-  const step = props.live && props.showTools && props.latest?.role === 'assistant' ? activeWorkStep(props.latest.parts) : undefined
-  const label = step?.label ?? activityLabel(props)
+  const activity = useLiveActivity(props.live ? props.latest : undefined, props.showReasoning, props.showTools)
+  const { step } = activity
+  const label = props.live ? activity.label : props.newOutput ? 'New output' : undefined
   return (
     <div {...stylex.props(styles.row)}>
       {label ? (
         <span {...stylex.props(styles.status)}>
           {step && <span {...stylex.props(transcriptStyles.activityLineIcon, transcriptStyles.activeTool)}>{toolIcon(step.kind, true)}</span>}
           {!props.live && <StatusMark state="pending" size={13} />}
-          <span {...stylex.props(styles.label, props.live && !step && !instant && shimmer.text)} title={label}>
-            {step ? <ActiveWorkText step={step} instant={instant} /> : label}
+          <span {...stylex.props(styles.label)} title={label}>
+            {props.live ? <LiveActivityText activity={activity} instant={instant} /> : label}
           </span>
         </span>
       ) : null}

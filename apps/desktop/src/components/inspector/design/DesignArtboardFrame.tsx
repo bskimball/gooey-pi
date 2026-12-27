@@ -151,12 +151,12 @@ export function DesignArtboardFrame({
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const portRef = useRef<MessagePort | null>(null)
   const requestedNode = useRef<string | undefined>(undefined)
-  const bootstrappedRef = useRef(false)
+  const bootstrappedWindow = useRef<Window | null>(null)
   const pendingInlineEditRef = useRef<{ file: string; revision: string } | null>(null)
   const scriptedRenderRef = useRef(false)
   const renderedSigRef = useRef<string | null>(null)
   const [iframeKey, setIframeKey] = useState(0)
-  const [portReady, setPortReady] = useState(false)
+  const [readyPort, setReadyPort] = useState<MessagePort | null>(null)
   const [hovered, setHovered] = useState<HoverTarget | null>(null)
   const [selectedRect, setSelectedRect] = useState<{ nodeId: string; rect: DesignRect; label: string; dynamic?: boolean } | null>(null)
   const [pinRects, setPinRects] = useState<Record<string, DesignRect>>({})
@@ -207,17 +207,22 @@ export function DesignArtboardFrame({
   const bootstrapIframe = useCallback(() => {
     const iframe = iframeRef.current
     if (!iframe?.contentWindow) return
-    // Bootstrap is strictly single-use per iframe instance so design scripts cannot re-bootstrap.
-    if (bootstrappedRef.current) return
-    bootstrappedRef.current = true
+    // A DOM reorder can replace the window inside the same iframe. Bootstrap only once per window.
+    if (bootstrappedWindow.current === iframe.contentWindow) return
+    bootstrappedWindow.current = iframe.contentWindow
     portRef.current?.close()
+    pendingInlineEditRef.current = null
+    requestedNode.current = undefined
+    scriptedRenderRef.current = false
+    renderedSigRef.current = null
     const channel = new MessageChannel()
     portRef.current = channel.port1
     channel.port1.addEventListener('message', (pe: MessageEvent<Record<string, unknown>>) => {
+      if (portRef.current !== channel.port1) return
       const msg = pe.data
       if (!msg || typeof msg !== 'object') return
       if (msg.type === 'port-ready') {
-        setPortReady(true)
+        setReadyPort(channel.port1)
         return
       }
       if (msg.type === 'wheel-zoom') {
@@ -322,9 +327,6 @@ export function DesignArtboardFrame({
   // Single-use private MessageChannel handshake with the sandboxed iframe.
   // Attached in useLayoutEffect on ownerWindow so detached popups catch apex-design-booted immediately.
   useLayoutEffect(() => {
-    bootstrappedRef.current = false
-    scriptedRenderRef.current = false
-    renderedSigRef.current = null
     if (!frameReady) return
     const onWindowMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current
@@ -339,11 +341,9 @@ export function DesignArtboardFrame({
       ownerWindow.removeEventListener('message', onWindowMessage)
       portRef.current?.close()
       portRef.current = null
-      bootstrappedRef.current = false
-      scriptedRenderRef.current = false
-      renderedSigRef.current = null
+      bootstrappedWindow.current = null
       pendingInlineEditRef.current = null
-      setPortReady(false)
+      setReadyPort(null)
     }
   }, [bootstrapIframe, frameReady, iframeKey, ownerWindow])
 
@@ -364,7 +364,7 @@ export function DesignArtboardFrame({
   }, [bundle])
 
   useEffect(() => {
-    if (!portReady || !portRef.current || !instrumented || !bundle || !bundleSig) return
+    if (!readyPort || readyPort !== portRef.current || !instrumented || !bundle || !bundleSig) return
     // Remount the iframe cleanly when reloading a scripted artboard so top-level const/let/class
     // declarations never collide and previous timers/listeners are discarded with the old realm.
     if (scriptedRenderRef.current && renderedSigRef.current !== null && renderedSigRef.current !== bundleSig) {
@@ -375,36 +375,36 @@ export function DesignArtboardFrame({
     }
     renderedSigRef.current = bundleSig
     if (instrumented.hasScripts) scriptedRenderRef.current = true
-    portRef.current.postMessage({
+    readyPort.postMessage({
       type: 'render',
       file: frame.file,
       html: instrumented.html,
       assets: bundle.assets,
       ...renderState.current,
     })
-  }, [portReady, instrumented, bundle, bundleSig, frame.file])
+  }, [readyPort, instrumented, bundle, bundleSig, frame.file])
 
   useEffect(() => {
-    if (!portReady || !portRef.current) return
-    portRef.current.postMessage({ type: 'mode', mode })
+    if (!readyPort) return
+    readyPort.postMessage({ type: 'mode', mode })
     if (mode !== 'select') pendingInlineEditRef.current = null
     if (mode === 'preview') setHovered(null)
-  }, [portReady, mode])
+  }, [readyPort, mode])
 
   useEffect(() => {
     if (!activeSelectedId) setSelectedRect(null)
-    if (portReady) portRef.current?.postMessage({ type: 'select', nodeId: activeSelectedId })
-  }, [portReady, activeSelectedId])
+    readyPort?.postMessage({ type: 'select', nodeId: activeSelectedId })
+  }, [readyPort, activeSelectedId])
 
   // Editing a note replaces the pin objects without changing their targets.
   const measured = useRef<{ ids: string[]; width: number; height: number } | null>(null)
   useEffect(() => {
-    if (!portReady) return
+    if (!readyPort) return
     const last = measured.current
     if (last && last.width === frame.width && last.height === frame.height && last.ids.length === pinNodeIds.length && last.ids.every((id, i) => id === pinNodeIds[i])) return
     measured.current = { ids: pinNodeIds, width: frame.width, height: frame.height }
-    if (pinNodeIds.length || last?.ids.length || activeSelectedId) portRef.current?.postMessage({ type: 'measure', pinNodeIds })
-  }, [portReady, pinNodeIds, frame.width, frame.height, activeSelectedId])
+    if (pinNodeIds.length || last?.ids.length || activeSelectedId) readyPort.postMessage({ type: 'measure', pinNodeIds })
+  }, [readyPort, pinNodeIds, frame.width, frame.height, activeSelectedId])
 
   useImperativeHandle(
     ref,

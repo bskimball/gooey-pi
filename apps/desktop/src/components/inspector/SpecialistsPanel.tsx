@@ -5,20 +5,19 @@ import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
-import { type CSSProperties, type FormEvent, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { useMachine } from '@xstate/react'
+import { type CSSProperties, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { NativeSubAgentComposer } from './NativeSubAgentComposer'
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import { assign, fromPromise, setup } from 'xstate'
+import { SpecialistRecoveryBar } from './SpecialistRecoveryBar'
 import { isLiveSpecialist, reconcileSpecialists, shortModelName, specialistStatusLabel } from '@/lib/specialist-status'
 import { Banner } from '@astryxdesign/core/Banner'
-import { TextInput } from '@astryxdesign/core/TextInput'
 import { ApexButton } from '../ui'
 import { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
-import { ArrowUp, CaretRight, CircleNotch, WarningCircle } from '../icons'
+import { CaretRight, WarningCircle } from '../icons'
 import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
 import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
 import { SpecialistEngineMark, specialistTone } from './SpecialistEngineMark'
-import type { MessagePart, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
+import type { ApexModelDescriptor, MessagePart, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
 import { coalesceAssistantTurns } from '../transcript/grouping'
 import { MarkdownScopeContext, MarkdownText } from '../MarkdownText'
 import { renderNarrativeWithActivity } from '../transcript/messages'
@@ -26,232 +25,6 @@ import { SpecialistFiles } from './SpecialistMatrix'
 import { observedPath } from '@/lib/specialist-evidence'
 
 export { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
-
-const subAgentComposerStyles = stylex.create({
-  bar: {
-    flexShrink: 0,
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 6,
-    paddingBlock: 8,
-    paddingInline: 10,
-    borderTopWidth: 1,
-    borderTopStyle: 'solid',
-    borderTopColor: 'var(--border)',
-    backgroundColor: 'var(--surface)',
-  },
-  row: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
-  },
-  field: {
-    flex: '1 1 auto',
-    minWidth: 0,
-  },
-  sendButton: {
-    flexShrink: 0,
-    minHeight: 28,
-    paddingInline: 10,
-  },
-  error: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 5,
-    fontSize: 'var(--fs-meta)',
-    color: 'var(--danger)',
-    lineHeight: 1.35,
-  },
-})
-
-type MessageNativeTaskFn = (
-  taskId: string,
-  message: string,
-) => Promise<{ ok: boolean; status: string; error?: string }>
-
-type NativeSubAgentComposerEvent =
-  | { type: 'CHANGE'; draft: string }
-  | { type: 'RESET' }
-  | {
-      type: 'SUBMIT'
-      taskId: string
-      message: string
-      dispatch: MessageNativeTaskFn
-      onSent: () => void
-    }
-
-const nativeSubAgentComposerMachine = setup({
-  types: {
-    context: {} as { draft: string; error: string | null },
-    events: {} as NativeSubAgentComposerEvent,
-  },
-  actors: {
-    sendToNativeTask: fromPromise(
-      async ({
-        input,
-      }: {
-        input: {
-          taskId: string
-          message: string
-          dispatch: MessageNativeTaskFn
-          onSent: () => void
-        }
-      }) => {
-        const res = await input.dispatch(input.taskId, input.message)
-        if (!res.ok) {
-          throw new Error(res.error || 'Failed to send message.')
-        }
-        input.onSent()
-        return res
-      },
-    ),
-  },
-}).createMachine({
-  id: 'nativeSubAgentComposer',
-  initial: 'idle',
-  context: { draft: '', error: null },
-  on: {
-    RESET: {
-      target: '.idle',
-      actions: assign({ draft: '', error: null }),
-    },
-  },
-  states: {
-    idle: {
-      on: {
-        CHANGE: {
-          actions: assign({
-            draft: ({ event }) => event.draft,
-            error: null,
-          }),
-        },
-        SUBMIT: {
-          target: 'sending',
-          actions: assign({ error: null }),
-        },
-      },
-    },
-    sending: {
-      invoke: {
-        src: 'sendToNativeTask',
-        input: ({ event }) => {
-          if (event.type !== 'SUBMIT') {
-            throw new Error('Unexpected nativeSubAgentComposer event')
-          }
-          return {
-            taskId: event.taskId,
-            message: event.message,
-            dispatch: event.dispatch,
-            onSent: event.onSent,
-          }
-        },
-        onDone: {
-          target: 'idle',
-          actions: assign({ draft: '', error: null }),
-        },
-        onError: {
-          target: 'idle',
-          actions: assign({
-            error: ({ event }) =>
-              event.error instanceof Error ? event.error.message : 'Failed to send message.',
-          }),
-        },
-      },
-    },
-  },
-})
-
-function NativeSubAgentComposer({
-  taskId,
-  agent,
-  live,
-  dispatch,
-  onSent,
-  onSendingChange,
-}: {
-  taskId: string
-  agent: string
-  live: boolean
-  dispatch: MessageNativeTaskFn
-  onSent: () => void
-  onSendingChange?: (sending: boolean) => void
-}) {
-  const [snapshot, send] = useMachine(nativeSubAgentComposerMachine)
-  const sending = snapshot.matches('sending')
-  const { draft, error } = snapshot.context
-  const placeholder = live ? `Steer ${agent}…` : `Message ${agent}…`
-
-  useEffect(() => {
-    onSendingChange?.(sending)
-    return () => { onSendingChange?.(false) }
-  }, [sending, onSendingChange])
-
-  useEffect(() => {
-    send({ type: 'RESET' })
-  }, [send, taskId])
-
-  const submitMessage = () => {
-    const trimmed = draft.trim()
-    if (!trimmed || sending) return
-    send({ type: 'SUBMIT', taskId, message: trimmed, dispatch, onSent })
-  }
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    submitMessage()
-  }
-
-  return (
-    <form
-      aria-label={`Message ${agent}`}
-      {...stylex.props(subAgentComposerStyles.bar)}
-      onSubmit={handleSubmit}
-    >
-      {error ? (
-        <div role="alert" {...stylex.props(subAgentComposerStyles.error)}>
-          <WarningCircle size={12} aria-hidden="true" />
-          <span>{error}</span>
-        </div>
-      ) : null}
-      <div {...stylex.props(subAgentComposerStyles.row)}>
-        <TextInput
-          size="sm"
-          label={placeholder}
-          isLabelHidden
-          aria-label={placeholder}
-          placeholder={placeholder}
-          value={draft}
-          isDisabled={sending}
-          containerXstyle={subAgentComposerStyles.field}
-          onChange={(nextValue) => send({ type: 'CHANGE', draft: nextValue })}
-          onKeyDown={(event) => {
-            if (
-              event.key === 'Enter' &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing
-            ) {
-              event.preventDefault()
-              submitMessage()
-            }
-          }}
-        />
-        <ApexButton
-          type="submit"
-          variant="primary"
-          compact
-          disabled={sending || !draft.trim()}
-          label={sending ? `Sending to ${agent}` : `Send to ${agent}`}
-          icon={sending ? <CircleNotch size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />}
-          xstyle={subAgentComposerStyles.sendButton}
-        >
-          Send
-        </ApexButton>
-      </div>
-    </form>
-  )
-}
-
 
 const TAB_SPRING = { type: 'spring', stiffness: 380, damping: 30, mass: 0.8 } as const
 
@@ -277,6 +50,7 @@ export function orderSpecialistTabs<T extends { status: PiSpecialistSession['sta
 }
 
 interface SpecialistsPanelProps {
+  models?: readonly ApexModelDescriptor[]
   messages: TranscriptMessage[]
   trackedSpecialists?: readonly SpecialistRosterEntry[]
   selectedId: string | null
@@ -355,6 +129,7 @@ function transcriptsEquivalent(previous: TranscriptMessage[], next: TranscriptMe
 export const SpecialistsPanel = memo(function SpecialistsPanel({
   messages,
   trackedSpecialists,
+  models,
   selectedId,
   onSelect,
   homeDir,
@@ -367,7 +142,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
   const instantTabs = shouldReduceMotion || instantSelection === true
   const tabTransition = { layout: instantTabs ? { duration: 0 } : TAB_SPRING, opacity: { duration: instantTabs ? 0 : 0.14 } }
   const parsedSpecialists = useMemo(() => extractPiSpecialistSessions(messages), [messages])
-  const specialists = useMemo(() => reconcileSpecialists(parsedSpecialists, trackedSpecialists), [parsedSpecialists, trackedSpecialists])
+  const specialists = useMemo(() => reconcileSpecialists(parsedSpecialists, trackedSpecialists, (entry) => ({ ...entry, prompt: entry.mission, messages: [] })), [parsedSpecialists, trackedSpecialists])
   const tabs = useMemo(() => orderSpecialistTabs(specialists), [specialists])
   const liveTabCount = tabs.filter((spec) => isLiveSpecialist(spec.status)).length
   const active = useMemo(
@@ -561,7 +336,7 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
     )
   }
 
-  const failure = active.status === 'error' ? active.killReason ?? [...rawTranscript].reverse().find((message) => message.errorMessage)?.errorMessage : active.killReason
+  const failure = active.status === 'error' ? active.killReason ?? active.activity ?? [...rawTranscript].reverse().find((message) => message.errorMessage)?.errorMessage : active.killReason
   const turnsBadge = active.turns !== undefined
     ? active.maxTurns !== undefined ? `${active.turns}/${active.maxTurns} turns` : `${active.turns} ${active.turns === 1 ? 'turn' : 'turns'}`
     : undefined
@@ -690,10 +465,11 @@ export const SpecialistsPanel = memo(function SpecialistsPanel({
               </div>
             ) : null}
             {active.mission ? <p className={`specialist-header__mission ${stylex.props(agentsStyles.specialistHeaderMission).className ?? ""}`} title={active.mission}>{active.mission}</p> : null}
-            {!matchedDiskTranscript ? <small className={`specialist-header__source ${stylex.props(agentsStyles.specialistHeaderSource).className ?? ""}`}>Showing the parent session's recorded activity, not a live worker status.</small> : null}
+            {!matchedDiskTranscript && !active.nativeConfirmed ? <small className={`specialist-header__source ${stylex.props(agentsStyles.specialistHeaderSource).className ?? ""}`}>Showing the parent session's recorded activity, not a live worker status.</small> : null}
             {!hasUserTurn && active.prompt ? <div className={`specialist-header__prompt scroll-area ${stylex.props(baseStyles.scrollArea, agentsStyles.specialistHeaderPrompt).className ?? ""}`}><MarkdownText variant="prompt" text={active.prompt} /></div> : null}
           </div>
         </details>
+        <SpecialistRecoveryBar key={String(active.nativeConfirmed)} specialist={active} parentSessionFile={sessionKey} models={models} onRetry={onSelect} transcript={matchedDiskTranscript} />
         <SpecialistFiles key={active.id} messages={rawTranscript} cwd={active.cwd ? observedPath(active.cwd, cwd) : cwd} />
         {failure ? <div className={`specialist-header__error ${stylex.props(agentsStyles.specialistHeaderError).className ?? ""}`}><WarningCircle size={12} /><span>{failure}</span></div> : null}
         {isLiveSpecialist(active.status) && active.activity && !matchedDiskTranscript ? <div className={`specialist-header__activity ${stylex.props(agentsStyles.specialistHeaderActivity).className ?? ""}`} title="Activity from the parent's last recorded update"><span>Last observed</span><code>{active.activity}</code></div> : null}

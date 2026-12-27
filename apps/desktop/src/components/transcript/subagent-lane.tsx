@@ -10,13 +10,18 @@ import { isLiveSpecialist, shortModelName, specialistOutcome, workerDetails, typ
 import { ArrowUpRight, CaretRight } from '../icons'
 import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
 import { PlanStatusMark } from '../PlanStatusMark'
-import type { MessagePart } from '@/types/api'
+import type { MessagePart, SpecialistRosterEntry } from '@/types/api'
 import { boundText } from '@/lib/render-bounds'
 import { MarkdownText } from '../MarkdownText'
 
 const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
 const DISCLOSURE_TRANSITION = { height: DISCLOSURE_SPRING, y: DISCLOSURE_SPRING, opacity: { duration: 0.14 } } as const
 const relayTransition = { duration: 3.6, repeat: Infinity, ease: 'linear' } as const
+const cardArrival = {
+  initial: { height: 0, opacity: 0, y: 6, scale: 0.985 },
+  animate: { height: 'auto', opacity: 1, y: 0, scale: 1 },
+  transition: { duration: 0.24, ease: [0.23, 1, 0.32, 1] },
+} as const
 
 // Sample one smooth lap per dot, a quarter turn apart. The speed peaks opposite
 // the top of the avatar, where each dot also grows and brightens.
@@ -66,7 +71,12 @@ const laneStyles = stylex.create({
 type ToolCall = Extract<MessagePart, { type: 'toolCall' }>
 type ToolResult = Extract<MessagePart, { type: 'toolResult' }>
 
-export const SubagentContext = createContext<{ specialists: PiSpecialistSummary[]; onOpen?(id: string): void }>({ specialists: [] })
+export interface SubagentRoster {
+  specialists: PiSpecialistSummary[]
+  trackedSpecialists?: readonly SpecialistRosterEntry[]
+}
+
+export const SubagentContext = createContext<SubagentRoster & { onOpen?(id: string): void; animateNewCards?: boolean }>({ specialists: [] })
 
 const SUBAGENT_TOOLS = new Set([
   'task',
@@ -194,6 +204,67 @@ function startedTaskId(result?: ToolResult): string | undefined {
   return text(native?.taskId) ?? text(workerDetails(result?.details)?.id) ?? /\b((?:n)?task_\d+)\b/.exec(result?.text ?? '')?.[1]
 }
 
+function taskIds(args: Record<string, unknown>): Set<string> {
+  const ids = [
+    args.id, args.taskId,
+    ...(Array.isArray(args.taskIds) ? args.taskIds : []),
+    ...(Array.isArray(args.ids) ? args.ids : []),
+  ]
+  return new Set(ids.map(text).filter((id): id is string => Boolean(id)))
+}
+
+function waitTarget(count: number, name?: string): string {
+  if (count > 1) return `${count} sub-agents`
+  return name && !/^(?:agent|sub-agent)$/i.test(name) ? name : 'sub-agent'
+}
+
+/** Older turns can still have stale running receipts. Only infer a wait from current launches or live tracking. */
+export function liveSubagentTarget(parts: MessagePart[], { specialists, trackedSpecialists = [] }: SubagentRoster) {
+  const live = trackedSpecialists.filter((candidate) => isLiveSpecialist(candidate.status))
+  if (parts.length && specialists.some((candidate) => isLiveSpecialist(candidate.status))) {
+    const launches = new Set<string>()
+    const handles = new Set<string>()
+    parts.forEach((part, index) => {
+      if (part.type !== 'toolCall' || !isSubagentCall(part) || isSubagentWaitCall(part)) return
+      if (part.id) launches.add(part.id)
+      const result = parts[index + 1]
+      const id = result?.type === 'toolResult' && startedTaskId(result)
+      if (id) handles.add(id)
+    })
+    for (const candidate of specialists) {
+      if (!isLiveSpecialist(candidate.status)) continue
+      const launched = candidate.launchCallId ? launches.has(candidate.launchCallId) : handles.has(candidate.taskId ?? candidate.id)
+      if (!launched) continue
+      const tracked = trackedSpecialists.some((entry) => entry.id === candidate.id || (
+        entry.instanceId && candidate.instanceId ? entry.instanceId === candidate.instanceId : (entry.taskId ?? entry.id) === (candidate.taskId ?? candidate.id)
+      ))
+      if (!tracked) live.push(candidate)
+    }
+  }
+  return live.length ? waitTarget(live.length, live[0].agent) : undefined
+}
+
+/** Resolve the requested handles even when the wait is folded into a much earlier lane. */
+export function subagentWaitTarget(call: ToolCall, parts: MessagePart[], roster: SubagentRoster): string {
+  const ids = taskIds(unwrapSubagentCall(call).args)
+  if (!ids.size) return liveSubagentTarget(parts, roster) ?? 'sub-agent'
+  if (ids.size > 1) return waitTarget(ids.size)
+  const { specialists, trackedSpecialists } = roster
+  const tracked = trackedSpecialists?.find((candidate) => ids.has(candidate.taskId ?? candidate.id))
+  if (tracked) return waitTarget(1, tracked.agent)
+  for (let index = specialists.length - 1; index >= 0; index -= 1) {
+    const candidate = specialists[index]
+    if (ids.has(candidate.taskId ?? candidate.id)) return waitTarget(1, candidate.agent)
+  }
+  // A standalone assistant message can render without a session roster.
+  for (const [start, updates] of pairSubagentCalls(parts).followUps) {
+    if (!updates.some((update) => update.call === call)) continue
+    const { args } = unwrapSubagentCall(start)
+    return waitTarget(1, text(args.agent) ?? cleanDelegatedRole(text(args.role) ?? ''))
+  }
+  return 'sub-agent'
+}
+
 /**
  * Wait reports fold into the originating lane. Control receipts remain inspectable in the timeline,
  * including operation errors that do not change the worker's outcome.
@@ -219,18 +290,10 @@ export function pairSubagentCalls(parts: MessagePart[]): SubagentPairs {
     }
     const isNativeControl = norm === 'apex_task_wait' || norm === 'apex_task_status' || norm === 'apex_task_cancel'
     if (!isNativeControl && !['task_wait', 'task_send', 'task_status', 'task_close', 'task_abort'].includes(callName)) return
-    const candidateIds = new Set<string>()
+    const candidateIds = taskIds(callArgs)
     const pushId = (value: unknown) => {
       const parsed = text(value)
       if (parsed) candidateIds.add(parsed)
-    }
-    pushId(callArgs.id)
-    pushId(callArgs.taskId)
-    if (Array.isArray(callArgs.taskIds)) {
-      for (const item of callArgs.taskIds) pushId(item)
-    }
-    if (Array.isArray(callArgs.ids)) {
-      for (const item of callArgs.ids) pushId(item)
     }
     const parsedResult = parseNativeToolResultJson(result)
     pushId(parsedResult?.taskId)
@@ -266,7 +329,7 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const [instantDisclosure, setInstantDisclosure] = useState(true)
   const bodyId = useId()
   const instant = useInstantMotion()
-  const { specialists, onOpen } = useContext(SubagentContext)
+  const { specialists, onOpen, animateNewCards } = useContext(SubagentContext)
   const { name: effectiveName, norm, args } = unwrapSubagentCall(part)
   const steps = Array.isArray(args.steps) ? args.steps.map(record).filter((step) => text(step?.agent)) : []
   const taskId = text(args.id) ?? text(args.taskId) ?? (effectiveName === 'task_start' || norm === 'apex_delegate_task' ? startedTaskId(result) : undefined) ?? part.id
@@ -379,13 +442,24 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
       </span>
       {summary ? <span className={`subagent-lane__mission ${stylex.props(transcriptStyles.subagentLaneMission).className ?? ''}`} title={summary}>{summary}</span> : null}
     </span>
-    <span className={`subagent-lane__state ${stylex.props(transcriptStyles.subagentLaneState).className ?? ''}`}>
+    <span className={`subagent-lane__state ${stylex.props(
+      transcriptStyles.subagentLaneState,
+      state === 'running' && transcriptStyles.subagentLaneStateRunning,
+      state === 'done' && transcriptStyles.subagentLaneStateDone,
+      state === 'waiting' && transcriptStyles.subagentLaneStateWaiting,
+      state === 'error' && transcriptStyles.subagentLaneStateError,
+    ).className ?? ''}`}>
       <MorphInline morphKey={stateLabel} instant={instant}>{stateLabel}</MorphInline>
       {singleTarget ? <ArrowUpRight size={11} aria-hidden="true" /> : null}
     </span>
   </>
 
-  return <motion.div className={[`subagent-lane is-${state}`, stylex.props(transcriptStyles.subagentLane, state === 'running' && transcriptStyles.subagentLaneIsRunning, state === 'error' && transcriptStyles.subagentLaneIsError, state === 'waiting' && transcriptStyles.subagentLaneIsWaiting).className].filter(Boolean).join(' ')} {...arrivalMotionProps(instant, animateArrival)}>
+  // A session's initial presence can stay suppressed while new tool calls stream in.
+  const enter = !instant && animateArrival && animateNewCards !== false
+  return <AnimatePresence initial={enter}><motion.div
+    className={[`subagent-lane is-${state}`, stylex.props(transcriptStyles.subagentLane, state === 'running' && transcriptStyles.subagentLaneIsRunning, state === 'error' && transcriptStyles.subagentLaneIsError, state === 'waiting' && transcriptStyles.subagentLaneIsWaiting).className].filter(Boolean).join(' ')}
+    {...(animateNewCards === undefined ? arrivalMotionProps(instant, animateArrival) : cardArrival)}
+  >
     <div className={`subagent-lane__summary ${stylex.props(transcriptStyles.subagentLaneSummary, laneStyles.summary).className ?? ''}`}>
       {isClickable ? <button
         type="button"
@@ -422,7 +496,7 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
         </div>
       </motion.div> : null}
     </AnimatePresence>
-  </motion.div>
+  </motion.div></AnimatePresence>
 })
 
 type TodoStatus = 'completed' | 'in_progress' | 'pending' | 'blocked' | 'cancelled'

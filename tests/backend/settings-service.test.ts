@@ -17,6 +17,47 @@ function makeService(validateShell: (shell: unknown) => string = () => '/bin/zsh
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 describe('SettingsService.update', () => {
+  const shortcut = {
+    id: 'one', name: 'ship', scope: 'project', projectPath: 'C:\\Dev\\pi-desktop\\', prompt: 'Ship it\n  now',
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  }
+
+  it('round trips scoped shortcuts, recovers valid entries and defaults older profiles to empty', async () => {
+    const service = makeService()
+    const path = join(dirs.at(-1)!, 'state.json')
+    expect(service.get().promptShortcuts).toEqual([])
+    const global = { ...shortcut, scope: 'global', projectPath: undefined, id: 'two' }
+    const expected = [{ ...shortcut, projectPath: 'c:/dev/pi-desktop' }, global]
+    await service.update({ promptShortcuts: [shortcut, global] })
+    expect(new JsonStateStore(path).getSettings().promptShortcuts).toEqual(expected)
+    writeFileSync(path, JSON.stringify({ version: 4, settings: { promptShortcuts: [null, shortcut, shortcut, {}, global] } }))
+    expect(new JsonStateStore(path).getSettings().promptShortcuts).toEqual(expected)
+    writeFileSync(path, JSON.stringify({ version: 4, settings: {} }))
+    expect(new JsonStateStore(path).getSettings().promptShortcuts).toEqual([])
+  })
+
+  it('rejects malformed or duplicate shortcut patches atomically at the settings IPC boundary', async () => {
+    const service = makeService()
+    await service.update({ promptShortcuts: [shortcut] })
+    for (const field of [
+      { name: '/ship' }, { name: '_ship' }, { name: 'A' }, { name: 'x'.repeat(41) },
+      { id: '' }, { id: 'a\0b' }, { scope: 'other' }, { scope: 'global' },
+      { projectPath: undefined }, { projectPath: ' ' }, { projectPath: '/work\0' },
+      { prompt: '  ' }, { prompt: 'x\0' }, { prompt: 'x'.repeat(16_385) },
+      { createdAt: 'unknown' }, { updatedAt: 2 },
+    ]) {
+      await expect(service.update({ promptShortcuts: [{ ...shortcut, ...field }] })).rejects.toThrow(/promptShortcuts/)
+    }
+    for (const value of [
+      {}, null, [shortcut, null], [shortcut, { ...shortcut, id: 'new', projectPath: 'c:/dev/pi-desktop' }],
+      [shortcut, { ...shortcut, name: 'another' }],
+      Array.from({ length: 201 }, (_, i) => ({ ...shortcut, id: String(i), name: 'a' + i })),
+    ]) {
+      await expect(service.update({ promptShortcuts: value })).rejects.toThrow(/promptShortcuts/)
+    }
+    expect(service.get().promptShortcuts).toEqual([{ ...shortcut, projectPath: 'c:/dev/pi-desktop' }])
+  })
+
   it('defaults format-on-save on for new and existing profiles and persists an explicit opt-out', async () => {
     const service = makeService()
     expect(service.get().editorFormatOnSave).toBe(true)

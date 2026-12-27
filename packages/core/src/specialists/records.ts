@@ -1,4 +1,4 @@
-import type { MessagePart, TranscriptMessage } from '../types/api'
+import type { MessagePart, SpecialistActivity, TranscriptMessage } from '../types/api'
 import {
   applySpecialistTransition,
   isLiveSpecialist,
@@ -27,7 +27,7 @@ import { handleNativeSubagentToolCall } from './native-records'
 export { extractStaticToolCalls, pairToolCalls, type ToolResultPart } from './tool-calls'
 export { cleanDelegatedRole, isNativeSpecialistTool, normalizeNativeToolName, parseNativeToolResultJson } from './native-records'
 
-export interface PiSpecialistSummary {
+export interface PiSpecialistSummary extends SpecialistActivity {
   /** Stable UI key. Recycled RPC handles get distinct keys. */
   id: string
   /** RPC handle as reported by the worker receipts, not a UI key. */
@@ -301,6 +301,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
     })
 
   const applyControlResult = (target: PiSpecialistSession, toolName: string, result: ToolResultPart) => {
+    if (result.completedAt) target.lastActivityAt = result.completedAt
     const details = asRecord(result.details)
     const workerView = asRecord(details?.worker)
     applyWorkerDetails(target, details)
@@ -407,6 +408,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
       continue
     }
     if (part.type !== 'toolCall') continue
+    const firstNew = specialists.length
     const args = asRecord(part.args)
     if (part.name === 'task' && typeof args?.agent === 'string') {
       const result = getPairedResult(index, true)
@@ -434,6 +436,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
         cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
         status,
         ...(status === 'running' && runningLabel ? { activity: runningLabel } : {}),
+        ...(status === 'error' && responseText ? { activity: responseText.slice(0, 500) } : {}),
         ...(typeof details?.instanceId === 'string' && details.instanceId ? { instanceId: details.instanceId } : {}),
         ...(typeof details?.sessionFile === 'string' && details.sessionFile ? { sessionFile: details.sessionFile } : {}),
         ...(typeof details?.model === 'string' ? { model: details.model } : {}),
@@ -573,6 +576,7 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
           prompt: fullPrompt,
           cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
           status: result?.isError ? 'error' : 'running',
+          ...(result?.isError && result.text ? { activity: result.text.slice(0, 500) } : {}),
           ...(startGen !== undefined && !result?.isError ? { generation: startGen } : {}),
           ...(runningLabel ? { activity: runningLabel } : {}),
           messages: buildMessagesFromTurns(turns),
@@ -759,6 +763,10 @@ export function parseSpecialistRecords(flatParts: MessagePart[]): PiSpecialistSe
       }
     } else {
       handleNativeSubagentToolCall(nativeCtx, part, index)
+    }
+    if (firstNew < specialists.length) {
+      const at = pairedResults.get(index)?.completedAt ?? part.startedAt
+      if (at) for (let i = firstNew; i < specialists.length; i++) specialists[i]!.lastActivityAt = at
     }
   }
 

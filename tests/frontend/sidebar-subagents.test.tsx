@@ -74,11 +74,12 @@ describe('sidebar sub-agent rows', () => {
     }
   })
 
-  it('lists only live work for other sessions and live-then-recent work for the open one', () => {
+  it('keeps failures on background sessions and prioritizes them over completed work', () => {
     const roster = [agent('1', 'done'), agent('2', 'running'), agent('3', 'error'), agent('4', 'waiting'), agent('5', 'done')]
-    expect(sidebarSubagentRows(roster, false)).toEqual({ shown: [roster[1], roster[3]], hidden: [] })
+    expect(sidebarSubagentRows(roster, false)).toEqual({ shown: [roster[1], roster[3], roster[2]], hidden: [] })
+    expect(sidebarSubagentRows(roster, false, 4, new Set(['3'])).shown).toEqual([roster[1], roster[3]])
     const selected = sidebarSubagentRows(roster, true)
-    expect(selected.shown.map((entry) => entry.id)).toEqual(['2', '4', '5', '3'])
+    expect(selected.shown.map((entry) => entry.id)).toEqual(['2', '4', '3', '5'])
     expect(selected.hidden.map((entry) => entry.id)).toEqual(['1'])
   })
 

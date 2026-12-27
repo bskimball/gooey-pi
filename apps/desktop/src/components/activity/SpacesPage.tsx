@@ -42,6 +42,8 @@ export function SpacesPage({
   showReasoning,
   showTools,
   messageEnterAction,
+  promptShortcuts,
+  onUpdatePromptShortcuts,
   renderInspector,
   contentRef,
   contentInert,
@@ -635,6 +637,9 @@ export function SpacesPage({
                   showReasoning={showReasoning}
                   showTools={showTools}
                   messageEnterAction={messageEnterAction}
+                  projectPath={project?.primaryFolder}
+                  promptShortcuts={promptShortcuts}
+                  onUpdatePromptShortcuts={onUpdatePromptShortcuts}
                   spaceId={space?.id}
                   projectName={project?.name}
                   onOpenSessionReference={onOpenSessionReference}

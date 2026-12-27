@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, realpath, rm, rmdir } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import type { ApexEventEnvelope, ApexModelCatalog, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
+import type { ApexEventEnvelope, ApexModelCatalog, NativeRetryRequest, SpecialistRosterEntry, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
 import { NATIVE_ENGINES, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
 import * as S from 'effect/Schema'
 import { createActor, createMachine } from 'xstate'
@@ -92,6 +92,8 @@ interface Dependencies {
   sendCommand?(runtimeId: string, command: { type: 'steer' | 'prompt'; message: string }): Promise<unknown>
   stopChild(runtimeId: string): Promise<void>
   subscribeEvents(listener: (envelope: ApexEventEnvelope) => void): () => void
+  onTaskChange?(parentThreadFile: string): void
+  isChildLive?(runtimeId: string): boolean
   createWorktree?(repoCwd: string, taskId: string): Promise<string>
   removeWorktree?(repoCwd: string, worktreePath: string): Promise<void>
 }
@@ -238,6 +240,9 @@ async function boundedWait(pending: Promise<void>[], seconds = 300, signal?: Abo
 class ChildTask {
   readonly actor = createActor(lifecycle).start()
   readonly startedAt = Date.now()
+  lastActivityAt = this.startedAt
+  retriedBy?: string
+  retryOf?: string
   readonly done = new Promise<void>((resolve) => this.actor.subscribe({ complete: resolve }))
   readonly parentRuntimeId?: string
   readonly parentThreadFile?: string
@@ -252,6 +257,7 @@ class ChildTask {
   unsubscribe?: () => void
   startup?: Promise<void>
   stopping?: Promise<void>
+  fallbackUnsupportedThinking = false
 
   constructor(readonly taskId: string, readonly parent: Parent, readonly input: typeof delegationArgs.Type) {
     this.cwd = parent.cwd
@@ -276,7 +282,7 @@ class ChildTask {
 
   finish(type: 'complete' | 'fail' | 'cancel', error?: string) {
     if (!this.running) return
-    this.endedAt = Date.now()
+    this.lastActivityAt = this.endedAt = Date.now()
     this.error = error
     this.unsubscribe?.()
     this.actor.send({ type })
@@ -284,6 +290,7 @@ class ChildTask {
 
   receive = ({ runtimeId, event }: ApexEventEnvelope) => {
     if (runtimeId !== this.childRuntimeId || !this.running) return
+    this.lastActivityAt = Date.now()
     const { type, message, assistantMessageEvent } = event
     const chunk = type === 'message_update' ? assistantMessageEvent : event
     if (delta(chunk)) this.report += chunk.delta
@@ -327,7 +334,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
 
   private async launch(task: ChildTask, followUp?: string) {
     if (followUp === undefined) {
-      const resolved = await this.resolveInput(task.input)
+      const resolved = await this.resolveInput(task.input, { fallbackUnsupportedThinking: task.fallbackUnsupportedThinking })
       if (!task.running) return
       task.model = resolved.model
       task.thinking = resolved.thinking
@@ -345,6 +352,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     task.childThreadFile ??= child.sessionFile
     if (!task.running) return
     task.unsubscribe = this.deps.subscribeEvents(task.receive)
+    if (task.parentThreadFile) this.deps.onTaskChange?.(task.parentThreadFile)
     const prompt = followUp ?? (input.role ? `Role: ${input.role}\n\n${input.task}` : input.task)
     // ACP resolves the prompt RPC only after agent_end. Never block async delegation on it.
     void this.deps.sendPrompt(child.runtimeId, prompt).then((reply) => {
@@ -352,7 +360,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     }).catch(() => task.finish('fail', 'Child prompt failed.'))
   }
 
-  private normalizeThinking(rawThinking: string | undefined, supported?: readonly string[]): string | undefined {
+  private normalizeThinking(rawThinking: string | undefined, supported?: readonly string[], fallbackUnsupported = false): string | undefined {
     const raw = rawThinking?.trim().toLowerCase()
     if (!raw) return undefined
     const alias =
@@ -366,12 +374,18 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     if (alias === 'max' || alias === 'maximum' || alias === 'highest') {
       return supported[supported.length - 1]
     }
+    if (fallbackUnsupported) {
+      return supported.find((level) => level.toLowerCase() === 'medium') ?? supported[supported.length - 1]
+    }
     throw new NativeToolError(
       `Unsupported thinking level "${rawThinking}". Supported levels for this model: ${supported.join(', ')}.`,
     )
   }
 
-  private async resolveInput(input: typeof delegationArgs.Type): Promise<typeof delegationArgs.Type> {
+  private async resolveInput(
+    input: typeof delegationArgs.Type,
+    options?: { fallbackUnsupportedThinking?: boolean },
+  ): Promise<typeof delegationArgs.Type> {
     if (!input.model) {
       return input.thinking ? { ...input, thinking: this.normalizeThinking(input.thinking) } : input
     }
@@ -386,7 +400,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     const lower = requested.toLowerCase()
     const finish = (matched: (typeof all)[number]) => {
       const thinking = input.thinking
-        ? this.normalizeThinking(input.thinking, matched.thinkingLevels)
+        ? this.normalizeThinking(input.thinking, matched.thinkingLevels, options?.fallbackUnsupportedThinking)
         : matched.thinkingLevels.find((level) => level.toLowerCase() === 'medium')
       return {
         ...input,
@@ -435,6 +449,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     this.tasks.set(task.taskId, task)
     task.startup = this.launch(task, followUp)
     task.stopping = task.done.then(async () => {
+      if (task.parentThreadFile) this.deps.onTaskChange?.(task.parentThreadFile)
       this.completed.add(task.taskId)
       for (const id of this.completed) {
         if (this.completed.size <= 200) break
@@ -453,6 +468,89 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       await Promise.race([task.startup, task.done])
     } catch (error) {
       task.finish('fail', 'Could not start child runtime.')
+      throw error
+    }
+  }
+
+  private confirmed(task: ChildTask) {
+    return !task.running || Boolean(task.childRuntimeId ? (this.deps.isChildLive?.(task.childRuntimeId) ?? true) : task.startup)
+  }
+
+  reconcile(parentFile: string, receipts: SpecialistRosterEntry[]): SpecialistRosterEntry[] {
+    const scoped = new Map([...this.tasks].filter(([, task]) => task.parentThreadFile === parentFile))
+    const project = (task: ChildTask, receipt?: SpecialistRosterEntry): SpecialistRosterEntry => {
+      const activity = task.error ?? (task.running ? receipt?.activity : undefined)
+      return {
+        id: receipt?.id ?? task.taskId, taskId: task.taskId,
+        agent: receipt?.agent ?? task.input.role ?? 'Agent',
+        mission: receipt?.mission ?? task.input.task.slice(0, 120),
+        status: task.running ? 'running' : task.actor.getSnapshot().matches('failed') ? 'error'
+          : task.actor.getSnapshot().matches('cancelled') ? 'stopped' : 'done',
+        ...(activity !== undefined ? { activity } : {}),
+        lastActivityAt: task.lastActivityAt, nativeConfirmed: this.confirmed(task),
+        ...(task.model ? { model: task.model } : {}),
+        ...(task.thinking ? { thinking: task.thinking } : {}),
+        ...(task.cwd ? { cwd: task.cwd } : {}),
+        ...(task.childThreadFile ? { sessionFile: task.childThreadFile } : {}),
+        ...(task.retriedBy ? { retriedBy: task.retriedBy } : {}),
+        ...(task.retryOf ? { retryOf: task.retryOf } : {}),
+      }
+    }
+    const result = receipts.map((entry) => {
+      const task = entry.taskId && scoped.get(entry.taskId)
+      if (task) {
+        scoped.delete(task.taskId)
+        return project(task, entry)
+      }
+      const delegated = entry.taskId && (entry.taskId.startsWith('ntask_') || entry.sessionFile?.startsWith('native://'))
+      return delegated ? { ...entry, nativeConfirmed: false } : entry
+    })
+    // UI retries have no tool call in the parent transcript.
+    for (const task of scoped.values()) if (task.retryOf) result.push(project(task))
+    return result
+  }
+
+  check(taskId: string, parentFile: string) {
+    const task = this.tasks.get(taskId)
+    return { confirmed: Boolean(task && task.parentThreadFile === parentFile && this.confirmed(task)) }
+  }
+
+  async stop(taskId: string, parentFile: string) {
+    const task = this.tasks.get(taskId)
+    if (!task || task.parentThreadFile !== parentFile) throw new NativeToolError('Status unconfirmed. Refresh status to check again.')
+    task.finish('cancel')
+    await task.stopping
+  }
+
+  async retry(request: NativeRetryRequest, liveParent?: RuntimeInfo) {
+    const original = this.tasks.get(request.taskId)
+    if (!original || original.parentThreadFile !== request.parentSessionFile || this.disposed) {
+      throw new NativeToolError('The original assignment is unavailable for this session.')
+    }
+    if (original.running || original.actor.getSnapshot().matches('completed') || original.retriedBy) {
+      throw new NativeToolError('Only failed or stopped assignments can be retried.')
+    }
+    const parent = {
+      ...original.parent,
+      runtimeId: liveParent?.runtimeId ?? original.parentRuntimeId,
+      permissionMode: liveParent?.permissionMode ?? original.parent.permissionMode,
+    }
+    const input = {
+      ...original.input, wait: false,
+      model: request.modelOverride ?? original.input.model,
+      thinking: request.thinkingOverride ?? original.input.thinking ?? (request.modelOverride ? original.thinking : undefined),
+      ...(request.modelOverride ? { provider: undefined } : {}),
+    }
+    const task = new ChildTask(`ntask_${randomUUID().slice(0, 12)}`, parent, input)
+    task.fallbackUnsupportedThinking = Boolean(request.modelOverride && !request.thinkingOverride)
+    original.retriedBy = task.taskId
+    task.retryOf = original.taskId
+    try {
+      await this.run(task)
+      return { taskId: task.taskId }
+    } catch (error) {
+      original.retriedBy = undefined
+      this.tasks.delete(task.taskId)
       throw error
     }
   }
@@ -482,6 +580,7 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       if (this.disposed || this.tasks.get(taskId) !== task) throw new NativeToolError('Task is no longer available.')
       const resumedParent = scope?.permissionMode ? { ...task.parent, permissionMode: scope.permissionMode } : task.parent
       const resumed = new ChildTask(taskId, resumedParent, task.input)
+      resumed.retryOf = task.retryOf
       resumed.cwd = task.cwd
       resumed.model = task.model
       resumed.thinking = task.thinking

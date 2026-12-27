@@ -181,7 +181,7 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
   const summary = summarizeWork(parts, summarized, streaming, turnFailed)
   const activeStep = live && presentation === 'summary' && showTools ? activeWorkStep(parts) : undefined
   const latestStep = steps.at(-1)
-  const liveThought = live && latestStep !== undefined && parts[latestStep].type === 'thinking'
+  const liveThought = live && latestStep === parts.length - 1 && parts[latestStep].type === 'thinking'
   const thinking = presentation === 'summary' && liveThought && !activeStep
   const label = activeStep?.label ?? (thinking ? 'Thinking' : summary.label)
   const labelKey = activeStep ? 'tool' : thinking ? 'thinking' : 'summary'

@@ -1333,6 +1333,52 @@ describe("capability mention parsing", () => {
 });
 
 describe("Composer session mentions", () => {
+	const local = sessionRecord("Hal review", "local");
+	const remote = {
+		...sessionRecord("Hal review", "native://codex/remote"), harness: "native" as const,
+		projectPath: "C:\\repos\\Work", model: "gpt-test", status: "waiting" as const,
+	};
+	const sessionProjects = { activeCwd: local.projectPath };
+
+	it("searches by project, shows status and recency, and routes a remote pick over the local title", async () => {
+		const { onSend } = renderComposer({
+			sessions: [{ ...remote, updatedAt: new Date(Date.now() - 12 * 60_000).toISOString() }, local],
+			composerProps: { sessionProjects },
+		});
+		await setDraft("@");
+		expect(container.querySelector('[role="option"] small')?.textContent).toContain("project · idle");
+		await setDraft("@Work");
+		expect(optionLabels()).toEqual(["@Hal review"]);
+		expect(container.querySelector('[role="option"] small')?.textContent).toMatch(/Work · waiting · .*12.*Other project · gpt-test/);
+		await setDraft("@Work hal");
+		expect(await pressKey("Tab")).toBe(true);
+		expect(composerTextarea().value).toBe("@Hal review ");
+		await clickSend();
+		expect(onSend.mock.calls[0][0]).toContain("native session UUID native://codex/remote.");
+	});
+
+	it.each([["Readnext", 4, "Read @Hal review next"], ["Read ", 5, "Read @Hal review "]] as const)(
+		"inserts an external session once at the caret in %s and keeps the selected ID",
+		async (draft, caret, expected) => {
+			const sessions = [local, remote];
+			renderComposer({ sessions, composerProps: { sessionProjects } });
+			await setDraft(draft);
+			const textarea = composerTextarea();
+			textarea.setSelectionRange(caret, caret);
+			const onDraftInserted = vi.fn();
+			const composerProps = { sessionProjects, insertDraft: { id: -1, session: remote }, onDraftInserted };
+			renderComposer({ sessions, composerProps });
+			const { onSend } = renderComposer({ sessions, composerProps });
+			expect(onDraftInserted).toHaveBeenCalledExactlyOnceWith(-1);
+			expect(document.activeElement).toBe(textarea);
+			expect(textarea.value).toBe(expected);
+			expect(textarea.selectionStart).toBe("Read @Hal review ".length);
+			expect(textarea.getAttribute("aria-expanded")).toBe("false");
+			await clickSend();
+			expect(onSend.mock.calls[0][0]).toContain("native session UUID native://codex/remote.");
+		},
+	);
+
 	it("closes an accepted mention and only reopens it after editing back into the query", async () => {
 		const sessions: SessionRecord[] = [
 			{
@@ -1434,7 +1480,7 @@ describe("Composer session mentions", () => {
 			"pi session UUID 019f0000-0000-7000-8000-000000000002",
 		);
 		expect(prompt).toContain(
-			"Use gooeypi_session_read, gooeypi_session_send, and gooeypi_session_wait",
+			"Use gooeypi_session_read to inspect a session.",
 		);
 	});
 });

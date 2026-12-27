@@ -51,6 +51,7 @@ import {
 	appendSessionRouting,
 	findSessionMentions,
 } from "@/lib/session-mentions";
+import type { SessionProjects } from "@/lib/session-projects";
 import { appendEditorContextToPrompt, splitEditorContextBlock, type EditorSelectionContext } from "@/lib/editor-context";
 import { appendVsCodeContextToPrompt, splitVsCodeContextBlock } from "@/lib/vscode-context";
 import { EditorSelectionPreview, EditorSelectionTray, useEditorSelectionContext } from "./EditorSelectionTray";
@@ -72,6 +73,7 @@ import type {
 	ApexThinkingLevel,
 	 ApexApi,
 	PromptDeliveryIntent,
+	PromptShortcut,
 	PromptImage,
 	QueuedPrompt,
 	RuntimeInfo,
@@ -162,8 +164,9 @@ interface ComposerProps {
 	voice?: ApexApi["voice"] | null;
 	transcriptionProvider?: VoiceTranscriptionProvider;
 	skills: SkillRecord[];
-	/** Other sidebar sessions in the active project, available as @title references. */
+	/** Other top-level sidebar sessions across projects, available as @title references. */
 	sessions?: readonly SessionRecord[];
+	sessionProjects?: SessionProjects;
 	/** Sessions `/resume` offers when they differ from the @-referenceable ones; defaults to `sessions`. */
 	resumeSessions?: readonly SessionRecord[];
 	/** Browser annotations auto-attach as a composer attachment while any exist. */
@@ -221,14 +224,16 @@ interface ComposerProps {
 	conversationOnly?: boolean;
 	/** Working directory searched by `@` file completion and used to relativize dropped files. */
 	fileRoot?: string;
+	projectPath?: string;
+	promptShortcuts?: readonly PromptShortcut[];
 	/** Commands the runtime reported via `get_commands`; undefined until known. */
 	runtimeCommands?: readonly ComposerCommand[];
 	/** Runs app-level slash commands such as `/new` or `/name`. */
 	onCommand?(action: ComposerCommandAction): void;
 	onCreateSide?(question?: string): void;
 	onReviewFinish?(): void;
-	/** A new `id` appends `text` to the draft without sending it. */
-	insertDraft?: { id: number; text: string } | { id: string; text: string; prepend: true };
+	/** A new `id` inserts text or a session reference without sending the draft. */
+	insertDraft?: { id: number; text: string } | { id: number; session: SessionRecord } | { id: string; text: string; prepend: true };
 	onDraftInserted?(id: number | string): void;
 }
 
@@ -279,6 +284,7 @@ export const Composer = memo(function Composer({
 	transcriptionProvider = "openai-live",
 	skills,
 	sessions = [],
+	sessionProjects,
 	resumeSessions = sessions,
 	annotations = EMPTY_ANNOTATIONS,
 	designPins = [],
@@ -321,6 +327,8 @@ export const Composer = memo(function Composer({
 	isolatedDraft = false,
 	conversationOnly = false,
 	fileRoot,
+	projectPath,
+	promptShortcuts,
 	runtimeCommands,
 	onCommand,
 	onCreateSide,
@@ -528,21 +536,6 @@ export const Composer = memo(function Composer({
 		[skills],
 	);
 
-	const insertedDraftId = useRef<number | string | undefined>(undefined);
-	useEffect(() => {
-		if (!insertDraft || insertDraft.id === insertedDraftId.current) return;
-		insertedDraftId.current = insertDraft.id;
-		clearRecall();
-		const current = textareaRef.current?.value ?? "";
-		const next = !current ? insertDraft.text : "prepend" in insertDraft
-			? `${insertDraft.text}\n\n${current}`
-			: `${current}\n\n${insertDraft.text}`;
-		setValue(next);
-		setCaret(next.length);
-		onDraftInserted?.(insertDraft.id);
-		if (!("prepend" in insertDraft)) requestAnimationFrame(() => textareaRef.current?.focus());
-	}, [insertDraft, onDraftInserted]);
-
 	useEffect(() => {
 		if (!draftKey || restoredDraftRef.current) return;
 		restoredDraftRef.current = true;
@@ -577,7 +570,7 @@ export const Composer = memo(function Composer({
 		setSessionReferenceIds((current) => {
 			if (!current.size) return current;
 			const mentionedTitles = new Set(
-				findSessionMentions(value, sessions, current).map(({ session }) =>
+				findSessionMentions(value, sessions, current, sessionProjects).map(({ session }) =>
 					session.title.trim().toLocaleLowerCase(),
 				),
 			);
@@ -586,7 +579,7 @@ export const Composer = memo(function Composer({
 			);
 			return next.size === current.size ? current : next;
 		});
-	}, [sessions, value]);
+	}, [sessions, value, sessionProjects]);
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
@@ -642,19 +635,24 @@ export const Composer = memo(function Composer({
 	};
 	const {
 		menu: draftMenu,
+		shortcuts,
 		setMenu,
 		suggestions,
 		activeSuggestion,
 		setActiveSuggestion,
 		mentionsSkills,
 		forgetAcceptedMention,
+		insertSession,
 	} = useComposerMenu({
 		value,
 		caret,
 		harness,
 		engine: isNative ? engineForModelKey(model) : undefined,
 		fileRoot,
+		projectPath,
+		promptShortcuts,
 		sessions,
+		sessionProjects,
 		resumeSessions,
 		enabledSkills,
 		skills,
@@ -701,6 +699,24 @@ export const Composer = memo(function Composer({
 		onEffortChange,
 		runCommand: (action) => onCommand?.(action),
 	});
+	const insertedDraftId = useRef<number | string | undefined>(undefined);
+	useEffect(() => {
+		if (!insertDraft || insertDraft.id === insertedDraftId.current) return;
+		insertedDraftId.current = insertDraft.id;
+		if ("session" in insertDraft) {
+			insertSession(insertDraft.session, textareaRef.current?.selectionStart ?? value.length);
+		} else {
+			clearRecall();
+			const current = textareaRef.current?.value ?? "";
+			const next = !current ? insertDraft.text : "prepend" in insertDraft
+				? `${insertDraft.text}\n\n${current}`
+				: `${current}\n\n${insertDraft.text}`;
+			setValue(next);
+			setCaret(next.length);
+		}
+		onDraftInserted?.(insertDraft.id);
+		if (!("prepend" in insertDraft)) requestAnimationFrame(() => textareaRef.current?.focus());
+	}, [insertDraft, onDraftInserted]);
 	// Argument choices execute commands immediately rather than just editing the draft.
 	const menu = loading && draftMenu === "argument" ? null : draftMenu;
 	const nativePrediction = isNativeModelKey(model) ? promptPrediction : undefined;
@@ -769,6 +785,11 @@ export const Composer = memo(function Composer({
 		const currentTerminalContext = terminalSelection?.text ? terminalSelection : undefined;
 		const hasTerminalSelection = Boolean(currentTerminalContext?.text);
 		const draftValue = valueOverride ?? value;
+		const slash = parseSlashCommand(draftValue);
+		if (slash && !slash.args) {
+			const shortcut = shortcuts.find(entry => entry.name === slash.name.toLowerCase());
+			if (shortcut) return setDraft(shortcut.prompt);
+		}
 		typeahead.handleSubmit(draftValue);
 		const route = handoffAddress(draftValue);
 		if (route) {
@@ -816,7 +837,6 @@ export const Composer = memo(function Composer({
 			setAttachmentError('Select a shorter excerpt. Each context attachment is limited to 32,768 characters.');
 			return;
 		}
-		const slash = parseSlashCommand(draftValue);
 		if (slash && (slash.name === "btw" || slash.name === "finish")) {
 			if (harness !== "pi" || !taskWorkflow?.sessionFile || (slash.name === "btw" ? !onCreateSide : !onReviewFinish))
 				return setAttachmentError(`/${slash.name} is not available here.`);
@@ -906,6 +926,7 @@ export const Composer = memo(function Composer({
 			prompt,
 			sessions,
 			sessionReferenceIds,
+			sessionProjects,
 		);
 		const sessionTitles = new Set(
 			referencedSessions.map(({ session }) =>
@@ -916,6 +937,7 @@ export const Composer = memo(function Composer({
 			prompt,
 			sessions,
 			sessionReferenceIds,
+			sessionProjects,
 		);
 		// If a session and @capability share a display name, the session chosen
 		// from the combined menu wins; $skills use their own trigger.

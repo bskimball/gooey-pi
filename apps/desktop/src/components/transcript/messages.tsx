@@ -4,8 +4,8 @@ import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion } from 'motion/react'
-import { Fragment, memo, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { CaretRight, Check, Copy, Crosshair, PencilSimple, X } from '../icons'
+import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { CaretRight, Check, Command, Copy, Crosshair, PencilSimple, X } from '../icons'
 import { collapseMotionProps, useInstantMotion } from '../ContentMotion'
 import type { GitStatus, HarnessId, MessagePart, TranscriptMessage } from '@/types/api'
 import { parseAnnotationReferences, splitAnnotationBlock } from '@/lib/browser-annotations'
@@ -21,12 +21,13 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { boundText } from '@/lib/render-bounds'
 import { HARNESS_SHORT_NAMES } from '@/lib/harness'
 import { MarkdownText } from '../MarkdownText'
-import { PiMark } from '../ui'
+import { SaveShortcutContext } from '../PromptShortcutDialog'
+import { ApexButton, PiMark } from '../ui'
 import { InlineText } from './syntax'
 import { ImageParts, imageRunAt } from './TranscriptImage'
 import { isSubagentCall, isSubagentWaitCall, pairSubagentCalls } from './subagent-lane'
 import { WorkingDot } from '../SidebarAttention'
-import { activeWorkLabel, classifyTool, formatWorkedDuration, liveWorkStatus, LiveElapsed, WorkTimeline } from './timeline'
+import { classifyTool, formatWorkedDuration, LiveElapsed, liveTail, LiveWorkStatus, WorkTimeline } from './timeline'
 import { TurnReceipt, workCounts } from './turn-receipt'
 import { DeliveryReceiptCard, splitDeliveryFooter, type DeliveryFooter } from './delivery-card'
 import { WorkGroup } from './work-group'
@@ -199,6 +200,7 @@ export function renderNarrativeWithActivity(
   turnFailed = false,
 ) {
   const subagents = pairSubagentCalls(parts)
+  const tail = streaming && liveTail(parts)
   const groups: Array<{ activity: boolean; pinned: boolean; parts: MessagePart[] }> = []
   parts.forEach((part, index) => {
     if (subagents.absorbed.has(part)) return
@@ -218,8 +220,9 @@ export function renderNarrativeWithActivity(
     else groups.push({ activity, pinned, parts: [part] })
   })
   return groups.map((group, index) => {
+    const live = streaming && index === groups.length - 1 && group.parts.at(-1) === tail
     if (group.activity && !group.pinned && condensed) {
-      return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={streaming && index === groups.length - 1} subagents={subagents} turnFailed={turnFailed} />
+      return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={live} subagents={subagents} turnFailed={turnFailed} />
     }
     // Models often emit bare newlines between tool calls; rendering them leaves an empty gap between work rows.
     if (!group.activity && group.parts.every((part) => part.type === 'text' && !part.text.trim())) return null
@@ -232,13 +235,13 @@ export function renderNarrativeWithActivity(
           <div className={`message__bubble ${stylex.props(chatStyles.paper).className ?? ''}`}>
             <ChiefMark />
             <ChatBubbleTail />
-            {renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}
+            {renderNarrative(group.parts, `${keyPrefix}-${index}`, live, source)}
           </div>
           <MessageActions message={chatBubbles.message} text={streaming ? '' : partsText(group.parts)} chat shortName={chatBubbles.shortName} />
         </div>
       )
     }
-    return <div key={`${keyPrefix}-narrative-${index}`}>{renderNarrative(group.parts, `${keyPrefix}-${index}`, streaming && index === groups.length - 1, source)}</div>
+    return <div key={`${keyPrefix}-narrative-${index}`}>{renderNarrative(group.parts, `${keyPrefix}-${index}`, live, source)}</div>
   })
 }
 
@@ -318,13 +321,6 @@ function liveFrame(running: boolean, className: string): { className?: string; s
   return running ? { className } : { style: { display: 'contents' } }
 }
 
-function LiveWorkStatus({ parts, showReasoning, showTools }: { parts: MessagePart[]; showReasoning: boolean; showTools: boolean }) {
-  const activity = showTools ? activeWorkLabel(parts) : undefined
-  return <div className={`work-disclosure__status sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} role="status">
-    <span className={activity ? 'work-disclosure__activity' : 'work-disclosure__verb'} title={activity}>{activity ?? liveWorkStatus(parts, showReasoning, showTools)}</span>
-  </div>
-}
-
 function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePart[]; footer: DeliveryFooter | null } {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
     const part = parts[index]
@@ -361,13 +357,10 @@ export const AssistantMessage = memo(
           <section {...liveFrame(running, `work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`)} aria-label={running ? 'Agent work activity' : undefined}>
             <div {...liveFrame(running, `work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`)}>
               {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles, Boolean(message.errorMessage))}
-              {running ? <LiveWorkStatus parts={message.parts} showReasoning={showReasoning} showTools={showTools} /> : null}
+              {live ? <LiveWorkStatus message={message} showReasoning={showReasoning} showTools={showTools} /> : null}
             </div>
           </section>
           {deliveryFooter ? <DeliveryReceiptCard footer={deliveryFooter} /> : null}
-          {live && !hasVisibleActivity ? (
-            <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} aria-live="polite">{shortName} is working</div>
-          ) : null}
           {/* Receipts already present on mount (loaded history) stay put; one inserted when a live turn settles grows in. */}
           <AnimatePresence mode="wait" initial={false}>
           {showReceipt ? (
@@ -502,6 +495,7 @@ function UserWorkflowActions({ messageId }: { messageId: string }) {
 }
 
 export const UserMessage = memo(function UserMessage({ message, variant = 'thread', turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; variant?: 'thread' | 'chat'; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
+  const saveShortcut = useContext(SaveShortcutContext)
   const copyableText = message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
   const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
   const images = message.parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
@@ -531,6 +525,9 @@ export const UserMessage = memo(function UserMessage({ message, variant = 'threa
       ) : null}
       {message.steerState ? <div className={[`message__steer-state is-${message.steerState}`, stylex.props(transcriptStyles.messageSteerState, ((message.steerState === "read")) && transcriptStyles.messageSteerStateIsRead).className].filter(Boolean).join(' ')} role="status">{message.steerState === 'accepted' ? 'Accepted — waiting for the next safe steering point' : 'Read by agent'}</div> : null}
       <MessageActions message={message} text={copyableText} chat={variant === 'chat'}>
+        {saveShortcut && copyableText.trim() ? (
+          <ApexButton compact variant="quiet" icon={<Command size={12} />} onClick={() => saveShortcut(copyableText)}>Save as shortcut</ApexButton>
+        ) : null}
         <UserWorkflowActions messageId={message.id} />
       </MessageActions>
     </article>

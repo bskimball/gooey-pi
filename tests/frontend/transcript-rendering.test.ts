@@ -2,6 +2,8 @@
 
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { AnimatePresence } from 'motion/react'
+import * as contentMotion from '../../apps/desktop/src/components/ContentMotion'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
@@ -418,9 +420,9 @@ describe('transcript rendering', () => {
     expect(html).toContain('>Running machinist</span>')
   })
 
-  it.each([[true, 'Working'], [false, 'Thinking']] as const)(
-    'uses visible activity when showTools=%s for a completed generic tool',
-    (showTools, status) => {
+  it.each([true, false])(
+    'shows Thinking between steps after a completed generic tool when showTools=%s',
+    (showTools) => {
       const html = render([{
         id: 'active', role: 'assistant', timestamp: 1_000, streaming: true,
         parts: [
@@ -429,7 +431,9 @@ describe('transcript rendering', () => {
           { type: 'toolResult', name: 'read_file', text: 'done' },
         ],
       }], false, showTools)
-      expect([...new DOMParser().parseFromString(html, 'text/html').querySelectorAll("[role=\"status\"] > .work-disclosure__verb:first-child")].map(element => element.textContent)).toContain(status)
+      const document = new DOMParser().parseFromString(html, 'text/html')
+      expect(document.querySelector('.work-disclosure__status:not(.sr-only)')?.textContent).toBe('Thinking')
+      expect(document.querySelector('.work-group.is-running')).toBeNull()
     },
   )
 
@@ -465,7 +469,8 @@ describe('transcript rendering', () => {
     const narrative = replayApexEvents(reasoning, [
       { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Final answer.' } },
     ])
-    expect([...new DOMParser().parseFromString(render(narrative, false, false), 'text/html').querySelectorAll("[role=\"status\"] > .work-disclosure__verb:first-child")].map(element => element.textContent)).toContain("Working")
+    const document = new DOMParser().parseFromString(render(narrative, false, false), 'text/html')
+    expect(document.querySelector('.work-disclosure__status.sr-only')?.textContent).toBe('Writing reply')
   })
 
   it('keeps external active work readable until the whole agent turn is done', () => {
@@ -513,12 +518,10 @@ describe('transcript rendering', () => {
     expect(html).not.toContain('Prior completed reasoning.')
     expect(html).toContain('sr-only')
     expect(html).toContain('aria-live="polite"')
-    expect(html).toContain('Pi is working')
+    expect(new DOMParser().parseFromString(html, 'text/html').querySelector('.work-disclosure__status:not(.sr-only)')?.textContent).toBe('Thinking')
   })
 
-  it.each([
-    ['pi', 'Pi'],
-  ] as const)('keeps an accepted %s steer in history without duplicating the working indicator', (harness, shortName) => {
+  it('keeps an accepted Pi steer in history without duplicating the working indicator', () => {
     const html = renderToStaticMarkup(createElement(Transcript, {
       messages: [
         { id: 'before', role: 'assistant', timestamp: 1_000, parts: [{ type: 'text', text: 'Current response' }] },
@@ -526,7 +529,7 @@ describe('transcript rendering', () => {
         { id: 'active', role: 'assistant', timestamp: 2_001, streaming: true, parts: [] },
       ],
       git,
-      harness,
+      harness: 'pi',
       active: true,
       onOpenChanges: noop,
       onSuggestion: noop,
@@ -534,7 +537,10 @@ describe('transcript rendering', () => {
 
     expect(html).toContain('Current response')
     expect(html).toContain('Pick this up')
-    expect([...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('.sr-only')].filter((element) => element.textContent === `${shortName} is working`)).toHaveLength(1)
+    const statuses = new DOMParser().parseFromString(html, 'text/html').querySelectorAll('.work-disclosure__status')
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0].textContent).toBe('Thinking')
+    expect(statuses[0].classList.contains('sr-only')).toBe(false)
     expect(html).not.toContain('transcript-active-placeholder')
   })
 
@@ -1125,6 +1131,42 @@ describe('transcript rendering', () => {
       expect(liveRow.querySelector('.activity-thought__body')).toBeNull()
     } finally {
       await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('opens space only for newly streamed agent cards, including in an initially quiet session', () => {
+    const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const draw = (count: number, showTools = true) => act(() => {
+      const parts: TranscriptMessage['parts'] = Array.from({ length: count }, (_, i) => ({
+        type: 'toolCall', id: 'launch-' + i, name: 'task_start', args: { agent: 'Scout ' + i, prompt: 'Check' },
+      }))
+      root.render(createElement(AnimatePresence, { initial: false }, createElement(Transcript, {
+        git, active: true, showTools, onOpenChanges: noop, onSuggestion: noop,
+        messages: [{ id: 'reply', role: 'assistant', streaming: true, parts }],
+      })))
+    })
+    const cards = () => container.querySelectorAll<HTMLElement>('.subagent-lane')
+    try {
+      draw(1)
+      const first = cards()[0]
+      expect(first.style.height).not.toBe('0px')
+      draw(2)
+      expect(cards()[0]).toBe(first)
+      expect(cards()[1].style.height).toBe('0px')
+      expect(cards()[1].style.opacity).toBe('0')
+      draw(2, false)
+      draw(2)
+      expect(cards()[1].style.height).not.toBe('0px')
+      instant.mockReturnValue(true)
+      draw(3)
+      expect(cards()[2].style.height).not.toBe('0px')
+    } finally {
+      act(() => root.unmount())
+      instant.mockRestore()
       container.remove()
     }
   })

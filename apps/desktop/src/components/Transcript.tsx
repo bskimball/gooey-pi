@@ -5,10 +5,10 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { memo, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import * as stylex from '@stylexjs/stylex'
 import { CircleNotch } from './icons'
-import type { GitStatus, HarnessId, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
+import type { PromptShortcut, GitStatus, HarnessId, SpecialistRosterEntry, TranscriptMessage } from '@/types/api'
 import { reconcileSpecialists } from '@/lib/specialist-status'
 import { ChangesCard } from './ChangesCard'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -23,6 +23,8 @@ import { createAssistantTurnCoalescer } from './transcript/grouping'
 import { createSessionSummarySelector } from './inspector/session-summary'
 import { SubagentContext } from './transcript/subagent-lane'
 import { LatestOutput } from './transcript/LatestOutput'
+import { LiveWorkStatus } from './transcript/timeline'
+import { PromptShortcutDialog } from './PromptShortcutDialog'
 import { TranscriptHeader } from './TranscriptHeader'
 import { TurnNavigator } from './transcript/turn-navigator'
 import { TurnMinimap } from './transcript/TurnMinimap'
@@ -54,6 +56,9 @@ interface TranscriptProps {
   git: GitStatus
   /** Active workspace root for resolving assistant Markdown local images. */
   cwd?: string
+  projectPath?: string
+  promptShortcuts?: readonly PromptShortcut[]
+  onUpdatePromptShortcuts?(shortcuts: PromptShortcut[]): Promise<void>
   onRevealBrowserReference?(reference: BrowserReference): void
   /** Active harness; brands the assistant marks and working copy. */
   harness?: HarnessId
@@ -83,12 +88,18 @@ interface TranscriptProps {
 }
 
 
-export const Transcript = memo(function Transcript({ messages, trackedSpecialists, git, cwd, onRevealBrowserReference, harness = 'pi', loading, hidden = false, active = false, showReasoning = true, showTools = true, onOpenChanges, onSuggestion, suggestionsDisabled, showPinnedChanges = true, bottomDockHasChanges = false, queuedMessageCount = 0, externalScrollRef, sessionActions, onOpenSessionReference, onOpenSpecialist, variant = 'thread', shortName }: TranscriptProps) {
+export const Transcript = memo(function Transcript({ messages, trackedSpecialists, git, cwd, projectPath, promptShortcuts, onUpdatePromptShortcuts, onRevealBrowserReference, harness = 'pi', loading, hidden = false, active = false, showReasoning = true, showTools = true, onOpenChanges, onSuggestion, suggestionsDisabled, showPinnedChanges = true, bottomDockHasChanges = false, queuedMessageCount = 0, externalScrollRef, sessionActions, onOpenSessionReference, onOpenSpecialist, variant = 'thread', shortName }: TranscriptProps) {
   const workingName = shortName ?? HARNESS_SHORT_NAMES[harness]
   const [selectSummary] = useState(createSessionSummarySelector)
   const rawSpecialists = selectSummary(messages).specialists
   const specialists = useMemo(() => reconcileSpecialists(rawSpecialists, trackedSpecialists), [rawSpecialists, trackedSpecialists])
-  const subagentContext = useMemo(() => ({ specialists, onOpen: onOpenSpecialist }), [specialists, onOpenSpecialist])
+  // The first visible frame can already contain running agents from a restored session.
+  const visibleTools = !loading && !hidden && showTools
+  const [toolsMounted, setToolsMounted] = useState(false)
+  useEffect(() => { setToolsMounted(visibleTools) }, [visibleTools])
+  const subagentContext = useMemo(() => ({
+    specialists, trackedSpecialists, onOpen: onOpenSpecialist, animateNewCards: visibleTools && toolsMounted,
+  }), [specialists, trackedSpecialists, onOpenSpecialist, visibleTools, toolsMounted])
   const [coalesce] = useState(createAssistantTurnCoalescer)
   const groupedMessages = useMemo(() => (variant === 'chat' ? messages : coalesce(messages)), [coalesce, messages, variant])
   const { announcement, hiddenCount, isPinned, live, newOutput, scrollRef, scrollToBottom, showEarlier, updatePinnedState, visibleMessages } = useTranscriptScroll(groupedMessages, active, externalScrollRef)
@@ -121,7 +132,8 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
     queuedMessageCount > 0 ? 'has-queued-messages' : '',
   ].filter(Boolean).join(' ')
 
-  return <BrowserReferenceContext.Provider value={onRevealBrowserReference}><WorkspaceImageContext.Provider value={cwd}><SubagentContext.Provider value={subagentContext}>
+  return <PromptShortcutDialog projectPath={projectPath} shortcuts={promptShortcuts} onUpdate={onUpdatePromptShortcuts}>
+    <BrowserReferenceContext.Provider value={onRevealBrowserReference}><WorkspaceImageContext.Provider value={cwd}><SubagentContext.Provider value={subagentContext}>
     {sessionActions && !hidden ? <TranscriptHeader scrollRef={scrollRef} active={active} loading={loading}>{sessionActions}</TranscriptHeader> : null}
     <div ref={scrollRef} className={[[`${transcriptClasses} `].filter(Boolean).join(' '), stylex.props(baseStyles.scrollArea, transcriptStyles.transcript, queuedMessageCount > 0 && transcriptStyles.transcriptHasQueuedMessages, showPinnedChanges && git.files.length > 0 && transcriptStyles.transcriptHasPinnedChanges, hidden && styles.hidden, [responsiveStyles.transcript, responsiveLayoutStyles.transcript]).className].filter(Boolean).join(" ")} aria-busy={loading} onScroll={updatePinnedState}>
       <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} role="status" aria-live="polite">{announcement}</div>
@@ -170,7 +182,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
             turnFailed={!turnRunning && turnFailed}
           />
         })}
-        {active && !activeAssistantId ? <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} aria-live="polite">{workingName} is working</div> : null}
+        {!loading && active && !activeAssistantId ? <LiveWorkStatus message={visibleMessages.at(-1)} showReasoning={showReasoning} showTools={showTools} /> : null}
         <div />
       </div>
     </div>
@@ -181,6 +193,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
     {!hidden && !loading && !sessionActions && !externalScrollRef ? <TurnNavigator scrollRef={scrollRef} active={active} /> : null}
     {!hidden && showPinnedChanges && git.files.length ? <div className={`transcript-changes-pin ${stylex.props(workbenchStyles.transcriptChangesPin, transcriptStyles.transcriptChangesPin).className ?? ""}`}><ChangesCard git={git} onOpenChanges={onOpenChanges} /></div> : null}
   </SubagentContext.Provider></WorkspaceImageContext.Provider></BrowserReferenceContext.Provider>
+  </PromptShortcutDialog>
 })
 
 interface TranscriptRowProps {

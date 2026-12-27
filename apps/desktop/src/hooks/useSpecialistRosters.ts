@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SessionRecord, SpecialistRosterEntry } from '@/types/api'
 import { hasLiveSubagents, isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
+import { useFailureDismissals } from './useDismissedFailures'
 import { isLiveSpecialist } from '@/lib/specialist-status'
 
 export type SpecialistRosters = Readonly<Record<string, readonly SpecialistRosterEntry[]>>
@@ -33,13 +34,14 @@ const EMPTY: SpecialistRosters = {}
  */
 export function useSpecialistRosters(sessions: readonly SessionRecord[], activeSessionId: string | undefined, liveBySession: SessionLiveMap): SpecialistRosters {
   const [rosters, setRosters] = useState<SpecialistRosters>(EMPTY)
+  const dismissed = useFailureDismissals()
   const liveRosterPaths = useMemo(() => {
     const paths = new Set<string>()
     for (const [path, entries] of Object.entries(rosters)) {
-      if (hasLiveSubagents(entries)) paths.add(path)
+      if (hasLiveSubagents(entries) || entries.some((entry) => entry.status === 'error' && !entry.retriedBy && !dismissed?.get(path)?.has(entry.id))) paths.add(path)
     }
     return paths
-  }, [rosters])
+  }, [rosters, dismissed])
   const targetKey = useMemo(
     () => sidebarRosterTargets(sessions, activeSessionId, liveBySession, liveRosterPaths).join('\n'),
     [sessions, activeSessionId, liveBySession, liveRosterPaths],

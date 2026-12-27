@@ -4,7 +4,7 @@ import type { SessionLiveMap } from '@/app/session-live'
 import { SpacesPage } from '@/components/activity/SpacesPage'
 import type { ScopeAlertUnread } from '@/hooks/coordinatorAlertsMachine'
 import type { ActivityControls } from '@/hooks/useActivityControls'
-import type { ApexApi, HarnessId, MessageEnterAction, NativePermissionMode, ProjectRecord, SessionRecord } from '@/types/api'
+import type { ApexApi, HarnessId, MessageEnterAction, NativePermissionMode, ProjectRecord, PromptShortcut, SessionRecord } from '@/types/api'
 
 export interface ActivityPageProps {
   renderInspector?(content: ReactNode): ReactNode
@@ -23,6 +23,8 @@ export interface ActivityPageProps {
   showReasoning?: boolean
   showTools?: boolean
   messageEnterAction?: MessageEnterAction
+  promptShortcuts?: readonly PromptShortcut[]
+  onUpdatePromptShortcuts?(shortcuts: PromptShortcut[]): Promise<void>
   onOpenSession?(session: SessionRecord): void
   onOpenSessionReference?(sessionId: string, harness: HarnessId): void
   selectedScopeId?: string

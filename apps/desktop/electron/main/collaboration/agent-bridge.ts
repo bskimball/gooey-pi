@@ -198,6 +198,91 @@ async function withDirectScanSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
+const SESSION_ROUTING_BEGIN = '===== BEGIN GOOEYPI SESSION REFERENCES ====='
+const SESSION_ROUTING_END = '===== END GOOEYPI SESSION REFERENCES ====='
+
+const UNTRUSTED_PROMPT_BLOCKS: ReadonlyArray<readonly [string, string]> = [
+  ['[Current Space context]', '[End Space context]'],
+  ['===== BEGIN VS CODE CONTEXT =====', '===== END VS CODE CONTEXT ====='],
+  ['===== BEGIN EDITOR SELECTION CONTEXT =====', '===== END EDITOR SELECTION CONTEXT ====='],
+  ['===== BEGIN TASK CONTEXT =====', '===== END TASK CONTEXT ====='],
+  ['===== BEGIN TERMINAL SELECTION CONTEXT =====', '===== END TERMINAL SELECTION CONTEXT ====='],
+  ['===== BEGIN ACTIVE TERMINAL CONTEXT =====', '===== END ACTIVE TERMINAL CONTEXT ====='],
+  ['===== BEGIN BROWSER ANNOTATIONS =====', '===== END BROWSER ANNOTATIONS ====='],
+]
+
+function stripUntrustedPromptBlocks(raw: string): string {
+  let result = raw
+  for (const [beginMarker, endMarker] of UNTRUSTED_PROMPT_BLOCKS) {
+    let safety = 0
+    while (safety < 8) {
+      safety += 1
+      const begin = result.lastIndexOf(beginMarker)
+      if (begin < 0) break
+      const end = result.indexOf(endMarker, begin + beginMarker.length)
+      if (end < 0) break
+      result = `${result.slice(0, begin)}${result.slice(end + endMarker.length)}`
+    }
+  }
+  return result
+}
+
+function isValidNativeSessionId(id: string): boolean {
+  const match = /^native:\/\/(?:codex|antigravity|claude)\/([^/?#]+)$/.exec(id)
+  if (!match) return false
+  try {
+    return encodeURIComponent(decodeURIComponent(match[1])) === match[1]
+  } catch {
+    return false
+  }
+}
+
+function hasReferencedSessionInMessages(messages: readonly TranscriptMessage[], targetId: string): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (!message || message.role !== 'user' || message.kind === 'steer-read-marker') continue
+    const text = message.parts
+      .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n')
+    if (!text) continue
+    if (text.trimStart().startsWith('Apex session watch batch ')) continue
+    if (text.includes('===== BEGIN GOOEYPI AGENT MESSAGE =====') || Boolean(parseGooeyPiAgentMessage(text))) continue
+    const stripped = stripUntrustedPromptBlocks(text)
+    const begin = stripped.lastIndexOf(SESSION_ROUTING_BEGIN)
+    if (begin < 0) continue
+    const end = stripped.indexOf(SESSION_ROUTING_END, begin + SESSION_ROUTING_BEGIN.length)
+    if (end < 0) continue
+    const block = stripped.slice(begin + SESSION_ROUTING_BEGIN.length, end).trim()
+    for (const line of block.split('\n').slice(0, 100)) {
+      const match = /^- "(?:\\.|[^"\\])*": (prime|omp|pi|native) session UUID (\S{1,4096})\.(?=\s|$)/.exec(line)
+      if (!match) continue
+      const [, harness, sessionId] = match
+      if (harness === 'native' ? !isValidNativeSessionId(sessionId) : !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(sessionId)) continue
+      if (sessionId === targetId) return true
+    }
+  }
+  return false
+}
+
+async function hasExplicitUserSessionReference(source: CollaborationTarget, targetId: string): Promise<boolean> {
+  const runtime = source.manager.getForSession(source.session.filePath)
+  if (runtime) {
+    try {
+      const liveMessages = source.manager.sessionSnapshot(runtime.runtimeId).messages
+      if (hasReferencedSessionInMessages(liveMessages, targetId)) return true
+    } catch {
+      // Fall back to persisted transcript below when runtime snapshot is unavailable.
+    }
+  }
+  try {
+    const persisted = await source.service.read(source.session.filePath)
+    return hasReferencedSessionInMessages(persisted, targetId)
+  } catch {
+    return false
+  }
+}
+
 async function hasDirectMessage({ service, session }: CollaborationTarget, sender: string) {
   const matches = (value: string) => parseGooeyPiAgentMessage(value, { directReplyOnly: true })?.fromSessionId === sender
   if (session.harness === 'pi' && service.requireSessionPath) {
@@ -485,11 +570,12 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     const peers: CollaborationTarget[] = []
     const scope = this.options.projects ? await this.options.projects.collaborationScope(source.cwd) : undefined
     if (scope && source.projectId && scope.projectId !== source.projectId) throw new Error('The collaboration project grant changed')
+    let explicitUserRef: boolean | undefined
     for (const harness of ['pi', 'native'] as const) {
       const service = this.options.sessions[harness]
       const manager = this.options.agents[harness]
       if (!service || !manager) continue
-      const sessions = await service.list(scope || lookup?.send ? undefined : source.session.projectPath, false, true)
+      const sessions = await service.list(scope || lookup ? undefined : source.session.projectPath, false, true)
       for (const session of sessions) {
         if (lookup && lookup.id !== session.id) continue
         if (session.harness !== harness || session.id === source.session.id || session.depth !== 0 || session.archived) continue
@@ -501,10 +587,19 @@ export class AgentCollaborationBridge extends CapabilityBridge {
         }
         const local = scope ? projectId === scope.projectId : resolve(session.projectPath) === resolve(source.session.projectPath)
         const inScope = local || (scope && source.globalCoordinator)
-        if (!inScope && !lookup?.send) continue
         const chief = this.chiefScope(session, projectId)
         if (chief && !lookup?.send) continue
-        if (!inScope && chief !== 'global') continue
+        if (!inScope) {
+          if (chief === 'global' && lookup?.send) {
+            peers.push({ cwd: session.projectPath, projectId, session, service, manager, replyOnly: true })
+            continue
+          }
+          if (!lookup || chief) continue
+          explicitUserRef ??= await hasExplicitUserSessionReference(source, lookup.id)
+          if (!explicitUserRef) continue
+          peers.push({ cwd: session.projectPath, projectId, session, service, manager, replyOnly: false })
+          continue
+        }
         peers.push({ cwd: session.projectPath, projectId, session, service, manager, replyOnly: Boolean(chief) })
       }
     }

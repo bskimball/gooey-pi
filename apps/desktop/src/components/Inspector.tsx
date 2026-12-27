@@ -13,6 +13,7 @@ import type {
 import type { BrowserAnnotationsApi } from "@/hooks/useBrowserAnnotations";
 import type { DesignWorkspaceApi } from "@/hooks/useDesignWorkspace";
 import type {
+	ApexModelDescriptor,
 	AgentBrowserTabRecord,
 	AutomationScheduleRecord,
 	EditorAutocompleteModels,
@@ -71,6 +72,7 @@ export interface InspectorProps extends EditorActions {
 	onClose(): void;
 	selectedSpecialistId: string | null;
 	onSelectSpecialist(id: string): void;
+	models?: readonly ApexModelDescriptor[];
 	trackedSpecialists?: readonly SpecialistRosterEntry[];
 	/** Agent name for runtime status. */
 	agentName?: string;
@@ -83,6 +85,7 @@ export interface InspectorProps extends EditorActions {
 	/** Behavior mode reported for the active session, if any. */
 	behaviorMode?: string;
 	messages: TranscriptMessage[];
+	loading?: boolean;
 	git: GitStatus;
 	automations: AutomationScheduleRecord[];
 	onOpenAutomation(id: string): void;
@@ -227,6 +230,7 @@ const InspectorContent = memo(function InspectorContent({
 	runtime,
 	behaviorMode,
 	messages,
+	loading = false,
 	git,
 	automations,
 	onOpenAutomation,
@@ -263,6 +267,7 @@ const InspectorContent = memo(function InspectorContent({
 	browserActive = false,
 	platform = "darwin",
 	homeDir,
+	models,
 	trackedSpecialists,
 }: InspectorProps & { editor: EditorActor }) {
 	const editorHarness = project?.harness ?? harness ?? "pi";
@@ -399,6 +404,7 @@ const InspectorContent = memo(function InspectorContent({
 							behaviorMode={behaviorMode}
 							cwd={cwd}
 							sessionKey={agentSessionKey}
+							loading={loading || exitingTabs.includes("summary")}
 							summary={summary}
 							readiness={readiness}
 							git={git}
@@ -417,6 +423,7 @@ const InspectorContent = memo(function InspectorContent({
 						key={agentSessionKey ?? "no-session"}
 						cwd={cwd}
 						messages={messages}
+						models={models}
 						trackedSpecialists={trackedSpecialists}
 						selectedId={selectedSpecialistId}
 						onSelect={onSelectSpecialist}

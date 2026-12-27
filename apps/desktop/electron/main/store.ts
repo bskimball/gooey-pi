@@ -20,6 +20,7 @@ import {
   type SessionWatchRecord,
 } from '../../src/types/api'
 import * as Schema from 'effect/Schema'
+import { readPromptShortcuts } from 'apex-core/prompt-shortcuts'
 import { normalizeScheduleRunHistory } from './schedules/retention'
 import { isModelKey, isRecord } from 'apex-core/validation'
 import { nodeFileSystem, renameStateFile, type JsonStateStoreFileSystem } from './state-file-system'
@@ -208,6 +209,7 @@ export function defaultSettings(): AppSettings {
     showReasoningSummaries: true,
     showToolCalls: true,
     messageEnterAction: DEFAULT_MESSAGE_ENTER_ACTION,
+    promptShortcuts: [],
     runtimePaths: { pi: '', native: '' },
     enabledHarnesses: ['pi', 'native'],
     telemetry: false,
@@ -376,6 +378,7 @@ function parseSettings(value: unknown): AppSettings {
     showReasoningSummaries: typeof value.showReasoningSummaries === 'boolean' ? value.showReasoningSummaries : defaults.showReasoningSummaries,
     showToolCalls: typeof value.showToolCalls === 'boolean' ? value.showToolCalls : defaults.showToolCalls,
     messageEnterAction: value.messageEnterAction === 'queue' || value.messageEnterAction === 'steer' ? value.messageEnterAction : defaults.messageEnterAction,
+    promptShortcuts: readPromptShortcuts(value.promptShortcuts),
     runtimePaths,
     enabledHarnesses: enabled.length ? enabled : defaults.enabledHarnesses,
     telemetry: typeof value.telemetry === 'boolean' ? value.telemetry : defaults.telemetry,

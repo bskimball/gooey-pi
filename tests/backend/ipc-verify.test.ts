@@ -90,6 +90,64 @@ describe('registerIpc verify gate', () => {
     registration = registerIpc(stubs as never, EXPECTED_URL)
   })
 
+  it('validates native recovery, authorizes the parent and pushes even an unchanged refresh', async () => {
+    const request = { taskId: 'ntask_1', parentSessionFile: 'native://codex/parent' }
+    const authorizePath = vi.fn(async (path: string) => path)
+    const authorizeCwd = vi.fn(async (path: string) => path)
+    const cancelDelegatedTask = vi.fn(async () => {})
+    const retryDelegatedTask = vi.fn(async () => ({ taskId: 'ntask_2' }))
+    const refreshDelegatedTask = vi.fn(() => ({ confirmed: true }))
+    const list = vi.fn(() => [{ sessionFile: request.parentSessionFile, cwd: '/live' }])
+    stubs.projects = { authorizePath, authorizeCwd }
+    stubs.nativeHarnesses = {
+      list, cancelDelegatedTask, retryDelegatedTask, refreshDelegatedTask,
+      readSession: async () => [], reconcileDelegatedTasks: () => [],
+      getSessionRecord: async () => ({ projectPath: '/saved' }),
+    }
+    const event = fakeEvent()
+    const send = vi.fn()
+    Object.assign(event.sender, { send })
+    const stop = handlers.get('specialists:cancel-native-task')!
+    const retry = handlers.get('specialists:retry-native-task')!
+    const refresh = handlers.get('specialists:refresh-native-task')!
+    const messageTask = handlers.get('specialists:message-native-task')!
+    expect(() => stop(event, request)).toThrow('IPC sender is not authorized')
+    registration.authorize(event.sender as never)
+    await expect(messageTask(event, request.taskId, 'hi', undefined)).rejects.toThrow()
+    await expect(messageTask(event, request.taskId, 'hi', '/tmp/not-native')).rejects.toThrow()
+    for (const invoke of [stop, retry, refresh]) {
+      for (const patch of [{ taskId: ' ' }, { taskId: 'x'.repeat(129) }, { parentSessionFile: '/tmp/not-native' }, { parentSessionFile: undefined }]) {
+        await expect(invoke(event, { ...request, ...patch })).rejects.toThrow()
+      }
+    }
+    for (const patch of [{ modelOverride: ' ' }, { modelOverride: 'x'.repeat(257) }, { thinkingOverride: 5 }, { thinkingOverride: 'low\nhigh' }]) {
+      await expect(retry(event, { ...request, ...patch })).rejects.toThrow()
+    }
+    expect(authorizePath).not.toHaveBeenCalled()
+    expect(authorizeCwd).not.toHaveBeenCalled()
+    authorizeCwd.mockRejectedValueOnce(new Error('read-only project'))
+    await expect(messageTask(event, request.taskId, 'hi', request.parentSessionFile)).rejects.toThrow('read-only project')
+    authorizePath.mockRejectedValueOnce(new Error('denied'))
+    await expect(stop(event, request)).rejects.toThrow('denied')
+    expect(cancelDelegatedTask).not.toHaveBeenCalled()
+    await stop(event, request)
+    expect(authorizePath).toHaveBeenLastCalledWith('/live')
+    expect(cancelDelegatedTask).toHaveBeenCalledWith(request.taskId, request.parentSessionFile)
+    list.mockReturnValue([])
+    const overrides = { ...request, modelOverride: 'codex/a', thinkingOverride: 'high' }
+    authorizeCwd.mockRejectedValueOnce(new Error('read-only project'))
+    await expect(retry(event, overrides)).rejects.toThrow('read-only project')
+    expect(retryDelegatedTask).not.toHaveBeenCalled()
+    expect(await retry(event, { ...overrides, cwd: '/elsewhere', role: 'override' })).toEqual({ taskId: 'ntask_2' })
+    expect(retryDelegatedTask).toHaveBeenCalledWith(overrides)
+    expect(authorizeCwd).toHaveBeenLastCalledWith('/saved')
+    await handlers.get('specialists:track')!(event, [request.parentSessionFile])
+    expect(await refresh(event, request)).toEqual({ confirmed: true })
+    expect(refreshDelegatedTask).toHaveBeenCalledWith(request.taskId, request.parentSessionFile)
+    expect(send).toHaveBeenCalledWith('specialists:changed', { filePath: request.parentSessionFile, specialists: [] })
+    await registration.dispose()
+  })
+
   it('authorizes Composer requests and checks draft and history bounds', async () => {
     const completeComposer = vi.fn(async () => null)
     const cancelComposerCompletion = vi.fn()

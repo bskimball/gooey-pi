@@ -1,4 +1,5 @@
 import type { SessionRecord, SkillRecord } from '@/types/api'
+import { isCurrentProject, sessionProjectName, type SessionProjects } from '@/lib/session-projects'
 
 /** `$` invokes skills; `@` references files, sessions, and other capabilities. Prompt templates are `/name` commands. */
 export type MentionTrigger = '@' | '$'
@@ -63,7 +64,9 @@ export function capabilitiesForMention(skills: readonly SkillRecord[], mention: 
   })
 }
 
-const MENTION_MENU_LIMIT = 8
+const SESSION_MENU_LIMIT = 10
+const OTHER_PROJECT_SLOTS = 2
+const CAPABILITY_MENU_LIMIT = 6
 
 /** Exact name, then prefix, then a looser substring. Empty query does not rank. */
 export function compareMentionMatch(left: string, right: string, query: string): number {
@@ -80,7 +83,7 @@ export function compareMentionMatch(left: string, right: string, query: string):
 }
 
 export type AtMentionTarget =
-  | { kind: 'session'; session: SessionRecord }
+  | { kind: 'session'; session: SessionRecord; projectMatch: boolean }
   | { kind: 'capability'; skill: SkillRecord }
 
 /** `@` results the menu can show. A typed query puts the tightest name first so it stays on screen. */
@@ -88,24 +91,44 @@ export function orderedAtMentions(
   sessions: readonly SessionRecord[],
   capabilities: readonly SkillRecord[],
   query: string,
+  projects?: SessionProjects,
 ): AtMentionTarget[] {
-  const needle = query.toLocaleLowerCase().trim()
-  const matchedSessions = sessions.filter((session) => session.title.toLocaleLowerCase().includes(needle))
+  const needle = query.toLocaleLowerCase().trim().replace(/\s+/g, ' ')
   if (!needle) {
+    const local: SessionRecord[] = []
+    const other: SessionRecord[] = []
+    for (const session of sessions) {
+      const group = isCurrentProject(session, projects) ? local : other
+      if (group.length < SESSION_MENU_LIMIT) group.push(session)
+    }
+    const localLimit = SESSION_MENU_LIMIT - Math.min(other.length, OTHER_PROJECT_SLOTS)
+    const visible = [...local.slice(0, localLimit), ...other].slice(0, SESSION_MENU_LIMIT)
     return [
-      ...matchedSessions.slice(0, 6).map((session) => ({ kind: 'session' as const, session })),
-      ...capabilities.slice(0, 6).map((skill) => ({ kind: 'capability' as const, skill })),
-    ].slice(0, MENTION_MENU_LIMIT)
+      ...visible.map((session) => ({ kind: 'session' as const, session, projectMatch: false })),
+      ...capabilities.slice(0, CAPABILITY_MENU_LIMIT).map((skill) => ({ kind: 'capability' as const, skill })),
+    ]
   }
-  const targets: AtMentionTarget[] = [
-    ...matchedSessions.map((session) => ({ kind: 'session' as const, session })),
-    ...capabilities.map((skill) => ({ kind: 'capability' as const, skill })),
-  ]
-  const label = (target: AtMentionTarget): string => target.kind === 'session' ? target.session.title : target.skill.name
-  return [...targets]
-    .sort((left, right) => compareMentionMatch(label(left), label(right), needle)
-      || (left.kind === right.kind ? 0 : left.kind === 'session' ? -1 : 1))
-    .slice(0, MENTION_MENU_LIMIT)
+  const targets: { target: AtMentionTarget; label: string; current: boolean }[] = []
+  for (const session of sessions) {
+    const title = session.title.trim().toLocaleLowerCase()
+    const project = sessionProjectName(session, projects).toLocaleLowerCase()
+    // A complete project name scopes the remaining words to the title, even in the middle.
+    const scoped = needle.startsWith(`${project} `) && title.includes(needle.slice(project.length + 1))
+    const projectMatch = project === needle || scoped
+    if (!projectMatch && !title.includes(needle) && !project.includes(needle)) continue
+    targets.push({
+      target: { kind: 'session', session, projectMatch },
+      label: projectMatch ? needle : title.includes(needle) ? title : project,
+      current: isCurrentProject(session, projects),
+    })
+  }
+  for (const skill of capabilities) {
+    targets.push({ target: { kind: 'capability', skill }, label: skill.name, current: false })
+  }
+  targets.sort((left, right) => compareMentionMatch(left.label, right.label, needle)
+    || Number(right.current) - Number(left.current))
+  const slots = { session: SESSION_MENU_LIMIT, capability: CAPABILITY_MENU_LIMIT }
+  return targets.filter(({ target }) => slots[target.kind]-- > 0).map(({ target }) => target)
 }
 
 function mentionCandidates(

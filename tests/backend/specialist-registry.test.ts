@@ -47,6 +47,29 @@ describe('specialist rosters', () => {
     expect(roster[0]).not.toHaveProperty('messages')
   })
 
+  it('keeps opaque native session IDs case-sensitive on refresh and bypasses filesystem watchers', async () => {
+    const watchDirectory = vi.fn()
+    const registry = new SpecialistRegistry({
+      read: async () => [],
+      requireSessionPath: async (path) => path,
+      reconcileNative: (parent) => [{ id: 'retry', agent: 'Reviewer', mission: parent, status: 'running', nativeConfirmed: true }],
+      watchDirectory,
+    })
+    const upper = 'native://codex/Parent'
+    const lower = 'native://codex/parent'
+    const first = vi.fn()
+    const second = vi.fn()
+    await registry.track(1, first, [upper])
+    await registry.track(2, second, [lower])
+    await registry.refreshRoster(upper, true)
+    expect(first).toHaveBeenCalledExactlyOnceWith({ channel: 'specialists:changed', payload: {
+      filePath: upper, specialists: [expect.objectContaining({ mission: upper, nativeConfirmed: true })],
+    } })
+    expect(second).not.toHaveBeenCalled()
+    expect(watchDirectory).not.toHaveBeenCalled()
+    registry.dispose()
+  })
+
   it('returns tracked rosters keyed by the requested path and skips unauthorized paths', async () => {
     const { registry, send } = harness({ '/sessions/a.jsonl': started('task_1', 'scout', 'Map') })
     const rosters = await registry.track(1, send, ['/sessions/a.jsonl', '/elsewhere/b.jsonl'])

@@ -6,7 +6,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { classifyTool, type ToolKind } from '@/lib/tool-kind'
-import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import {
   Brain,
   CaretRight,
@@ -33,7 +33,7 @@ import { SyntaxText } from './syntax'
 import { RECENT_TIMELINE_PAGES, TIMELINE_PAGE_SIZE, TimelinePage } from './TimelinePage'
 import { diffCounts, EditDiff, editDiffLines, isEditTool } from './edit-diff'
 import { AskUserCard, askUserExchange } from './ask-user-card'
-import { isSubagentCall, isSubagentWaitCall, pairSubagentCalls, SubagentLane, TodoStep, type SubagentPairs } from './subagent-lane'
+import { isSubagentCall, isSubagentWaitCall, liveSubagentTarget, pairSubagentCalls, SubagentContext, SubagentLane, subagentWaitTarget, TodoStep, type SubagentPairs, type SubagentRoster } from './subagent-lane'
 import { arrivalMotionProps, collapseMotionProps, MorphInline, useInstantMotion } from '../ContentMotion'
 
 function timestamp(value?: string | number): number | undefined {
@@ -482,16 +482,21 @@ interface ActiveWorkStep {
   label: string
   tool?: string
   preview?: string
+  waitingFor?: string
 }
 
 /** Keep the call identity separate from its arguments, which can stream in over many updates. */
-export function activeWorkStep(parts: MessagePart[]): ActiveWorkStep | undefined {
+export function activeWorkStep(parts: MessagePart[], roster: SubagentRoster = { specialists: [] }): ActiveWorkStep | undefined {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
     const part = parts[index]
     const next = parts[index + 1]
     if (part.type !== 'toolCall' || (next?.type === 'toolResult' && !next.streaming)) continue
     const step = { key: partKey(part, index), kind: classifyTool(part.name) }
     if (part.title) return { ...step, label: part.title }
+    if (isSubagentWaitCall(part)) {
+      const waitingFor = subagentWaitTarget(part, parts, roster)
+      return { ...step, waitingFor, label: `Waiting for ${waitingFor}` }
+    }
     if (part.name === 'todo_write') return { ...step, label: 'Updating the plan' }
     if (step.kind === 'question') return { ...step, label: 'Waiting for your answer' }
     const args = (part.args && typeof part.args === 'object' ? part.args : {}) as { agent?: unknown; role?: unknown; steps?: unknown; Arguments?: { role?: unknown; agent?: unknown } }
@@ -518,7 +523,7 @@ export function activeWorkLabel(parts: MessagePart[]): string | undefined {
 }
 
 const workStyles = stylex.create({
-  preview: { position: 'relative' },
+  crossfade: { position: 'relative' },
   outgoing: { position: 'absolute', insetInlineStart: 0, pointerEvents: 'none' },
 })
 
@@ -541,7 +546,7 @@ export function ActiveWorkText({ step, instant }: { step: ActiveWorkStep; instan
   if (!step.tool) return step.label
   return <>
     <span {...stylex.props(instant ? transcriptStyles.activeTool : shimmer.text)}>Running</span> {step.tool}
-    {step.preview && <>: <span {...stylex.props(workStyles.preview)}>
+    {step.preview && <>: <span {...stylex.props(workStyles.crossfade)}>
       <AnimatePresence initial={false}>
         <CommandPreview key={step.key} preview={step.preview} instant={instant} />
       </AnimatePresence>
@@ -549,32 +554,72 @@ export function ActiveWorkText({ step, instant }: { step: ActiveWorkStep; instan
   </>
 }
 
-export function liveWorkStatus(parts: MessagePart[], showReasoning: boolean, showTools: boolean): 'Thinking' | 'Working' {
-  let status: 'Thinking' | 'Working' | undefined
-  for (let index = parts.length - 1; index >= 0; index -= 1) {
-    const part = parts[index]
-    const next = parts[index + 1]
-    if (part.type === 'toolCall' && (next?.type !== 'toolResult' || next.streaming)) return 'Working'
-    if (status || part.type === 'image') continue
-    if (part.type === 'thinking') status = showReasoning ? 'Thinking' : undefined
-    else if (showTools || part.type !== 'toolCall' && part.type !== 'toolResult') status = 'Working'
-  }
-  return status ?? 'Working'
+interface LiveActivity {
+  label: string
+  /** The transcript already shows the current operation or streaming reply. */
+  represented?: boolean
+  step?: ActiveWorkStep
+  waitingFor?: string
 }
 
-/**
- * The live run ledger: the turn's chronological stream (`children`). The user turn header already shows
- * "Running" with elapsed time and the work group names the live step, so the status is screen-reader only.
- */
+export function liveTail(parts: MessagePart[]): MessagePart | undefined {
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index]
+    if (part.type !== 'text' || part.text.trim()) return part
+  }
+  return undefined
+}
+
+/** Read the original tail before grouping absorbs wait calls or hides tool rows. */
+export function useLiveActivity(message: TranscriptMessage | undefined, showReasoning: boolean, showTools: boolean): LiveActivity {
+  const roster = useContext(SubagentContext)
+  const parts = message?.role === 'assistant' || message?.role === 'system' ? message.parts : []
+  const tail = liveTail(parts)
+  if (tail?.type === 'text' && message?.role === 'assistant' && message.streaming) return { label: 'Writing reply', represented: true }
+  if (tail?.type === 'thinking') return { label: 'Thinking', represented: showReasoning && Boolean(tail.text.trim()) }
+  if (tail?.type === 'compaction' && tail.status === 'running') return { label: 'Compacting context', represented: true }
+  if (tail?.type === 'toolCall' || tail?.type === 'toolResult') {
+    const step = activeWorkStep(parts, roster)
+    if (step?.waitingFor) return { label: step.label, waitingFor: step.waitingFor }
+    if (step) {
+      const visibleQuestion = step.kind === 'question' && tail.type === 'toolCall' && !tail.title && askUserExchange(tail)
+      return showTools || visibleQuestion ? { label: step.label, step, represented: true } : { label: 'Working' }
+    }
+  }
+  const waitingFor = liveSubagentTarget(parts, roster)
+  return waitingFor ? { label: `Waiting for ${waitingFor}`, waitingFor } : { label: 'Thinking' }
+}
+
+export function LiveActivityText({ activity, instant }: { activity: LiveActivity; instant: boolean }) {
+  if (activity.step) return <ActiveWorkText step={activity.step} instant={instant} />
+  return <MorphInline morphKey={activity.label} instant={instant}>
+    <span>
+      <span {...stylex.props(transcriptStyles.thinkingLabel, !instant && shimmer.text)}>{activity.waitingFor ? 'Waiting' : activity.label}</span>
+      {activity.waitingFor && ` for ${activity.waitingFor}`}
+    </span>
+  </MorphInline>
+}
+
+export function LiveWorkStatus({ message, showReasoning, showTools }: { message?: TranscriptMessage; showReasoning: boolean; showTools: boolean }) {
+  const activity = useLiveActivity(message, showReasoning, showTools)
+  const instant = useInstantMotion()
+  if (activity.represented) {
+    return <div className={`work-disclosure__status sr-only ${stylex.props(baseStyles.srOnly).className ?? ''}`} role="status">
+      <span className={activity.step ? 'work-disclosure__activity' : 'work-disclosure__verb'} title={activity.step?.label}>{activity.label}</span>
+    </div>
+  }
+  return <div role="status" className={`work-disclosure__status ${stylex.props(transcriptStyles.workGroup).className ?? ''}`}>
+    <span className={`work-disclosure__verb ${stylex.props(transcriptStyles.workGroupLabel, transcriptStyles.thinkingLabel, workStyles.crossfade).className ?? ''}`} title={activity.label}>
+      <LiveActivityText activity={activity} instant={instant} />
+    </span>
+  </div>
+}
+
 export function WorkDisclosure({ message, showReasoning, showTools, children }: { message: TranscriptMessage; showReasoning: boolean; showTools: boolean; children?: ReactNode }) {
-  const activity = showTools ? activeWorkLabel(message.parts) : undefined
-  const statusText = activity ?? liveWorkStatus(message.parts, showReasoning, showTools)
   return <section className={`work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`} aria-label="Agent work activity">
     <div className={`work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`}>
       {children}
-      <div className={`work-disclosure__status sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} role="status">
-        <span className={activity ? 'work-disclosure__activity' : 'work-disclosure__verb'} title={activity}>{statusText}</span>
-      </div>
+      <LiveWorkStatus message={message} showReasoning={showReasoning} showTools={showTools} />
     </div>
   </section>
 }

@@ -1,4 +1,5 @@
 import { session } from 'electron'
+import { requirePromptShortcuts } from 'apex-core/prompt-shortcuts'
 import { isAbsolute } from 'node:path'
 import { BROWSER_PARTITION, HARNESS_IDS, INTERFACE_FONT_SCALES, PROJECT_SORT_MODES, type AppSettings, type ProjectSortMode } from '../../src/types/api'
 import type { JsonStateStore } from './store'
@@ -58,6 +59,7 @@ export class SettingsService {
         if (value !== 'summary' && value !== 'specialists' && value !== 'changes' && value !== 'browser' && value !== 'design' && value !== 'files') throw new TypeError('Invalid inspector tab')
         return value
       },
+      promptShortcuts: requirePromptShortcuts,
       messageEnterAction: (value) => {
         if (value !== 'queue' && value !== 'steer') throw new TypeError('Invalid message Enter action')
         return value

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../apps/desktop/src/App'
 import { DEFAULT_SETTINGS } from '../../apps/desktop/src/lib/data'
 import { composerDraftStorageKey } from '../../apps/desktop/src/lib/composer-draft'
+import { appendSessionRouting } from '../../apps/desktop/src/lib/session-mentions'
 import type { AppMeta, ApexApi, ProjectRecord, SessionRecord } from '../../apps/desktop/src/types/api'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -184,6 +185,55 @@ async function press(element: Element): Promise<void> {
     element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
 }
+
+describe('cross-project references in App', () => {
+  it('keeps /resume local, inserts from the sidebar without navigating, and opens a remote transcript pill', async () => {
+    const active: SessionRecord = {
+      id: 'active', harness: 'pi', filePath: '/sessions/active.jsonl', projectPath: projects[0].path,
+      title: 'Current', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', status: 'idle', depth: 0,
+    }
+    const local = { ...active, id: 'local', filePath: '/sessions/local.jsonl', title: 'Local' }
+    const remote = { ...active, id: 'remote', filePath: '/sessions/remote.jsonl', projectPath: projects[1].path, title: 'Remote' }
+    vi.mocked(bridge.projects.listFiles).mockResolvedValue({ entries: [{ path: 'alpha.ts', type: 'file' }], skipped: 0 })
+    vi.mocked(bridge.sessions.list).mockResolvedValue([
+      active, local, remote,
+      { ...remote, id: 'archived', filePath: '/archived', title: 'Archived', archived: true },
+      { ...remote, id: 'child', filePath: '/child', title: 'Child', depth: 1 },
+    ])
+    vi.mocked(bridge.sessions.read).mockImplementation(async (path) => path === active.filePath ? [{
+      id: 'request', role: 'user', timestamp: Date.now(),
+      parts: [{ type: 'text', text: appendSessionRouting('Read @Remote', [remote]) }],
+    }] : [])
+    await act(async () => root.render(<App />))
+    await press(await waitFor(() => container.querySelector('[aria-label="Expand Zeta"]')))
+    await press(await waitFor(() => container.querySelector('.session-row[title="Current"]')))
+    const pill = await waitFor(() => container.querySelector('.session-reference'))
+    const textarea = container.querySelector<HTMLTextAreaElement>('.composer textarea')!
+    const edit = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, value)
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const options = () => [...container.querySelectorAll('.composer [role="option"] strong')].map((label) => label.textContent)
+    await edit('@')
+    expect(options().filter((label) => label?.startsWith('@'))).toEqual(['@Local', '@Remote'])
+    await edit('@Alpha')
+    await waitFor(() => options().includes('alpha.ts'))
+    expect(options()).toEqual(['@Remote', 'alpha.ts'])
+    await edit('/resume ')
+    expect(options()).toEqual(['Local'])
+    await edit('Inspect')
+    await press(await waitFor(() => container.querySelector('[aria-label="Expand Alpha"]')))
+    await press(await waitFor(() => container.querySelector('[aria-label="Session options for Remote"]')))
+    await press(await waitFor(() => [...container.querySelectorAll('[aria-label="Session options"] button')]
+      .find((button) => button.textContent?.includes('Mention in current chat'))))
+    expect(document.activeElement).toBe(textarea)
+    expect(textarea.value).toBe('Inspect @Remote ')
+    expect(bridge.sessions.read).not.toHaveBeenCalledWith(remote.filePath)
+    await press(pill)
+    await waitFor(() => container.querySelector('.session-row[title="Remote"][aria-current="page"]'))
+    expect(bridge.sessions.read).toHaveBeenCalledWith(remote.filePath)
+  })
+})
 
 describe('Chief of Staff handoffs in App', () => {
   it.each([

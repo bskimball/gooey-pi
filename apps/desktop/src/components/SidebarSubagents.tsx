@@ -5,23 +5,24 @@ import { AnimatePresence, motion } from 'motion/react'
 import { memo } from 'react'
 import type { SessionRecord, SpecialistRosterEntry } from '@/types/api'
 import { isLiveSpecialist, shortModelName, specialistStatusLabel } from '@/lib/specialist-status'
+import { useFailureDismissals } from '@/hooks/useDismissedFailures'
 import { useInstantMotion } from './ContentMotion'
 import { NativeEngineLogo, nativeEngineForSpecialist } from './NativeEngineAvatar'
 
 export const SIDEBAR_SUBAGENT_LIMIT = 4
 
-/**
- * Which sub-agents a session row lists. Every tracked session shows its live workers; the
- * selected session also shows its most recent finished ones. The rest are counted, not listed.
- */
-export function sidebarSubagentRows(specialists: readonly SpecialistRosterEntry[], selected: boolean, limit = SIDEBAR_SUBAGENT_LIMIT): { shown: SpecialistRosterEntry[]; hidden: SpecialistRosterEntry[] } {
-  const live = specialists.filter((specialist) => isLiveSpecialist(specialist.status))
-  const finished = selected ? specialists.filter((specialist) => !isLiveSpecialist(specialist.status)).reverse() : []
-  const ordered = [...live, ...finished]
-  const shown = ordered.slice(0, limit)
-  const shownIds = new Set(shown.map((specialist) => specialist.id))
-  // Other sessions only list live work, so only live overflow counts there.
-  return { shown, hidden: (selected ? specialists : live).filter((specialist) => !shownIds.has(specialist.id)) }
+/** Keep unresolved failures beside live workers even after their parent goes idle. */
+export function sidebarSubagentRows(
+  specialists: readonly SpecialistRosterEntry[],
+  selected: boolean,
+  limit = SIDEBAR_SUBAGENT_LIMIT,
+  dismissed?: ReadonlySet<string>,
+): { shown: SpecialistRosterEntry[]; hidden: SpecialistRosterEntry[] } {
+  const live = specialists.filter((entry) => isLiveSpecialist(entry.status))
+  const failures = specialists.filter((entry) => entry.status === 'error' && !entry.retriedBy && !dismissed?.has(entry.id))
+  const finished = selected ? specialists.filter((entry) => !isLiveSpecialist(entry.status) && entry.status !== 'error').reverse() : []
+  const ordered = [...live, ...failures, ...finished]
+  return { shown: ordered.slice(0, limit), hidden: ordered.slice(limit) }
 }
 
 interface SidebarSubagentsProps {
@@ -29,6 +30,7 @@ interface SidebarSubagentsProps {
   specialists: readonly SpecialistRosterEntry[]
   /** The session is the one open in the conversation pane. */
   selected: boolean
+  dismissedIds?: ReadonlySet<string>
   /** Whether the user collapsed this session's sub-agent list. */
   collapsed?: boolean
   /** The sub-agent currently shown in the Agents panel, when this session is selected. */
@@ -36,10 +38,11 @@ interface SidebarSubagentsProps {
   onOpen(session: SessionRecord, specialistId: string): void
 }
 
-export const SidebarSubagents = memo(function SidebarSubagents({ session, specialists, selected, collapsed = false, openSpecialistId, onOpen }: SidebarSubagentsProps) {
+export const SidebarSubagents = memo(function SidebarSubagents({ session, specialists, selected, dismissedIds, collapsed = false, openSpecialistId, onOpen }: SidebarSubagentsProps) {
   const skipMotion = useInstantMotion()
-  const { shown, hidden } = sidebarSubagentRows(specialists, selected)
-  const firstHidden = hidden.find((specialist) => isLiveSpecialist(specialist.status)) ?? hidden.at(-1)
+  const dismissed = useFailureDismissals()?.get(session.filePath)
+  const { shown, hidden } = sidebarSubagentRows(specialists, selected, SIDEBAR_SUBAGENT_LIMIT, dismissedIds ?? dismissed)
+  const firstHidden = hidden[0]
   const visible = !collapsed && shown.length > 0
   return (
     <AnimatePresence initial={false}>

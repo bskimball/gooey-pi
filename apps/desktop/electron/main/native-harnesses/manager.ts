@@ -18,6 +18,8 @@ import type {
   NativePermissionMode,
   NativeRelayRequest,
   NativeRelayResult,
+  NativeRetryRequest,
+  SpecialistRosterEntry,
   RuntimeInfo,
   SessionChangeEvent,
   SessionRecord,
@@ -176,6 +178,8 @@ export class NativeHarnessManager {
       sendPrompt: (id, message) => this.command(id, { type: 'prompt', message }),
       stopChild: async (id) => { await this.stop(id) },
       subscribeEvents: (listener) => this.subscribe(listener),
+      isChildLive: (id) => this.list().some((runtime) => runtime.runtimeId === id),
+      onTaskChange: (parent) => this.sessionsChanged(parent),
     })
     this.mcpBridge = new ApexNativeMcpBridge({
       git: options.git,
@@ -218,6 +222,22 @@ export class NativeHarnessManager {
         loadSdk: options.loadClaudeSdk,
       }, host),
     }
+  }
+
+  reconcileDelegatedTasks(parent: string, receipts: SpecialistRosterEntry[]) {
+    return this.delegation.reconcile(parent, receipts)
+  }
+
+  cancelDelegatedTask(taskId: string, parent: string) {
+    return this.delegation.stop(taskId, parent)
+  }
+
+  retryDelegatedTask(request: NativeRetryRequest) {
+    return this.delegation.retry(request, this.getForSession(request.parentSessionFile))
+  }
+
+  refreshDelegatedTask(taskId: string, parent: string) {
+    return this.delegation.check(taskId, parent)
   }
 
   async messageDelegatedTask(taskId: string, message: string, scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: 'full' | 'supervised' }): Promise<{ ok: boolean; status: string; error?: string }> {

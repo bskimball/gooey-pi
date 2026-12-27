@@ -34,9 +34,9 @@
 .specialist-tabstrip[data-instant] .specialist-tabstrip__divider,
 .specialist-tabstrip__item:focus-visible { transition-duration: 0ms !important; }
 @media (prefers-reduced-motion: reduce) {
-	.specialist-tabstrip__item { transform: none !important; translate: none !important; transition: none !important; }
+	.specialist-tabstrip__item { transform: none !important; scale: none !important; translate: none !important; transition: none !important; }
 }
-.reduce-motion .specialist-tabstrip__item { transform: none !important; translate: none !important; transition: none !important; }
+.reduce-motion .specialist-tabstrip__item { transform: none !important; scale: none !important; translate: none !important; transition: none !important; }
 
 /* Specialist info bar & collapsible run details */
 .specialist-header__details, .specialist-files {

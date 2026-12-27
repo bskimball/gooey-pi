@@ -822,6 +822,17 @@ describe('DesignPanel & DesignPinTray', () => {
       expect(secondIframe).not.toBe(first.iframe)
       const second = boot()
       expect(second.received.some((m) => (m as { type?: string }).type === 'render')).toBe(true)
+
+      // Reordering artboards can replace contentWindow without replacing the iframe element.
+      const moved = boot()
+      expect(moved.iframe).toBe(second.iframe)
+      expect(moved.received).toContainEqual(expect.objectContaining({ type: 'render', file: 'cards.html' }))
+      act(() => {
+        moved.iframe.dispatchEvent(new Event('load'))
+        second.hostPort.postMessage({ type: 'diagnostics', diagnostics: { emptyRender: true } })
+      })
+      expect(moved.iframe.contentWindow!.postMessage).toHaveBeenCalledTimes(1)
+      expect(reportFrameDiagnostics).not.toHaveBeenCalledWith('cards.html', expect.objectContaining({ emptyRender: true }))
     } finally {
       ;(window as unknown as { apex?: unknown }).apex = prevApex
       ;(globalThis as unknown as { MessageChannel: typeof MessageChannel }).MessageChannel = prevMessageChannel

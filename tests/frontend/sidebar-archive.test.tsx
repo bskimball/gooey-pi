@@ -442,6 +442,26 @@ describe('sidebar project context menu', () => {
     expect([...container.querySelectorAll('[aria-label^="Project options"] button')].some((button) => button.textContent?.includes('Pin project'))).toBe(false)
   })
 
+  it('offers a mention only for another session with an available chat and never selects it', async () => {
+    const onMentionSession = vi.fn()
+    const onSelectSession = vi.fn()
+    const props = { onSelectSession, activeSessionId: 'other' }
+    const action = () => [...container.querySelectorAll('[aria-label="Session options"] button')]
+      .find((button) => button.textContent?.includes('Mention in current chat'))
+    await renderSidebar(props)
+    await press(container.querySelector('[aria-label="Expand Project"]')!)
+    await press(container.querySelector('[aria-label="Session options for Session"]')!)
+    expect(action()).toBeUndefined()
+    await renderSidebar({ ...props, onMentionSession, activeSessionId: session.id })
+    expect(action()).toBeUndefined()
+    await renderSidebar({ ...props, onMentionSession, activeView: 'settings' })
+    expect(action()).toBeUndefined()
+    await renderSidebar({ ...props, onMentionSession })
+    await press(action()!)
+    expect(onMentionSession).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onSelectSession).not.toHaveBeenCalled()
+  })
+
   it('copies the exact session UUID from the session context menu', async () => {
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })

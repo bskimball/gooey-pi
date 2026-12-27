@@ -44,7 +44,7 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
     setSettings(next)
   }, [])
 
-  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+  const persistSettings = useCallback(async (patch: Partial<AppSettings>) => {
     const mutation = ++settingsMutationRef.current
     const previous = settingsRef.current
     dropOverrides(PANEL_SETTING_KEYS.filter((key) => key in patch))
@@ -63,9 +63,16 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
       await operation
     } catch (error) {
       if (settingsMutationRef.current === mutation) applySettings(confirmedSettingsRef.current)
-      reportError(error)
+      throw error
     }
-  }, [applySettings, bridge, dropOverrides, reportError])
+  }, [applySettings, bridge, dropOverrides])
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) =>
+    persistSettings(patch).catch(reportError), [persistSettings, reportError])
+
+  // The dialog handles failures inline, keeping unsaved edits available for retry.
+  const updatePromptShortcuts = useCallback((promptShortcuts: AppSettings['promptShortcuts']) =>
+    persistSettings({ promptShortcuts }), [persistSettings])
 
   const reconcileExternalSettings = useCallback(async <T extends { settings: AppSettings }>(
     operation: () => Promise<T | null>,
@@ -170,6 +177,7 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
     dockInspectorTab,
     dockAllInspectorTabs,
     updateSettings,
+    updatePromptShortcuts,
     reconcileExternalSettings,
   }
 }

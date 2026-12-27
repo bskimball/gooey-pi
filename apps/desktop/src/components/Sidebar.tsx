@@ -5,7 +5,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
-  Archive, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, FolderPlus,
+  Archive, At, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, FolderPlus,
   FunnelSimple, Lightning, MagnifyingGlass, NotePencil, PushPin, Robot, SidebarLeft, Trash, X,
 } from './icons'
 import { type ReactNode, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -97,6 +97,7 @@ export interface SidebarProps {
   onOpenSpecialist?(session: SessionRecord, specialistId: string): void
   onSelectProject(project: ProjectRecord): void
   onSelectSession(session: SessionRecord): void
+  onMentionSession?(session: SessionRecord): void
   onNewSession(project?: ProjectRecord): void
   onAddProject(): void
   onRemoveProject(project: ProjectRecord): void
@@ -208,7 +209,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', sessionControls, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', sessionControls, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onMentionSession, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -571,6 +572,12 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                       </span>
                                       <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu key="session-menu" kind="session" label="Session options" instant={skipEnter}>
                                         <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
+                                        {onMentionSession && activeView === 'session' && activeSessionId !== session.id && !session.archived && session.depth === 0 ? (
+                                          <ApexButton variant="quiet" compact icon={<At size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
+                                            onClick={() => { setSessionMenu(null); onMentionSession(session) }}>
+                                            Mention in current chat
+                                          </ApexButton>
+                                        ) : null}
                                         <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
                                         {onOpenSessionInHarness && session.role !== 'coordinator' ? (() => {
                                           const sourceHarness: HarnessId = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
@@ -640,6 +647,7 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.onOpenSpecialist === next.onOpenSpecialist
     && previous.onSelectProject === next.onSelectProject
     && previous.onSelectSession === next.onSelectSession
+    && previous.onMentionSession === next.onMentionSession
     && previous.onNewSession === next.onNewSession
     && previous.onAddProject === next.onAddProject
     && previous.onRemoveProject === next.onRemoveProject

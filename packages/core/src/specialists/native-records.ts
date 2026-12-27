@@ -209,6 +209,7 @@ function applyNativeTaskUpdate(
   item: Record<string, unknown>,
   fallbackTaskId: string | undefined,
   isToolError: boolean,
+  completedAt?: number,
 ): void {
   const taskId = nonEmptyString(item.taskId) ?? fallbackTaskId
   if (!taskId) return
@@ -229,9 +230,11 @@ function applyNativeTaskUpdate(
 
   const nextStatus = deriveWaitStatus(item, isToolError)
   if (nextStatus) target.status = nextStatus
+  if (completedAt && nextStatus && !isLiveSpecialist(nextStatus)) target.lastActivityAt = completedAt
 
   const report = nonEmptyString(item.report)
   const errorText = nonEmptyString(item.error)
+  if (target.status === 'error' && (errorText || report)) target.activity = (errorText ?? report)?.slice(0, 500)
   if (target.status === 'done' && report) target.finalReport = report
 
   const turns = ctx.turnsBySpecId.get(target.id)
@@ -311,6 +314,7 @@ export function handleNativeSubagentToolCall(
       mission,
       prompt: fullTask,
       status,
+      ...(status === 'error' && reportText ? { activity: reportText.slice(0, 500) } : {}),
       ...(status === 'done' && reportText ? { finalReport: reportText } : {}),
       messages: ctx.buildMessagesFromTurns([turn]),
     }
@@ -332,7 +336,7 @@ export function handleNativeSubagentToolCall(
     if (settledList || stillRunningList || tasksList) {
       for (const item of settledList ?? []) {
         const rec = asRecord(item)
-        if (rec) applyNativeTaskUpdate(ctx, rec, undefined, false)
+        if (rec) applyNativeTaskUpdate(ctx, rec, undefined, false, finalResult.completedAt)
       }
       for (const item of stillRunningList ?? []) {
         if (typeof item === 'string') {
@@ -344,10 +348,10 @@ export function handleNativeSubagentToolCall(
       }
       for (const item of tasksList ?? []) {
         const rec = asRecord(item)
-        if (rec) applyNativeTaskUpdate(ctx, rec, undefined, false)
+        if (rec) applyNativeTaskUpdate(ctx, rec, undefined, false, finalResult.completedAt)
       }
     } else if (parsed || fallbackTaskId) {
-      applyNativeTaskUpdate(ctx, parsed ?? {}, fallbackTaskId, Boolean(finalResult.isError))
+      applyNativeTaskUpdate(ctx, parsed ?? {}, fallbackTaskId, Boolean(finalResult.isError), finalResult.completedAt)
     }
     return true
   }

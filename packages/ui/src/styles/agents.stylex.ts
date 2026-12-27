@@ -186,15 +186,15 @@ export const styles = stylex.create({
     "fontSize": "var(--fs-meta)",
     "whiteSpace": "nowrap",
     "cursor": "pointer",
-    "transition": "color var(--fast), background-color var(--fast), border-color var(--fast), box-shadow 160ms var(--ease-out), margin-left 160ms var(--ease-out), translate 160ms var(--ease-out)",
-    "translate": {
-      "default": "0 0",
+    "transition": "color var(--fast), background-color var(--fast), border-color var(--fast), box-shadow 160ms var(--ease-out), margin-left 160ms var(--ease-out), scale 160ms var(--ease-out)",
+    "scale": {
+      "default": "1",
       "@media (hover: hover) and (pointer: fine)": {
         "default": null,
-        ":hover": "0 -2px"
+        ":hover": "1.04"
       },
-      ":focus-visible": "0 -2px",
-      ":active": "0 0"
+      ":focus-visible": "1.04",
+      ":active": "1"
     },
     "outlineWidth": {
       "default": null,

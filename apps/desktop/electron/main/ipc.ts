@@ -174,10 +174,21 @@ const decodeCompletion = S.decodeUnknownSync(S.Struct({
 	engine: NativeEngineIdSchema,
 }));
 
+const nativeTaskFields = {
+	taskId: trimmedNonEmpty(128),
+	parentSessionFile: trimmedNonEmpty(4096).check(S.makeFilter(isNativeSessionFile)),
+};
+const decodeNativeTask = S.decodeUnknownSync(S.Struct(nativeTaskFields));
+const decodeNativeRetry = S.decodeUnknownSync(S.Struct({
+	...nativeTaskFields,
+	modelOverride: S.optional(trimmedNonEmpty(256).check(singleLine)),
+	thinkingOverride: S.optional(trimmedNonEmpty(64).check(singleLine)),
+}));
+
 const MessageNativeTaskArgsSchema = S.Struct({
 	taskId: trimmedNonEmpty(128),
 	message: trimmedNonEmpty(200_000),
-	parentSessionFile: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
+	parentSessionFile: nativeTaskFields.parentSessionFile,
 	childThreadFile: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
 });
 
@@ -649,6 +660,7 @@ export function registerIpc(
 			: (await sessionsForPath(filePath)).service.read(filePath),
 	);
 	const specialists = new SpecialistRegistry({
+		reconcileNative: (parent, receipts) => nativeManager().reconcileDelegatedTasks(parent, receipts),
 		read: (filePath) =>
 			services.nativeHarnesses && isNativeSessionFile(filePath)
 				? services.nativeHarnesses.readSession(filePath)
@@ -680,33 +692,46 @@ export function registerIpc(
 	handle("specialists:watch-workers", (event, workerFiles) =>
 		specialists.watchWorkers(event.sender.id, specialistSender(event.sender), workerFiles),
 	);
-	handle("specialists:message-native-task", async (_event, taskId, message, parentSessionFile, childThreadFile) => {
+	const authorizeNativeParent = async (parent: string, write = false) => {
 		const native = nativeManager();
+		const live = native.list().find((runtime) => runtime.sessionFile === parent);
+		const cwd = live?.cwd ?? (await native.getSessionRecord(parent))?.projectPath;
+		if (!cwd) throw new Error("Parent native session is not authorized.");
+		if (write) await services.projects.authorizeCwd(cwd);
+		else await services.projects.authorizePath(cwd);
+		return native;
+	};
+	handle("specialists:cancel-native-task", async (_event, request) => {
+		const { taskId, parentSessionFile } = decodeNativeTask(request);
+		const native = await authorizeNativeParent(parentSessionFile);
+		await native.cancelDelegatedTask(taskId.trim(), parentSessionFile);
+		await specialists.refreshRoster(parentSessionFile, true);
+	});
+	handle("specialists:retry-native-task", async (_event, request) => {
+		const parsed = decodeNativeRetry(request);
+		const native = await authorizeNativeParent(parsed.parentSessionFile, true);
+		const result = await native.retryDelegatedTask({ ...parsed, taskId: parsed.taskId.trim() });
+		await specialists.refreshRoster(parsed.parentSessionFile, true);
+		return result;
+	});
+	handle("specialists:refresh-native-task", async (_event, request) => {
+		const { taskId, parentSessionFile } = decodeNativeTask(request);
+		const native = await authorizeNativeParent(parentSessionFile);
+		const result = native.refreshDelegatedTask(taskId.trim(), parentSessionFile);
+		await specialists.refreshRoster(parentSessionFile, true);
+		return result;
+	});
+	handle("specialists:message-native-task", async (_event, taskId, message, parentSessionFile, childThreadFile) => {
 		const parsed = S.decodeUnknownSync(MessageNativeTaskArgsSchema)({
 			taskId,
 			message,
-			...(parentSessionFile !== undefined && parentSessionFile !== null ? { parentSessionFile } : {}),
+			parentSessionFile,
 			...(childThreadFile !== undefined && childThreadFile !== null ? { childThreadFile } : {}),
 		});
-		if (parsed.parentSessionFile) {
-			const record = await native.getSessionRecord(parsed.parentSessionFile);
-			const live = native.list().find((rt) => rt.sessionFile === parsed.parentSessionFile);
-			const cwdToCheck = live?.cwd ?? record?.projectPath;
-			if (!cwdToCheck) throw new Error("Parent native session is not authorized.");
-			await services.projects.authorizePath(cwdToCheck);
-		}
-		const nativeWithScope = native as NativeHarnessManager & {
-			messageDelegatedTask(
-				id: string,
-				text: string,
-				scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: "full" | "supervised" },
-			): Promise<{ ok: boolean; status: string; error?: string }>;
-		};
-		const liveParent = parsed.parentSessionFile
-			? native.list().find((rt) => rt.sessionFile === parsed.parentSessionFile)
-			: undefined;
-		return nativeWithScope.messageDelegatedTask(parsed.taskId.trim(), parsed.message.trim(), {
-			...(parsed.parentSessionFile ? { parentThreadFile: parsed.parentSessionFile } : {}),
+		const native = await authorizeNativeParent(parsed.parentSessionFile, true);
+		const liveParent = native.list().find((rt) => rt.sessionFile === parsed.parentSessionFile);
+		return native.messageDelegatedTask(parsed.taskId.trim(), parsed.message.trim(), {
+			parentThreadFile: parsed.parentSessionFile,
 			...(parsed.childThreadFile ? { childThreadFile: parsed.childThreadFile } : {}),
 			...(liveParent?.permissionMode ? { permissionMode: liveParent.permissionMode } : {}),
 		});
@@ -1428,6 +1453,7 @@ export function registerIpc(
 				contents.send("sessions:changed", change);
 		}
 	};
+	const unsubscribeNativeRoster = services.nativeHarnesses?.onSessionsChanged?.((change) => specialists.notifySessionChange(change));
 	const unsubscribeSessionChanges =
 		services.sessions.onDidChange(forwardSessionChange);
 	const scheduleSubscription = services.schedules.onDidChange((change) => {
@@ -1564,6 +1590,7 @@ export function registerIpc(
 			services.coordinator?.dispose();
 			unsubscribeExtensionStatus?.();
 			unsubscribeDesignChanges?.();
+			unsubscribeNativeRoster?.();
 			unsubscribeSessionChanges();
 			unsubscribeEditor?.();
 			unsubscribeWatches?.();

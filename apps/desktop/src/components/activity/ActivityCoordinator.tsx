@@ -21,7 +21,7 @@ import { useProviderCatalog } from '@/hooks/useProviderCatalog'
 import type { ResolvedEngineId } from '@/lib/native-engine'
 import { EMPTY_GIT_STATUS } from '@/lib/workspace'
 import type { ActivityControls } from '@/hooks/useActivityControls'
-import type { ApexApi, HarnessId, MessageEnterAction, NativePermissionMode, SessionRecord } from '@/types/api'
+import type { ApexApi, HarnessId, MessageEnterAction, NativePermissionMode, PromptShortcut, SessionRecord } from '@/types/api'
 import { ArrowCounterClockwise, ArrowsClockwise, ChatCircleDots, WarningCircle } from '@/components/icons'
 import { ActivityQuestionCard } from './ActivityQuestionCard'
 import { ChiefOfStaffOpening } from './ChiefOfStaffOpening'
@@ -40,6 +40,9 @@ interface ActivityCoordinatorProps {
   showReasoning?: boolean
   showTools?: boolean
   messageEnterAction?: MessageEnterAction
+  projectPath?: string
+  promptShortcuts?: readonly PromptShortcut[]
+  onUpdatePromptShortcuts?(shortcuts: PromptShortcut[]): Promise<void>
   spaceId?: string
   projectName?: string
   embedded?: boolean
@@ -83,6 +86,9 @@ export function ActivityCoordinator({
   showReasoning,
   showTools,
   messageEnterAction,
+  projectPath,
+  promptShortcuts,
+  onUpdatePromptShortcuts,
   spaceId,
   projectName,
   embedded = false,
@@ -293,6 +299,9 @@ export function ActivityCoordinator({
             {history.messages.length > 0 ? (
               <InteractiveChatProvider sessionKey={history.session.id} disabled={!ready || state.disconnected} onSendFeedback={async (text) => coordinator.send(text, [])}>
                 <Transcript
+                  projectPath={projectPath}
+                  promptShortcuts={promptShortcuts}
+                  onUpdatePromptShortcuts={onUpdatePromptShortcuts}
                   messages={history.messages}
                   git={EMPTY_GIT_STATUS}
                   cwd={runtime?.cwd ?? history.session.projectPath}
@@ -351,6 +360,8 @@ export function ActivityCoordinator({
           ) : null}
           {!spaceId && ready && <HandoffCards sessionId={state.attachment.session.id} />}
           <Composer
+            projectPath={projectPath}
+            promptShortcuts={promptShortcuts}
             handoffSessionId={!spaceId && ready ? state.attachment.session.id : undefined}
             draftKey={`activity:${spaceId ?? 'global-chief'}`}
             isolatedDraft

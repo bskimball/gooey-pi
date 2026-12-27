@@ -78,16 +78,17 @@ function extractWidgetsFromParts(flatParts: MessagePart[]): SessionWidgets {
       }
     }
   }
-  const specialists = parseSpecialistRecords(flatParts).map(({ id, taskId, launchCallId, instanceId, agent, mission, status, generation, activity, model, thinking, sessionFile }): PiSpecialistSummary => ({
+  const specialists = parseSpecialistRecords(flatParts).map(({ id, taskId, launchCallId, instanceId, agent, mission, status, generation, lastActivityAt, activity, killReason, model, thinking, sessionFile }): PiSpecialistSummary => ({
     id,
-    ...(taskId && (taskId !== id || instanceId) ? { taskId } : {}),
+    ...(taskId && (taskId !== id || instanceId || taskId.startsWith('ntask_') || sessionFile?.startsWith('native://')) ? { taskId } : {}),
     ...(launchCallId ? { launchCallId } : {}),
     ...(instanceId ? { instanceId } : {}),
     agent,
     mission,
     status,
+    ...(lastActivityAt ? { lastActivityAt } : {}),
     ...(generation !== undefined ? { generation } : {}),
-    ...(activity ? { activity } : {}),
+    ...(activity || killReason ? { activity: killReason ?? activity } : {}),
     ...(sessionFile?.startsWith('native://') ? { sessionFile } : {}),
     ...(model ? { model } : {}),
     ...(thinking ? { thinking } : {}),

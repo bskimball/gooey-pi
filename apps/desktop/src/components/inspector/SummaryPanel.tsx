@@ -62,6 +62,7 @@ interface SummaryPanelProps {
   behaviorMode?: string
   cwd?: string
   sessionKey?: string
+  loading?: boolean
   git: GitStatus
   automations: AutomationScheduleRecord[]
   onOpenAutomation(id: string): void
@@ -69,13 +70,13 @@ interface SummaryPanelProps {
 }
 
 /** Overview sections that the chat, Composer, and toolbar do not already show: plan, agents, progress, automations. */
-export const SummaryPanel = memo(function SummaryPanel({ summary, readiness, runtime, harness, behaviorMode, cwd, sessionKey, git, automations, onOpenAutomation, onOpenSpecialist }: SummaryPanelProps) {
+export const SummaryPanel = memo(function SummaryPanel({ summary, readiness, runtime, harness, behaviorMode, cwd, sessionKey, loading, git, automations, onOpenAutomation, onOpenSpecialist }: SummaryPanelProps) {
   const { toolCount, todos } = summary
   return (
     <div className={`summary-panel ${stylex.props(inspectorStyles.summaryPanel).className ?? ""}`}>
       <RunConfigSection runtime={runtime} harness={harness} behaviorMode={behaviorMode} cwd={cwd} sessionKey={sessionKey} />
       {todos.length > 0 ? <SummaryPlan key={sessionKey} todos={todos} /> : null}
-      <SummaryAgentsSection specialists={summary.specialists} onOpenSpecialist={onOpenSpecialist} />
+      <SummaryAgentsSection sessionKey={sessionKey} loading={loading} specialists={summary.specialists} onOpenSpecialist={onOpenSpecialist} />
       <section className={`summary-section ${stylex.props(inspectorStyles.summarySection).className ?? ""}`}><h3>Readiness</h3><div className={`progress-list readiness-list ${stylex.props(inspectorStyles.progressList).className ?? ""}`}>
         {readiness.checks.length || readiness.reviews.length ? null : <div><StatusMark state="pending" size={14} /><span>No checks detected for this task</span></div>}
         {readiness.checks.map((check) => {

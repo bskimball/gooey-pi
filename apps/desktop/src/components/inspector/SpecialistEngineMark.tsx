@@ -15,10 +15,30 @@ export function specialistTone(status: SpecialistStatus) {
   }
 }
 
-export function SpecialistEngineMark({ specialist, glow = false }: { specialist: PiSpecialistSummary; glow?: boolean }) {
+const neutralStyle = stylex.create({
+  mark: { color: 'var(--text)' },
+})
+
+export function SpecialistEngineMark({
+  specialist,
+  glow = false,
+  neutral = false,
+}: {
+  specialist: PiSpecialistSummary
+  glow?: boolean
+  neutral?: boolean
+}) {
   const engine = nativeEngineForSpecialist(specialist)
   return (
-    <span aria-hidden="true" {...stylex.props(styles.engineMark, specialistTone(specialist.status), glow && styles.engineGlow)}>
+    <span
+      aria-hidden="true"
+      data-tone={neutral ? 'neutral' : specialist.status}
+      {...stylex.props(
+        styles.engineMark,
+        neutral ? neutralStyle.mark : specialistTone(specialist.status),
+        glow && styles.engineGlow,
+      )}
+    >
       {engine ? <NativeEngineLogo engine={engine} size={12} /> : specialist.agent.trim().charAt(0).toUpperCase() || 'A'}
     </span>
   )

@@ -1,10 +1,13 @@
+import { Badge } from '@astryxdesign/core/Badge'
+import { useDismissedFailures } from '@/hooks/useDismissedFailures'
+import { SpecialistRecoveryBar } from './SpecialistRecoveryBar'
 import * as stylex from '@stylexjs/stylex'
 import { styles as agentsStyles } from 'apex-ui/styles/agents.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, animate, motion, useInstantLayoutTransition, useMotionValue, type AnimationPlaybackControls, type Transition } from 'motion/react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
+import { collapseMotionProps, prefersInstantMotion, useInstantMotion } from '../ContentMotion'
 import { CaretRight } from '../icons'
 import { SpecialistEngineMark } from './SpecialistEngineMark'
 import type { PiSpecialistSummary } from './session-summary'
@@ -12,15 +15,30 @@ import { isLiveSpecialist, specialistStatusLabel } from '@/lib/specialist-status
 
 /** Finished agents listed before the rest collapse into a "+N" entry; the Agents tab holds them all. */
 const FINISHED_LIMIT = 8
+const TOKEN_DIAMETER = 24
+const TOKEN_STEP = 19 // 24px token with fixed 5px overlap
+const STACK_HORIZONTAL_PADDING = 8
 const EASE_OUT: Transition['ease'] = [0.23, 1, 0.32, 1]
 const EASE_IN: Transition['ease'] = [0.2, 0, 0, 1]
 const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
 const styles = stylex.create({
+  failed: { color: 'var(--danger)', fontSize: 'var(--fs-meta)', marginBlock: 6 },
   instantTransition: { transitionProperty: 'none' },
   heading: { justifyContent: 'flex-start', columnGap: 10 },
   name: { minWidth: 0, flexShrink: 1, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  needsInput: { flex: '0 0 auto', fontWeight: 550, fontSize: 'var(--fs-micro)' },
+  needsInput: { flex: '0 0 auto', marginLeft: 'auto', paddingLeft: 6, fontWeight: 550, fontSize: 'var(--fs-micro)', whiteSpace: 'nowrap' },
 })
+
+/** Computes how many 24px overlapped tokens fit inside `width` without horizontal scrolling. */
+export function collapsedFinishedCapacity(width: number, total: number, max = FINISHED_LIMIT): number {
+  const capped = Math.min(total, max)
+  if (!Number.isFinite(width) || width <= 0) return capped
+  const usable = width - STACK_HORIZONTAL_PADDING
+  if (usable < TOKEN_DIAMETER) return Math.min(1, capped)
+  const availableSlots = 1 + Math.floor((usable - TOKEN_DIAMETER) / TOKEN_STEP)
+  if (total <= Math.min(max, availableSlots)) return total
+  return Math.min(max, Math.max(1, availableSlots - 1))
+}
 
 interface FinishedItem {
   key: string
@@ -35,12 +53,14 @@ interface FinishedItem {
 }
 
 interface SummaryAgentsSectionProps {
+  sessionKey?: string
+  loading?: boolean
   specialists: readonly PiSpecialistSummary[]
   onOpenSpecialist(id: string): void
 }
 
 /** Overview Agents section: live workers stay on top; finished ones collapse into a horizontal strip of chips. */
-export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryAgentsSectionProps) {
+export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey = '', loading = false }: SummaryAgentsSectionProps) {
   const skipMotion = useInstantMotion()
   const startInstantLayoutTransition = useInstantLayoutTransition()
   const [finishedCollapsed, setFinishedCollapsed] = useState(true)
@@ -51,6 +71,8 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
   // An explicit motion value pins the pixel height from the first measure, so even the first toggle has a
   // starting height to tween from (a declarative `animate` from unset `auto` writes nothing until it changes).
   const finishedGridRef = useRef<HTMLDivElement>(null)
+  const finishedListRef = useRef<HTMLDivElement>(null)
+  const [stackWidth, setStackWidth] = useState(0)
   const finishedHeight = useMotionValue<number | 'auto'>('auto')
   const instantRef = useRef(instantToggle)
   instantRef.current = instantToggle
@@ -59,7 +81,11 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
   const measureRef = useRef<(() => void) | undefined>(undefined)
   // While avatars travel between layouts, the strip's scroll clip is lifted so it cannot crop them.
   const [transitioning, setTransitioning] = useState(false)
-  const hasFinished = specialists.some((specialist) => !isLiveSpecialist(specialist.status))
+  const { dismissed, dismiss } = useDismissedFailures(sessionKey, specialists, loading)
+  const unresolved = (entry: PiSpecialistSummary) => entry.status === 'error' && !entry.retriedBy && !dismissed.has(entry.id)
+  const failed = specialists.filter(unresolved)
+  const finished = specialists.filter((entry) => !isLiveSpecialist(entry.status) && !unresolved(entry)).reverse()
+  const hasFinished = finished.length > 0
   useLayoutEffect(() => {
     const node = finishedGridRef.current
     if (!node || typeof ResizeObserver === 'undefined') return
@@ -100,6 +126,18 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
   useLayoutEffect(() => {
     measureRef.current?.()
   }, [finishedCollapsed, instantToggle])
+  useLayoutEffect(() => {
+    const node = finishedListRef.current
+    if (!finishedCollapsed || !node || typeof ResizeObserver === 'undefined') return
+    const updateWidth = () => {
+      const next = Math.floor(node.clientWidth)
+      setStackWidth((prev) => (prev === next ? prev : next))
+    }
+    updateWidth()
+    const observer = new ResizeObserver(updateWidth)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [finishedCollapsed, hasFinished])
   // Entry animations only for changes after the section first renders, not for opening the Overview tab.
   const mounted = useRef(false)
   useEffect(() => { mounted.current = true }, [])
@@ -108,8 +146,10 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
   const live = specialists.filter((specialist) => isLiveSpecialist(specialist.status))
   const runningCount = live.filter((specialist) => specialist.status === 'running').length
   const waitingCount = live.length - runningCount
-  const finished = specialists.filter((specialist) => !isLiveSpecialist(specialist.status)).reverse()
-  const shownFinished = finished.slice(0, FINISHED_LIMIT)
+  const visibleFinishedLimit = finishedCollapsed
+    ? collapsedFinishedCapacity(stackWidth, finished.length, FINISHED_LIMIT)
+    : FINISHED_LIMIT
+  const shownFinished = finished.slice(0, visibleFinishedLimit)
   const hiddenFinished = finished.length - shownFinished.length
   if (!specialists.length) return null
   const liveLayout = JSON.stringify(live.map(({ id }) => id))
@@ -141,7 +181,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
     </motion.button>
   )
   const moreLabel = `${hiddenFinished} more finished ${hiddenFinished === 1 ? 'agent' : 'agents'}`
-  const openFirstHidden = () => { const next = finished[FINISHED_LIMIT]; if (next) onOpenSpecialist(next.id) }
+  const openFirstHidden = () => { const next = finished[shownFinished.length]; if (next) onOpenSpecialist(next.id) }
   // Newest token sits on top of the overlap; CSS raises a hovered or focused token above all of them.
   const stackOrder = (index: number) => ({ '--stack-z': FINISHED_LIMIT + 1 - index }) as CSSProperties
   // Position-only layout moves avatars without scaling text. Layout is always registered, even if the previous
@@ -186,6 +226,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
     <section className={`summary-section summary-agents ${stylex.props(inspectorStyles.summarySection).className ?? ''}`}>
       <h3 className={`summary-agents__heading ${stylex.props(inspectorStyles.summaryAgentsHeading, styles.heading).className ?? ''}`}>
         <span>Agents</span>
+        {failed.length ? <Badge variant="error" label={`${failed.length} failed`} /> : null}
         {runningCount ? <span className="summary-agents__count">{runningCount} running</span> : null}
         {waitingCount ? <span className={`summary-agents__count ${stylex.props(agentsStyles.waiting).className ?? ''}`}>{waitingCount} waiting</span> : null}
       </h3>
@@ -196,9 +237,27 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
           </AnimatePresence>
         </div>
       ) : null}
+      <AnimatePresence initial={false}>
+        {failed.length ? (
+          <motion.section key="failed" aria-label="Failed agents" {...collapseMotionProps(skipMotion)}>
+            <h4 {...stylex.props(styles.failed)}>Failed</h4>
+            <AnimatePresence initial={false}>
+              {failed.map((entry) => (
+                <motion.div key={entry.id} {...collapseMotionProps(skipMotion)}>
+                  <SpecialistRecoveryBar
+                    specialist={entry}
+                    parentSessionFile={sessionKey}
+                    overview={{ open: () => onOpenSpecialist(entry.id), dismiss: () => dismiss(entry.id) }}
+                  />
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </motion.section>
+        ) : null}
+      </AnimatePresence>
       {finished.length ? (
         <motion.div
-          className={stylex.props(live.length > 0 && inspectorStyles.summaryAgentsFinishedAfterLive).className}
+          className={stylex.props((live.length > 0 || failed.length > 0) && inspectorStyles.summaryAgentsFinishedAfterLive).className}
           style={{ height: finishedHeight }}
         >
         <div ref={finishedGridRef} className={`summary-agents__finished ${stylex.props(inspectorStyles.summaryAgentsFinished).className ?? ''}`}>
@@ -233,6 +292,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
           </button>
           {/* One keyed collection: the same avatars slide between the inline stack and the vertical rows. */}
           <div
+            ref={finishedListRef}
             id={finishedListId}
             role="list"
             aria-label="Finished agents"
@@ -243,7 +303,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist }: SummaryA
                 key: specialist.id,
                 index,
                 className: `is-${specialist.status}`,
-                avatar: <SpecialistEngineMark specialist={specialist} />,
+                avatar: <SpecialistEngineMark specialist={specialist} neutral />,
                 label: `${specialist.agent}: ${specialistStatusLabel[specialist.status]}. ${specialist.activity || specialist.mission}`,
                 title: `${specialist.agent} · ${specialistStatusLabel[specialist.status]}\n${specialist.activity || specialist.mission}`,
                 onClick: () => onOpenSpecialist(specialist.id),

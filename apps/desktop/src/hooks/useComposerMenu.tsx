@@ -11,10 +11,13 @@ import {
   orderedAtMentions,
 } from '@/lib/capability-mentions'
 import { availableCommands, type ComposerCommand, type ComposerCommandAction, filterCommands, fuzzyFilter, selectableModels } from '@/lib/composer-commands'
+import { formatRelative } from '@/lib/data'
+import { isCurrentProject, sessionProjectName, type SessionProjects } from '@/lib/session-projects'
 import { formatFileMention, parseFileMentionQuery, rankFileEntries } from '@/lib/file-mentions'
 import { filterModelMentionCandidates } from '@/lib/model-mentions'
 import { nativeEngineLabel } from '@/lib/native-engine'
-import type { HarnessId, NativeEngineId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
+import { resolveShortcutsForProject } from '@/lib/prompt-shortcuts'
+import type { HarnessId, NativeEngineId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, PromptShortcut, SessionRecord, SkillRecord } from '@/types/api'
 
 export type ComposerMenuKind = 'add' | 'mention' | 'command' | 'argument'
 
@@ -30,7 +33,6 @@ export interface ComposerSuggestion {
 /** Commands whose argument is completed from an Apex list rather than typed freely. */
 const ARGUMENT_COMMANDS = new Set(['model', 'thinking', 'resume'])
 const FILE_MENU_LIMIT = 8
-const AT_MENU_LIMIT = 6
 const ARGUMENT_MENU_LIMIT = 8
 
 export interface ComposerMenuOptions {
@@ -39,7 +41,10 @@ export interface ComposerMenuOptions {
   harness: HarnessId
   engine?: NativeEngineId
   fileRoot?: string
+  projectPath?: string
+  promptShortcuts?: readonly PromptShortcut[]
   sessions: readonly SessionRecord[]
+  sessionProjects?: SessionProjects
   /** Sessions completed by `/resume`. */
   resumeSessions: readonly SessionRecord[]
   /** Enabled capabilities: `$` skills and `@` capabilities. */
@@ -98,10 +103,14 @@ export function useComposerMenu(options: ComposerMenuOptions) {
 
   const fileQuery = mention?.trigger === '@' ? parseFileMentionQuery(mention.query) : null
   const files = useProjectFileIndex(options.fileRoot, harness, menu === 'mention' && fileQuery !== null)
-  const commands = useMemo(
-    () => availableCommands(harness, options.runtimeCommands, options.skills, options.engine),
-    [harness, options.engine, options.runtimeCommands, options.skills],
-  )
+  const shortcuts = useMemo(() => resolveShortcutsForProject(
+    options.promptShortcuts ?? [], options.projectPath ?? options.fileRoot,
+  ), [options.promptShortcuts, options.projectPath, options.fileRoot])
+  const commands = useMemo(() => {
+    const available = availableCommands(harness, options.runtimeCommands, options.skills, options.engine)
+    const names = new Set(shortcuts.map(entry => entry.name))
+    return [...shortcuts, ...available.filter(command => !names.has(command.name))]
+  }, [harness, options.engine, options.runtimeCommands, options.skills, shortcuts])
 
   const chooseMention = (target: MentionQuery, trigger: MentionTrigger, label: string, session?: SessionRecord, skill?: SkillRecord) => {
     acceptedMentionRef.current = { start: target.start, text: `${trigger}${label} ` }
@@ -110,17 +119,32 @@ export function useComposerMenu(options: ComposerMenuOptions) {
     options.replaceBeforeCaret(target.start, `${trigger}${label} `)
   }
 
+  const insertSession = (session: SessionRecord, start: number) => {
+    const separator = start && !/\s/.test(value[start - 1]) ? ' ' : ''
+    const text = `@${session.title.trim()} `
+    acceptedMentionRef.current = { start: start + separator.length, text }
+    options.rememberSession(session)
+    options.insert(separator + text)
+  }
+
   const suggestions = buildSuggestions()
 
   function buildSuggestions(): ComposerSuggestion[] {
     if (menu === 'command' && commandMatch) {
-      return filterCommands(commands, commandMatch[1]).map((command) => ({
+      const start = value.length - value.trimStart().length
+      return filterCommands(commands, commandMatch[1]).map((command) => 'prompt' in command ? {
+        key: `shortcut:${command.id}`,
+        label: `/${command.name}`,
+        detail: `${command.scope === 'project' ? 'Project' : 'Global'} shortcut · ${command.prompt.trim().slice(0, 100).replace(/\s+/g, ' ')}`,
+        icon: <ChatCircleText size={14} />,
+        choose: () => options.replaceBeforeCaret(start, command.prompt),
+      } : {
         key: `command:${command.name}`,
         label: `/${command.name}`,
         detail: [command.argumentHint, command.description].filter(Boolean).join(' — ') || undefined,
         icon: command.source === 'skill' ? <Sparkle size={14} /> : <Command size={14} />,
-        choose: () => options.replaceBeforeCaret(value.length - value.trimStart().length, `/${command.name} `),
-      }))
+        choose: () => options.replaceBeforeCaret(start, `/${command.name} `),
+      })
     }
     if (menu === 'argument' && commandArgument) return argumentSuggestions(commandArgument.name, commandArgument.query)
     if (menu === 'mention' && mention) return mentionSuggestions(mention)
@@ -187,13 +211,19 @@ export function useComposerMenu(options: ComposerMenuOptions) {
       }
     })
     const atCapabilities = harness === 'native' ? [] : capabilities
-    const others = orderedAtMentions(sessions, atCapabilities, query).slice(0, AT_MENU_LIMIT).map((item): ComposerSuggestion => item.kind === 'session'
+    const projects = options.sessionProjects
+    const targets = orderedAtMentions(sessions, atCapabilities, query, projects)
+    const others = targets.map((item): ComposerSuggestion => item.kind === 'session'
       ? {
           key: `session:${item.session.harness}:${item.session.id}`,
-          label: `@${item.session.title}`,
-          detail: `${item.session.harness.toUpperCase()} session · ${item.session.status}`,
+          label: `@${item.session.title.trim()}`,
+          detail: [
+            sessionProjectName(item.session, projects), item.session.status, formatRelative(item.session.updatedAt, 'narrow'),
+            projects?.activeCwd && !isCurrentProject(item.session, projects) && 'Other project',
+            item.session.model, item.session.harness.toUpperCase(),
+          ].filter(Boolean).join(' · '),
           icon: <ChatCircleText size={14} />,
-          choose: () => chooseMention(target, '@', item.session.title, item.session),
+          choose: () => chooseMention(target, '@', item.session.title.trim(), item.session),
         }
       : {
           key: `capability:${item.skill.id}`,
@@ -202,7 +232,12 @@ export function useComposerMenu(options: ComposerMenuOptions) {
           icon: <At size={14} />,
           choose: () => chooseMention(target, '@', item.skill.name, undefined, item.skill),
         })
-    return [...modelSuggestions, ...fileSuggestions, ...others]
+    // Keep sessions in view even when all file and model slots are filled.
+    if (targets.some((target) => target.kind === 'session' && target.projectMatch)) {
+      return [...others, ...modelSuggestions, ...fileSuggestions]
+    }
+    const leading = query ? 0 : Math.min(3, sessions.length)
+    return [...others.slice(0, leading), ...modelSuggestions, ...fileSuggestions, ...others.slice(leading)]
   }
 
   function argumentSuggestions(name: string, query: string): ComposerSuggestion[] {
@@ -238,12 +273,14 @@ export function useComposerMenu(options: ComposerMenuOptions) {
   }, [menu, value, suggestions.length])
 
   return {
+    shortcuts,
     menu,
     setMenu,
     suggestions,
     activeSuggestion,
     setActiveSuggestion,
     mentionsSkills: mention?.trigger === '$',
+    insertSession,
     /** Clears the accepted-mention marker so Backspace into a completed mention reopens its menu. */
     forgetAcceptedMention: () => { acceptedMentionRef.current = null },
   }
