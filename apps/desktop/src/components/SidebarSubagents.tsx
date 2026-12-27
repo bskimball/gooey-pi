@@ -69,7 +69,7 @@ export const SidebarSubagents = memo(function SidebarSubagents({ session, specia
                 <motion.li
                   key={specialist.id}
                   initial={skipMotion ? false : { height: 0, opacity: 0, overflow: 'hidden' }}
-                  animate={skipMotion ? undefined : { height: 'auto', opacity: 1, overflow: 'hidden' }}
+                  animate={skipMotion ? undefined : { height: 'auto', opacity: 1, overflow: 'hidden', transitionEnd: { overflow: 'visible' } }}
                   exit={skipMotion ? undefined : { height: 0, opacity: 0, overflow: 'hidden', transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
                   transition={skipMotion ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
                 >
@@ -81,14 +81,20 @@ export const SidebarSubagents = memo(function SidebarSubagents({ session, specia
                     title={`${specialist.agent}${model ? ` · ${model}` : ''} · ${status}\n${mission}`}
                     onClick={() => onOpen(session, specialist.id)}
                   >
-                    <span {...stylex.props(
-                      sidebarStyles.subagentMark,
-                      running && sidebarStyles.subagentMarkRunning,
-                      animateRunning && sidebarStyles.subagentMarkGlow,
-                      specialist.status === 'waiting' && sidebarStyles.subagentMarkWaiting,
-                      specialist.status === 'done' && sidebarStyles.subagentMarkDone,
-                      specialist.status === 'error' && sidebarStyles.subagentMarkError,
-                    )} aria-hidden="true">
+                    <span
+                      data-tone="neutral"
+                      data-status={specialist.status}
+                      {...stylex.props(
+                        sidebarStyles.subagentMark,
+                        running && sidebarStyles.subagentMarkRunning,
+                        animateRunning && sidebarStyles.subagentMarkGlow,
+                        specialist.status === 'waiting' && sidebarStyles.subagentMarkWaiting,
+                        specialist.status === 'done' && sidebarStyles.subagentMarkDone,
+                        specialist.status === 'error' && sidebarStyles.subagentMarkError,
+                        (specialist.status === 'stopped' || specialist.status === 'closed') && sidebarStyles.subagentMarkInactive,
+                      )}
+                      aria-hidden="true"
+                    >
                       {nativeEngine ? <NativeEngineLogo engine={nativeEngine} size={11} /> : specialist.agent.trim().charAt(0).toUpperCase() || 'A'}
                     </span>
                     <span className={`session-subagent__agent ${stylex.props(

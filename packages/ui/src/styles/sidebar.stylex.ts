@@ -1,7 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
 
-const engineGlow = stylex.keyframes({
-  '50%': { color: 'color-mix(in srgb, var(--apex) 30%, var(--text))' },
+const ringGlow = stylex.keyframes({
+  '0%': { borderTopColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', borderRightColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', borderBottomColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', borderLeftColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', boxShadow: '0 0 0 0 transparent' },
+  '50%': { borderTopColor: 'var(--apex)', borderRightColor: 'var(--apex)', borderBottomColor: 'var(--apex)', borderLeftColor: 'var(--apex)', boxShadow: '0 0 6px color-mix(in srgb, var(--apex) 55%, transparent)' },
+  '100%': { borderTopColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', borderRightColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', borderBottomColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', borderLeftColor: 'color-mix(in srgb, var(--apex) 52%, transparent)', boxShadow: '0 0 0 0 transparent' },
 })
 
 export const styles = stylex.create({
@@ -755,17 +757,25 @@ export const styles = stylex.create({
   },
   "subagentRowSelected": { "color": { "default": "var(--interaction-accent, var(--text))", ":hover": "var(--interaction-accent, var(--text))" }, "backgroundColor": "var(--surface-hover)" },
   subagentMark: {
-    display: 'inline-grid', placeItems: 'center', flexShrink: 0, width: 21, height: 21, borderRadius: 6,
-    color: 'var(--text-tertiary)', fontSize: 'var(--fs-micro)', fontWeight: 650,
+    display: 'inline-grid', placeItems: 'center', flexShrink: 0, width: 21, height: 21,
+    borderTopWidth: '1.5px', borderRightWidth: '1.5px', borderBottomWidth: '1.5px', borderLeftWidth: '1.5px',
+    borderTopStyle: 'solid', borderRightStyle: 'solid', borderBottomStyle: 'solid', borderLeftStyle: 'solid',
+    borderTopColor: 'var(--text-tertiary)', borderRightColor: 'var(--text-tertiary)', borderBottomColor: 'var(--text-tertiary)', borderLeftColor: 'var(--text-tertiary)',
+    borderRadius: '999px', backgroundColor: 'var(--surface-subtle)', color: 'var(--text)',
+    fontSize: 'var(--fs-micro)', fontWeight: 650, lineHeight: 1,
   },
-  subagentMarkRunning: { color: 'var(--apex)', backgroundColor: 'color-mix(in srgb, var(--apex) 14%, transparent)' },
+  subagentMarkRunning: { borderTopColor: 'var(--apex)', borderRightColor: 'var(--apex)', borderBottomColor: 'var(--apex)', borderLeftColor: 'var(--apex)' },
   subagentMarkGlow: {
-    animationName: { default: engineGlow, '@media (prefers-reduced-motion: reduce)': 'none' },
+    animationName: { default: ringGlow, '@media (prefers-reduced-motion: reduce)': 'none' },
     animationDuration: '2.4s', animationTimingFunction: 'ease-in-out', animationIterationCount: 'infinite',
   },
-  "subagentMarkWaiting": { "color": "var(--warning)" },
-  subagentMarkDone: { color: 'var(--success)' },
-  subagentMarkError: { color: 'var(--danger)' },
+  subagentMarkWaiting: { borderTopColor: 'var(--warning)', borderRightColor: 'var(--warning)', borderBottomColor: 'var(--warning)', borderLeftColor: 'var(--warning)' },
+  subagentMarkDone: { borderTopColor: 'var(--success)', borderRightColor: 'var(--success)', borderBottomColor: 'var(--success)', borderLeftColor: 'var(--success)' },
+  subagentMarkError: { borderTopColor: 'var(--danger)', borderRightColor: 'var(--danger)', borderBottomColor: 'var(--danger)', borderLeftColor: 'var(--danger)' },
+  subagentMarkInactive: {
+    borderTopStyle: 'dashed', borderRightStyle: 'dashed', borderBottomStyle: 'dashed', borderLeftStyle: 'dashed',
+    borderTopColor: 'var(--text-tertiary)', borderRightColor: 'var(--text-tertiary)', borderBottomColor: 'var(--text-tertiary)', borderLeftColor: 'var(--text-tertiary)',
+  },
   "subagentAgent": { "flexShrink": 0, "maxWidth": "45%", "overflowX": "hidden", "color": "var(--text-secondary)", "fontWeight": 550, "whiteSpace": "nowrap", "textOverflow": "ellipsis" },
   "subagentAgentSelected": { "color": "var(--interaction-accent, var(--text))" },
   "subagentMission": { "minWidth": "36px", "flexGrow": 1, "flexShrink": 1, "flexBasis": "0%", "overflowX": "hidden", "whiteSpace": "nowrap", "textOverflow": "ellipsis" },

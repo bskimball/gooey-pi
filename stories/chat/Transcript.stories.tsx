@@ -57,7 +57,7 @@ export const TimelineStates: Story = {
         showReasoning
         showTools
       />
-      <WorkDisclosure message={live} showReasoning showTools>
+      <WorkDisclosure running>
         <WorkTimeline parts={live.parts} showReasoning showTools streaming />
       </WorkDisclosure>
       <WorkTimeline parts={[{ type: 'compaction', status: 'running', reason: 'requested' }]} showReasoning showTools />

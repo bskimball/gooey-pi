@@ -97,7 +97,7 @@ describe('sidebar sub-agent rows', () => {
     expect(shortModelName(undefined)).toBeUndefined()
   })
 
-  it('uses the engine logo alone for each status and keeps the state accessible', async () => {
+  it('uses a neutral provider icon inside a status-colored ring and keeps the state accessible', async () => {
     const roster = [
       agent('1', 'running', { model: 'codex' }),
       agent('2', 'waiting', { model: 'claude' }),
@@ -105,13 +105,26 @@ describe('sidebar sub-agent rows', () => {
       agent('4', 'error', { model: 'codex' }),
     ]
     await act(async () => root.render(<SidebarSubagents session={session('lead')} specialists={roster} selected onOpen={noop} />))
+    const ringClasses = new Set<string>()
     for (const [status, label] of Object.entries({ running: 'Reported running', waiting: 'Waiting for input', done: 'Finished', error: 'Failed' })) {
       const row = container.querySelector<HTMLButtonElement>(`.session-subagent.is-${status}`)!
+      const mark = row.querySelector<HTMLSpanElement>('[data-tone="neutral"]')!
+      expect(mark).not.toBeNull()
+      expect(mark.getAttribute('data-status')).toBe(status)
+      expect(mark.querySelectorAll('svg')).toHaveLength(1)
       expect(row.querySelectorAll('svg')).toHaveLength(1)
       expect(row.querySelector('.status-mark')).toBeNull()
       expect(row.title).toContain(label)
       expect(row.getAttribute('aria-label')).toContain(label)
+      ringClasses.add(mark.className)
     }
+    expect(ringClasses.size).toBe(4)
+
+    await act(async () => root.render(<SidebarSubagents session={session('lead')} specialists={[agent('5', 'stopped', { model: 'claude' })]} selected onOpen={noop} />))
+    const stoppedMark = container.querySelector<HTMLSpanElement>('.session-subagent.is-stopped [data-tone="neutral"]')!
+    expect(stoppedMark).not.toBeNull()
+    expect(stoppedMark.getAttribute('data-status')).toBe('stopped')
+    expect(ringClasses.has(stoppedMark.className)).toBe(false)
   })
 
   it('renders sub-agents under their session and opens the clicked one', async () => {

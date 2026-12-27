@@ -4,7 +4,7 @@ import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion } from 'motion/react'
-import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CaretRight, Check, Command, Copy, Crosshair, PencilSimple, X } from '../icons'
 import { collapseMotionProps, useInstantMotion } from '../ContentMotion'
 import type { GitStatus, HarnessId, MessagePart, TranscriptMessage } from '@/types/api'
@@ -27,7 +27,7 @@ import { InlineText } from './syntax'
 import { ImageParts, imageRunAt } from './TranscriptImage'
 import { isSubagentCall, isSubagentWaitCall, pairSubagentCalls } from './subagent-lane'
 import { WorkingDot } from '../SidebarAttention'
-import { classifyTool, formatWorkedDuration, LiveElapsed, liveTail, LiveWorkStatus, WorkTimeline } from './timeline'
+import { classifyTool, formatWorkedDuration, LiveElapsed, liveTail, WorkDisclosure, WorkTimeline } from './timeline'
 import { TurnReceipt, workCounts } from './turn-receipt'
 import { DeliveryReceiptCard, splitDeliveryFooter, type DeliveryFooter } from './delivery-card'
 import { WorkGroup } from './work-group'
@@ -316,11 +316,6 @@ function timestampValue(value?: string | number): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-/** Settled frames stay in the tree as layout-neutral boxes so React keeps every descendant. */
-function liveFrame(running: boolean, className: string): { className?: string; style?: CSSProperties } {
-  return running ? { className } : { style: { display: 'contents' } }
-}
-
 function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePart[]; footer: DeliveryFooter | null } {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
     const part = parts[index]
@@ -354,12 +349,9 @@ export const AssistantMessage = memo(
       <article className={`message message--assistant${live ? ' message--streaming' : ''} ${stylex.props(transcriptStyles.message, transcriptStyles.messageAssistant).className ?? ""}`}>
         <div className={`message__content ${stylex.props(transcriptStyles.messageContent).className ?? ""}`}>
           {message.errorMessage ? <div className={`activity-line activity-line--result is-error ${stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineResult, transcriptStyles.activityLineResultIsError).className ?? ""}`} role="alert">{message.errorMessage}</div> : null}
-          <section {...liveFrame(running, `work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`)} aria-label={running ? 'Agent work activity' : undefined}>
-            <div {...liveFrame(running, `work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`)}>
-              {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles, Boolean(message.errorMessage))}
-              {live ? <LiveWorkStatus message={message} showReasoning={showReasoning} showTools={showTools} /> : null}
-            </div>
-          </section>
+          <WorkDisclosure running={running}>
+            {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles, Boolean(message.errorMessage))}
+          </WorkDisclosure>
           {deliveryFooter ? <DeliveryReceiptCard footer={deliveryFooter} /> : null}
           {/* Receipts already present on mount (loaded history) stay put; one inserted when a live turn settles grows in. */}
           <AnimatePresence mode="wait" initial={false}>

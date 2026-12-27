@@ -1,5 +1,4 @@
 import * as stylex from '@stylexjs/stylex'
-import { shimmer } from 'apex-ui/styles/motion.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -11,7 +10,7 @@ import { normalizeNativeToolName } from '@/lib/specialist-records'
 import { isEditTool } from './edit-diff'
 import { ImageParts } from './TranscriptImage'
 import { isSubagentTool, type SubagentPairs } from './subagent-lane'
-import { activeWorkStep, ActiveWorkText, classifyTool, isExploreTool, SEARCH_TOOLS, toolIcon, WorkTimeline } from './timeline'
+import { activeWorkStep, classifyTool, isExploreTool, SEARCH_TOOLS, toolIcon, WorkTimeline } from './timeline'
 
 type ToolCall = Extract<MessagePart, { type: 'toolCall' }>
 
@@ -182,9 +181,10 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
   const activeStep = live && presentation === 'summary' && showTools ? activeWorkStep(parts) : undefined
   const latestStep = steps.at(-1)
   const liveThought = live && latestStep === parts.length - 1 && parts[latestStep].type === 'thinking'
-  const thinking = presentation === 'summary' && liveThought && !activeStep
-  const label = activeStep?.label ?? (thinking ? 'Thinking' : summary.label)
-  const labelKey = activeStep ? 'tool' : thinking ? 'thinking' : 'summary'
+  // The footer owns the live verb. Keep a quiet, inspectable preview here.
+  const label = activeStep?.tool
+    ? `${activeStep.tool}${activeStep.preview ? `: ${activeStep.preview}` : ''}`
+    : activeStep?.label ?? summary.label
   const running = summary.running || liveThought
   const state = running ? 'is-running' : 'is-done'
   const toolKinds = new Set(summarized.flatMap((index) => {
@@ -207,7 +207,7 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
         transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
       >
         <button type="button" className={`work-group__summary ${stylex.props(transcriptStyles.workGroupSummary).className ?? ""}`} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => { following.current = true; setOpen((value) => !value) }}>
-          {!thinking && <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon, activeStep && transcriptStyles.activeTool).className ?? ""}`}>
+          <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}>
             <AnimatePresence mode="wait" initial={false}>
               <motion.span
                 key={iconKey}
@@ -220,23 +220,19 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
                 {summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind, Boolean(activeStep))}
               </motion.span>
             </AnimatePresence>
-          </span>}
+          </span>
           <span style={{ position: 'relative', display: 'grid', minWidth: 0, overflow: 'hidden' }}>
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.span
-                key={labelKey}
-                className={`work-group__label ${stylex.props(
-                  transcriptStyles.workGroupLabel,
-                  thinking && transcriptStyles.thinkingLabel,
-                  thinking && !instant && shimmer.text,
-                ).className ?? ""}`}
+                key={activeStep ? 'tool' : 'summary'}
+                className={`work-group__label ${stylex.props(transcriptStyles.workGroupLabel).className ?? ''}`}
                 title={label}
                 initial={instant ? false : { opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={instant ? undefined : { opacity: 0, transition: { duration: 0.07, ease: [0.2, 0, 0, 1] } }}
                 transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
               >
-                {activeStep ? <ActiveWorkText step={activeStep} instant={instant} /> : label}
+                {label}
               </motion.span>
             </AnimatePresence>
           </span>

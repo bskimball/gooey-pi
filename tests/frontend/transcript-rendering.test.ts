@@ -82,15 +82,15 @@ describe('transcript rendering', () => {
       expect(container.querySelectorAll('.work-group')).toHaveLength(2)
       expect(container.querySelectorAll('.work-group.is-live')).toHaveLength(1)
       const group = container.querySelector('.work-group.is-live')!
-      expect(group.querySelector('.work-group__label')?.textContent).toBe('Running read: after.ts')
-      const firstLabel = group.querySelector('.work-group__label')!
+      expect(group.querySelector('.work-group__label')?.textContent).toBe('read: after.ts')
+      const firstLabel = container.querySelector('.work-disclosure__status [title]')!
       const verb = firstLabel.firstElementChild
       const preview = firstLabel.lastElementChild?.firstElementChild
       expect(verb?.textContent).toBe('Running')
       expect(preview?.textContent).toBe('after.ts')
       messages[3] = { ...messages[3], parts: [messages[3].parts[0], { type: 'toolCall', id: 'read-after', name: 'read', args: { path: 'after.tsx' } }] }
       await update(true)
-      expect(group.querySelector('.work-group__label')).toBe(firstLabel)
+      expect(container.querySelector('.work-disclosure__status [title]')).toBe(firstLabel)
       expect(firstLabel.textContent).toBe('Running read: after.tsx')
       expect(preview?.textContent).toBe('after.tsx')
       expect(group.querySelector('.work-group__body')).toBeNull()
@@ -109,7 +109,7 @@ describe('transcript rendering', () => {
       ] }
       await update(true)
       expect(container.querySelector('.work-group.is-live .work-group__summary')?.getAttribute('aria-expanded')).toBe('true')
-      const nextLabel = container.querySelector('.work-group.is-live .work-group__label')
+      const nextLabel = container.querySelector('.work-disclosure__status [title]')
       expect(nextLabel).toBe(firstLabel)
       expect(nextLabel?.firstElementChild).toBe(verb)
       expect(nextLabel?.lastElementChild?.firstElementChild).not.toBe(preview)
@@ -119,7 +119,7 @@ describe('transcript rendering', () => {
       const liveArticle = container.querySelector('.message--assistant.message--streaming')!
       const liveGroup = container.querySelector('.work-group.is-live')!
       const openBody = liveGroup.querySelector('.work-group__body')!
-      expect(liveArticle.querySelector('section.work-disclosure.is-running [role="status"]')).not.toBeNull()
+      expect(liveArticle.querySelector('.work-disclosure__status')).toBeNull()
       expect(container.textContent).toContain('I will focus on keyboard navigation.')
       messages[3] = { ...messages[3], streaming: false, parts: [...messages[3].parts,
         { type: 'toolResult', name: 'read', text: 'Could not read next.ts', isError: true },
@@ -148,7 +148,7 @@ describe('transcript rendering', () => {
       expect(failedRead.querySelector('[aria-label="Error"]')?.textContent).toContain('Could not read next.ts')
       expect([...container.querySelectorAll('.work-group__label')].map(node => node.textContent)).toContain('Read 2 files')
       const settledLabel = [...container.querySelectorAll('.work-group__label')].at(-1)
-      expect(settledLabel).not.toBe(nextLabel)
+      expect(nextLabel?.isConnected).toBe(false)
       expect(settledLabel?.textContent).toBe('Read 2 files')
       expect(container.querySelectorAll('.message--assistant .turn-receipt')).toHaveLength(2)
       expect(container.textContent).toContain('I will focus on keyboard navigation.')
@@ -376,12 +376,12 @@ describe('transcript rendering', () => {
       startedAt: 1_000,
       streaming: true,
       parts: [{ type: 'thinking', text: 'Checking **the workspace** now.' }],
-    }])
+    }], true)
 
     expect(html).not.toContain('activity-line--reasoning')
     const summary = new DOMParser().parseFromString(html, 'text/html').querySelector('.work-group__summary[aria-expanded="false"]')!
-    expect(summary.textContent).toBe('Thinking')
-    expect(summary.querySelector('.activity-line__icon')).toBeNull()
+    expect(summary.textContent).toBe('Thought')
+    expect(summary.querySelector('.activity-line__icon')).not.toBeNull()
     expect(summary.querySelector('.disclosure-caret')).not.toBeNull()
     expect(html).not.toContain('work-disclosure__rail')
     expect(html).not.toContain('assistant-mark')
@@ -398,7 +398,7 @@ describe('transcript rendering', () => {
     const html = render([{
       id: 'active', role: 'assistant', timestamp: 1_000, streaming: true,
       parts: [{ type: 'thinking', text: 'Checking the workspace.' }, { type: 'toolCall', id: 'tool-1', name, args }],
-    }], false, showTools)
+    }], true, showTools)
 
     const document = new DOMParser().parseFromString(html, 'text/html')
     expect(document.querySelectorAll('.work-group__summary')).toHaveLength(1)
@@ -406,18 +406,17 @@ describe('transcript rendering', () => {
     expect(html).not.toContain('Checking the workspace.')
     // Questions stay outside the collapsed tool history so their controls remain reachable.
     expect(Boolean(document.querySelector('.activity-line--tool'))).toBe(showTools && name === 'ask_user')
-    if (activity) {
-      expect([...new DOMParser().parseFromString(html, 'text/html').querySelectorAll("[role=\"status\"] > .work-disclosure__activity:first-child")].map(element => [element.getAttribute('title'), element.textContent])).toContainEqual([activity, activity])
-      expect(html).not.toContain('live-work-verb')
-    } else expect([...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[role="status"] > .work-disclosure__verb:first-child')].map(element => element.textContent)).toContain('Working')
+    const status = document.querySelector('.work-disclosure__status[role="status"]')
+    expect(status?.textContent).toBe(activity ?? 'Working')
+    expect(status?.querySelector('[title]')?.getAttribute('title')).toBe(activity ?? 'Working')
   })
 
   it('names a running subagent in the live status line', () => {
     const html = render([{
       id: 'active', role: 'assistant', timestamp: 1_000, streaming: true,
       parts: [{ type: 'toolCall', id: 'build', name: 'task_start', args: { agent: 'machinist', prompt: 'Build it' } }],
-    }])
-    expect(html).toContain('>Running machinist</span>')
+    }], true)
+    expect(new DOMParser().parseFromString(html, 'text/html').querySelector('.work-disclosure__status')?.textContent).toBe('Running machinist')
   })
 
   it.each([true, false])(
@@ -430,7 +429,7 @@ describe('transcript rendering', () => {
           { type: 'toolCall', id: 'tool-1', name: 'read_file' },
           { type: 'toolResult', name: 'read_file', text: 'done' },
         ],
-      }], false, showTools)
+      }], true, showTools)
       const document = new DOMParser().parseFromString(html, 'text/html')
       expect(document.querySelector('.work-disclosure__status:not(.sr-only)')?.textContent).toBe('Thinking')
       expect(document.querySelector('.work-group.is-running')).toBeNull()
@@ -444,12 +443,12 @@ describe('transcript rendering', () => {
       { type: 'tool_execution_start', toolCallId: 'tool-1', toolName: 'read_file' },
       { type: 'tool_execution_update', toolCallId: 'tool-1', toolName: 'read_file', partialResult: 'halfway' },
     ])
-    expect([...new DOMParser().parseFromString(render(updating, false, false), 'text/html').querySelectorAll("[role=\"status\"] > .work-disclosure__verb:first-child")].map(element => element.textContent)).toContain("Working")
+    expect(new DOMParser().parseFromString(render(updating, true, false), 'text/html').querySelector('.work-disclosure__status')?.textContent).toBe('Working')
 
     const finished = replayApexEvents(updating, [
       { type: 'tool_execution_end', toolCallId: 'tool-1', toolName: 'read_file', result: 'done' },
     ])
-    expect([...new DOMParser().parseFromString(render(finished, false, false), 'text/html').querySelectorAll("[role=\"status\"] > .work-disclosure__verb:first-child")].map(element => element.textContent)).toContain("Thinking")
+    expect(new DOMParser().parseFromString(render(finished, true, false), 'text/html').querySelector('.work-disclosure__status')?.textContent).toBe('Thinking')
 
     const ended = replayApexEvents(updating, [{ type: 'agent_end' }])
     expect(ended[0].parts.find((part) => part.type === 'toolResult')).toMatchObject({ streaming: false, isError: true })
@@ -464,13 +463,13 @@ describe('transcript rendering', () => {
       { type: 'tool_execution_end', toolCallId: 'tool-1', toolName: 'read_file', result: 'done' },
     ])
     expect(reasoning[0].parts.map((part) => part.type)).toEqual(['thinking', 'toolCall', 'toolResult', 'thinking'])
-    expect([...new DOMParser().parseFromString(render(reasoning), 'text/html').querySelectorAll("[role=\"status\"] > .work-disclosure__verb:first-child")].map(element => element.textContent)).toContain("Thinking")
+    expect(new DOMParser().parseFromString(render(reasoning, true, false), 'text/html').querySelector('.work-disclosure__status')?.textContent).toBe('Thinking')
 
     const narrative = replayApexEvents(reasoning, [
       { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Final answer.' } },
     ])
-    const document = new DOMParser().parseFromString(render(narrative, false, false), 'text/html')
-    expect(document.querySelector('.work-disclosure__status.sr-only')?.textContent).toBe('Writing reply')
+    const document = new DOMParser().parseFromString(render(narrative, true, false), 'text/html')
+    expect(document.querySelector('.work-disclosure__status:not(.sr-only)')?.textContent).toBe('Writing reply')
   })
 
   it('keeps external active work readable until the whole agent turn is done', () => {
@@ -956,7 +955,7 @@ describe('transcript rendering', () => {
       ],
     }])
 
-    expect([...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('.work-group__label')].map(element => element.textContent)).toContain('Running read_file: src/App.tsx')
+    expect([...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('.work-group__label')].map(element => element.textContent)).toContain('read_file: src/App.tsx')
     expect(html).not.toContain('activity-line--tool')
     expect(html).not.toContain('Detailed child-agent response.')
     expect(html).not.toContain('message--agent')
@@ -1084,7 +1083,7 @@ describe('transcript rendering', () => {
     expect(replyHtml).not.toContain('harness-mark--apex')
   })
 
-  it('anchors the live thinking/working status indicator below active timeline items', () => {
+  it('anchors the live status outside the scrolling transcript', () => {
     const html = render([{
       id: 'running-bottom-status',
       role: 'assistant',
@@ -1098,10 +1097,11 @@ describe('transcript rendering', () => {
       ],
     }], true)
 
-    const timelineEnd = html.indexOf('Thought, read 1 file')
-    const statusStart = html.indexOf('work-disclosure__status')
-    expect(timelineEnd).toBeGreaterThan(-1)
-    expect(statusStart).toBeGreaterThan(timelineEnd)
+    const document = new DOMParser().parseFromString(html, 'text/html')
+    const scroller = document.querySelector('.transcript')!
+    expect(scroller.textContent).toContain('Thought, read 1 file')
+    expect(scroller.querySelector('.work-disclosure__status')).toBeNull()
+    expect(scroller.nextElementSibling?.querySelector('[role="status"]')?.textContent).toBe('Thinking')
   })
 
   it('preserves ReasoningPart body DOM node across live-to-settled transition and folds on click', async () => {

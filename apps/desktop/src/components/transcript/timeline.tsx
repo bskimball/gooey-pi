@@ -3,7 +3,6 @@ import * as stylex from '@stylexjs/stylex'
 import { shimmer } from 'apex-ui/styles/motion.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
-import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { classifyTool, type ToolKind } from '@/lib/tool-kind'
 import { Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
@@ -523,6 +522,7 @@ export function activeWorkLabel(parts: MessagePart[]): string | undefined {
 }
 
 const workStyles = stylex.create({
+  contents: { display: 'contents' },
   crossfade: { position: 'relative' },
   outgoing: { position: 'absolute', insetInlineStart: 0, pointerEvents: 'none' },
 })
@@ -542,7 +542,7 @@ function CommandPreview({ preview, instant }: { preview: string; instant: boolea
 }
 
 /** Reuse the same verb and tool name when the next command arrives. */
-export function ActiveWorkText({ step, instant }: { step: ActiveWorkStep; instant: boolean }) {
+function ActiveWorkText({ step, instant }: { step: ActiveWorkStep; instant: boolean }) {
   if (!step.tool) return step.label
   return <>
     <span {...stylex.props(instant ? transcriptStyles.activeTool : shimmer.text)}>Running</span> {step.tool}
@@ -554,13 +554,16 @@ export function ActiveWorkText({ step, instant }: { step: ActiveWorkStep; instan
   </>
 }
 
-interface LiveActivity {
+export interface LiveActivity {
   label: string
-  /** The transcript already shows the current operation or streaming reply. */
-  represented?: boolean
   step?: ActiveWorkStep
   waitingFor?: string
 }
+
+// Streaming deltas can update the transcript without changing the footer.
+const writingReply: LiveActivity = { label: 'Writing reply' }
+const compacting: LiveActivity = { label: 'Compacting context' }
+const hiddenTool: LiveActivity = { label: 'Working' }
 
 export function liveTail(parts: MessagePart[]): MessagePart | undefined {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
@@ -571,23 +574,28 @@ export function liveTail(parts: MessagePart[]): MessagePart | undefined {
 }
 
 /** Read the original tail before grouping absorbs wait calls or hides tool rows. */
-export function useLiveActivity(message: TranscriptMessage | undefined, showReasoning: boolean, showTools: boolean): LiveActivity {
+export function useLiveActivity(message: TranscriptMessage | undefined, showTools: boolean) {
   const roster = useContext(SubagentContext)
+  return useMemo(() => liveActivity(message, showTools, roster), [message, showTools, roster])
+}
+
+// No explicit activity means the footer can fall back to Thinking.
+function liveActivity(message: TranscriptMessage | undefined, showTools: boolean, roster: SubagentRoster): LiveActivity | undefined {
   const parts = message?.role === 'assistant' || message?.role === 'system' ? message.parts : []
   const tail = liveTail(parts)
-  if (tail?.type === 'text' && message?.role === 'assistant' && message.streaming) return { label: 'Writing reply', represented: true }
-  if (tail?.type === 'thinking') return { label: 'Thinking', represented: showReasoning && Boolean(tail.text.trim()) }
-  if (tail?.type === 'compaction' && tail.status === 'running') return { label: 'Compacting context', represented: true }
+  if (tail?.type === 'text' && message?.role === 'assistant' && message.streaming) return writingReply
+  if (tail?.type === 'thinking') return undefined
+  if (tail?.type === 'compaction' && tail.status === 'running') return compacting
   if (tail?.type === 'toolCall' || tail?.type === 'toolResult') {
     const step = activeWorkStep(parts, roster)
     if (step?.waitingFor) return { label: step.label, waitingFor: step.waitingFor }
     if (step) {
       const visibleQuestion = step.kind === 'question' && tail.type === 'toolCall' && !tail.title && askUserExchange(tail)
-      return showTools || visibleQuestion ? { label: step.label, step, represented: true } : { label: 'Working' }
+      return showTools || visibleQuestion ? { label: step.label, step } : hiddenTool
     }
   }
   const waitingFor = liveSubagentTarget(parts, roster)
-  return waitingFor ? { label: `Waiting for ${waitingFor}`, waitingFor } : { label: 'Thinking' }
+  return waitingFor ? { label: `Waiting for ${waitingFor}`, waitingFor } : undefined
 }
 
 export function LiveActivityText({ activity, instant }: { activity: LiveActivity; instant: boolean }) {
@@ -600,26 +608,12 @@ export function LiveActivityText({ activity, instant }: { activity: LiveActivity
   </MorphInline>
 }
 
-export function LiveWorkStatus({ message, showReasoning, showTools }: { message?: TranscriptMessage; showReasoning: boolean; showTools: boolean }) {
-  const activity = useLiveActivity(message, showReasoning, showTools)
-  const instant = useInstantMotion()
-  if (activity.represented) {
-    return <div className={`work-disclosure__status sr-only ${stylex.props(baseStyles.srOnly).className ?? ''}`} role="status">
-      <span className={activity.step ? 'work-disclosure__activity' : 'work-disclosure__verb'} title={activity.step?.label}>{activity.label}</span>
-    </div>
-  }
-  return <div role="status" className={`work-disclosure__status ${stylex.props(transcriptStyles.workGroup).className ?? ''}`}>
-    <span className={`work-disclosure__verb ${stylex.props(transcriptStyles.workGroupLabel, transcriptStyles.thinkingLabel, workStyles.crossfade).className ?? ''}`} title={activity.label}>
-      <LiveActivityText activity={activity} instant={instant} />
-    </span>
-  </div>
-}
-
-export function WorkDisclosure({ message, showReasoning, showTools, children }: { message: TranscriptMessage; showReasoning: boolean; showTools: boolean; children?: ReactNode }) {
-  return <section className={`work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ""}`} aria-label="Agent work activity">
-    <div className={`work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ""}`}>
+/** Keep the same descendants when live work settles, including any expanded history. */
+export function WorkDisclosure({ running, children }: { running: boolean; children: ReactNode }) {
+  const contents = stylex.props(workStyles.contents).className
+  return <section className={running ? `work-disclosure is-running ${stylex.props(transcriptStyles.workDisclosure, transcriptStyles.workDisclosureIsRunning).className ?? ''}` : contents} aria-label={running ? 'Agent work activity' : undefined}>
+    <div className={running ? `work-disclosure__live ${stylex.props(transcriptStyles.workDisclosureLive).className ?? ''}` : contents}>
       {children}
-      <LiveWorkStatus message={message} showReasoning={showReasoning} showTools={showTools} />
     </div>
   </section>
 }

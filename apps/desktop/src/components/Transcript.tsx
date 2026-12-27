@@ -23,7 +23,6 @@ import { createAssistantTurnCoalescer } from './transcript/grouping'
 import { createSessionSummarySelector } from './inspector/session-summary'
 import { SubagentContext } from './transcript/subagent-lane'
 import { LatestOutput } from './transcript/LatestOutput'
-import { LiveWorkStatus } from './transcript/timeline'
 import { PromptShortcutDialog } from './PromptShortcutDialog'
 import { TranscriptHeader } from './TranscriptHeader'
 import { TurnNavigator } from './transcript/turn-navigator'
@@ -135,7 +134,12 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
   return <PromptShortcutDialog projectPath={projectPath} shortcuts={promptShortcuts} onUpdate={onUpdatePromptShortcuts}>
     <BrowserReferenceContext.Provider value={onRevealBrowserReference}><WorkspaceImageContext.Provider value={cwd}><SubagentContext.Provider value={subagentContext}>
     {sessionActions && !hidden ? <TranscriptHeader scrollRef={scrollRef} active={active} loading={loading}>{sessionActions}</TranscriptHeader> : null}
-    <div ref={scrollRef} className={[[`${transcriptClasses} `].filter(Boolean).join(' '), stylex.props(baseStyles.scrollArea, transcriptStyles.transcript, queuedMessageCount > 0 && transcriptStyles.transcriptHasQueuedMessages, showPinnedChanges && git.files.length > 0 && transcriptStyles.transcriptHasPinnedChanges, hidden && styles.hidden, [responsiveStyles.transcript, responsiveLayoutStyles.transcript]).className].filter(Boolean).join(" ")} aria-busy={loading} onScroll={updatePinnedState}>
+    <div ref={scrollRef} className={[transcriptClasses, stylex.props(
+      baseStyles.scrollArea, transcriptStyles.transcript,
+      queuedMessageCount > 0 && transcriptStyles.transcriptHasQueuedMessages,
+      showPinnedChanges && git.files.length > 0 && transcriptStyles.transcriptHasPinnedChanges,
+      hidden && styles.hidden, responsiveStyles.transcript, responsiveLayoutStyles.transcript,
+    ).className].filter(Boolean).join(' ')} aria-busy={loading} onScroll={updatePinnedState}>
       <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} role="status" aria-live="polite">{announcement}</div>
       <div className={`transcript__inner ${stylex.props(workbenchStyles.transcriptInner, transcriptStyles.transcriptInner, responsiveStyles.transcriptInner).className ?? ""}`}>
         {loading ? <div className={`transcript-loading ${stylex.props(transcriptStyles.transcriptLoading).className ?? ""}`}><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={16} /> Loading session…</div> : null}
@@ -182,12 +186,19 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
             turnFailed={!turnRunning && turnFailed}
           />
         })}
-        {!loading && active && !activeAssistantId ? <LiveWorkStatus message={visibleMessages.at(-1)} showReasoning={showReasoning} showTools={showTools} /> : null}
         <div />
       </div>
     </div>
-    {!hidden && !loading && !isPinned && visibleMessages.length > 0 ? (
-      <LatestOutput live={live} newOutput={newOutput} latest={visibleMessages.at(-1)} showTools={showTools} showReasoning={showReasoning} onJump={scrollToBottom} />
+    {!hidden && !loading ? (
+      <LatestOutput
+        active={active}
+        turnId={visibleMessages[lastUserMessageIndex]?.id}
+        showJump={!isPinned && visibleMessages.length > 0}
+        newOutput={newOutput}
+        latest={visibleMessages.at(-1)}
+        showTools={showTools}
+        onJump={scrollToBottom}
+      />
     ) : null}
     {!hidden && !loading ? <TurnMinimap messages={groupedMessages} hiddenCount={hiddenCount} pinned={isPinned} live={live} scrollRef={scrollRef} onRevealOlder={showEarlier} /> : null}
     {!hidden && !loading && !sessionActions && !externalScrollRef ? <TurnNavigator scrollRef={scrollRef} active={active} /> : null}

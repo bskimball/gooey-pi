@@ -1,5 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 
+export const latestOutputMarker = stylex.defineMarker()
+
 const workRailBeaconAnimation = stylex.keyframes({ "0%": { "opacity": 0.55 }, "100%": { "opacity": 0.55 }, "50%": { "opacity": 1 } })
 
 const disclosureInAnimation = stylex.keyframes({ "from": { "opacity": 0, "transform": "translateY(-3px)" } })
@@ -22,10 +24,11 @@ export const styles = stylex.create({
     "scrollbarGutter": "stable both-edges",
     "paddingTop": "44px",
     "paddingRight": 0,
-    "paddingBottom": "40px",
+    // Keep the smaller gap until the footer actually leaves, including its exit animation.
+    paddingBottom: { default: 40, [stylex.when.siblingAfter(':not(:empty)', latestOutputMarker)]: 12 },
     "paddingLeft": 0,
   },
-  "transcriptHasQueuedMessages": { "paddingBottom": "44px" },
+  transcriptHasQueuedMessages: { paddingBottom: { default: 44, [stylex.when.siblingAfter(':not(:empty)', latestOutputMarker)]: 16 } },
   "transcriptHasPinnedChanges": { "paddingBottom": "96px" },
   "transcriptChangesPin": { "zIndex": 9, "bottom": "137px" },
   "transcriptInner": { "minHeight": "100%", "paddingTop": 0, "paddingRight": { "default": "38px", "@media (max-width: 720px)": "32px" }, "paddingBottom": 0, "paddingLeft": { "default": "38px", "@media (max-width: 720px)": "32px" } },
