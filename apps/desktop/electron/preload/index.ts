@@ -132,15 +132,6 @@ const api: ApexApi = {
 			return webUtils.getPathForFile(file);
 		},
 	},
-	boards: {
-		list: (filter) => invoke("boards:list", filter),
-		get: (id) => invoke("boards:get", id),
-		ensure: (input) => invoke("boards:ensure", input),
-		post: (input) => invoke("boards:post", input),
-		update: (input) => invoke("boards:update", input),
-		removeItem: (id) => invoke("boards:remove-item", id),
-		onChanged: (callback) => subscribeSignal("boards:changed", callback),
-	},
 	handoffs: {
 		destinations: (source) => invoke("handoffs:destinations", source),
 		list: () => invoke("handoffs:list"),

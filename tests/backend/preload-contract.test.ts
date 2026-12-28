@@ -100,12 +100,6 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   ['specialists', 'cancelNativeTask', 'specialists:cancel-native-task', [{ taskId: 'ntask_1', parentSessionFile: 'native://codex/1' }]],
   ['specialists', 'refreshNativeTask', 'specialists:refresh-native-task', [{ taskId: 'ntask_1', parentSessionFile: 'native://codex/1' }]],
   ['specialists', 'retryNativeTask', 'specialists:retry-native-task', [{ taskId: 'ntask_1', parentSessionFile: 'native://codex/1', modelOverride: 'codex/model' }]],
-  ['boards', 'list', 'boards:list', [{ scope: 'global' }]],
-  ['boards', 'get', 'boards:get', ['board']],
-  ['boards', 'ensure', 'boards:ensure', [{ scope: 'session', scopeKey: 'thread' }]],
-  ['boards', 'post', 'boards:post', [{ boardId: 'board', kind: 'task', title: 'Review' }]],
-  ['boards', 'update', 'boards:update', [{ itemId: 'item', status: 'done' }]],
-  ['boards', 'removeItem', 'boards:remove-item', ['item']],
   ['specialists', 'list', 'specialists:list', ['/session.jsonl']],
   ['specialists', 'track', 'specialists:track', [['/a.jsonl', '/b.jsonl']]],
   ['specialists', 'watchWorkers', 'specialists:watch-workers', [['/worker.jsonl']]],
@@ -307,17 +301,6 @@ describe('preload bridge contract', () => {
     const api = electronMocks.api as BridgeApi
     api.terminal[method](...args)
     expect(electronMocks.ipcRenderer.send).toHaveBeenCalledWith(channel, ...args)
-  })
-
-  it('subscribes to board changes without exposing the IPC event', () => {
-    const callback = vi.fn()
-    const unsubscribe = (electronMocks.api as BridgeApi).boards.onChanged(callback) as () => void
-    const listener = electronMocks.ipcRenderer.on.mock.calls.at(-1)?.[1] as () => void
-    expect(electronMocks.ipcRenderer.on).toHaveBeenLastCalledWith('boards:changed', listener)
-    listener()
-    expect(callback).toHaveBeenCalledWith()
-    unsubscribe()
-    expect(electronMocks.ipcRenderer.removeListener).toHaveBeenCalledWith('boards:changed', listener)
   })
 
   it.each(SUBSCRIPTION_CASES)('validates and filters %s.%s payloads', (domain, method, channel) => {

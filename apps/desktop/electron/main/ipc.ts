@@ -1,5 +1,4 @@
 import { check1Password, deleteEphemeral, dispatchAgentCommand, redactAgentPayload, redactKnownSecrets, resolveOpReference, storeEphemeral } from "./secrets";
-import type { TaskBoards } from "./task-boards";
 import * as S from "effect/Schema";
 import { prepareInspectorWindow } from "./inspector-window";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -116,7 +115,6 @@ interface Services {
 	coordinator: ActivityCoordinatorService;
 	watches?: SessionWatchService;
 	isShutdownStarted?: () => boolean;
-	boards: TaskBoards;
 	handoffs: HandoffService;
 	terminals: TerminalService;
 	backgroundJobs: Pick<BackgroundJobBridge, "list" | "stopJob" | "dismissJob">;
@@ -796,29 +794,6 @@ export function registerIpc(
 			services.coordinator.followUp(path, outgoing.message, intent),
 		);
 	});
-	const boardScope = S.Literals(["session", "project", "global"]);
-	const boardKey = trimmedNonEmpty(4096);
-	const boardId = trimmedNonEmpty(128);
-	const boardBody = S.optional(S.String.check(S.isMaxLength(8000)));
-	const decodeBoardId = S.decodeUnknownSync(boardId);
-	handle("boards:list", (_event, filter) => services.boards.listBoards(S.decodeUnknownSync(
-		S.UndefinedOr(S.Struct({ scope: S.optional(boardScope), scopeKey: S.optional(boardKey) })),
-	)(filter)));
-	handle("boards:get", (_event, id) => services.boards.getBoard(decodeBoardId(id)));
-	handle("boards:ensure", (_event, input) => {
-		const { scope, scopeKey, name } = S.decodeUnknownSync(S.Struct({
-			scope: boardScope, scopeKey: boardKey, name: S.optional(trimmedNonEmpty(40)),
-		}))(input);
-		return services.boards.ensureBoard(scope, scopeKey, name);
-	});
-	handle("boards:post", (_event, input) => services.boards.postItem(S.decodeUnknownSync(S.Struct({
-		boardId, kind: S.Literals(["task", "note"]), title: trimmedNonEmpty(240), body: boardBody,
-	}))(input)));
-	handle("boards:update", (_event, input) => services.boards.updateItemStatus(S.decodeUnknownSync(S.Struct({
-		itemId: boardId, status: S.Literals(["open", "done", "blocked"]), body: boardBody,
-	}))(input)));
-	handle("boards:remove-item", (_event, id) => services.boards.removeItem(decodeBoardId(id)));
-
 	handle("handoffs:list", () => services.handoffs.list());
 	handle("handoffs:destinations", (_event, source) => services.handoffs.destinations(source));
 	handle("handoffs:send", (event, source, draft, proposal) => services.handoffs.send(source, draft, proposal, () => verify(event)));
@@ -1551,7 +1526,6 @@ export function registerIpc(
 				&& isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)) contents.send(channel, payload);
 		}
 	};
-	const unsubscribeBoards = services.boards?.onChanged(() => forwardRendererEvent("boards:changed", undefined));
 	const unsubscribeEditor = services.editorBridge?.onStateChanged((state) => forwardRendererEvent("editor-bridge:state", state));
 	const unsubscribeWatches = services.watches?.onChanged((rows) => forwardRendererEvent("coordinator:watches:changed", rows));
 	const unsubscribeAlerts = services.watches?.onAlert((alert) => forwardRendererEvent("coordinator:alert", alert));
@@ -1667,7 +1641,6 @@ export function registerIpc(
 			unsubscribeEditor?.();
 			unsubscribeWatches?.();
 			unsubscribeAlerts?.();
-			unsubscribeBoards?.();
 			unsubscribeHandoffs?.();
 			unsubscribeQuotaChanges?.();
 			specialists.dispose();

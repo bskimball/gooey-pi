@@ -1,5 +1,3 @@
-import { BoardError, type TaskBoards } from '../task-boards'
-import { boardTools, delegatingBoard, type BoardParent } from './board-tools'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -20,7 +18,6 @@ import { compactJsonText, isNativeSessionFile, type NativeSessionRecord } from '
 type BrowserAction = (sessionKey: string, params: Record<string, unknown>) => unknown
 
 export interface NativeMcpServices {
-  boards?: TaskBoards
   editor?: {
     context(cwd: string): Promise<unknown>
     read(cwd: string, params: Record<string, unknown>): Promise<unknown>
@@ -63,7 +60,7 @@ export interface NativeMcpServices {
   }
 }
 
-export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { boardParent?: BoardParent; role?: string; sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
+export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
 type TenantScope = NativeMcpTenant
 const DEFAULT_WAIT_SEC = 300
 // Antigravity's MCP client aborts after 3 minutes. Keep delegation waits short even on longer-lived clients.
@@ -142,7 +139,7 @@ type ToolAnnotations = { readOnlyHint: boolean; destructiveHint: boolean; openWo
 const READ_ONLY: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
 const SAFE_ACTION: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
 
-export function tool<S extends Schema.ConstraintDecoder<unknown>>(
+function tool<S extends Schema.ConstraintDecoder<unknown>>(
   name: string,
   description: string,
   schema: S,
@@ -238,11 +235,10 @@ function collaborationTools(call: Collaborate) {
   ]
 }
 
-function desktopTools({ boards, git, editor, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
+function desktopTools({ git, editor, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
   const { cwd } = scope
   const child = scope.isChild || scope.isSubagent
   const tools = []
-  if (boards) tools.push(...boardTools(boards, scope, tool, MAX_TEXT))
   if (editor) {
     tools.push(tool('apex_editor_context', 'Read the active VS Code file, cursor, selection, open tabs and workspace folders for this project.',
       noArgs, () => editor.context(cwd), READ_ONLY))
@@ -261,8 +257,7 @@ function desktopTools({ boards, git, editor, browser, design, terminals, desktop
     tools.push(tool('apex_orchestrator_capabilities', 'List live providers and models for delegation.', noArgs, () => orchestrator.capabilities(), READ_ONLY))
     tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise Title-Cased task role like Auth Diff Review, IPC Audit, Codebase Scout, or Test Builder (never "Sub-Agent").`, delegationArgs, (input, signal) => {
       if (!isNativeSessionFile(scope.threadFile)) throw new NativeToolError('Parent thread is not bound yet.')
-      return delegatingBoard.run({ sessionKey: scope.threadFile, cwd, role: input.role }, () =>
-        orchestrator.delegate(scope, { ...input, timeoutSec: boundedWait(input.timeoutSec) }, signal))
+      return orchestrator.delegate(scope, { ...input, timeoutSec: boundedWait(input.timeoutSec) }, signal)
     }, SAFE_ACTION))
     tools.push(tool('apex_task_wait', `Wait for any task. Supply taskId or taskIds. Returns after at most ${maxWaitSec}s; call again for tasks in stillRunning.`, waitArgs, (args, signal) =>
       orchestrator.wait(args.taskId ? [args.taskId] : [...(args.taskIds ?? [])], boundedWait(args.timeoutSec), scope, signal), READ_ONLY))
@@ -532,7 +527,7 @@ function toolErrorMessage(name: string, error: unknown): string {
     const message = error.message
     if (collaborationErrors.has(message)) return message.slice(0, 300)
     if (error instanceof TypeError && (collaborationValidationErrors.has(message) || collaborationStringError.test(message))) return message.slice(0, 300)
-  } else if (error instanceof NativeToolError || error instanceof BoardError) return error.message
+  } else if (error instanceof NativeToolError) return error.message
   if (name.startsWith('apex_editor_') && error instanceof Error) {
     if (editorErrors.has(error.message)) return error.message
     if (error.message.startsWith('No connected VS Code window matches this project.'))

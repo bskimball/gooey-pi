@@ -40,7 +40,6 @@ import { engineStatus, probeExecutable, type EngineDriverHost, type NativeEngine
 import { EditorAutocompleteService, type EditorAutocompleteOptions } from './editor-autocomplete'
 import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, stripNativeRouting, threadHistoryPage, trackTurn } from './continuity'
 import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry, type NativeBundledSkillPromptEntry } from './orchestration'
-import { delegatingBoard, type BoardParent } from './board-tools'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, type RelayGitReader } from './relay'
 import { buildCoordinatorInstructions } from '../collaboration/coordinator'
@@ -78,7 +77,6 @@ const NativeStartSchema = S.Struct({
 })
 
 export type NativeStartOptions = typeof NativeStartSchema.Type
-type AuthorizedStart = NativeStartOptions & { boardParent?: BoardParent }
 
 export interface NativeHarnessManagerOptions {
   editorAutocomplete?: Omit<EditorAutocompleteOptions, 'authorizeCwd' | 'appVersion'>
@@ -129,7 +127,6 @@ export class NativeHarnessManager {
   private readonly authorizeCwd: (cwd: string) => Promise<string>
   private readonly git?: RelayGitReader
   private readonly mcpHub?: NativeMcpServices['mcpHub']
-  private readonly boards: NativeMcpServices['boards']
   private readonly mcpBridge: ApexNativeMcpBridge
   private readonly delegation: NativeDelegationRegistry
   private readonly childFiles = new Set<string>()
@@ -140,7 +137,7 @@ export class NativeHarnessManager {
     engine: NativeExternalEngineId
     backendSessionId: string
     backendId: string
-    options: AuthorizedStart
+    options: NativeStartOptions
     coordinator?: CoordinatorContext
     anchorEngine: NativeExternalEngineId
     anchorId: string
@@ -180,12 +177,11 @@ export class NativeHarnessManager {
   constructor(options: NativeHarnessManagerOptions) {
     this.authorizeCwd = options.authorizeCwd
     this.git = options.git
-    this.boards = options.mcpServices?.boards
     this.mcpHub = options.mcpServices?.mcpHub
     this.delegation = new NativeDelegationRegistry({
       getCapabilities: async () => nativeCapabilities(await this.nativeCatalog(new Set(), new Set())),
       // Only the registry supplies this path: the authorized tenant cwd or its new detached checkout.
-      startChild: (child) => this.startAuthorized({ ...child, isSubagent: true, boardParent: delegatingBoard.getStore() }),
+      startChild: (child) => this.startAuthorized({ ...child, isSubagent: true }),
       sendCommand: (id, command) => this.command(id, command),
       sendPrompt: (id, message) => this.command(id, { type: 'prompt', message }),
       stopChild: async (id) => { await this.stop(id) },
@@ -268,23 +264,8 @@ export class NativeHarnessManager {
     return this.delegation.stop(taskId, parent)
   }
 
-  private withParentBoard<T>(taskId: string, sessionKey: string | undefined, launch: () => T): T {
-    if (!this.boards || !sessionKey) return launch()
-    const cwd = this.getForSession(sessionKey)?.cwd ?? this.sessionStore.getByFilePath(sessionKey)?.cwd
-    if (!cwd) return launch()
-    let role: string | undefined
-    try {
-      role = this.delegation.status(taskId).role
-    } catch {
-      // Preserve the registry's own unknown-task response for retry and messaging.
-      return launch()
-    }
-    return delegatingBoard.run({ sessionKey, cwd, role }, launch)
-  }
-
-  async retryDelegatedTask(request: NativeRetryRequest) {
-    return this.withParentBoard(request.taskId, request.parentSessionFile, () =>
-      this.delegation.retry(request, this.getForSession(request.parentSessionFile)))
+  retryDelegatedTask(request: NativeRetryRequest) {
+    return this.delegation.retry(request, this.getForSession(request.parentSessionFile))
   }
 
   refreshDelegatedTask(taskId: string, parent: string) {
@@ -292,7 +273,7 @@ export class NativeHarnessManager {
   }
 
   async messageDelegatedTask(taskId: string, message: string, scope?: { parentThreadFile?: string; childThreadFile?: string; permissionMode?: 'full' | 'supervised' }): Promise<{ ok: boolean; status: string; error?: string }> {
-    return this.withParentBoard(taskId, scope?.parentThreadFile, () => this.delegation.sendMessage(taskId, message, scope))
+    return this.delegation.sendMessage(taskId, message, scope)
   }
 
   pruneOrphanedWorktrees(maxAgeMs?: number): Promise<{ removed: string[]; skipped: number }> {
@@ -755,7 +736,7 @@ export class NativeHarnessManager {
     finally { if (this.threadMutations.get(file) === current) this.threadMutations.delete(file) }
   }
 
-  private startAuthorized(options: AuthorizedStart, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
+  private startAuthorized(options: NativeStartOptions, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
     const { cwd, engine } = options
     const sessionId = options.sessionId ?? (!options.threadFile && options.resume ? this.sessionStore.getLatest(engine, cwd)?.nativeSessionId : undefined)
     const file = options.threadFile ?? (sessionId && toNativeSessionFile(engine, sessionId))
@@ -763,7 +744,7 @@ export class NativeHarnessManager {
     return file ? this.withThreadMutation(file, start) : start()
   }
 
-  private async launchAuthorized(options: AuthorizedStart, requestedFile?: string, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
+  private async launchAuthorized(options: NativeStartOptions, requestedFile?: string, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
     const { cwd, engine, parentRuntimeId } = options
     const driver = this.driver(engine)
     const previous = replacing && this.projections.get(replacing.runtimeId)
@@ -799,8 +780,7 @@ export class NativeHarnessManager {
     const thinking = options.thinking ?? persisted?.thinking
 
     await this.mcpBridge.start()
-    const { boardParent } = options
-    const tenant = this.mcpBridge.registerTenant({ cwd, engine, boardParent, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
+    const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
     const mcpServers = this.mcpHub?.listPromptServers?.(cwd, nativeEngineDescriptor(engine).nativeComputerUse ? 'unknown' : undefined)
     const bundledSkills = this.resolveBundledSkills ? await this.resolveBundledSkills(cwd) : undefined
     const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers, bundledSkills })
@@ -852,14 +832,7 @@ export class NativeHarnessManager {
       }
       this.mcpBridge.bindTenantRuntime(tenant.tenantKey, runtime.runtimeId, runtime.sessionFile)
       this.tenantReleases.get(runtime.runtimeId)?.()
-      this.tenantReleases.set(runtime.runtimeId, () => {
-        tenant.release()
-        try {
-          this.boards?.releaseClaimsForRuntime(runtime.runtimeId)
-        } catch (error) {
-          console.warn('Could not release task claims', error)
-        }
-      })
+      this.tenantReleases.set(runtime.runtimeId, tenant.release)
       if (runtime.sessionId && runtime.sessionFile) {
         const backendSessionId = runtime.sessionId
         const anchorEngine = anchor?.engine ?? engine

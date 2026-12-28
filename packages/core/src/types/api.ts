@@ -1539,43 +1539,7 @@ export interface EditorBridgeAskEvent {
 
 export interface SecretAttachment { id: string; label: string }
 
-export type BoardScope = 'session' | 'project' | 'global'
-export interface BoardFilter { scope?: BoardScope; scopeKey?: string }
-export interface TaskBoard {
-  id: string
-  scope: BoardScope
-  scopeKey: string
-  name: string
-  createdAt: string
-  updatedAt: string
-}
-export interface BoardItem {
-  id: string
-  boardId: string
-  kind: 'task' | 'note'
-  title: string
-  body: string
-  status: 'open' | 'claimed' | 'done' | 'blocked'
-  claimedByRuntime: string | null
-  claimedByRole: string | null
-  createdBy: string
-  createdAt: string
-  updatedAt: string
-}
-export type BoardSnapshot = { board: TaskBoard; items: BoardItem[] }
-export type BoardPost = Pick<BoardItem, 'boardId' | 'kind' | 'title'> & { body?: string }
-export type BoardUpdate = { itemId: string; status: Exclude<BoardItem['status'], 'claimed'>; body?: string }
-
 export interface ApexApi {
-  boards: {
-    list(filter?: BoardFilter): Promise<TaskBoard[]>
-    get(boardId: string): Promise<BoardSnapshot>
-    ensure(input: Required<BoardFilter> & { name?: string }): Promise<TaskBoard>
-    post(input: BoardPost): Promise<BoardItem>
-    update(input: BoardUpdate): Promise<BoardItem>
-    removeItem(itemId: string): Promise<void>
-    onChanged(callback: () => void): () => void
-  }
   secrets: {
     check1Password(): Promise<boolean>
     storeEphemeral(label: string, value: string): Promise<SecretAttachment & { preview: string }>
