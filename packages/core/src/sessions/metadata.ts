@@ -157,9 +157,17 @@ function metadataFromAccumulator(state: MetadataAccumulator, filePath: string, f
   }
 }
 
+/**
+ * Windows advances file times in ticks of up to about 16 ms, so a same-size rewrite within one tick
+ * leaves the stat unchanged. A file read this soon after its last write must be read again.
+ */
+const MTIME_SETTLE_MS = 50
+
 interface IncrementalMetadataState<Accumulator> {
   size: number
   mtimeMs: number
+  /** When the read began. */
+  readAt: number
   /** Raw bytes of the current unterminated final line, resumed on the next append. */
   pending: Buffer
   /** Last raw bytes of the parsed range, re-read and compared before resuming. */
@@ -282,6 +290,7 @@ export function createIncrementalMetadataReader<Accumulator extends object>(
     const state: IncrementalMetadataState<Accumulator> = {
       size: 0,
       mtimeMs: fileStat.mtimeMs,
+      readAt: Date.now(),
       pending: Buffer.alloc(0),
       tail: Buffer.alloc(0),
       accumulator: parser.createAccumulator(filePath, fileStat),
@@ -304,7 +313,7 @@ export function createIncrementalMetadataReader<Accumulator extends object>(
       throw new Error('Session file is too large')
     }
     const state = states.get(filePath)
-    if (state && fileStat.size === state.size && fileStat.mtimeMs === state.mtimeMs) {
+    if (state && fileStat.size === state.size && fileStat.mtimeMs === state.mtimeMs && state.readAt - state.mtimeMs > MTIME_SETTLE_MS) {
       remember(filePath, state)
       return snapshotState(parser, state, filePath, fileStat.mtime.toISOString())
     }
@@ -315,6 +324,7 @@ export function createIncrementalMetadataReader<Accumulator extends object>(
         const resumed: IncrementalMetadataState<Accumulator> = {
           size: state.size,
           mtimeMs: fileStat.mtimeMs,
+          readAt: Date.now(),
           pending: state.pending,
           tail: state.tail,
           accumulator: { ...state.accumulator },

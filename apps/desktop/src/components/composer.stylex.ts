@@ -36,6 +36,17 @@ export const styles = stylex.create({
     borderRadius: 4,
     backgroundImage: 'linear-gradient(90deg, transparent, var(--apex), transparent)',
   },
+  busyReflection: {
+    filter: 'drop-shadow(0 0 3px color-mix(in srgb, var(--apex) 55%, transparent))',
+  },
+  // Keep the activity shimmer's sweep and reduced-motion rule, but paint it over the steady edge.
+  busyGlint: {
+    display: 'block',
+    height: '100%',
+    backgroundClip: 'border-box',
+    backgroundImage: 'linear-gradient(90deg, transparent 35%, var(--apex) 44%, color-mix(in srgb, var(--apex) 30%, var(--text)) 49%, var(--apex) 54%, transparent 63%)',
+    maskImage: 'linear-gradient(90deg, transparent, black 12%, black 88%, transparent)',
+  },
   dropFeedback: {
     position: 'absolute',
     zIndex: 80,

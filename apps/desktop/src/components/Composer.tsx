@@ -1145,7 +1145,7 @@ export const Composer = memo(function Composer({
 				className={`composer ${stylex.props(composerMarker, styles.composer, showUtilities && styles.withUtilities, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
 				{...imageAttachments.dragHandlers}
 			>
-				{busy || admitting ? <ComposerBusyIndicator /> : null}
+				<ComposerBusyIndicator busy={busy} admitting={admitting} instant={instant} />
 				<AnimatePresence initial={false}>
 					{imageAttachments.dragging ? (
 						<motion.div

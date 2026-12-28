@@ -254,6 +254,27 @@ describe('incremental session metadata reads', () => {
     expect(statSync(file).size).toBeGreaterThan(METADATA_VERIFY_TAIL_BYTES)
   }
 
+  it('rereads a same-size file whose last write shares a clock tick with the previous read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'apex-incremental-')); dirs.push(dir)
+    const file = join(dir, 'same-tick.jsonl')
+    const { reader, opens } = trackedReader()
+    const write = (id: string, time: Date) => { writeSession(file, '/project', id); utimesSync(file, time, time) }
+
+    const justNow = new Date()
+    write('tick-v0', justNow)
+    expect((await reader(file)).id).toBe('tick-v0')
+    write('tick-v1', justNow)
+    expect((await reader(file)).id).toBe('tick-v1')
+
+    // Once the write is older than a tick, an unchanged stat is proof enough.
+    const settled = new Date(Date.now() - 60_000)
+    write('tick-v2', settled)
+    expect((await reader(file)).id).toBe('tick-v2')
+    const reads = opens.length
+    expect((await reader(file)).id).toBe('tick-v2')
+    expect(opens).toHaveLength(reads)
+  })
+
   it('reads only the appended byte range plus the verification tail after the initial parse', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'apex-incremental-')); dirs.push(dir)
     const file = join(dir, 'incremental.jsonl')

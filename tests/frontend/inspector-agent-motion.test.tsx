@@ -63,31 +63,40 @@ it('limits running effects to the tab engine and name and preserves the status a
   expect(logo.className).not.toBe(waitingTone)
 })
 
-it('keeps Overview names and logos steady while showing both the waiting task and its input label', async () => {
-  const { specialists } = extractPiSessionWidgets(messages)
+it('pulses only the running Overview ring and keeps all rings steady with reduced motion', async () => {
+  const { specialists: live } = extractPiSessionWidgets(messages)
+  const specialists = [...live, { ...live[0], id: 'task_3', status: 'done' as const }]
   const onOpen = vi.fn()
   const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
   const render = () => act(async () => root.render(<SummaryAgentsSection specialists={specialists} onOpenSpecialist={onOpen} />))
   await render()
-  expect([...container.querySelectorAll('.summary-agents__count')].map(el => el.textContent)).toEqual(['1 running', '1 waiting'])
+  expect([...container.querySelectorAll('.summary-agents__heading .summary-agents__count')].map(el => el.textContent)).toEqual(['1 running', '1 waiting'])
   const waiting = container.querySelector<HTMLButtonElement>('button.is-waiting')!
   expect(waiting.title).toBe('Waiting for input')
   expect(waiting.textContent).toContain('Confirm export format')
   expect(waiting.textContent).toContain('Needs input')
   expect(container.querySelector('.status-mark')).toBeNull()
   const marks = () => [...container.querySelectorAll('button span[aria-hidden] > svg')].map(svg => svg.parentElement!.className)
-  const rings = () => [...container.querySelectorAll('.summary-agent-list .summary-agent-token')].map(el => el.className)
+  const runningRing = container.querySelector('.summary-agent-token.is-running[data-status="running"]')!
+  const waitingRing = waiting.querySelector('.summary-agent-token.is-waiting[data-status="waiting"]')!
+  const finishedRing = container.querySelector('.summary-agent-token.is-done')!
+  const pulsing = [...runningRing.classList]
+  const warning = waitingRing.className
+  const finished = finishedRing.className
   const tones = marks()
-  const ringStyles = rings()
   expect(new Set(tones).size).toBe(1)
-  expect(new Set(ringStyles).size).toBe(2)
-  const name = container.querySelector('.is-running strong')!
-  const nameStyle = name.className
+  const names = () => [...container.querySelectorAll('.summary-agent-list strong')].map(el => el.className)
+  const steadyNames = names()
   instant.mockReturnValue(true)
   await render()
   expect(marks()).toEqual(tones)
-  expect(rings()).toEqual(ringStyles)
-  expect(name.className).toBe(nameStyle)
+  expect(names()).toEqual(steadyNames)
+  expect(pulsing).toEqual(expect.arrayContaining([...runningRing.classList]))
+  expect(pulsing.length).toBeGreaterThan(runningRing.classList.length)
+  expect(waitingRing.className).toBe(warning)
+  expect(finishedRing.className).toBe(finished)
+  expect(waiting.textContent).toContain('Confirm export format')
+  expect(waiting.textContent).toContain('Needs input')
   await act(async () => waiting.click())
   expect(onOpen).toHaveBeenCalledWith('task_2')
 })

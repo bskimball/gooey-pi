@@ -21,6 +21,9 @@ const STACK_HORIZONTAL_PADDING = 8
 const EASE_OUT: Transition['ease'] = [0.23, 1, 0.32, 1]
 const EASE_IN: Transition['ease'] = [0.2, 0, 0, 1]
 const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
+const runningPulse = stylex.keyframes({
+  '50%': { boxShadow: '0 0 5px 2px color-mix(in srgb, var(--apex) 45%, transparent)' },
+})
 const styles = stylex.create({
   failed: { color: 'var(--danger)', fontSize: 'var(--fs-meta)', marginBlock: 6 },
   instantTransition: { transitionProperty: 'none' },
@@ -32,6 +35,12 @@ const styles = stylex.create({
     borderRightColor: 'var(--apex)',
     borderBottomColor: 'var(--apex)',
     borderLeftColor: 'var(--apex)',
+  },
+  liveTokenPulse: {
+    animationName: { default: runningPulse, '@media (prefers-reduced-motion: reduce)': 'none' },
+    animationDuration: '2.4s',
+    animationTimingFunction: 'ease-in-out',
+    animationIterationCount: 'infinite',
   },
   liveTokenWaiting: {
     borderTopColor: 'var(--warning)',
@@ -191,6 +200,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
         className={`summary-agent-token is-${specialist.status} ${stylex.props(
           inspectorStyles.summaryAgentToken,
           specialist.status === 'running' && styles.liveTokenRunning,
+          specialist.status === 'running' && !skipMotion && styles.liveTokenPulse,
           specialist.status === 'waiting' && styles.liveTokenWaiting,
         ).className ?? ''}`}
       >
