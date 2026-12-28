@@ -88,11 +88,10 @@ beforeEach(() => {
 })
 
 describe('macOS background startup', () => {
-  it('recognizes login launches and the explicit flag only on macOS', () => {
+  it('recognizes login launches and the explicit flag on macOS', () => {
     expect(shouldStartInBackground(['/Applications/Apex', '--background'], false, 'darwin')).toBe(true)
     expect(shouldStartInBackground(['/Applications/Apex'], true, 'darwin')).toBe(true)
     expect(shouldStartInBackground(['/Applications/Apex'], false, 'darwin')).toBe(false)
-    expect(shouldStartInBackground(['Apex.exe', '--background'], true, 'win32')).toBe(false)
   })
 
   it('starts normally without a tray or login-item mutation by default in development', () => {
@@ -158,7 +157,7 @@ describe('MacBackgroundController', () => {
     expect(window.hide).not.toHaveBeenCalled()
   })
 
-  it('registers packaged login items and ignores development and other platforms', () => {
+  it('registers packaged login items and skips unchanged values and development', () => {
     const packaged = makeController({ packaged: true })
     packaged.controller.start()
     expect(electron.app.setLoginItemSettings).not.toHaveBeenCalled()

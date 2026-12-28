@@ -15,11 +15,13 @@ export function GeneralSettings({ settings, onUpdate, platform }: SettingsSectio
         <SettingsToggle checked={settings.sidebarOpen} onChange={(sidebarOpen) => { void onUpdate({ sidebarOpen }) }} label="Show project sidebar" description="Keep projects and sessions visible when the app opens." />
         <SettingsToggle checked={settings.inspectorOpen} onChange={(inspectorOpen) => { void onUpdate({ inspectorOpen }) }} label="Open session inspector" description="Show session details beside the conversation." />
       </section>
-      {platform === 'darwin' ? (
+      {platform === 'darwin' || platform === 'win32' || platform === 'linux' ? (
         <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
           <h2>Startup &amp; background</h2>
-          <SettingsToggle checked={settings.keepRunningInBackground} onChange={(keepRunningInBackground) => { void onUpdate({ keepRunningInBackground }) }} label="Keep running after closing the app window" description="Keep scheduled work running from the menu bar until you quit the app." />
-          <SettingsToggle checked={settings.launchAtLogin} onChange={(launchAtLogin) => { void onUpdate({ launchAtLogin }) }} label="Launch at login" description="Start the app in the background when you log in to this Mac." />
+          <SettingsToggle checked={settings.keepRunningInBackground} onChange={(keepRunningInBackground) => { void onUpdate({ keepRunningInBackground }) }} label="Keep running after closing the app window" description={`Keep scheduled work running from the ${platform === 'darwin' ? 'menu bar' : 'system tray'} until you quit the app.`} />
+          {platform !== 'linux' ? (
+            <SettingsToggle checked={settings.launchAtLogin} onChange={(launchAtLogin) => { void onUpdate({ launchAtLogin }) }} label="Launch at login" description={platform === 'darwin' ? 'Start the app in the background when you log in to this Mac.' : 'Start Apex in the system tray when you sign in to Windows.'} />
+          ) : null}
         </section>
       ) : null}
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>

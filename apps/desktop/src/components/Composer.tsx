@@ -18,6 +18,9 @@ import { BrowserSelectionTray } from "./BrowserSelectionTray";
 import { DesignPinTray } from "./DesignPinTray";
 import { handleTypeaheadKey, useComposerTypeahead, type ComposerTypeaheadConfig } from "@/hooks/useComposerTypeahead";
 import { ComposerTypeaheadOverlay } from "./ComposerTypeaheadOverlay";
+import { useComposerSecrets, appendSecrets } from "@/lib/composer-secrets";
+import { ComposerSecrets } from "./SecretInputModal";
+import { useComposerDraft } from "@/hooks/useComposerDraft";
 import { useComposerMenu } from "@/hooks/useComposerMenu";
 import {
 	appendCapabilityRouting,
@@ -40,7 +43,6 @@ import {
 	clearComposerDraft,
 	readComposerDraft,
 	restoreComposerDraft,
-	saveComposerDraft,
 	takeComposerDraft,
 } from "@/lib/composer-draft";
 import { messageActionForKey } from "@/lib/message-shortcuts";
@@ -515,8 +517,11 @@ export const Composer = memo(function Composer({
 	const designPinsRef = useRef(designPins);
 	designPinsRef.current = designPins;
 	const mountedRef = useRef(true);
-	const draftKeyRef = useRef(draftKey);
-	const restoredDraftRef = useRef(false);
+	const secrets = useComposerSecrets(draftKey);
+	const draftKeyRef = useComposerDraft({
+		draftKey, textareaRef, value, model, effort, fast, onModelChange, onEffortChange, onFastChange,
+		replace: text => { setValue(text); setCaret(text.length); },
+	});
 	const lastSentRef = useRef<{ text: string; sentAt: number; draftKey: string } | null>(null);
 	const recallRevision = useRef(0);
 	const [showRecallHint, setShowRecallHint] = useState(false);
@@ -536,35 +541,6 @@ export const Composer = memo(function Composer({
 		[skills],
 	);
 
-	useEffect(() => {
-		if (!draftKey || restoredDraftRef.current) return;
-		restoredDraftRef.current = true;
-		const draft = readComposerDraft(draftKey, true);
-		if (!draft) return;
-		// Match the initial caret state so typing after Back continues the draft instead of prepending.
-		textareaRef.current?.setSelectionRange(draft.text.length, draft.text.length);
-		if (draft.model && draft.model !== model) onModelChange(draft.model);
-		if (draft.effort && draft.effort !== effort)
-			onEffortChange(draft.effort as ApexThinkingLevel);
-		if (draft.fast !== undefined && draft.fast !== fast)
-			onFastChange(draft.fast);
-	}, [
-		draftKey,
-		effort,
-		fast,
-		model,
-		onEffortChange,
-		onFastChange,
-		onModelChange,
-	]);
-
-	useEffect(() => {
-		if (draftKeyRef.current && draftKeyRef.current !== draftKey)
-			clearComposerDraft(draftKeyRef.current, true);
-		draftKeyRef.current = draftKey;
-		if (draftKey)
-			saveComposerDraft(draftKey, { text: value, model, effort, fast }, true);
-	}, [draftKey, effort, fast, model, value]);
 
 	useEffect(() => {
 		setSessionReferenceIds((current) => {
@@ -676,6 +652,7 @@ export const Composer = memo(function Composer({
 				onAccepted: () => { if (!selected && textareaRef.current?.value === value) setDraft(''); },
 			});
 		} : undefined,
+		openSecret: () => { setMenu(null); secrets.setOpen(true); },
 		openSettings: () => {
 			setMenu(null);
 			setSettingsOpen(true);
@@ -786,6 +763,12 @@ export const Composer = memo(function Composer({
 		const hasTerminalSelection = Boolean(currentTerminalContext?.text);
 		const draftValue = valueOverride ?? value;
 		const slash = parseSlashCommand(draftValue);
+		if (slash?.name === "secret") {
+			setDraft("");
+			setMenu(null);
+			secrets.setOpen(true);
+			return;
+		}
 		if (slash && !slash.args) {
 			const shortcut = shortcuts.find(entry => entry.name === slash.name.toLowerCase());
 			if (shortcut) return setDraft(shortcut.prompt);
@@ -808,6 +791,7 @@ export const Composer = memo(function Composer({
 		}
 		const prompt =
 			draftValue.trim() ||
+			(secrets.attachments.length ? "[Attached secrets]" : "") ||
 			(currentImages.length > 0
 				? currentImages.length === 1
 					? "[Attached image]"
@@ -822,7 +806,7 @@ export const Composer = memo(function Composer({
 							? "[Design annotations]"
 							: currentExcerpts.length ? "[Selected context]" : "[Terminal selection]");
 		if (
-			(!draftValue.trim() &&
+			(!draftValue.trim() && !secrets.attachments.length &&
 				currentImages.length === 0 &&
 				currentUnsupportedFiles.length === 0 &&
 				currentAnnotations.length === 0 &&
@@ -871,6 +855,10 @@ export const Composer = memo(function Composer({
 		// Commands take their text verbatim: context blocks would become command arguments.
 		const commandDraft = /^\s*[/!]/.test(draftValue);
 		const bashDraft = /^\s*!/.test(draftValue);
+		if (commandDraft && secrets.attachments.length) {
+			setAttachmentError("Send secrets with a message or remove them before running a command.");
+			return;
+		}
 		if (commandDraft && currentExcerpts.length) {
 			setAttachmentError('Selected context cannot be sent with a command. Remove it or write a message.');
 			return;
@@ -987,7 +975,8 @@ export const Composer = memo(function Composer({
 			promptWithEditorContext,
 			commandDraft || bashDraft || vscode?.excluded ? undefined : vscode?.context,
 		);
-		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: promptWithContext, streamingBehavior: intent === "steer" ? "steer" : "followUp", ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
+		const outgoing = appendSecrets(promptWithContext, secrets.attachments);
+		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: outgoing, streamingBehavior: intent === "steer" ? "steer" : "followUp", ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
 		if (new TextEncoder().encode(frame).byteLength > MAX_IMAGE_PROMPT_BYTES) {
 			setAttachmentError(
 				"This message and its attachments are too large to send. Shorten the message or remove an attachment.",
@@ -1006,8 +995,9 @@ export const Composer = memo(function Composer({
 		setMenu(null);
 		if (sentLocalAnnotationIds.length) setPendingAnnotationIds((ids) => new Set([...ids, ...sentLocalAnnotationIds]));
 		if (sentSharedCaptures.length) setPendingSharedCaptureKeys((keys) => new Set([...keys, ...sentSharedCaptures.map(({ captureKey }) => captureKey)]));
+		secrets.release();
 		try {
-			await onSend(promptWithContext, submittedImages, intent);
+			await onSend(outgoing, submittedImages, intent);
 			if (mountedRef.current && submittedValue.trim() && submittedRevision === recallRevision.current) {
 				lastSentRef.current = { text: submittedValue, sentAt: Date.now(), draftKey: draftKeyRef.current ?? "" };
 			}
@@ -1024,6 +1014,7 @@ export const Composer = memo(function Composer({
 			if (sentDesignPins.length > 0) onClearDesignPins();
 			if (currentExcerpts.length) removeExcerpts?.(currentExcerpts.map((excerpt) => excerpt.id));
 		} catch (error) {
+			if (mountedRef.current && draftKey === draftKeyRef.current) secrets.restore();
 			if (!mountedRef.current && draftKeyRef.current) {
 				restoreComposerDraft(draftKeyRef.current, { text: submittedValue, model, effort, fast }, true);
 			}
@@ -1097,7 +1088,7 @@ export const Composer = memo(function Composer({
 			enterAction={messageEnterAction}
 		/>
 	);
-	const emptyContext = images.length === 0 && unsupportedFiles.length === 0 &&
+	const emptyContext = !secrets.attachments.length && images.length === 0 && unsupportedFiles.length === 0 &&
 		visibleSelections.length === 0 && designPins.length === 0 &&
 		!terminalSelection?.text && excerpts.length === 0;
 	const prediction = value === "" && emptyContext && !menu && !queuedMessages.length &&
@@ -1113,6 +1104,7 @@ export const Composer = memo(function Composer({
 
 	return (
 		<div className={`composer-wrap ${stylex.props(workbenchStyles.composerWrap, workbenchStyles.composerWrapDocked).className ?? ""}`}>
+			<ComposerSecrets secrets={secrets} />
 			<AnimatePresence initial={false}>
 				{queuedMessages.length ? (
 					<ComposerQueue

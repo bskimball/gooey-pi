@@ -27,6 +27,14 @@ await import('../../apps/desktop/electron/preload/index')
 type BridgeApi = Record<string, Record<string, (...args: unknown[]) => unknown>>
 
 const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args: unknown[]]> = [
+  ['secrets', 'check1Password', 'secrets:check-1password', []],
+  ['secrets', 'storeEphemeral', 'secrets:store-ephemeral', ['test', 'value']],
+  ['secrets', 'resolveOpReference', 'secrets:resolve-op-reference', ['op://vault/item/field']],
+  ['secrets', 'deleteEphemeral', 'secrets:delete-ephemeral', ['id']],
+  ['customAcp', 'list', 'custom-acp:list', []],
+  ['customAcp', 'save', 'custom-acp:save', [{ id: 'demo' }]],
+  ['customAcp', 'remove', 'custom-acp:remove', ['demo']],
+  ['customAcp', 'test', 'custom-acp:test', ['demo']],
   ['app', 'getMeta', 'app:get-meta', []],
   ['app', 'refreshHarnesses', 'app:refresh-harnesses', []],
   ['app', 'openExternal', 'app:open-external', ['https://example.com']],

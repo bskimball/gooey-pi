@@ -4,7 +4,7 @@ import * as S from 'effect/Schema'
 import { assign, createActor, setup, waitFor, type ActorRefFrom } from 'xstate'
 import { safeChildEnvironment } from '../process-utils'
 import { integrationHeaders, prepareIntegration, validateIntegration, type IntegrationAuth } from './integrations'
-import { mcpHubRecordKey, redactError, type McpHubServerRecord } from './store'
+import { mcpHubRecordKey, redactError, serverFingerprint, type ToolCatalog, type McpHubServerRecord } from './store'
 
 const MAX_BYTES = 8 * 1024 * 1024
 const TIMEOUT = 30_000
@@ -264,13 +264,23 @@ const connection = setup({
 
 interface Entry {
   actor: ActorRefFrom<typeof connection>
+  fingerprint: string
+  idleTimer?: NodeJS.Timeout
   waiters: number
   client?: McpHubClient
 }
 
 export class McpHubClientPool {
   private readonly servers = new Map<string, Entry>()
-  constructor(private readonly options: { createClient?: (record: McpHubServerRecord) => McpHubClient; auth?: IntegrationAuth } = {}) {}
+  private catalog: ToolCatalog = new Map()
+  private changed?: () => void
+
+  attachCatalog(catalog: ToolCatalog, changed: () => void) {
+    this.catalog = catalog
+    this.changed = changed
+  }
+
+  constructor(private readonly options: { idleTimeoutMs?: number; createClient?: (record: McpHubServerRecord) => McpHubClient; auth?: IntegrationAuth } = {}) {}
 
   async activate(input: McpIntegrationInput, save: (record: Extract<McpHubServerRecord, { transport: 'http' }>) => void) {
     if (!this.options.auth) throw new Error('Secure integration storage unavailable.')
@@ -286,25 +296,32 @@ export class McpHubClientPool {
       void this.disconnect(key).catch(() => {})
       candidate.servers.delete(key)
       this.servers.set(key, entry)
+      this.catalog.set(key, { fingerprint: entry.fingerprint, tools })
       return { record, tools }
     } finally {
       await candidate.closeAll()
     }
   }
 
-  getState(keyOrRecord: string | Pick<McpHubServerRecord, 'id' | 'scope' | 'projectPath'>) {
+  getState(keyOrRecord: string | McpHubServerRecord | Pick<McpHubServerRecord, 'id' | 'scope' | 'projectPath'>) {
     const key = typeof keyOrRecord === 'string' ? keyOrRecord : mcpHubRecordKey(keyOrRecord.id, keyOrRecord.scope, keyOrRecord.projectPath)
-    const snapshot = this.servers.get(key)?.actor.getSnapshot()
+    const fingerprint = typeof keyOrRecord !== 'string' && 'transport' in keyOrRecord ? serverFingerprint(keyOrRecord) : undefined
+    const entry = this.servers.get(key)
+    const snapshot = fingerprint && entry?.fingerprint !== fingerprint ? undefined : entry?.actor.getSnapshot()
+    const cached = this.catalog.get(key)
+    const cachedToolCount = fingerprint && cached?.fingerprint !== fingerprint ? undefined : cached?.tools.length
     const status = snapshot?.matches('failed') ? 'error' : snapshot?.matches('connected') ? 'connected' : 'idle'
-    return { status, toolCount: snapshot?.context.tools.length ?? 0, lastError: snapshot?.context.lastError } as const
+    return { status, cachedToolCount, toolCount: snapshot?.context.tools.length ?? 0, lastError: snapshot?.context.lastError } as const
   }
 
   private fail(entry: Entry, record: McpHubServerRecord, error: unknown) {
     const state = entry.actor.getSnapshot()
     if (!state.matches('connecting') && !state.matches('connected')) return
+    clearTimeout(entry.idleTimer)
     entry.actor.send({ type: 'fail', message: redactError(record, error) })
     const client = entry.client
     entry.client = undefined
+    this.changed?.()
     void Promise.resolve()
       .then(() => client?.close())
       .catch(() => {})
@@ -319,7 +336,10 @@ export class McpHubClientPool {
       entry.client = client
       const discovered = await initialize(client)
       const tools = record.transport === 'http' && record.integration?.readOnly ? discovered.filter((item) => item.annotations?.readOnlyHint !== false) : discovered
+      if (!entry.actor.getSnapshot().matches('connecting')) return
+      this.catalog.set(mcpHubRecordKey(record.id, record.scope, record.projectPath), { fingerprint: entry.fingerprint, tools })
       entry.actor.send({ type: 'ready', tools })
+      this.changed?.()
     } catch (error) {
       fail(error)
     }
@@ -329,15 +349,17 @@ export class McpHubClientPool {
     signal?.throwIfAborted()
     if (!record.enabled) throw new Error('MCP server disabled')
     const key = mcpHubRecordKey(record.id, record.scope, record.projectPath)
+    const fingerprint = serverFingerprint(record)
     let entry = this.servers.get(key)
     const current = entry?.actor.getSnapshot()
-    if (!entry || forceRefresh || (current?.matches('failed') && current.context.retryAt <= Date.now())) {
+    if (!entry || entry.fingerprint !== fingerprint || forceRefresh || (current?.matches('failed') && current.context.retryAt <= Date.now())) {
       const closing = this.disconnect(key)
-      entry = { actor: createActor(connection).start(), waiters: 0 }
+      entry = { fingerprint, actor: createActor(connection).start(), waiters: 0 }
       entry.actor.send({ type: 'connect' })
       this.servers.set(key, entry)
       void this.open(record, entry, closing)
     }
+    clearTimeout(entry.idleTimer)
     entry.waiters++
     try {
       const state = await waitFor(entry.actor, (snapshot) => !snapshot.matches('connecting'), { signal })
@@ -345,19 +367,34 @@ export class McpHubClientPool {
       if (!state.matches('connected')) throw new Error(state.context.lastError ?? 'MCP client disconnected')
       return state.context.tools
     } finally {
-      if (--entry.waiters === 0 && signal?.aborted && entry.actor.getSnapshot().matches('connecting')) await this.disconnect(key)
+      this.release(record, key, entry)
+      if (!entry.waiters && signal?.aborted && entry.actor.getSnapshot().matches('connecting')) await this.disconnect(key)
     }
+  }
+
+  private release(record: McpHubServerRecord, key: string, entry: Entry) {
+    if (--entry.waiters || record.transport !== 'stdio' || !entry.actor.getSnapshot().matches('connected')) return
+    entry.idleTimer = setTimeout(() => {
+      if (entry.waiters || this.servers.get(key) !== entry) return
+      void this.disconnect(key).catch(() => {})
+      this.changed?.()
+    }, this.options.idleTimeoutMs ?? 300_000)
+    entry.idleTimer.unref()
   }
 
   async disconnect(keyOrRecord: string | Pick<McpHubServerRecord, 'id' | 'scope' | 'projectPath'>) {
     const key = typeof keyOrRecord === 'string' ? keyOrRecord : mcpHubRecordKey(keyOrRecord.id, keyOrRecord.scope, keyOrRecord.projectPath)
     const entry = this.servers.get(key)
+    clearTimeout(entry?.idleTimer)
     this.servers.delete(key)
     entry?.actor.send({ type: 'close' })
     await entry?.client?.close()
   }
 
-  listTools(record: McpHubServerRecord, signal?: AbortSignal) {
+  async listTools(record: McpHubServerRecord, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const cached = this.catalog.get(mcpHubRecordKey(record.id, record.scope, record.projectPath))
+    if (record.enabled && cached?.fingerprint === serverFingerprint(record)) return cached.tools
     return this.connect(record, false, signal)
   }
 
@@ -375,6 +412,8 @@ export class McpHubClientPool {
       signal?.throwIfAborted()
       if (!approved || entry !== this.servers.get(key)) throw new Error('GitHub action not approved or connection changed.')
     }
+    clearTimeout(entry.idleTimer)
+    entry.waiters++
     try {
       const response = callResponse(await entry.client.request('tools/call', { name: toolName, arguments: args }, timeoutMs, signal))
       if (response._tag === 'None') throw new Error('Invalid MCP tools/call response')
@@ -382,6 +421,8 @@ export class McpHubClientPool {
     } catch (error) {
       if (!signal?.aborted && !(error instanceof RpcError)) this.fail(entry, record, error)
       throw error
+    } finally {
+      this.release(record, key, entry)
     }
   }
 

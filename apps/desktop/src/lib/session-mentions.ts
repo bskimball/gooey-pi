@@ -1,3 +1,4 @@
+import { isNativeSessionId } from 'apex-core/native-engines'
 import { endsMention } from '@/lib/capability-mentions'
 import { isCurrentProject, sessionProjectName, type SessionProjects } from '@/lib/session-projects'
 import type { HarnessId, SessionRecord } from '@/types/api'
@@ -95,17 +96,6 @@ export function splitSessionRouting(value: string): SessionRoutingSplit {
   return {
     text: `${value.slice(0, begin)}${value.slice(end + SESSION_ROUTING_END.length)}`.trimEnd(),
     block: value.slice(begin + SESSION_ROUTING_BEGIN.length, end).trim(),
-  }
-}
-
-// Match the native store's canonical, single encodeURIComponent path segment.
-function isNativeSessionId(id: string): boolean {
-  const match = /^native:\/\/(?:codex|antigravity|claude)\/([^/?#]+)$/.exec(id)
-  if (!match) return false
-  try {
-    return encodeURIComponent(decodeURIComponent(match[1])) === match[1]
-  } catch {
-    return false
   }
 }
 

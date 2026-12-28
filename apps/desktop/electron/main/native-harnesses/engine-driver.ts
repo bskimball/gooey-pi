@@ -1,4 +1,4 @@
-import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { nativeEngineDescriptor } from 'apex-core/native-engines'
 import type {
   ApexEventEnvelope,
   ApexModelCatalog,
@@ -95,7 +95,7 @@ const isDaemonState = (value: unknown): value is NativeEngineStatus['daemonState
 
 /** Without a driver, reports the engine as unavailable. */
 export function engineStatus(id: NativeExternalEngineId, driver?: NativeEngineDriver): NativeEngineStatus {
-  const { label, defaultModel } = NATIVE_ENGINES[id]
+  const { label, defaultModel } = nativeEngineDescriptor(id)
   const probe = driver ? probeExecutable(() => driver.executable()) : { available: false, path: null }
   const daemon = driver?.daemon()
   return {

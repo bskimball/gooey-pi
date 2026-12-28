@@ -18,6 +18,7 @@ import {
 } from '@/types/api'
 import { HARNESS_AGENT_NAMES } from '@/lib/harness'
 import type { SettingsSectionProps } from './contracts'
+import { CustomAcpSection } from './CustomAcpSection'
 import { SettingsToggle } from './SettingsToggle'
 
 interface ProviderSettingsProps {
@@ -25,6 +26,7 @@ interface ProviderSettingsProps {
   harness?: HarnessId
   catalog: ApexModelCatalog | null
   onRefresh(): Promise<void>
+  onRefreshHarnesses?(): Promise<void>
   onSetEnabled(providerId: string, enabled: boolean): Promise<void>
   onSetAllEnabled(): Promise<void>
   onSetAllDisabled(): Promise<void>
@@ -70,7 +72,7 @@ function activeFirst<T extends { enabled?: boolean }>(items: readonly T[]): T[] 
   return [...items].sort((left, right) => Number(right.enabled !== false) - Number(left.enabled !== false))
 }
 
-export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnabled, onSetAllEnabled, onSetAllDisabled, onSetModelEnabled, onOpenDocs }: ProviderSettingsProps) {
+export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onRefreshHarnesses, onSetEnabled, onSetAllEnabled, onSetAllDisabled, onSetModelEnabled, onOpenDocs }: ProviderSettingsProps) {
   const agentName = HARNESS_AGENT_NAMES[harness]
   const [view, setView] = useState<'providers' | 'models'>('providers')
   const [query, setQuery] = useState('')
@@ -135,10 +137,11 @@ export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnab
 
   return (
     <section className={`settings-group provider-settings ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
+      {typeof window !== 'undefined' && window.apex?.customAcp ? <CustomAcpSection api={window.apex.customAcp} onRefresh={onRefreshHarnesses ?? onRefresh} /> : null}
       <div className={`settings-group__heading ${stylex.props(settingsStyles.settingsGroupHeading).className ?? ""}`}><h2>{agentName} catalogue</h2><div className={`provider-heading-actions ${stylex.props(settingsStyles.providerHeadingActions).className ?? ""}`}>{catalog && disabledCount < providerCount ? <ApexButton disabled={Boolean(busyProvider)} onClick={() => void disableAll()}>Hide all</ApexButton> : null}{disabledCount ? <ApexButton disabled={Boolean(busyProvider)} onClick={() => void enableAll()}>Show all</ApexButton> : null}<IconButton xstyle={[workbenchStyles.button]} className="button button--icon" label="Refresh providers" disabled={Boolean(busyProvider)} onClick={() => void run('refresh', onRefresh)}><ArrowsClockwise size={13} /></IconButton></div></div>
       <div className={`provider-catalog-summary ${stylex.props(settingsStyles.providerCatalogSummary).className ?? ""}`}><strong>{catalog ? `${providerCount.toLocaleString()} providers · ${modelCount.toLocaleString()} models` : 'Loading provider catalogue…'}</strong>{catalog ? <small>{`${availableModelCount.toLocaleString()} ${availableModelCount === 1 ? 'model' : 'models'} available`}</small> : null}</div>
       <div {...stylex.props(settingsStyles.providerCredentials)}>
-        <small>{harness === 'native' ? 'Credentials managed by the Codex, Antigravity and Claude CLIs' : 'Credentials managed by the pi CLI'}</small>
+        <small>{harness === 'native' ? 'Credentials managed by the agent CLIs' : 'Credentials managed by the pi CLI'}</small>
         <ApexButton compact variant="quiet" icon={<ArrowSquareOut size={12} />} onClick={onOpenDocs}>Credential setup</ApexButton>
       </div>
       {catalog?.warning ? <Banner xstyle={[settingsStyles.providerCatalogWarning]} status="warning" role="status" className="provider-catalog-warning" title={catalog.warning} /> : null}
@@ -233,7 +236,7 @@ export function ProviderSettings({ harness = 'pi', catalog, onRefresh, onSetEnab
 
 const PROVIDERS_PAGE_INTROS: Record<HarnessId, string> = {
   pi: 'Choose which providers and models appear in the model picker.',
-  native: 'Choose which Codex, Antigravity and Claude providers and models appear in the Native model picker.',
+  native: 'Choose which providers and models appear in the Native model picker.',
 }
 
 interface AutocompleteModelOption {

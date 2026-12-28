@@ -11,7 +11,7 @@ import { DEFAULT_EDITOR_AUTOCOMPLETE_MODELS, type EditorAutocompleteModels, type
 import { InspectorWindowContext } from '../InspectorWindow'
 import { Code, DotsThree, FileCode, MagicWand } from '../icons'
 import { EditorFileSwitcher, VsCodeFiles, type LiveFiles } from './EditorFileSwitcher'
-import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES } from 'apex-core/native-engines'
+import { DEFAULT_NATIVE_ENGINE, isCustomAcpEngine, NATIVE_ENGINES } from 'apex-core/native-engines'
 import { EditorHud } from './EditorHud'
 import { ApexButton, EmptyState, IconButton, Modal } from '../ui'
 import type { CodeEditorAutocomplete, CodeEditorHandle, EditorSelection } from './CodeEditor'
@@ -315,8 +315,9 @@ function FileEditor({
   }, [diagnosticsReady, file.root, file.path, file.harness, revision, saveCount, linkedUpdatedAt, sendDiagnostics])
   const autocompleteEngine: NativeExternalEngineId = editorAutocompleteEngine ?? DEFAULT_NATIVE_ENGINE
   const autocompleteModels = editorAutocompleteModels ?? DEFAULT_EDITOR_AUTOCOMPLETE_MODELS
-  const { name: engineLabel, provider: autocompleteProvider } = NATIVE_ENGINES[autocompleteEngine]
-  const autocompleteEnabled = editorAutocompleteEnabled ?? true
+  const customAgent = isCustomAcpEngine(autocompleteEngine)
+  const { name: engineLabel, provider: autocompleteProvider } = NATIVE_ENGINES[customAgent ? DEFAULT_NATIVE_ENGINE : autocompleteEngine]
+  const autocompleteEnabled = !customAgent && (editorAutocompleteEnabled ?? true)
   const configuredModelKey = autocompleteModels[autocompleteProvider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[autocompleteProvider]
   const modelShortName = autocompleteModelShortName(configuredModelKey)
   const autocompleteTitle = autocompleteEnabled ? `Type-ahead on (${engineLabel} · ${modelShortName}). Click to pause.` : `Enable type-ahead (${engineLabel} · ${modelShortName})`

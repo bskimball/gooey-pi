@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { NATIVE_ENGINES, nativeEngineForProvider } from 'apex-core/native-engines'
-import { NATIVE_EXTERNAL_ENGINE_IDS, type MessagePart, type NativeExternalEngineId, type TranscriptMessage } from 'apex-core/types/api'
+import { nativeEngineDescriptor, nativeEngineForProvider } from 'apex-core/native-engines'
+import { BuiltinEngineSchema, CustomAcpEngineSchema, NativeEngineIdSchema as engineSchema } from './custom-acp-store'
+import type { MessagePart, NativeExternalEngineId, TranscriptMessage } from 'apex-core/types/api'
 import { readFileSync, renameSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import * as Schema from 'effect/Schema'
 
 const dateMillis = Schema.Finite.check(Schema.isBetween({ minimum: -8.64e15, maximum: 8.64e15 }))
-const engineSchema = Schema.Literals(NATIVE_EXTERNAL_ENGINE_IDS)
 const bindingSchema = Schema.Struct({
   sessionId: Schema.NonEmptyString,
   syncedMessageCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -15,11 +15,10 @@ const bindingSchema = Schema.Struct({
 const recordSchema = Schema.Struct({
   engine: engineSchema,
   activeEngine: Schema.optional(engineSchema),
-  bindings: Schema.optional(Schema.Struct({
-    'codex-app-server': Schema.optional(bindingSchema),
-    'antigravity-acp': Schema.optional(bindingSchema),
-    'claude-agent-sdk': Schema.optional(bindingSchema),
-  } satisfies Record<NativeExternalEngineId, unknown>)),
+  bindings: Schema.optional(Schema.StructWithRest(
+    Schema.Record(BuiltinEngineSchema, Schema.optionalKey(bindingSchema)),
+    [Schema.Record(CustomAcpEngineSchema, bindingSchema)],
+  )),
   cwd: Schema.NonEmptyString,
   nativeSessionId: Schema.NonEmptyString,
   model: Schema.optional(Schema.String),
@@ -47,12 +46,16 @@ type Engine = NativeSessionRecord['engine']
 const decodeRecord = Schema.decodeUnknownSync(recordSchema)
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(recordSchema)))
 
+export function bindingEngines(record: NativeSessionRecord | undefined) {
+  return Object.keys(record?.bindings ?? {}) as NativeExternalEngineId[]
+}
+
 /** Rebase both cursors when a reopened transcript only contains the retained tail. */
 export function transcriptBindings(record: NativeSessionRecord | undefined, count: number) {
   const dropped = Math.max(0, (record?.messageCount ?? count) - count)
   const bindings = { ...record?.bindings }
   if (dropped) {
-    for (const engine of NATIVE_EXTERNAL_ENGINE_IDS) {
+    for (const engine of bindingEngines(record)) {
       const binding = bindings[engine]
       if (binding) bindings[engine] = { ...binding, syncedMessageCount: Math.max(0, binding.syncedMessageCount - dropped) }
     }
@@ -61,11 +64,11 @@ export function transcriptBindings(record: NativeSessionRecord | undefined, coun
 }
 
 export function toNativeSessionFile(engine: Engine, nativeSessionId: string): string {
-  return `native://${NATIVE_ENGINES[engine].provider}/${encodeURIComponent(nativeSessionId)}`
+  return `native://${nativeEngineDescriptor(engine).provider}/${encodeURIComponent(nativeSessionId)}`
 }
 
 export function parseNativeSessionFile(value: unknown): { engine: Engine; nativeSessionId: string } | null {
-  const match = typeof value !== 'string' ? null : /^native:\/\/([a-z]+)\/([^/?#]+)$/.exec(value)
+  const match = typeof value !== 'string' ? null : /^native:\/\/([a-z0-9-]+)\/([^/?#]+)$/.exec(value)
   const engine = nativeEngineForProvider(match?.[1])
   if (!match || !engine) return null
   try {

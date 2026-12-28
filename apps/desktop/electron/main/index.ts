@@ -1,3 +1,4 @@
+import { clearEphemeralSecrets, redactAgentPayload } from "./secrets";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import {
@@ -40,11 +41,12 @@ import {
 } from "../../src/types/api";
 import { AgentEventCoalescer } from "./agent-event-coalescer";
 import { AgentRpcManager, PI_RPC_ADAPTER } from "./agent-rpc";
+import { CustomAcpStore } from "./native-harnesses/custom-acp-store";
 import { NativeHarnessManager } from "./native-harnesses/manager";
 import { createCompositeAgentManager, createCompositeSessionService, createNativeCollaborationAdapter, createNativeModelCatalog, createNativeSessionService } from "./collaboration/composite-harness";
 import { installApplicationMenu } from "./application-menu";
 import { enableInspectorWindow } from "./inspector-window";
-import { MacBackgroundController, shouldStartInBackground } from "./background";
+import { BackgroundController, shouldStartInBackground } from "./background";
 import { AgentBrowserBridge } from "./browser/agent-bridge";
 import { AgentBrowserService } from "./browser/agent-service";
 import { ExtensionBrowserBridge } from "apex-core/browser/extension-bridge";
@@ -169,7 +171,7 @@ let designStore: DesignStoreService | null = null;
 let designBridge: DesignBridge | null = null;
 let mcpHubService: McpHubService | null = null;
 let mcpHubBridge: McpHubAgentBridge | null = null;
-let backgroundMode: MacBackgroundController | null = null;
+let backgroundMode: BackgroundController | null = null;
 const shutdown = createAppShutdown();
 let trustedRendererUrl = "";
 let packagedSmokeMarkerFile: string | null = null;
@@ -898,7 +900,7 @@ function revealApplication(reason: "activation" | "second instance"): void {
 
 export function routeAllWindowsClosed(
 	shutdownInProgress: boolean,
-	background: Pick<MacBackgroundController, "handleAllWindowsClosed"> | null,
+	background: Pick<BackgroundController, "handleAllWindowsClosed"> | null,
 	quit: () => void,
 ): void {
 	if (shutdownInProgress) return;
@@ -914,7 +916,7 @@ async function bootstrap(): Promise<void> {
 	);
 	const stateStore = await openDesktopStateStore(userDataPath);
 	store = stateStore;
-	backgroundMode = new MacBackgroundController({
+	backgroundMode = new BackgroundController({
 		iconPath: appIconPath(),
 		getSettings: () => stateStore.getSettings(),
 		onOpen: () => requestWindow("menu bar"),
@@ -926,8 +928,10 @@ async function bootstrap(): Promise<void> {
 		onQuit: () => app.quit(),
 		startInBackground,
 	});
+	const customAcp = new CustomAcpStore(join(userDataPath, "custom-acp-providers.json"));
 	const discovery = new HarnessDiscoveryService(
 		() => stateStore.getSettings().runtimePaths,
+		{ customAcp },
 	);
 	if (isShutdownStarted(shutdown)) return;
 	const piExecutable = () => discovery.executable("pi");
@@ -1295,8 +1299,9 @@ async function bootstrap(): Promise<void> {
 		computerUseEnabled: () => stateStore.getSettings().computerUseEnabled,
 	});
 	mcpHubService = localMcpHub;
-	if (stateStore.getSettings().computerUseEnabled && cuaDriver.executable()) {
-		await localMcpHub.syncComputerUseServer(cuaDriver.executable(), true);
+	const computerUseExecutable = stateStore.getSettings().computerUseEnabled && cuaDriver.executable();
+	if (computerUseExecutable) {
+		localMcpHub.restoreComputerUseServer(computerUseExecutable);
 	}
 	const localMcpHubBridge = new McpHubAgentBridge(localMcpHub);
 	mcpHubBridge = localMcpHubBridge;
@@ -1372,6 +1377,7 @@ async function bootstrap(): Promise<void> {
 			},
 			mcpHub: localMcpHub,
 		},
+		customAcp,
 		sessionStorePath: join(userDataPath, "native-sessions.json"),
 		appVersion: app.getVersion(),
 		resolveBundledSkills: (cwd) => resolveEnabledNativeBundledSkills(bundledSkillsRoot, skillPreferences, cwd),
@@ -1678,7 +1684,7 @@ async function bootstrap(): Promise<void> {
 		trustedRuntimeRenderer()?.send("editor-bridge:ask", event);
 	}));
 	const forwardAgentEvent = (envelope: ApexEventEnvelope): void => {
-		trustedRuntimeRenderer()?.send("agent:event", envelope);
+		trustedRuntimeRenderer()?.send("agent:event", redactAgentPayload(envelope));
 	};
 	nativeHarnessesInstance.onSessionsChanged(() => trustedRuntimeRenderer()?.send("sessions:changed", { harness: "native" }));
 	agentEvents = new AgentEventCoalescer(forwardAgentEvent);
@@ -1777,7 +1783,7 @@ else
 			}
 			registerRendererProtocol();
 			let wasOpenedAtLogin = false;
-			if (process.platform === "darwin" && app.isPackaged) {
+			if ((process.platform === "darwin" || process.platform === "win32") && app.isPackaged) {
 				try {
 					wasOpenedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin;
 				} catch {
@@ -1871,6 +1877,7 @@ app.on("window-all-closed", () => {
 	routeAllWindowsClosed(isShutdownStarted(shutdown), backgroundMode, () => app.quit());
 });
 
+app.on("will-quit", clearEphemeralSecrets);
 app.on("before-quit", (event) => {
 	if (isShutdownStarted(shutdown)) return;
 	event.preventDefault();

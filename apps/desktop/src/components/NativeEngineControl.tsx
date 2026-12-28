@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { nativeEngineDescriptor } from 'apex-core/native-engines'
 import { engineForModelKey } from '@/lib/native-engine'
 import { detectRendererPlatform, shortcutLabel } from '@/lib/platform-shortcuts'
 import type { HarnessId, NativePermissionMode, SessionRecord } from '@/types/api'
@@ -39,7 +39,7 @@ const styles = stylex.create({
 export function NativeEngineDockChip({ model, onClick }: { model?: string; onClick(): void }) {
   const engine = engineForModelKey(model)
   if (engine === 'pi') return null
-  const { name: label, provider } = NATIVE_ENGINES[engine]
+  const { name: label, provider } = nativeEngineDescriptor(engine)
   return (
     <ApexButton
       variant="quiet"

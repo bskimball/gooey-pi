@@ -11,10 +11,14 @@ export function shouldStartInBackground(
   wasOpenedAtLogin: boolean,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  return platform === 'darwin' && (wasOpenedAtLogin || argv.includes(BACKGROUND_START_ARG))
+  return supportsTray(platform) && (argv.includes(BACKGROUND_START_ARG) || (platform !== 'linux' && wasOpenedAtLogin))
 }
 
-export interface MacBackgroundControllerOptions {
+function supportsTray(platform: NodeJS.Platform) {
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux'
+}
+
+export interface BackgroundControllerOptions {
   iconPath: string
   getSettings(): BackgroundSettings
   onOpen(): void
@@ -25,20 +29,22 @@ export interface MacBackgroundControllerOptions {
   packaged?: boolean
 }
 
-/** Owns the macOS menu-bar lifetime without changing other platforms. */
-export class MacBackgroundController {
+export type MacBackgroundControllerOptions = BackgroundControllerOptions
+export { BackgroundController as MacBackgroundController }
+
+export class BackgroundController {
   private tray: Tray | null = null
   private backgrounded = false
   private readonly platform: NodeJS.Platform
   private readonly packaged: boolean
 
-  constructor(private readonly options: MacBackgroundControllerOptions) {
+  constructor(private readonly options: BackgroundControllerOptions) {
     this.platform = options.platform ?? process.platform
     this.packaged = options.packaged ?? app.isPackaged
   }
 
   start(): void {
-    if (!this.isMac()) return
+    if (!supportsTray(this.platform)) return
     const settings = this.options.getSettings()
     this.syncLoginItem(settings.launchAtLogin)
     if (this.options.startInBackground) {
@@ -55,7 +61,7 @@ export class MacBackgroundController {
   }
 
   handleWindowClose(window: BrowserWindow): boolean {
-    if (!this.isMac() || !this.options.getSettings().keepRunningInBackground) return false
+    if (!supportsTray(this.platform) || !this.options.getSettings().keepRunningInBackground) return false
     this.backgrounded = true
     this.ensureTray()
     window.hide()
@@ -64,7 +70,7 @@ export class MacBackgroundController {
   }
 
   handleAllWindowsClosed(): boolean {
-    if (!this.isMac() || (!this.backgrounded && !this.options.getSettings().keepRunningInBackground)) return false
+    if (!supportsTray(this.platform) || (!this.backgrounded && !this.options.getSettings().keepRunningInBackground)) return false
     this.backgrounded = true
     this.ensureTray()
     this.enterBackgroundPresentation()
@@ -80,19 +86,21 @@ export class MacBackgroundController {
   }
 
   private reveal(action: () => void): void {
-    if (!this.isMac()) {
+    if (!supportsTray(this.platform)) {
       action()
       return
     }
     this.backgrounded = false
-    app.setActivationPolicy('regular')
-    app.show()
+    if (this.isMac()) {
+      app.setActivationPolicy('regular')
+      app.show()
+    }
     action()
     if (!this.options.getSettings().keepRunningInBackground) this.destroyTray()
   }
 
   applySettings(previous: AppSettings, next: AppSettings): void {
-    if (!this.isMac()) return
+    if (!supportsTray(this.platform)) return
     if (previous.launchAtLogin !== next.launchAtLogin) this.syncLoginItem(next.launchAtLogin)
     if (previous.keepRunningInBackground === next.keepRunningInBackground) return
     if (next.keepRunningInBackground) {
@@ -114,28 +122,34 @@ export class MacBackgroundController {
 
   private ensureTray(): void {
     if (this.tray) return
-    const icon = nativeImage.createFromPath(this.options.iconPath).resize({ width: 18, height: 18 })
-    icon.setTemplateImage(true)
+    const size = this.isMac() ? 18 : 32
+    const icon = nativeImage.createFromPath(this.options.iconPath).resize({ width: size, height: size })
+    if (this.isMac()) icon.setTemplateImage(true)
     const tray = new Tray(icon)
+    if (!this.isMac()) {
+      tray.on('click', () => this.open())
+      tray.on('double-click', () => this.open())
+    }
     tray.setToolTip('Apex')
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Open Apex', icon: menuIcon('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>'), click: () => this.open() },
+      { label: 'Open Apex', icon: this.isMac() ? menuIcon('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>') : undefined, click: () => this.open() },
       { type: 'separator' },
-      { label: 'Settings...', icon: menuIcon('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'), click: () => this.openSettings() },
-      { label: 'Quit', icon: menuIcon('<path d="m18 6-12 12M6 6l12 12"/>'), click: () => this.options.onQuit() },
+      { label: 'Settings...', icon: this.isMac() ? menuIcon('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>') : undefined, click: () => this.openSettings() },
+      { label: 'Quit', icon: this.isMac() ? menuIcon('<path d="m18 6-12 12M6 6l12 12"/>') : undefined, click: () => this.options.onQuit() },
     ]))
     this.tray = tray
   }
 
   private enterBackgroundPresentation(): void {
-    app.setActivationPolicy('accessory')
+    if (this.isMac()) app.setActivationPolicy('accessory')
   }
 
   private syncLoginItem(openAtLogin: boolean): void {
-    if (!this.packaged) return
+    if (!this.packaged || this.platform === 'linux') return
     try {
-      if (app.getLoginItemSettings().openAtLogin === openAtLogin) return
-      app.setLoginItemSettings({ openAtLogin })
+      const options = this.platform === 'win32' ? { args: [BACKGROUND_START_ARG] } : {}
+      if (app.getLoginItemSettings(options).openAtLogin === openAtLogin) return
+      app.setLoginItemSettings({ openAtLogin, ...options })
     } catch (error) {
       console.error(`Apex could not update its login item: ${error instanceof Error ? error.message : String(error)}`)
     }

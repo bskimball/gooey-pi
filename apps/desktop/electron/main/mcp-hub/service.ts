@@ -133,7 +133,9 @@ export class McpHubService {
     private readonly store: McpHubStore,
     private readonly pool = new McpHubClientPool(),
     private readonly hooks: Pick<McpHubContext, 'authorizeProjectPath' | 'confirmManage'> & { computerUseEnabled?: () => boolean } = {},
-  ) {}
+  ) {
+    pool.attachCatalog(store.catalog, () => this.changed())
+  }
 
   private async computerUseRoute(context: McpHubContext, cwd?: string) {
     if (!context.nativeComputerUse) return undefined
@@ -233,6 +235,12 @@ export class McpHubService {
     return { ok: true, server: this.summary(record), tools: [] }
   }
 
+  restoreComputerUseServer(executable: string) {
+    const existing = this.store.get('computer-use', { scope: 'global' })
+    if (existing && (!isManagedComputerUse(existing) || (existing.enabled && existing.transport === 'stdio' && existing.command === executable))) return
+    this.store.registerComputerUse(executable)
+  }
+
   async syncComputerUseServer(enabled: boolean, executablePath: string | null): Promise<McpHubTestResult | null>
   async syncComputerUseServer(executablePath: string | null, enabled: boolean): Promise<(McpHubServerSummary & McpHubTestResult) | null>
   async syncComputerUseServer(first: boolean | string | null, second: boolean | string | null) {
@@ -285,7 +293,6 @@ export class McpHubService {
     const servers = this.effectiveServers(options.projectPath, native).filter((record) => record.enabled && (!options.server || record.id === options.server))
     const groups = await Promise.all(
       servers.map(async (record) => {
-        const status = this.pool.getState(record).status
         try {
           const tools = await this.pool.listTools(record, signal)
           return tools.flatMap((tool) => {
@@ -299,8 +306,6 @@ export class McpHubService {
         } catch {
           signal?.throwIfAborted()
           return []
-        } finally {
-          if (status !== this.pool.getState(record).status) this.changed()
         }
       }),
     )

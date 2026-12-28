@@ -1,5 +1,6 @@
+import { Robot } from './icons'
 import * as stylex from '@stylexjs/stylex'
-import { NATIVE_ENGINES, nativeEngineForSessionFile, type NativeProviderId } from 'apex-core/native-engines'
+import { nativeEngineDescriptor, nativeEngineForSessionFile, type NativeProviderId } from 'apex-core/native-engines'
 
 export type NativeLogoEngine = NativeProviderId
 
@@ -18,7 +19,7 @@ export function nativeEngineForSpecialist(input: {
   sessionFile?: string | null
 }): NativeLogoEngine | null {
   const sessionEngine = nativeEngineForSessionFile(input.sessionFile)
-  if (sessionEngine) return NATIVE_ENGINES[sessionEngine].provider
+  if (sessionEngine) return nativeEngineDescriptor(sessionEngine).provider
   const hints = [input.engine, input.model, input.agent]
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .map((value) => value.trim().toLowerCase())
@@ -68,6 +69,7 @@ export function NativeEngineLogo({
   engine: NativeLogoEngine
   size?: number
 }) {
+  if (engine.startsWith('acp-')) return <Robot size={size} />
   return (
     <svg
       width={size}

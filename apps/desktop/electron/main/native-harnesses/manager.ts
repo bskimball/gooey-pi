@@ -1,8 +1,12 @@
+import { CustomAcpStore, NativeEngineIdSchema } from './custom-acp-store'
+import { CustomAcpDriver, probe } from './custom-acp-driver'
+import type { CustomAcpProvider, CustomAcpEngineId } from 'apex-core/types/api'
 import { randomUUID } from 'node:crypto'
 import { clearTimeout, setTimeout } from 'node:timers'
 import * as S from 'effect/Schema'
 import {
-  NATIVE_ENGINES,
+  isCustomAcpEngine,
+  nativeEngineDescriptor,
   nativeEngineForRuntimeId,
   resolveEngineModel,
 } from 'apex-core/native-engines'
@@ -40,7 +44,7 @@ import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, type RelayGitReader } from './relay'
 import { buildCoordinatorInstructions } from '../collaboration/coordinator'
 import { DesktopSessionProjection } from '../desktop-link-projection'
-import { isEmptySession, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
+import { bindingEngines, isEmptySession, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
 
 const nativeSlashCommand = /^\s*\/(compact|clear|plan|goal)(?:\s+|$)/
 
@@ -58,7 +62,7 @@ type CoordinatorContext = { space?: Pick<SpaceRecord, 'name' | 'objective'> }
 
 const NativeStartSchema = S.Struct({
   cwd: S.NonEmptyString,
-  engine: S.Literals(NATIVE_EXTERNAL_ENGINE_IDS),
+  engine: NativeEngineIdSchema,
   model: S.optional(S.NonEmptyString),
   thinking: S.optional(S.NonEmptyString),
   fast: S.optional(S.Boolean),
@@ -78,6 +82,7 @@ export interface NativeHarnessManagerOptions {
   authorizeCwd: (cwd: string) => Promise<string>
   git?: RelayGitReader
   mcpServices?: NativeMcpServices
+  customAcp?: CustomAcpStore
   sessionStorePath?: string
   appVersion?: string
   codexBackgroundCompaction?: () => boolean
@@ -154,7 +159,9 @@ export class NativeHarnessManager {
     retireIfIdle?: () => Promise<boolean>,
   ) => Promise<{ release(): void }>
   private readonly appVersion: string
-  private readonly drivers: Record<NativeExternalEngineId, NativeEngineDriver>
+  readonly customAcp: CustomAcpStore
+  private readonly customDrivers = new Map<CustomAcpEngineId, CustomAcpDriver>()
+  private readonly drivers: Record<typeof NATIVE_EXTERNAL_ENGINE_IDS[number], NativeEngineDriver>
   private readonly resolveBundledSkills?: (cwd: string) => Promise<readonly NativeBundledSkillPromptEntry[]>
   private eventSink: (envelope: ApexEventEnvelope) => void = () => undefined
   private readonly subscribers = new Set<(envelope: ApexEventEnvelope) => void>()
@@ -185,9 +192,10 @@ export class NativeHarnessManager {
       git: options.git,
       ...options.mcpServices,
       orchestrator: this.delegation,
-      codexComputerUse: ({ runtimeId, engine }) => (runtimeId && this.drivers[engine].computerUse?.(this.projections.get(runtimeId)?.backendId ?? runtimeId)) || 'unknown',
+      codexComputerUse: ({ runtimeId, engine }) => (runtimeId && this.driver(engine).computerUse?.(this.projections.get(runtimeId)?.backendId ?? runtimeId)) || 'unknown',
       threadHistory: { read: async (file, args) => threadHistoryPage(await this.readSession(file), args) },
     })
+    this.customAcp = options.customAcp ?? new CustomAcpStore()
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)
     this.appVersion = options.appVersion ?? '0.0.0'
     if (options.editorAutocomplete) {
@@ -222,6 +230,29 @@ export class NativeHarnessManager {
         loadSdk: options.loadClaudeSdk,
       }, host),
     }
+  }
+
+  private driver(engine: NativeExternalEngineId): NativeEngineDriver {
+    if (!isCustomAcpEngine(engine)) return this.drivers[engine]
+    return this.customDriver(engine)
+  }
+
+  private customDriver(engine: CustomAcpEngineId) {
+    let driver = this.customDrivers.get(engine)
+    if (!driver) {
+      driver = new CustomAcpDriver(() => this.customAcp.get(engine.slice(4)), {
+        onEvent: this.forwardEvent, assertActive: () => this.assertActive(),
+      }, this.appVersion)
+      this.customDrivers.set(engine, driver)
+    }
+    return driver
+  }
+
+  async testCustomAcp(input: string | CustomAcpProvider) {
+    const provider = typeof input === 'string' ? this.customAcp.get(input) : input
+    const result = await probe(provider)
+    if (result.ok) this.customDriver(`acp-${provider.id}`).rememberModels(provider, result.models ?? [])
+    return result
   }
 
   reconcileDelegatedTasks(parent: string, receipts: SpecialistRosterEntry[]) {
@@ -275,7 +306,7 @@ export class NativeHarnessManager {
       // Only the anchor is a public identity. Neither the current binding nor an exhausted
       // backend may be opened or discovered as a separate thread.
       yield* record.coordinator?.retiredBackends ?? []
-      for (const engine of NATIVE_EXTERNAL_ENGINE_IDS) {
+      for (const engine of bindingEngines(record)) {
         const id = record.bindings?.[engine]?.sessionId
         if (!id) continue
         const file = toNativeSessionFile(engine, id)
@@ -357,7 +388,7 @@ export class NativeHarnessManager {
   }
 
   private async discoverEngineThreads(engine: NativeExternalEngineId): Promise<NativeSessionRecord[]> {
-    const driver = this.drivers[engine]
+    const driver = this.driver(engine)
     if (!driver.listThreads || (!driver.started && !probeExecutable(() => driver.executable()).available)) return []
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -403,7 +434,7 @@ export class NativeHarnessManager {
       if (session) records.set(file, { ...session, cwd: runtime.cwd, updatedAt: Date.now() })
     }
     // Discovery also returns the backend IDs of threads anchored on another engine.
-    const aliases = new Set([...records.values()].flatMap((record) => NATIVE_EXTERNAL_ENGINE_IDS.flatMap((engine) => {
+    const aliases = new Set([...records.values()].flatMap((record) => bindingEngines(record).flatMap((engine) => {
       const id = record.bindings?.[engine]?.sessionId
       return id && id !== record.nativeSessionId ? [toNativeSessionFile(engine, id)] : []
     })))
@@ -424,7 +455,7 @@ export class NativeHarnessManager {
       const status: SessionRecord['status'] = runtime?.isStreaming ? 'running' : !outcome || outcome === 'running' ? 'idle' : outcome === 'complete' ? 'complete' : 'failed'
       const row = {
         id: filePath, filePath, harness: 'native' as const, projectPath: record.cwd, depth: 0,
-        provider: NATIVE_ENGINES[effectiveEngine].provider,
+        provider: nativeEngineDescriptor(effectiveEngine).provider,
         model: runtime?.model?.id ?? record.model, thinkingLevel: runtime?.thinkingLevel ?? record.thinking,
         status, ...(coordinator ? { role: 'coordinator' as const } : {}),
         title: record.title || record.firstPrompt || 'New session', firstPrompt: record.firstPrompt,
@@ -456,7 +487,7 @@ export class NativeHarnessManager {
       harness: 'native',
       projectPath: existing.cwd,
       depth: 0,
-      provider: NATIVE_ENGINES[effectiveEngine].provider,
+      provider: nativeEngineDescriptor(effectiveEngine).provider,
       model: existing.model,
       thinkingLevel: existing.thinking,
       status: 'idle',
@@ -506,7 +537,7 @@ export class NativeHarnessManager {
       harness: 'native',
       projectPath: cwd,
       depth: 0,
-      provider: NATIVE_ENGINES[engine].provider,
+      provider: nativeEngineDescriptor(engine).provider,
       status: 'idle',
       title,
       preview: firstUserText,
@@ -528,12 +559,12 @@ export class NativeHarnessManager {
     const stored = this.sessionStore.get(engine, nativeSessionId)
     let verified: string | undefined
     if (!stored) {
-      const reported = this.discovered.get(filePath)?.cwd ?? await this.drivers[engine].sessionCwd(nativeSessionId)
+      const reported = this.discovered.get(filePath)?.cwd ?? await this.driver(engine).sessionCwd(nativeSessionId)
       verified = await this.authorizeCwd(reported)
       if (workspaceKey(verified) !== workspaceKey(reported) || (requestedCwd && workspaceKey(verified) !== workspaceKey(requestedCwd))) throw new Error('Native session belongs to another workspace')
     }
     const local = hydrateAntigravitySpilledOutputs(await this.sessionStore.readTranscriptAsync(engine, nativeSessionId))
-    return local.length ? local : await this.drivers[engine].readThread?.(nativeSessionId, verified) ?? local
+    return local.length ? local : await this.driver(engine).readThread?.(nativeSessionId, verified) ?? local
   }
 
   private editableSession(filePath: string) {
@@ -659,7 +690,7 @@ export class NativeHarnessManager {
 
   private driverFor(runtimeId: string): NativeEngineDriver | undefined {
     const engine = nativeEngineForRuntimeId(runtimeId)
-    return engine && this.drivers[engine]
+    return engine && this.driver(engine)
   }
 
   owns(runtimeId: unknown): runtimeId is string {
@@ -714,7 +745,7 @@ export class NativeHarnessManager {
 
   private async launchAuthorized(options: NativeStartOptions, requestedFile?: string, replacing?: RuntimeInfo, overflow = false, coordinator?: CoordinatorContext): Promise<RuntimeInfo> {
     const { cwd, engine, parentRuntimeId } = options
-    const driver = this.drivers[engine]
+    const driver = this.driver(engine)
     const previous = replacing && this.projections.get(replacing.runtimeId)
     const anchor = parseNativeSessionFile(requestedFile)
     const threadFile = anchor ? requestedFile : undefined
@@ -749,7 +780,7 @@ export class NativeHarnessManager {
 
     await this.mcpBridge.start()
     const tenant = this.mcpBridge.registerTenant({ cwd, engine, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
-    const mcpServers = this.mcpHub?.listPromptServers?.(cwd, NATIVE_ENGINES[engine].nativeComputerUse ? 'unknown' : undefined)
+    const mcpServers = this.mcpHub?.listPromptServers?.(cwd, nativeEngineDescriptor(engine).nativeComputerUse ? 'unknown' : undefined)
     const bundledSkills = this.resolveBundledSkills ? await this.resolveBundledSkills(cwd) : undefined
     const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers, bundledSkills })
     const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
@@ -873,7 +904,7 @@ export class NativeHarnessManager {
       const type = runtime.isStreaming ? (intent === 'steer' ? 'steer' : 'follow_up') : 'prompt'
       const command = { type, message, ...(images ? { images } : {}) }
       const engine = nativeEngineForRuntimeId(runtimeId)
-      if (type !== 'prompt' || !engine || !NATIVE_ENGINES[engine].promptSettlesAtTurnEnd) return this.command(runtimeId, command)
+      if (type !== 'prompt' || !engine || !nativeEngineDescriptor(engine).promptSettlesAtTurnEnd) return this.command(runtimeId, command)
       // Attachments only wait for admission, not for the turn to end.
       let unsubscribe = () => {}
       const admitted = new Promise<Record<string, unknown>>((resolve) => {
@@ -912,7 +943,7 @@ export class NativeHarnessManager {
     if (commandType === 'prompt' || commandType === 'steer' || commandType === 'follow_up' || commandType === 'compact') {
       // Daemons can list their new backend before the manager has published it.
       if (!live) throw new Error('Native runtime is not available')
-      const { promptSettlesAtTurnEnd, defersOverflow, goalCommand } = NATIVE_ENGINES[live.engine]
+      const { promptSettlesAtTurnEnd, defersOverflow, goalCommand } = nativeEngineDescriptor(live.engine)
       if (this.threadMutations.has(live.threadFile)) throw new Error('Wait for the Native thread or permissions to finish changing')
       if (commandType !== 'compact') {
         const { message, images } = S.decodeUnknownSync(promptSchema)(rawCommand)
@@ -1018,8 +1049,8 @@ export class NativeHarnessManager {
         { name: 'clear', description: 'Start a fresh backend context while keeping this thread' },
       ]
       const engine = nativeEngineForRuntimeId(runtimeId)
-      if (engine && NATIVE_ENGINES[engine].goalCommand) commands.push({ name: 'goal', description: `Set an autonomous goal objective for ${NATIVE_ENGINES[engine].name}` })
-      const own = engine ? this.drivers[engine].commands?.(this.projections.get(runtimeId)?.backendId ?? runtimeId) ?? [] : []
+      if (engine && nativeEngineDescriptor(engine).goalCommand) commands.push({ name: 'goal', description: `Set an autonomous goal objective for ${nativeEngineDescriptor(engine).name}` })
+      const own = engine ? this.driver(engine).commands?.(this.projections.get(runtimeId)?.backendId ?? runtimeId) ?? [] : []
       commands.push(...own.filter(({ name }) => !commands.some((command) => command.name === name)))
       return { type: 'response', command: 'get_commands', success: true, data: { commands: commands.map(command => ({ ...command, source: 'runtime' })) } }
     }
@@ -1077,13 +1108,14 @@ export class NativeHarnessManager {
       const runtimeId = this.aliases.get(runtime.runtimeId) ?? runtime.runtimeId
       return toApexRuntimeInfo({ ...runtime, runtimeId }, engine, this.projections.get(runtimeId)?.threadFile)
     }
-    return NATIVE_EXTERNAL_ENGINE_IDS.flatMap((engine) => this.drivers[engine].listRuntimes().map((row) => project(row, engine)))
+    return [...NATIVE_EXTERNAL_ENGINE_IDS, ...this.customDrivers.keys()].flatMap((engine) => this.driver(engine).listRuntimes().map((row) => project(row, engine)))
   }
 
   async catalog(engine: NativeExternalEngineId, cwd?: string, force = false): Promise<ApexModelCatalog> {
+    if (isCustomAcpEngine(engine)) return this.driver(engine).listModels()
     const cached = this.catalogCache.get(engine)
     if (!force && cached && Date.now() - cached.at < 300_000) return structuredClone(cached.value)
-    const driver = this.drivers[engine]
+    const driver = this.driver(engine)
     const authorized = driver.workspaceCatalog && cwd ? await this.authorizeCwd(cwd) : undefined
     const key = `${engine}:${authorized ?? ''}`
     let request = this.catalogRequests.get(key)
@@ -1101,9 +1133,14 @@ export class NativeHarnessManager {
     disabledModels: ReadonlySet<string>,
     force = false,
   ): Promise<ApexModelCatalog> {
-    const catalogs = await Promise.all(NATIVE_EXTERNAL_ENGINE_IDS.map(async (engine) => {
-      const driver = this.drivers[engine]
-      if (!force && (this.failedProbes.get(engine) ?? 0) > Date.now()) return
+    const engines: NativeExternalEngineId[] = [...NATIVE_EXTERNAL_ENGINE_IDS]
+    let warning: string | undefined
+    try {
+      for (const row of this.customAcp.list()) if (row.enabled) engines.push(`acp-${row.id}`)
+    } catch (error) { warning = String(error) }
+    const catalogs = await Promise.all(engines.map(async (engine) => {
+      const driver = this.driver(engine)
+      if (!isCustomAcpEngine(engine) && !force && (this.failedProbes.get(engine) ?? 0) > Date.now()) return
       if (!driver.started && !probeExecutable(() => driver.executable()).available) return
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
@@ -1113,7 +1150,7 @@ export class NativeHarnessManager {
         ])
         this.failedProbes.delete(engine)
         if (!catalog.models.length) return
-        const { provider: id, name, alwaysFast } = NATIVE_ENGINES[engine]
+        const { provider: id, name, alwaysFast } = nativeEngineDescriptor(engine)
         const enabled = !disabledProviders.has(id)
         const models = catalog.models.map((model) => {
           const key = `${id}/${model.id}`
@@ -1121,7 +1158,7 @@ export class NativeHarnessManager {
             fastModeSupported: alwaysFast || model.fastModeSupported }
         })
         const provider = {
-          id, name, configured: true, enabled,
+          id, name: isCustomAcpEngine(engine) ? catalog.providers[0]?.name ?? name : name, configured: true, enabled,
           authMethod: catalog.providers[0]?.authMethod ?? 'external', modelCount: models.length, availableModelCount: models.length,
         }
         return { provider, models }
@@ -1134,6 +1171,7 @@ export class NativeHarnessManager {
     }))
     return {
       apexVersion: this.appVersion, refreshedAt: new Date().toISOString(),
+      ...(warning ? { warning } : {}),
       providers: catalogs.flatMap((catalog) => catalog ? [catalog.provider] : []),
       models: catalogs.flatMap((catalog) => catalog?.models ?? []),
     }
@@ -1146,7 +1184,7 @@ export class NativeHarnessManager {
     const runtime = await this.start({
       cwd,
       engine: request.targetEngine,
-      model: request.model ?? NATIVE_ENGINES[request.targetEngine].defaultModel,
+      model: request.model ?? nativeEngineDescriptor(request.targetEngine).defaultModel,
       thinking: request.thinking,
       fast: request.fast,
     })
@@ -1191,7 +1229,7 @@ export class NativeHarnessManager {
     this.tenantReleases.clear()
     for (const lease of this.workspaceLeases.values()) lease.release()
     this.workspaceLeases.clear()
-    for (const engine of NATIVE_EXTERNAL_ENGINE_IDS) await this.drivers[engine].dispose()
+    for (const engine of [...NATIVE_EXTERNAL_ENGINE_IDS, ...this.customDrivers.keys()]) await this.driver(engine).dispose()
     await this.mcpBridge.close().catch(() => undefined)
     this.catalogCache.clear()
     this.projections.clear()

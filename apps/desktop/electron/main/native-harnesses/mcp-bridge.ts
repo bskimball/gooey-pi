@@ -7,7 +7,7 @@ import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
 import { NETWORK_MCP_AUTH_UNAVAILABLE } from '../../../src/lib/mcp-policy'
 import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
 import * as Schema from 'effect/Schema'
-import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { nativeEngineDescriptor } from 'apex-core/native-engines'
 import { callArgs, describeArgs, manageArgs, searchArgs, type McpHubService, type NativeComputerUse } from '../mcp-hub/service'
 import type { AgentCollaborationBridge } from '../collaboration/agent-bridge'
 import type { AcpMcpServerConfig } from './antigravity-acp'
@@ -252,7 +252,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
   if (orchestrator && !child) {
     // A blocking wait must return before the engine's MCP client abandons the call,
     // or the parent loses the taskId while the child keeps running.
-    const maxWaitSec = MAX_BLOCKING_WAIT_SEC[scope.engine]
+    const maxWaitSec = MAX_BLOCKING_WAIT_SEC[scope.engine] ?? 840
     const boundedWait = (seconds?: number) => Math.min(seconds ?? DEFAULT_WAIT_SEC, maxWaitSec)
     tools.push(tool('apex_orchestrator_capabilities', 'List live providers and models for delegation.', noArgs, () => orchestrator.capabilities(), READ_ONLY))
     tools.push(tool('apex_delegate_task', `Delegate a task. Use wait: false for parallel work. A wait returns after at most ${maxWaitSec}s; if the task is still running, call apex_task_wait with its taskId. Omit role or use a concise Title-Cased task role like Auth Diff Review, IPC Audit, Codebase Scout, or Test Builder (never "Sub-Agent").`, delegationArgs, (input, signal) => {
@@ -276,7 +276,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
     const context = (signal: AbortSignal) => ({
       callerCwd: cwd,
       signal,
-      nativeComputerUse: NATIVE_ENGINES[scope.engine].nativeComputerUse ? () => codexComputerUse?.(scope) ?? 'unknown' : undefined,
+      nativeComputerUse: nativeEngineDescriptor(scope.engine).nativeComputerUse ? () => codexComputerUse?.(scope) ?? 'unknown' : undefined,
     })
     tools.push(tool('apex_mcp_search', 'Find tools on enabled global and project MCP Hub servers. Filter by query or server.', searchArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_search', args, context(signal)), READ_ONLY))
     tools.push(tool('apex_mcp_describe', 'Read input schemas for up to 20 MCP Hub tools.', describeArgs, (args, signal) => mcpHub.executeHubTool('apex_mcp_describe', args, context(signal)), READ_ONLY))

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowSquareOut, At, Brain, ChatCircleText, Command, File, Folder, Gauge, Paperclip, SlidersHorizontal, Sparkle } from '@/components/icons'
+import { ArrowSquareOut, At, Brain, ChatCircleText, Command, File, Folder, Gauge, LockKey, Paperclip, SlidersHorizontal, Sparkle } from '@/components/icons'
 import { useProjectFileIndex } from '@/hooks/useProjectFileIndex'
 import {
   capabilitiesForMention,
@@ -60,6 +60,7 @@ export interface ComposerMenuOptions {
   replaceBeforeCaret(start: number, text: string): void
   insert(text: string): void
   setDraft(text: string): void
+  openSecret(): void
   openFilePicker(): void
   openSettings(): void
   openHandoff?(): void
@@ -143,7 +144,12 @@ export function useComposerMenu(options: ComposerMenuOptions) {
         label: `/${command.name}`,
         detail: [command.argumentHint, command.description].filter(Boolean).join(' — ') || undefined,
         icon: command.source === 'skill' ? <Sparkle size={14} /> : <Command size={14} />,
-        choose: () => options.replaceBeforeCaret(start, `/${command.name} `),
+        choose: () => {
+          if (command.name === 'secret') {
+            options.replaceBeforeCaret(start, '')
+            options.openSecret()
+          } else options.replaceBeforeCaret(start, `/${command.name} `)
+        },
       })
     }
     if (menu === 'argument' && commandArgument) return argumentSuggestions(commandArgument.name, commandArgument.query)
@@ -154,6 +160,7 @@ export function useComposerMenu(options: ComposerMenuOptions) {
         { key: 'skill', label: 'Use a skill', detail: 'Choose an enabled skill', shortcut: '$', icon: <Sparkle size={18} />, choose: () => options.insert('$') },
         { key: 'mention', label: 'Add a reference', detail: harness === 'native' ? 'Reference a model, file, or session' : 'Reference a file, session, or capability', shortcut: '@', icon: <At size={18} />, choose: () => options.insert('@') },
         ...(options.openHandoff ? [{ key: 'handoff', label: 'Hand off to…', detail: 'Review a brief for another session or the Chief', icon: <ArrowSquareOut size={18} />, choose: options.openHandoff }] : []),
+        { key: 'secret', label: 'Attach secret', icon: <LockKey size={18} />, choose: options.openSecret },
         { key: 'settings', label: 'Chat settings', icon: <SlidersHorizontal size={18} />, choose: options.openSettings },
       ]
     }

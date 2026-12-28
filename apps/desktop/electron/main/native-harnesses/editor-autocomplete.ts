@@ -12,7 +12,7 @@ import {
   type EditorAutocompleteResult,
   type NativeExternalEngineId,
 } from 'apex-core/types/api'
-import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { NATIVE_ENGINES, isCustomAcpEngine } from 'apex-core/native-engines'
 import { AntigravityAcpClient } from './antigravity-acp'
 import { ClaudeAutocompleteClient } from './claude-autocomplete'
 import { CodexAppServerClient } from './codex-app-server'
@@ -49,6 +49,7 @@ export function resolveComposerAutocompleteModel(engine: NativeExternalEngineId,
 }
 
 function configuredModel(engine: NativeExternalEngineId, settings: Pick<Settings, 'editorAutocompleteModels'>) {
+  if (isCustomAcpEngine(engine)) return null
   const { provider } = NATIVE_ENGINES[engine]
   return settings.editorAutocompleteModels[provider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[provider]
 }
@@ -382,6 +383,7 @@ export class EditorAutocompleteService {
       }
     }
     // Never hand one provider's draft to another.
+    if (isCustomAcpEngine(engine)) throw new Error('Custom ACP autocomplete is unavailable')
     engine satisfies 'antigravity-acp'
     const client = this.antigravity ??= this.options.getAntigravityClient?.(cwd, this.onEvent) ?? new AntigravityAcpClient({
       cwd, onEvent: this.onEvent, clientVersion: this.options.appVersion, autoApprove: false, requestTimeoutMs: OPEN_TIMEOUT_MS,

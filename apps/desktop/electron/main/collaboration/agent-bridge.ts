@@ -10,7 +10,7 @@ import type { ModelCatalogProvider } from '../model-catalog'
 import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } from '../model-selection'
 import { normalizeSessionPath, requireSessionId } from './composite-harness'
 import { requireBoolean, requireExistingDirectory, requireInteger, requireString } from 'apex-core/validation'
-import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForProvider } from 'apex-core/native-engines'
+import { DEFAULT_NATIVE_ENGINE, isNativeSessionId, nativeEngineDescriptor, nativeEngineForModelKey, nativeEngineForProvider } from 'apex-core/native-engines'
 import { encodeGooeyPiAgentMessage, parseGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { createTranscriptReader, textFromContent } from 'apex-core/sessions/transcript'
 import * as Schema from 'effect/Schema'
@@ -227,16 +227,6 @@ function stripUntrustedPromptBlocks(raw: string): string {
   return result
 }
 
-function isValidNativeSessionId(id: string): boolean {
-  const match = /^native:\/\/(?:codex|antigravity|claude)\/([^/?#]+)$/.exec(id)
-  if (!match) return false
-  try {
-    return encodeURIComponent(decodeURIComponent(match[1])) === match[1]
-  } catch {
-    return false
-  }
-}
-
 function hasReferencedSessionInMessages(messages: readonly TranscriptMessage[], targetId: string): boolean {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
@@ -258,7 +248,7 @@ function hasReferencedSessionInMessages(messages: readonly TranscriptMessage[], 
       const match = /^- "(?:\\.|[^"\\])*": (prime|omp|pi|native) session UUID (\S{1,4096})\.(?=\s|$)/.exec(line)
       if (!match) continue
       const [, harness, sessionId] = match
-      if (harness === 'native' ? !isValidNativeSessionId(sessionId) : !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(sessionId)) continue
+      if (harness === 'native' ? !isNativeSessionId(sessionId) : !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(sessionId)) continue
       if (sessionId === targetId) return true
     }
   }
@@ -709,7 +699,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
     assertNoMcpAuthenticationCommand(prompt, harness)
     // Without an explicit model, keep callers on their own engine. The default engine needs no hint.
     const sourceEngine = harness === 'native' ? nativeEngineForProvider(source.session.provider) : undefined
-    const model = selectedModel?.key ?? (sourceEngine && sourceEngine !== DEFAULT_NATIVE_ENGINE && source.session.model ? `${NATIVE_ENGINES[sourceEngine].provider}/${source.session.model}` : undefined)
+    const model = selectedModel?.key ?? (sourceEngine && sourceEngine !== DEFAULT_NATIVE_ENGINE && source.session.model ? `${nativeEngineDescriptor(sourceEngine).provider}/${source.session.model}` : undefined)
     const runtime = await manager.start({
       cwd,
       ...(model ? { model } : {}),

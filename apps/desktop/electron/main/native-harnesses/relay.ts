@@ -1,6 +1,7 @@
 import * as S from 'effect/Schema'
-import { NATIVE_ENGINES } from 'apex-core/native-engines'
-import { NATIVE_ENGINE_IDS, NATIVE_EXTERNAL_ENGINE_IDS, type GitDiff, type GitStatus, type NativeEngineId, type NativeRelayRequest } from 'apex-core/types/api'
+import { nativeEngineDescriptor } from 'apex-core/native-engines'
+import { NativeEngineIdSchema, AgentEngineIdSchema } from './custom-acp-store'
+import { type GitDiff, type GitStatus, type NativeEngineId, type NativeRelayRequest } from 'apex-core/types/api'
 
 const MAX_RELAY_DIFF_CHARS = 24_000
 const MAX_RELAY_FILES = 32
@@ -9,13 +10,13 @@ const MAX_PER_FILE_DIFF_CHARS = 4_000
 
 export const NativeRelayRequestSchema = S.Struct({
   cwd: S.NonEmptyString,
-  targetEngine: S.Literals(NATIVE_EXTERNAL_ENGINE_IDS),
+  targetEngine: NativeEngineIdSchema,
   model: S.optional(S.NonEmptyString),
   thinking: S.optional(S.NonEmptyString),
   fast: S.optional(S.Boolean),
   goal: S.NonEmptyString,
   summary: S.optional(S.String),
-  sourceEngine: S.optional(S.Literals(NATIVE_ENGINE_IDS)),
+  sourceEngine: S.optional(AgentEngineIdSchema),
   includeGitDiff: S.optional(S.Boolean),
 })
 
@@ -36,7 +37,7 @@ export interface BuiltRelayPacket {
 
 function engineLabel(engine?: NativeEngineId): string {
   if (!engine || engine === 'pi') return 'Pi'
-  const { label, defaultModel } = NATIVE_ENGINES[engine]
+  const { label, defaultModel } = nativeEngineDescriptor(engine)
   return `${label} (${defaultModel})`
 }
 

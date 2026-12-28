@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import type { McpHubScope, McpHubServerSummary, McpHubServerTarget } from 'apex-core/types/api'
 import * as S from 'effect/Schema'
+import type { McpHubTool } from './client-pool'
 import { integrationConfig } from './integrations'
 
 export const serverId = S.String.check(
@@ -152,7 +153,7 @@ export function isManagedComputerUse(record: McpHubServerRecord) {
   return record.managedComputerUse || (record.description === computerUseDescription && record.args?.length === 1 && record.args[0] === 'mcp' && !record.cwd && !record.env)
 }
 
-export function summarizeMcpHubServer(record: McpHubServerRecord, runtime?: Pick<McpHubServerSummary, 'status' | 'toolCount' | 'lastError'>): McpHubServerSummary {
+export function summarizeMcpHubServer(record: McpHubServerRecord, runtime?: Pick<McpHubServerSummary, 'status' | 'toolCount' | 'cachedToolCount' | 'lastError'>): McpHubServerSummary {
   const { id, scope, projectPath, transport, enabled, description, updatedAt } = record
   return {
     id,
@@ -166,12 +167,24 @@ export function summarizeMcpHubServer(record: McpHubServerRecord, runtime?: Pick
     ...(isManagedComputerUse(record) ? { managedComputerUse: true } : {}),
     ...(record.transport === 'http' && record.integration ? { integration: record.integration.id, readOnly: record.integration.readOnly } : {}),
     status: enabled ? (runtime?.status ?? 'idle') : 'disabled',
+    ...(enabled && runtime?.cachedToolCount !== undefined ? { cachedToolCount: runtime.cachedToolCount } : {}),
     toolCount: enabled ? (runtime?.toolCount ?? 0) : 0,
     ...(enabled && runtime?.lastError ? { lastError: redactError(record, runtime.lastError) } : {}),
   }
 }
 
+export function serverFingerprint(record: McpHubServerRecord) {
+  const config = record.transport === 'stdio'
+    ? [record.transport, record.command, record.args ?? [], record.cwd, record.env]
+    : [record.transport, record.url, record.headers, record.integration]
+  return createHash('sha256').update(JSON.stringify(config)).digest('hex')
+}
+
+// Session-only metadata. Never serialize arbitrary downstream schemas into the settings file.
+export type ToolCatalog = Map<string, { fingerprint: string; tools: McpHubTool[] }>
+
 export class McpHubStore {
+  readonly catalog: ToolCatalog = new Map()
   private records = new Map<string, McpHubServerRecord>()
 
   constructor(private readonly filePath: string) {
@@ -339,6 +352,10 @@ export class McpHubStore {
       writeFileSync(temp, JSON.stringify([...records.values()], null, 2), { mode: 0o600, flag: 'wx' })
       renameSync(temp, this.filePath)
       this.records = records
+      for (const [key, cached] of this.catalog) {
+        const record = records.get(key)
+        if (!record || cached.fingerprint !== serverFingerprint(record)) this.catalog.delete(key)
+      }
     } finally {
       rmSync(temp, { force: true })
     }

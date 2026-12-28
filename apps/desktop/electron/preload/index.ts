@@ -83,6 +83,12 @@ subscribeSignal("app:window-restored", () => setWindowMode(false));
 let nextCoordinatorOpen = 0;
 
 const api: ApexApi = {
+	secrets: {
+		check1Password: () => invoke("secrets:check-1password"),
+		storeEphemeral: (label, value) => invoke("secrets:store-ephemeral", label, value),
+		resolveOpReference: (...args) => invoke("secrets:resolve-op-reference", ...args),
+		deleteEphemeral: (id) => invoke("secrets:delete-ephemeral", id),
+	},
 	composerAutocomplete: {
 		warm: (request) => invoke("composer-autocomplete:warm", request),
 		complete: (request) => invoke("composer-autocomplete:complete", request),
@@ -276,6 +282,12 @@ const api: ApexApi = {
 		list: () => invoke("agent:list"),
 		onEvent: (callback) =>
 			subscribe<ApexEventEnvelope>("agent:event", callback),
+	},
+	customAcp: {
+		list: () => invoke("custom-acp:list"),
+		save: (input) => invoke("custom-acp:save", input),
+		remove: (id) => invoke("custom-acp:remove", id),
+		test: (input) => invoke("custom-acp:test", input),
 	},
 	nativeHarnesses: {
 		status: () => invoke("native-harnesses:status"),

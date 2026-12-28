@@ -1,3 +1,4 @@
+import { check1Password, deleteEphemeral, dispatchAgentCommand, redactAgentPayload, resolveOpReference, storeEphemeral } from "./secrets";
 import * as S from "effect/Schema";
 import { prepareInspectorWindow } from "./inspector-window";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -63,7 +64,7 @@ import {
 	requireWebUrl,
 } from "apex-core/validation";
 import { DEFAULT_NATIVE_ENGINE, nativeEngineForModelKey } from "apex-core/native-engines";
-import { NATIVE_ENGINE_IDS, NATIVE_EXTERNAL_ENGINE_IDS } from "apex-core/types/api";
+import { NativeEngineIdSchema, AgentEngineIdSchema, CustomAcpProviderSchema, CustomAcpIdSchema } from "./native-harnesses/custom-acp-store";
 import { engineStatus } from "./native-harnesses/engine-driver";
 import type { McpHubService } from "./mcp-hub/service";
 import type { VoiceService } from "./voice";
@@ -139,8 +140,6 @@ interface Services {
 	applyInterfaceZoom?(scale: number): void;
 }
 
-const NativeEngineIdSchema = S.Literals(NATIVE_EXTERNAL_ENGINE_IDS);
-const AgentEngineIdSchema = S.Literals(NATIVE_ENGINE_IDS);
 const HarnessIdSchema = S.Literals(["pi", "native"]);
 const PermissionModeSchema = S.Literals(["full", "supervised"]);
 const McpHubScopeSchema = S.Literals(["global", "project"]);
@@ -485,6 +484,10 @@ export function registerIpc(
 	});
 	handle("app:resolve-browser-source", (_event, cwd, hint) => resolveBrowserSource(services.projects, cwd, hint));
 	handle("app:read-workspace-image", (_event, cwd, path) => readWorkspaceImage(services.projects, cwd, path));
+	handle("secrets:check-1password", () => check1Password());
+	handle("secrets:store-ephemeral", (_event, label, value) => storeEphemeral(label, value));
+	handle("secrets:resolve-op-reference", (_event, reference, label) => resolveOpReference(reference, label));
+	handle("secrets:delete-ephemeral", (_event, id) => deleteEphemeral(id));
 	handle("composer-autocomplete:warm", (_event, request) => nativeManager().warmComposerCompletion(decodeCompletionWarm(request)));
 	handle("composer-autocomplete:complete", (_event, request) => nativeManager().completeComposer(decodeComposerCompletion(request)));
 	handle("composer-autocomplete:cancel", (_event, requestId) => nativeManager().cancelComposerCompletion(decodeCompletionId(requestId)));
@@ -643,9 +646,9 @@ export function registerIpc(
 		async (_event, projectPath, includeArchived, harness, force) => {
 			if (requireHarness(harness) === "native") {
 				const path = projectPath === undefined ? undefined : requireString(projectPath, "projectPath", { min: 1, max: 4096 });
-				return nativeManager().listSessions(path, includeArchived === true);
+				return redactAgentPayload(await nativeManager().listSessions(path, includeArchived === true));
 			}
-			return services.sessions.list(projectPath, includeArchived, force);
+			return redactAgentPayload(await services.sessions.list(projectPath, includeArchived, force));
 		},
 	);
 	handle("sessions:create", async (_event, projectPath, harness) => {
@@ -655,9 +658,9 @@ export function registerIpc(
 		return services.sessions.create(cwd);
 	});
 	handle("sessions:read", async (_event, filePath) =>
-		services.nativeHarnesses && isNativeSessionFile(filePath)
+		redactAgentPayload(services.nativeHarnesses && isNativeSessionFile(filePath)
 			? await services.nativeHarnesses.readSession(filePath)
-			: (await sessionsForPath(filePath)).service.read(filePath),
+			: await (await sessionsForPath(filePath)).service.read(filePath)),
 	);
 	const specialists = new SpecialistRegistry({
 		reconcileNative: (parent, receipts) => nativeManager().reconcileDelegatedTasks(parent, receipts),
@@ -773,7 +776,9 @@ export function registerIpc(
 	handle("sessions:follow-up", async (_event, filePath, message, intent) => {
 		const path = requireString(filePath, "filePath", { min: 1, max: 4096 });
 		if (!isNativeSessionFile(path)) await sessionsForPath(path);
-		return services.coordinator.followUp(path, message, intent);
+		return dispatchAgentCommand({ type: "follow_up", message }, (outgoing) =>
+			services.coordinator.followUp(path, outgoing.message, intent),
+		);
 	});
 	handle("handoffs:list", () => services.handoffs.list());
 	handle("handoffs:destinations", (_event, source) => services.handoffs.destinations(source));
@@ -790,12 +795,12 @@ export function registerIpc(
 		const attachment = await services.coordinator.open(event.sender.id, spaceId, requestId === undefined ? undefined : (history) => {
 			try {
 				verify(event);
-				if (frame && event.senderFrame === frame) frame.send("coordinator:history", { requestId, history });
+				if (frame && event.senderFrame === frame) frame.send("coordinator:history", { requestId, history: redactAgentPayload(history) });
 			} catch { /* Early history is optional if the renderer is no longer reachable. */ }
 		}, options);
 		try {
 			verify(event);
-			return attachment;
+			return redactAgentPayload(attachment);
 		} catch (error) {
 			services.coordinator.close(event.sender.id, attachment.attachmentId);
 			throw error;
@@ -1004,10 +1009,11 @@ export function registerIpc(
 		return services.agents.start(startOptions);
 	});
 	handle("agent:command", (_event, runtimeId, command) => {
-		if (services.nativeHarnesses?.owns(runtimeId)) {
-			return services.nativeHarnesses.command(runtimeId, requireRecord(command, "command"));
-		}
-		return agentsForRuntime(runtimeId).command(runtimeId, command);
+		return dispatchAgentCommand(requireRecord(command, "command"), (outgoing) =>
+			services.nativeHarnesses?.owns(runtimeId)
+				? services.nativeHarnesses.command(runtimeId, outgoing)
+				: agentsForRuntime(runtimeId).command(runtimeId, outgoing),
+		);
 	});
 	handle("agent:stop", (_event, runtimeId) => {
 		if (services.nativeHarnesses?.owns(runtimeId)) {
@@ -1021,6 +1027,11 @@ export function registerIpc(
 		if (!nativeRuntimes.length) return piRuntimes;
 		return [...piRuntimes, ...nativeRuntimes];
 	});
+
+	handle("custom-acp:list", () => nativeManager().customAcp.list());
+	handle("custom-acp:save", (_event, input) => nativeManager().customAcp.save(S.decodeUnknownSync(CustomAcpProviderSchema)(input)));
+	handle("custom-acp:remove", (_event, id) => nativeManager().customAcp.remove(S.decodeUnknownSync(CustomAcpIdSchema)(id)));
+	handle("custom-acp:test", (_event, input) => nativeManager().testCustomAcp(S.decodeUnknownSync(S.Union([CustomAcpIdSchema, CustomAcpProviderSchema]))(input)));
 
 	handle("native-harnesses:status", () => {
 		if (!services.nativeHarnesses) {

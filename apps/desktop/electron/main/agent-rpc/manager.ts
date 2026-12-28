@@ -1,3 +1,4 @@
+import { redactKnownSecrets } from '../secrets'
 import type { ApexEventEnvelope, ApexModelDescriptor, RuntimeInfo, TranscriptMessage } from '../../../src/types/api'
 import { assertNoMcpAuthenticationCommand } from '../../../src/lib/mcp-policy'
 import { parseSessionActionSnapshot, streamingBehaviorForIntent } from '../../../src/lib/session-actions'
@@ -414,7 +415,7 @@ export class AgentRpcManager {
       // are otherwise only surfaced as a transient renderer toast; keep a
       // durable trace in the main-process log for diagnosis.
       const type = isRecord(rawCommand) && typeof rawCommand.type === 'string' ? rawCommand.type : 'invalid'
-      console.error(`[agent-rpc] ${new Date().toISOString()} command ${type} failed:`, error instanceof Error ? error.message : error)
+      console.error(`[agent-rpc] ${new Date().toISOString()} command ${type} failed:`, redactKnownSecrets(error instanceof Error ? error.message : String(error)))
       throw error
     } finally {
       if (transition) {

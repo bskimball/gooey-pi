@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { requireId, requireString } from 'apex-core/validation'
-import { DEFAULT_NATIVE_ENGINE, NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForRuntimeId } from 'apex-core/native-engines'
+import { DEFAULT_NATIVE_ENGINE, nativeEngineDescriptor, nativeEngineForModelKey, nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import type { SessionChangeEvent } from 'apex-core/types/api'
 import type { SessionService } from '../sessions'
 import type { NativeHarnessManager } from '../native-harnesses/manager'
@@ -72,7 +72,7 @@ export function createNativeCollaborationAdapter(native: NativeHarnessManager): 
         return { success: Boolean(file && native.renameSession(file, command.name)) }
       }
       const engine = nativeEngineForRuntimeId(id)
-      if (command.type === 'prompt' && engine && NATIVE_ENGINES[engine].promptSettlesAtTurnEnd) {
+      if (command.type === 'prompt' && engine && nativeEngineDescriptor(engine).promptSettlesAtTurnEnd) {
         // Release delivery locks on admission so steer/abort can run.
         let unsubscribe!: () => void
         const admitted = new Promise<Record<string, unknown>>((resolveStart) => {

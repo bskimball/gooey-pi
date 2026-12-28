@@ -7,7 +7,7 @@ import { GeneralSettings } from '../../apps/desktop/src/pages/settings/GeneralSe
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-describe('GeneralSettings macOS background controls', () => {
+describe('GeneralSettings background controls', () => {
   let container: HTMLDivElement
   let root: Root
 
@@ -40,10 +40,11 @@ describe('GeneralSettings macOS background controls', () => {
     expect(update).toHaveBeenNthCalledWith(2, { launchAtLogin: true })
   })
 
-  it('keeps the unfinished cross-platform behavior out of other builds', () => {
-    act(() => root.render(<GeneralSettings settings={DEFAULT_SETTINGS} onUpdate={vi.fn()} platform="win32" />))
-    expect(container.textContent).not.toContain('Startup & background')
-    expect(container.textContent).not.toContain('Launch at login')
+  it.each(['win32', 'linux'] as const)('offers system tray settings on %s', (platform) => {
+    act(() => root.render(<GeneralSettings settings={DEFAULT_SETTINGS} onUpdate={vi.fn()} platform={platform} />))
+    expect(container.textContent).toContain('Startup & background')
+    expect(container.textContent).toContain('system tray')
+    expect(container.textContent?.includes('Launch at login')).toBe(platform === 'win32')
   })
 
   it('offers worktree isolation or in-place branch switching', () => {

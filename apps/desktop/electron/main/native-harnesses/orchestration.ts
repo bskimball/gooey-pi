@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { ApexEventEnvelope, ApexModelCatalog, NativeRetryRequest, SpecialistRosterEntry, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
-import { NATIVE_ENGINES, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
+import { CustomAcpEngineSchema } from './custom-acp-store'
+import { nativeEngineDescriptor, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
 import * as S from 'effect/Schema'
 import { createActor, createMachine } from 'xstate'
 import { formatMcpHubServerGuidance, type McpHubPromptServer } from '../mcp-hub/service'
@@ -43,7 +44,7 @@ export function buildNativeOrchestrationInstructions(
     bundledSkills?: readonly NativeBundledSkillPromptEntry[]
   },
 ): string {
-  const { nativeComputerUse, subagentTools, windowsPowerShell } = NATIVE_ENGINES[engine]
+  const { nativeComputerUse, subagentTools, windowsPowerShell } = nativeEngineDescriptor(engine)
   const isWin32 = (options?.platform ?? process.platform) === 'win32'
   const shell = windowsPowerShell && isWin32
     ? 'Windows PowerShell 5.1: avoid &&, || and POSIX flags. Use ; and check $LASTEXITCODE.\n'
@@ -80,7 +81,7 @@ export class NativeToolError extends Error {}
 type Parent = { cwd: string; runtimeId?: string; threadFile?: string; engine: Engine; permissionMode?: 'full' | 'supervised' }
 export const timeoutSec = S.optional(S.Finite.check(S.isGreaterThanOrEqualTo(0)))
 export const delegationArgs = S.Struct({
-  model: S.optional(S.NonEmptyString), provider: S.optional(S.Literals(NATIVE_PROVIDER_IDS)),
+  model: S.optional(S.NonEmptyString), provider: S.optional(S.Union([S.Literals(NATIVE_PROVIDER_IDS), CustomAcpEngineSchema])),
   task: S.NonEmptyString, role: S.optional(S.NonEmptyString), thinking: S.optional(S.NonEmptyString),
   isolation: S.optional(S.Literals(['shared', 'worktree'])), wait: S.optional(S.Boolean), timeoutSec,
 })

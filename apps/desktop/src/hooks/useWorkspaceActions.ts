@@ -15,7 +15,7 @@ import type { DEFAULT_SETTINGS } from '@/lib/data'
 import { isAgentBusy, isSubmissionAdmitting, type AgentTurnHandle } from '@/app/agentTurnMachine'
 import { findProjectForSession, findRuntimeForWorkspace, newSessionProject, projectContainsPath, workspaceCwd } from '@/lib/workspace'
 import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, NativePermissionMode, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, RuntimeInfo, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
-import { NATIVE_ENGINES, nativeEngineForRuntimeId } from 'apex-core/native-engines'
+import { nativeEngineDescriptor, nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import type { useAppSettings } from '@/hooks/useAppSettings'
 import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
@@ -657,7 +657,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
           if (submissionIsCurrent()) agentTurn.send({ type: 'ADMITTED' })
           const runtimeId = activeRuntime.runtimeId
           const runtimeEngine = activeRuntime.engine ?? nativeEngineForRuntimeId(runtimeId)
-          const settlesAtTurnEnd = Boolean(runtimeEngine && runtimeEngine !== 'pi' && NATIVE_ENGINES[runtimeEngine].promptSettlesAtTurnEnd)
+          const settlesAtTurnEnd = Boolean(runtimeEngine && runtimeEngine !== 'pi' && nativeEngineDescriptor(runtimeEngine).promptSettlesAtTurnEnd)
           let admittedByEvent = false
           let unsubscribe = () => {}
           const admitted = settlesAtTurnEnd && typeof bridge.agent.onEvent === 'function'

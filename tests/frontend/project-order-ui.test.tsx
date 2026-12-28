@@ -331,8 +331,8 @@ describe('session creation in App', () => {
     await waitFor(() => vi.mocked(bridge.agent.start).mock.calls.length || null)
     expect(container.querySelector<HTMLTextAreaElement>('.composer textarea')?.value).toBe('Keep my image and prompt')
     expect(container.querySelector('.composer-attachment')?.textContent).toContain('draft.png')
-    expect(JSON.parse(window.sessionStorage.getItem(composerDraftStorageKey('zeta:created')) ?? '{}').text).toBe('Keep my image and prompt')
-    expect(window.sessionStorage.getItem(composerDraftStorageKey('zeta:new'))).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem(composerDraftStorageKey('zeta:created')) ?? '{}').text).toBe('Keep my image and prompt')
+    expect(window.localStorage.getItem(composerDraftStorageKey('zeta:new'))).toBeNull()
   })
 })
 

@@ -1,3 +1,4 @@
+import type { CustomAcpStore } from './native-harnesses/custom-acp-store'
 import { NATIVE_ENGINES } from 'apex-core/native-engines'
 import { HARNESS_IDS, NATIVE_EXTERNAL_ENGINE_IDS, type AppSettings, type HarnessId, type HarnessStatus, type NativeExternalEngineId } from '../../src/types/api'
 import { HARNESSES, type HarnessDescriptor } from './harness'
@@ -26,6 +27,7 @@ type ExecutableFinder = (
 type ExecutableProbe = (executable: string) => Promise<HarnessProbe>
 
 export interface HarnessDiscoveryOptions {
+  customAcp?: CustomAcpStore
   detectNative?: () => HarnessStatus | Promise<HarnessStatus>
   findExecutable?: ExecutableFinder
   probeExecutable?: ExecutableProbe
@@ -66,14 +68,21 @@ const nativeExecutables: Record<NativeExternalEngineId, () => string> = {
   'claude-agent-sdk': () => resolveClaudeExecutable(),
 }
 
-function detectNative(): HarnessStatus {
+function detectNative(customAcp?: CustomAcpStore): HarnessStatus {
   const find = (resolve: () => string) => {
     try { return resolve() } catch { return null }
   }
-  const installed = NATIVE_EXTERNAL_ENGINE_IDS.flatMap((id) => {
+  const installed: { path: string; provider: string }[] = NATIVE_EXTERNAL_ENGINE_IDS.flatMap((id) => {
     const path = find(nativeExecutables[id])
     return path ? [{ path, provider: NATIVE_ENGINES[id].provider }] : []
   })
+  try {
+    for (const row of customAcp?.list() ?? []) {
+      if (row.enabled) installed.push({ path: row.command, provider: 'acp-' + row.id })
+    }
+  } catch {
+    // The provider catalog reports invalid config without blocking built-in discovery.
+  }
   return { path: installed[0]?.path ?? null, version: installed.map(({ provider }) => provider).join(' + ') || null }
 }
 
@@ -132,7 +141,7 @@ export class HarnessDiscoveryService {
     private readonly runtimePaths: () => RuntimePaths,
     options: HarnessDiscoveryOptions = {},
   ) {
-    this.detectNative = options.detectNative ?? detectNative
+    this.detectNative = options.detectNative ?? (() => detectNative(options.customAcp))
     this.findExecutable = options.findExecutable ?? findHarnessExecutable
     this.probeExecutable = options.probeExecutable ?? probeHarnessExecutable
   }

@@ -1,4 +1,4 @@
-import { NATIVE_ENGINES } from 'apex-core/native-engines'
+import { nativeEngineDescriptor } from 'apex-core/native-engines'
 import { parseMcpAuthenticationCommand } from '@/lib/mcp-policy'
 import type { HarnessId, NativeEngineId, ApexModelDescriptor, ApexProviderDescriptor, ApexThinkingLevel, SessionRecord, SkillRecord } from '@/types/api'
 
@@ -15,6 +15,7 @@ export interface ComposerCommand {
 
 /** Pi's built-in TUI commands that Apex maps to its own controls. TUI-only commands are omitted. */
 export const BUILTIN_COMPOSER_COMMANDS: readonly ComposerCommand[] = [
+  { name: 'secret', description: 'Attach a masked value or 1Password field', source: 'builtin' },
   { name: 'model', description: 'Select model', argumentHint: '<provider/model>', source: 'builtin' },
   { name: 'thinking', description: 'Set reasoning effort', argumentHint: '<level>', source: 'builtin' },
   { name: 'new', description: 'Start a new session', source: 'builtin' },
@@ -174,7 +175,7 @@ export function availableCommands(
       .map((skill) => skill.name.trim().toLowerCase()),
   )
   const fallback = harness === 'native'
-    ? [...NATIVE_FALLBACK_COMMANDS, ...(engine && engine !== 'pi' && NATIVE_ENGINES[engine].goalCommand ? GOAL_FALLBACK_COMMANDS : [])]
+    ? [...NATIVE_FALLBACK_COMMANDS, ...(engine && engine !== 'pi' && nativeEngineDescriptor(engine).goalCommand ? GOAL_FALLBACK_COMMANDS : [])]
     : [...(harness === 'pi' ? PI_MODE_COMMANDS : []), ...catalogCommands(skills)]
   const sourceOrder: Record<ComposerCommandSource, number> = { builtin: 0, runtime: 1, prompt: 2, extension: 3, skill: 4 }
   const listed = [...(runtimeCommands ?? fallback)]

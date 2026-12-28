@@ -1,4 +1,5 @@
-import { NATIVE_EXTERNAL_ENGINE_IDS, type NativeExternalEngineId } from './types/api'
+import { isCustomAcpId } from './custom-acp'
+import { NATIVE_EXTERNAL_ENGINE_IDS, type CustomAcpEngineId, type NativeExternalEngineId } from './types/api'
 
 interface NativeEngineDescriptor {
   /** Model-key provider (`<provider>/<model>`), `native://<provider>/` host and `<provider>:` runtime prefix. */
@@ -78,7 +79,21 @@ export const NATIVE_ENGINES = {
   },
 } as const satisfies Record<NativeExternalEngineId, NativeEngineDescriptor>
 
-export type NativeProviderId = (typeof NATIVE_ENGINES)[NativeExternalEngineId]['provider']
+export type NativeProviderId = (typeof NATIVE_ENGINES)[typeof NATIVE_EXTERNAL_ENGINE_IDS[number]]['provider'] | CustomAcpEngineId
+
+export function isCustomAcpEngine(value: unknown): value is CustomAcpEngineId {
+  return typeof value === 'string' && value.startsWith('acp-') && isCustomAcpId(value.slice(4))
+}
+
+export function nativeEngineDescriptor(engine: NativeExternalEngineId) {
+  if (!isCustomAcpEngine(engine)) return NATIVE_ENGINES[engine]
+  return {
+    provider: engine, name: engine.slice(4), label: engine, defaultModel: 'default',
+    modelVendors: [engine], modelIds: /./, alwaysFast: false, goalCommand: false,
+    nativeComputerUse: false, windowsPowerShell: false, subagentTools: 'agent-specific delegation tools',
+    promptSettlesAtTurnEnd: true, defersOverflow: false,
+  } satisfies NativeEngineDescriptor
+}
 
 export const NATIVE_PROVIDER_IDS: readonly NativeProviderId[] = NATIVE_EXTERNAL_ENGINE_IDS.map((id) => NATIVE_ENGINES[id].provider)
 
@@ -86,19 +101,24 @@ export const NATIVE_PROVIDER_IDS: readonly NativeProviderId[] = NATIVE_EXTERNAL_
 export const DEFAULT_NATIVE_ENGINE = 'codex-app-server' satisfies NativeExternalEngineId
 
 export function nativeEngineForProvider(provider: string | null | undefined): NativeExternalEngineId | undefined {
+  if (isCustomAcpEngine(provider)) return provider
   return NATIVE_EXTERNAL_ENGINE_IDS.find((id) => NATIVE_ENGINES[id].provider === provider)
 }
 
-function engineForPrefix(value: string | null | undefined, prefix: (provider: NativeProviderId) => string) {
-  return value ? NATIVE_EXTERNAL_ENGINE_IDS.find((id) => value.startsWith(prefix(NATIVE_ENGINES[id].provider))) : undefined
+export const nativeEngineForModelKey = (key: string | null | undefined) => nativeEngineForProvider(key?.match(/^([^/]+)\//)?.[1])
+export const nativeEngineForRuntimeId = (id: string | null | undefined) => nativeEngineForProvider(id?.match(/^([^:]+):/)?.[1])
+export const nativeEngineForSessionFile = (file: string | null | undefined) => nativeEngineForProvider(file?.match(/^native:\/\/([^/]+)\//)?.[1])
+
+/** Native references carry exactly one canonical, URL-encoded session ID. */
+export function isNativeSessionId(id: string): boolean {
+  if (!nativeEngineForSessionFile(id)) return false
+  const segment = id.slice(id.indexOf('/', 'native://'.length) + 1)
+  try {
+    return !!segment && encodeURIComponent(decodeURIComponent(segment)) === segment
+  } catch {
+    return false
+  }
 }
-
-/** `codex/gpt-…` → Codex. Vendor keys such as `openai/…` belong to Pi and match nothing. */
-export const nativeEngineForModelKey = (key: string | null | undefined) => engineForPrefix(key, (provider) => `${provider}/`)
-
-export const nativeEngineForRuntimeId = (runtimeId: string | null | undefined) => engineForPrefix(runtimeId, (provider) => `${provider}:`)
-
-export const nativeEngineForSessionFile = (file: string | null | undefined) => engineForPrefix(file, (provider) => `native://${provider}/`)
 
 export function firstNativeEngine(...hints: Array<NativeExternalEngineId | 'pi' | undefined>): NativeExternalEngineId | undefined {
   return hints.find((hint) => hint !== undefined && hint !== 'pi')
@@ -115,11 +135,12 @@ export function reconcileNativeEngines(...hints: Array<NativeExternalEngineId | 
  * model (a Gemini model when starting Codex), which falls back to the engine's flagship.
  */
 export function resolveEngineModel(engine: NativeExternalEngineId, rawModel?: string): string {
-  const descriptor: NativeEngineDescriptor = NATIVE_ENGINES[engine]
+  const descriptor: NativeEngineDescriptor = nativeEngineDescriptor(engine)
   const trimmed = rawModel?.trim()
   if (!trimmed) return descriptor.defaultModel
   const slash = trimmed.indexOf('/')
   const vendor = slash > 0 ? trimmed.slice(0, slash).toLowerCase() : ''
   const bareId = slash > 0 ? trimmed.slice(slash + 1) : trimmed
+  if (isCustomAcpEngine(engine)) return vendor === engine ? bareId : trimmed
   return descriptor.modelVendors.includes(vendor) || descriptor.modelIds.test(bareId.toLowerCase()) ? bareId : descriptor.defaultModel
 }

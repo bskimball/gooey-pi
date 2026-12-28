@@ -103,7 +103,26 @@ export type HarnessId = RuntimeHarnessId
 /** Described in `native-engines.ts`. Order is the order engines are listed and probed in. */
 export const NATIVE_EXTERNAL_ENGINE_IDS = ['codex-app-server', 'antigravity-acp', 'claude-agent-sdk'] as const
 export const NATIVE_ENGINE_IDS = ['pi', ...NATIVE_EXTERNAL_ENGINE_IDS] as const
-export type NativeEngineId = (typeof NATIVE_ENGINE_IDS)[number]
+export type CustomAcpEngineId = `acp-${string}`
+export type NativeEngineId = (typeof NATIVE_ENGINE_IDS)[number] | CustomAcpEngineId
+
+export interface CustomAcpProvider {
+  id: string
+  name: string
+  command: string
+  args: readonly string[]
+  env?: Record<string, string>
+  defaultModel?: string
+  enabled: boolean
+}
+
+export interface CustomAcpProbe {
+  ok: boolean
+  agentName?: string
+  agentVersion?: string
+  models?: string[]
+  error?: string
+}
 export type NativeExternalEngineId = Exclude<NativeEngineId, 'pi'>
 
 export type NativeEngineDaemonState = 'idle' | 'starting' | 'ready' | 'restarting' | 'stopping' | 'stopped' | 'failed'
@@ -1361,6 +1380,7 @@ export interface McpHubServerSummary {
   headerKeys?: string[]
   status: 'idle' | 'connected' | 'disabled' | 'error'
   toolCount: number
+  cachedToolCount?: number
   lastError?: string
   updatedAt: string
 }
@@ -1506,7 +1526,15 @@ export interface EditorBridgeAskEvent {
   prompt?: string
 }
 
+export interface SecretAttachment { id: string; label: string }
+
 export interface ApexApi {
+  secrets: {
+    check1Password(): Promise<boolean>
+    storeEphemeral(label: string, value: string): Promise<SecretAttachment & { preview: string }>
+    resolveOpReference(reference: string, label?: string): Promise<({ ok: true } & SecretAttachment) | { ok: false; error: string }>
+    deleteEphemeral(id: string): Promise<boolean>
+  }
   editorBridge: {
     getState(cwd?: string): Promise<EditorBridgeState>
     onStateChanged(listener: (state: EditorBridgeState) => void): () => void
@@ -1645,6 +1673,12 @@ export interface ApexApi {
     stop(runtimeId: string): Promise<boolean>
     list(): Promise<RuntimeInfo[]>
     onEvent(callback: (envelope: ApexEventEnvelope) => void): () => void
+  }
+  customAcp?: {
+    list(): Promise<CustomAcpProvider[]>
+    save(input: CustomAcpProvider): Promise<void>
+    remove(id: string): Promise<void>
+    test(input: string | CustomAcpProvider): Promise<CustomAcpProbe>
   }
   nativeHarnesses?: {
     status(): Promise<NativeHarnessStatusSnapshot>

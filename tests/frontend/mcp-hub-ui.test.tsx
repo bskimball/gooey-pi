@@ -526,6 +526,7 @@ describe('McpHubSection', () => {
         args: ['-y', '@modelcontextprotocol/server-github'],
         status: 'idle',
         toolCount: 0,
+        cachedToolCount: 9,
         updatedAt: '2026-04-20T00:00:00.000Z',
       },
     ])
@@ -536,6 +537,8 @@ describe('McpHubSection', () => {
 
     // Test server
     const card = container.querySelector<HTMLElement>('[data-mcp-server-id="github"]')!
+    expect(card.textContent).toContain('On demand')
+    expect(card.textContent).toContain('9 tools cached')
     act(() => findButton(card, 'Test').click())
     await flush()
     expect(mock.api.test).toHaveBeenCalledWith('github', { scope: 'global', projectPath: undefined })

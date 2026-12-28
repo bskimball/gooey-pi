@@ -352,6 +352,26 @@ describe('registerIpc verify gate', () => {
     } finally { rmSync(directory, { recursive: true, force: true }); registration.dispose() }
   })
 
+  it.each(['pi', 'native'])('resolves secrets on %s dispatch and masks replies and saved history', async harness => {
+    const event = fakeEvent()
+    registration.authorize(event.sender as never)
+    const store = handlers.get('secrets:store-ephemeral')!
+    const { id } = await store(event, 'Token', 'private-123') as { id: string }
+    const command = vi.fn(async (_runtime, request) => ({ echo: request.message }))
+    const read = async () => [{ text: command.mock.calls[0][1].message }]
+    stubs.agents = { command }
+    stubs.nativeHarnesses = { owns: () => harness === 'native', command, readSession: read }
+    stubs.sessions = { requireSessionPath: vi.fn(), read }
+    const message = `Token: [[apex-secret:${id}]]`
+    const response = await handlers.get('agent:command')!(event, 'runtime', { type: 'prompt', message })
+    expect(command.mock.calls[0][1].message).toContain('private-123')
+    expect(response).toEqual({ echo: 'Token: ••••••••' })
+    await handlers.get('secrets:delete-ephemeral')!(event, id)
+    const path = harness === 'native' ? 'native://codex/chief%2Fone' : '/session'
+    expect(await handlers.get('sessions:read')!(event, path)).toEqual([{ text: 'Token: ••••••••' }])
+    registration.dispose()
+  })
+
   it('routes runtime, update and application actions to their desktop services', async () => {
     const event = fakeEvent()
     registration.authorize(event.sender as never)

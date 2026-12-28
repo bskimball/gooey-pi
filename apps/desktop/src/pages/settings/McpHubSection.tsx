@@ -586,6 +586,7 @@ export function McpHubSection({
                 <div {...stylex.props(styles.cardIdentity)}>
                   <Laptop size={14} />
                   <strong {...stylex.props(styles.serverId)}>Computer Use</strong>
+                  {computerUse?.enabled ? <Badge variant="neutral" label="On demand" /> : null}
                   {computerUse ? <Badge variant={STATUS_META[computerUse.status].variant} label={STATUS_META[computerUse.status].label} /> : null}
                 </div>
                 <p {...stylex.props(styles.description)}>
@@ -658,7 +659,10 @@ export function McpHubSection({
                     </span>
                     <Badge variant={statusMeta.variant} label={statusMeta.label} />
                     <Badge variant="neutral" label={server.transport === 'stdio' ? 'Stdio' : 'HTTP'} />
-                    <Badge variant="info" label={formatToolCount(server.toolCount)} />
+                    {server.enabled && server.transport === 'stdio' ? <Badge variant="neutral" label="On demand" /> : null}
+                    <Badge variant="info" label={server.status !== 'connected' && server.cachedToolCount !== undefined
+                      ? `${formatToolCount(server.cachedToolCount)} cached`
+                      : formatToolCount(server.toolCount)} />
                   </div>
                   <div {...stylex.props(styles.cardActions)}>
                     {serverActions(server)}

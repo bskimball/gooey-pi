@@ -1,4 +1,4 @@
-import { NATIVE_ENGINES, nativeEngineForModelKey, nativeEngineForSessionFile } from 'apex-core/native-engines'
+import { nativeEngineDescriptor, nativeEngineForModelKey, nativeEngineForSessionFile } from 'apex-core/native-engines'
 import type { AppSettings, NativeEngineId, NativeExternalEngineId } from '@/types/api'
 
 export type ResolvedEngineId = NativeEngineId
@@ -19,7 +19,7 @@ export function isNativeModelKey(modelKey?: string | null): boolean {
 
 export function nativeEngineLabel(modelKey?: string | null) {
   const engine = engineForModelKey(modelKey)
-  return engine === 'pi' ? null : NATIVE_ENGINES[engine].name
+  return engine === 'pi' ? null : nativeEngineDescriptor(engine).name
 }
 
 /** The setting that turns on prompt predictions for each engine. */
