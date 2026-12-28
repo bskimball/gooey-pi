@@ -6,6 +6,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { type CSSProperties, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { BoardPanel } from './BoardPanel'
 import { NativeSubAgentComposer } from './NativeSubAgentComposer'
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { SpecialistRecoveryBar } from './SpecialistRecoveryBar'
@@ -126,7 +127,12 @@ function transcriptsEquivalent(previous: TranscriptMessage[], next: TranscriptMe
   return true
 }
 
-export const SpecialistsPanel = memo(function SpecialistsPanel({
+export const SpecialistsPanel = memo(function SpecialistsPanel(props: SpecialistsPanelProps) {
+  const workers = <WorkersPanel {...props} />
+  return typeof window !== 'undefined' && window.apex?.boards ? <BoardPanel sessionKey={props.sessionKey} cwd={props.cwd}>{workers}</BoardPanel> : workers
+})
+
+const WorkersPanel = memo(function WorkersPanel({
   messages,
   trackedSpecialists,
   models,

@@ -185,13 +185,23 @@ it('sizes the collapsed finished strip to fit available width and keeps token ic
   await act(async () => root.render(
     <SummaryAgentsSection
       sessionKey={parent}
-      specialists={[{ ...failure, id: 'run-1', status: 'running' }, { ...failure, id: 'done-1', status: 'done' }]}
+      specialists={[
+        { ...failure, id: 'run-1', status: 'running' },
+        { ...failure, id: 'wait-1', status: 'waiting' },
+        { ...failure, id: 'done-1', status: 'done' },
+      ]}
       onOpenSpecialist={onSelect}
     />,
   ))
-  const liveMark = container.querySelector<HTMLElement>('.summary-agent-list .is-running [data-tone="running"]')!
-  const doneMark = container.querySelector<HTMLElement>('.summary-agent-token.is-done [data-tone="neutral"]')!
-  expect(liveMark).toBeTruthy()
-  expect(doneMark).toBeTruthy()
-  expect(doneMark.className).not.toBe(liveMark.className)
+  const runningToken = container.querySelector<HTMLElement>('.summary-agent-list .summary-agent-token.is-running')!
+  const waitingToken = container.querySelector<HTMLElement>('.summary-agent-list .summary-agent-token.is-waiting')!
+  const doneToken = container.querySelector<HTMLElement>('.summary-agent-token.is-done')!
+  expect(runningToken).toBeTruthy()
+  expect(waitingToken).toBeTruthy()
+  expect(doneToken).toBeTruthy()
+  expect((runningToken.firstElementChild as HTMLElement).dataset.tone).toBe('neutral')
+  expect((waitingToken.firstElementChild as HTMLElement).dataset.tone).toBe('neutral')
+  expect((doneToken.firstElementChild as HTMLElement).dataset.tone).toBe('neutral')
+  expect(runningToken.className).not.toBe(doneToken.className)
+  expect(waitingToken.className).not.toBe(doneToken.className)
 })

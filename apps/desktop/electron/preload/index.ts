@@ -132,6 +132,15 @@ const api: ApexApi = {
 			return webUtils.getPathForFile(file);
 		},
 	},
+	boards: {
+		list: (filter) => invoke("boards:list", filter),
+		get: (id) => invoke("boards:get", id),
+		ensure: (input) => invoke("boards:ensure", input),
+		post: (input) => invoke("boards:post", input),
+		update: (input) => invoke("boards:update", input),
+		removeItem: (id) => invoke("boards:remove-item", id),
+		onChanged: (callback) => subscribeSignal("boards:changed", callback),
+	},
 	handoffs: {
 		destinations: (source) => invoke("handoffs:destinations", source),
 		list: () => invoke("handoffs:list"),
@@ -179,6 +188,10 @@ const api: ApexApi = {
 			invoke("projects:list-checkouts", projectId, harness),
 		executeCheckout: (projectId, action, harness) =>
 			invoke("projects:execute-checkout", projectId, action, harness),
+		addFolder: (id, harness) => invoke("projects:add-folder", id, harness),
+		removeFolder: (id, path, harness) => invoke("projects:remove-folder", id, path, harness),
+		importCodeWorkspace: (harness) => invoke("projects:import-code-workspace", harness),
+		listRepositories: (id, harness) => invoke("projects:list-repositories", id, harness),
 		add: (harness) => invoke("projects:add", harness),
 		grantInferred: (path, harness) =>
 			invoke("projects:grant-inferred", path, harness),
@@ -282,6 +295,11 @@ const api: ApexApi = {
 		list: () => invoke("agent:list"),
 		onEvent: (callback) =>
 			subscribe<ApexEventEnvelope>("agent:event", callback),
+	},
+	agentProfiles: {
+		list: () => invoke("agent-profiles:list"),
+		save: (input) => invoke("agent-profiles:save", input),
+		remove: (id) => invoke("agent-profiles:remove", id),
 	},
 	customAcp: {
 		list: () => invoke("custom-acp:list"),

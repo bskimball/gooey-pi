@@ -68,6 +68,7 @@ import type {
 	CheckoutCatalog,
 	HarnessId,
 	MessageEnterAction,
+	AgentProfile,
 	NativePermissionMode,
 	ApexContextUsage,
 	ApexModelDescriptor,
@@ -91,6 +92,7 @@ import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPic
 import { ComposerQueue } from "./ComposerQueue";
 import { DictationButton, DictationLevels } from "./ComposerDictation";
 import { arrivalMotionProps, useInstantMotion } from "./ContentMotion";
+import { AgentProfilePicker, withProfileGuidance } from "./AgentProfilePicker";
 import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
@@ -154,7 +156,7 @@ interface ComposerProps {
 	onOpenSessionInHarness?(session: SessionRecord, targetHarness: HarnessId): void;
 	runtimeId?: string;
 	permissionMode?: NativePermissionMode;
-	onChangePermissionMode?(mode: NativePermissionMode): Promise<void> | void;
+	onChangePermissionMode?(mode: NativePermissionMode, targetModel?: string): Promise<void> | void;
 	imageInputSupported: boolean;
 	contextUsage?: ApexContextUsage | null;
 	sessionUsage?: SessionUsage | null;
@@ -200,6 +202,7 @@ interface ComposerProps {
 	onEditQueuedMessage?(message: QueuedPrompt): void;
 	/** Each bump submits the current draft immediately (Ctrl/Cmd+Enter from the annotation popover). */
 	sendSignal?: number;
+	onManageProfiles?(): void;
 	onModelChange(value: string): void;
 	onEffortChange(value: ApexThinkingLevel): void;
 	onFastChange(value: boolean): void;
@@ -310,6 +313,7 @@ export const Composer = memo(function Composer({
 	onDeleteQueuedMessage,
 	onEditQueuedMessage,
 	sendSignal = 0,
+	onManageProfiles,
 	onModelChange,
 	onEffortChange,
 	onFastChange,
@@ -347,6 +351,8 @@ export const Composer = memo(function Composer({
 	const handoffs = useHandoffs();
 	const excerpts = taskExcerpts ?? taskWorkflow?.excerpts ?? [];
 	const removeExcerpts = onRemoveTaskExcerpts ?? taskWorkflow?.remove;
+	const profileModels = useMemo(() => selectableModels(modelsByProvider, providers), [modelsByProvider, providers]);
+	const [activeProfile, setActiveProfile] = useState<AgentProfile>();
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const settingsTriggerRef = useRef<HTMLButtonElement>(null);
 	const dockRef = useRef<HTMLDivElement>(null);
@@ -364,9 +370,9 @@ export const Composer = memo(function Composer({
 	const effectivePermissionMode: NativePermissionMode = onChangePermissionMode
 		? (permissionMode ?? "full")
 		: localPermissionMode;
-	const handlePermissionModeChange = (nextMode: NativePermissionMode) => {
+	const handlePermissionModeChange = (nextMode: NativePermissionMode, targetModel?: string) => {
 		if (onChangePermissionMode) {
-			void Promise.resolve(onChangePermissionMode(nextMode)).catch((error) => {
+			void Promise.resolve(targetModel ? onChangePermissionMode(nextMode, targetModel) : onChangePermissionMode(nextMode)).catch((error) => {
 				if (!mountedRef.current) return;
 				const detail = cleanRequestErrorDetail(error);
 				setAttachmentError(
@@ -975,7 +981,7 @@ export const Composer = memo(function Composer({
 			promptWithEditorContext,
 			commandDraft || bashDraft || vscode?.excluded ? undefined : vscode?.context,
 		);
-		const outgoing = appendSecrets(promptWithContext, secrets.attachments);
+		const outgoing = appendSecrets(withProfileGuidance(promptWithContext, commandDraft || bashDraft ? undefined : activeProfile), secrets.attachments);
 		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: outgoing, streamingBehavior: intent === "steer" ? "steer" : "followUp", ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
 		if (new TextEncoder().encode(frame).byteLength > MAX_IMAGE_PROMPT_BYTES) {
 			setAttachmentError(
@@ -1613,6 +1619,13 @@ export const Composer = memo(function Composer({
 							}}
 						/>
 						<IconButton ref={settingsTriggerRef} label="Chat settings" aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => { setMenu(null); setSettingsOpen(true); }}><SlidersHorizontal size={17} /></IconButton>
+						{typeof window !== "undefined" && window.apex?.agentProfiles && (
+							<AgentProfilePicker api={window.apex.agentProfiles} active={activeProfile} onSelect={setActiveProfile}
+								disabled={modelControlsDisabled} models={profileModels} model={model}
+								native={isNative} fastAvailable={fastAvailable} onManage={onManageProfiles}
+								onModelChange={onModelChange} onEffortChange={onEffortChange} onFastChange={onFastChange}
+								onChangePermissionMode={handlePermissionModeChange} />
+						)}
 						<ActiveConfigOverview
 							dock
 							harness={harness}

@@ -496,7 +496,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
     const previous = effortRef.current
     updateEffort(nextEffort)
     syncActiveSessionChoice(undefined, undefined, nextEffort)
-    if (!bridge || !runtime || deferSelection) {
+    if (!bridge || !runtime || deferSelection || slot.pending) {
       parkSelection({ model: modelRef.current, effort: nextEffort, fast: fastRef.current })
       return
     }
@@ -505,7 +505,7 @@ export function useProviderCatalog({ bridge, ready = true, harness = 'pi', runti
       async () => { await bridge.agent.command(runtime.runtimeId, { type: 'set_thinking_level', level: nextEffort }) },
       () => updateEffort(previous),
     )
-  }, [bridge, deferSelection, parkSelection, queueRuntimeMutation, runtime, syncActiveSessionChoice, updateEffort])
+  }, [bridge, deferSelection, parkSelection, queueRuntimeMutation, runtime, slot, syncActiveSessionChoice, updateEffort])
 
   const changeFast = useCallback((enabled: boolean) => {
     const previous = fastRef.current

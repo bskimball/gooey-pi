@@ -33,8 +33,9 @@ export interface FolderIdentity {
   birthtimeNs?: string
 }
 
-export interface PersistedProject extends Omit<ProjectRecord, 'sessionCount' | 'gitBranch' | 'inferred'> {
+export interface PersistedProject extends Omit<ProjectRecord, 'sessionCount' | 'gitBranch' | 'inferred' | 'repositories'> {
   harness: 'pi'
+  extraFolderIdentities?: Record<string, FolderIdentity>
   folderIdentities?: Record<string, FolderIdentity>
 }
 
@@ -267,6 +268,15 @@ function parseProjectScripts(value: unknown): ProjectScripts | undefined {
   return { setup, run, setupLastRun, setupLastExitCode }
 }
 
+const decodeExtraFolders = Schema.decodeUnknownOption(Schema.Struct({
+  extraFolders: Schema.Array(Schema.String.check(Schema.isNonEmpty())).check(Schema.isMaxLength(31)),
+  extraFolderIdentities: Schema.Record(Schema.String, Schema.Struct({
+    dev: Schema.String,
+    ino: Schema.String,
+    birthtimeNs: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{1,40}$/))),
+  })),
+}))
+
 function parseProject(value: unknown, preHarnessState: boolean): StoredProject | null {
   if (!isRecord(value)) return null
   if (typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.path !== 'string') return null
@@ -275,6 +285,7 @@ function parseProject(value: unknown, preHarnessState: boolean): StoredProject |
   const harness = parseHarness(value.harness, preHarnessState)
   if (!harness) return null
   const now = new Date().toISOString()
+  const extras = decodeExtraFolders(value)
   const folderIdentities: Record<string, FolderIdentity> = {}
   if (isRecord(value.folderIdentities)) {
     for (const [path, identity] of Object.entries(value.folderIdentities)) {
@@ -294,6 +305,10 @@ function parseProject(value: unknown, preHarnessState: boolean): StoredProject |
     path: value.path,
     folders,
     primaryFolder: value.primaryFolder,
+    ...(extras._tag === 'Some' ? {
+      extraFolders: [...new Set(extras.value.extraFolders.filter(path => isAbsolute(path) && !folders.includes(path)))],
+      extraFolderIdentities: extras.value.extraFolderIdentities,
+    } : {}),
     pinned: typeof value.pinned === 'boolean' ? value.pinned : false,
     createdAt: validDate(value.createdAt) ? value.createdAt : now,
     lastOpenedAt: validDate(value.lastOpenedAt) ? value.lastOpenedAt : now,

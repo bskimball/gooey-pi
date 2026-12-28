@@ -206,7 +206,18 @@ export interface ProjectScripts {
   setupLastExitCode?: number
 }
 
+export interface ProjectRepositorySummary {
+  name: string
+  path: string
+  relativePath: string
+  isPrimary: boolean
+  isExtraFolder: boolean
+  branch?: string
+}
+
 export interface ProjectRecord {
+  extraFolders?: string[]
+  repositories?: ProjectRepositorySummary[]
   id: string
   /** Harness view of a shared workspace grant. */
   harness: HarnessId
@@ -411,6 +422,20 @@ export interface RuntimeInfo {
 
 export const APEX_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ApexThinkingLevel = (typeof APEX_THINKING_LEVELS)[number]
+export interface AgentProfile {
+  id: string
+  name: string
+  description?: string
+  whenToUse?: string
+  modelKey?: string
+  thinking?: ApexThinkingLevel
+  fast?: boolean
+  permissionMode?: NativePermissionMode
+  systemPrompt?: string
+  updatedAt: string
+}
+export type AgentProfileInput = Omit<AgentProfile, 'updatedAt'>
+
 export const APEX_THINKING_LABELS: Record<ApexThinkingLevel, string> = {
   off: 'Off',
   minimal: 'Minimal',
@@ -1528,7 +1553,43 @@ export interface EditorBridgeAskEvent {
 
 export interface SecretAttachment { id: string; label: string }
 
+export type BoardScope = 'session' | 'project' | 'global'
+export interface BoardFilter { scope?: BoardScope; scopeKey?: string }
+export interface TaskBoard {
+  id: string
+  scope: BoardScope
+  scopeKey: string
+  name: string
+  createdAt: string
+  updatedAt: string
+}
+export interface BoardItem {
+  id: string
+  boardId: string
+  kind: 'task' | 'note'
+  title: string
+  body: string
+  status: 'open' | 'claimed' | 'done' | 'blocked'
+  claimedByRuntime: string | null
+  claimedByRole: string | null
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+export type BoardSnapshot = { board: TaskBoard; items: BoardItem[] }
+export type BoardPost = Pick<BoardItem, 'boardId' | 'kind' | 'title'> & { body?: string }
+export type BoardUpdate = { itemId: string; status: Exclude<BoardItem['status'], 'claimed'>; body?: string }
+
 export interface ApexApi {
+  boards: {
+    list(filter?: BoardFilter): Promise<TaskBoard[]>
+    get(boardId: string): Promise<BoardSnapshot>
+    ensure(input: Required<BoardFilter> & { name?: string }): Promise<TaskBoard>
+    post(input: BoardPost): Promise<BoardItem>
+    update(input: BoardUpdate): Promise<BoardItem>
+    removeItem(itemId: string): Promise<void>
+    onChanged(callback: () => void): () => void
+  }
   secrets: {
     check1Password(): Promise<boolean>
     storeEphemeral(label: string, value: string): Promise<SecretAttachment & { preview: string }>
@@ -1604,6 +1665,10 @@ export interface ApexApi {
     listCheckouts(projectId: string, harness?: HarnessId): Promise<CheckoutCatalog>
     executeCheckout(projectId: string, action: CheckoutAction, harness?: HarnessId): Promise<CheckoutChangeResult>
     add(harness?: HarnessId): Promise<ProjectRecord | null>
+    addFolder(projectId: string, harness?: HarnessId): Promise<ProjectRecord | null>
+    removeFolder(projectId: string, folderPath: string, harness?: HarnessId): Promise<ProjectRecord>
+    importCodeWorkspace(harness?: HarnessId): Promise<ProjectRecord | null>
+    listRepositories(projectId: string, harness?: HarnessId): Promise<ProjectRepositorySummary[]>
     grantInferred(path: string, harness?: HarnessId): Promise<ProjectRecord>
     remove(id: string, harness?: HarnessId): Promise<boolean>
     touch(id: string, harness?: HarnessId): Promise<boolean>
@@ -1673,6 +1738,11 @@ export interface ApexApi {
     stop(runtimeId: string): Promise<boolean>
     list(): Promise<RuntimeInfo[]>
     onEvent(callback: (envelope: ApexEventEnvelope) => void): () => void
+  }
+  agentProfiles?: {
+    list(): Promise<AgentProfile[]>
+    save(input: AgentProfileInput): Promise<AgentProfile>
+    remove(id: string): Promise<void>
   }
   customAcp?: {
     list(): Promise<CustomAcpProvider[]>

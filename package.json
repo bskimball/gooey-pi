@@ -111,6 +111,7 @@
 		"electron-builder": "^26.15.7",
 		"electron-vite": "^5.0.0",
 		"extract-zip": "npm:@electron-internal/extract-zip@1.0.5",
+		"jsonc-parser": "^3.3.1",
 		"jsdom": "^30.0.1",
 		"motion": "^14.14.0",
 		"oxfmt": "^0.74.0",

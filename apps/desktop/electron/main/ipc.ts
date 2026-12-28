@@ -1,4 +1,5 @@
 import { check1Password, deleteEphemeral, dispatchAgentCommand, redactAgentPayload, resolveOpReference, storeEphemeral } from "./secrets";
+import type { TaskBoards } from "./task-boards";
 import * as S from "effect/Schema";
 import { prepareInspectorWindow } from "./inspector-window";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -64,6 +65,7 @@ import {
 	requireWebUrl,
 } from "apex-core/validation";
 import { DEFAULT_NATIVE_ENGINE, nativeEngineForModelKey } from "apex-core/native-engines";
+import { AgentProfileIdSchema, AgentProfileInputSchema } from "./agent-profiles";
 import { NativeEngineIdSchema, AgentEngineIdSchema, CustomAcpProviderSchema, CustomAcpIdSchema } from "./native-harnesses/custom-acp-store";
 import { engineStatus } from "./native-harnesses/engine-driver";
 import type { McpHubService } from "./mcp-hub/service";
@@ -115,6 +117,7 @@ interface Services {
 	coordinator: ActivityCoordinatorService;
 	watches?: SessionWatchService;
 	isShutdownStarted?: () => boolean;
+	boards: TaskBoards;
 	handoffs: HandoffService;
 	terminals: TerminalService;
 	backgroundJobs: Pick<BackgroundJobBridge, "list" | "stopJob" | "dismissJob">;
@@ -146,6 +149,8 @@ const McpHubScopeSchema = S.Literals(["global", "project"]);
 const trimmedNonEmpty = (max: number) =>
 	S.String.check(S.isMaxLength(max), S.makeFilter((value) => Boolean(value.trim()) && !value.includes("\0")));
 
+const decodeProjectId = S.decodeUnknownSync(trimmedNonEmpty(256).check(S.isPattern(/^[A-Za-z0-9_.:@-]+$/)));
+const decodeFolderPath = S.decodeUnknownSync(trimmedNonEmpty(4096));
 const completionRequestId = trimmedNonEmpty(256);
 const decodeCompletionId = S.decodeUnknownSync(completionRequestId);
 const decodeComposerCompletion = S.decodeUnknownSync(S.Struct({
@@ -616,6 +621,18 @@ export function registerIpc(
 	handle("projects:execute-checkout", (_event, projectId, action, harness) =>
 		checkoutsFor(requireHarness(harness)).execute(projectId, action),
 	);
+	handle("projects:add-folder", (_event, id, harness) =>
+		projectsFor(requireHarness(harness)).addFolder(decodeProjectId(id)),
+	);
+	handle("projects:remove-folder", (_event, id, path, harness) =>
+		projectsFor(requireHarness(harness)).removeFolder(decodeProjectId(id), decodeFolderPath(path)),
+	);
+	handle("projects:import-code-workspace", (_event, harness) =>
+		projectsFor(requireHarness(harness)).importCodeWorkspace(),
+	);
+	handle("projects:list-repositories", (_event, id, harness) =>
+		projectsFor(requireHarness(harness)).listRepositories(decodeProjectId(id)),
+	);
 	handle("projects:add", (_event, harness) =>
 		projectsFor(requireHarness(harness)).add(),
 	);
@@ -780,6 +797,29 @@ export function registerIpc(
 			services.coordinator.followUp(path, outgoing.message, intent),
 		);
 	});
+	const boardScope = S.Literals(["session", "project", "global"]);
+	const boardKey = trimmedNonEmpty(4096);
+	const boardId = trimmedNonEmpty(128);
+	const boardBody = S.optional(S.String.check(S.isMaxLength(8000)));
+	const decodeBoardId = S.decodeUnknownSync(boardId);
+	handle("boards:list", (_event, filter) => services.boards.listBoards(S.decodeUnknownSync(
+		S.UndefinedOr(S.Struct({ scope: S.optional(boardScope), scopeKey: S.optional(boardKey) })),
+	)(filter)));
+	handle("boards:get", (_event, id) => services.boards.getBoard(decodeBoardId(id)));
+	handle("boards:ensure", (_event, input) => {
+		const { scope, scopeKey, name } = S.decodeUnknownSync(S.Struct({
+			scope: boardScope, scopeKey: boardKey, name: S.optional(trimmedNonEmpty(40)),
+		}))(input);
+		return services.boards.ensureBoard(scope, scopeKey, name);
+	});
+	handle("boards:post", (_event, input) => services.boards.postItem(S.decodeUnknownSync(S.Struct({
+		boardId, kind: S.Literals(["task", "note"]), title: trimmedNonEmpty(240), body: boardBody,
+	}))(input)));
+	handle("boards:update", (_event, input) => services.boards.updateItemStatus(S.decodeUnknownSync(S.Struct({
+		itemId: boardId, status: S.Literals(["open", "done", "blocked"]), body: boardBody,
+	}))(input)));
+	handle("boards:remove-item", (_event, id) => services.boards.removeItem(decodeBoardId(id)));
+
 	handle("handoffs:list", () => services.handoffs.list());
 	handle("handoffs:destinations", (_event, source) => services.handoffs.destinations(source));
 	handle("handoffs:send", (event, source, draft, proposal) => services.handoffs.send(source, draft, proposal, () => verify(event)));
@@ -1028,6 +1068,14 @@ export function registerIpc(
 		return [...piRuntimes, ...nativeRuntimes];
 	});
 
+	const profiles = () => {
+		const store = nativeManager().agentProfiles;
+		if (!store) throw new Error("Agent profiles are unavailable");
+		return store;
+	};
+	handle("agent-profiles:list", () => profiles().list());
+	handle("agent-profiles:save", (_event, input) => profiles().save(S.decodeUnknownSync(AgentProfileInputSchema)(input)));
+	handle("agent-profiles:remove", (_event, id) => profiles().remove(S.decodeUnknownSync(AgentProfileIdSchema)(id)));
 	handle("custom-acp:list", () => nativeManager().customAcp.list());
 	handle("custom-acp:save", (_event, input) => nativeManager().customAcp.save(S.decodeUnknownSync(CustomAcpProviderSchema)(input)));
 	handle("custom-acp:remove", (_event, id) => nativeManager().customAcp.remove(S.decodeUnknownSync(CustomAcpIdSchema)(id)));
@@ -1512,6 +1560,7 @@ export function registerIpc(
 				&& isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)) contents.send(channel, payload);
 		}
 	};
+	const unsubscribeBoards = services.boards?.onChanged(() => forwardRendererEvent("boards:changed", undefined));
 	const unsubscribeEditor = services.editorBridge?.onStateChanged((state) => forwardRendererEvent("editor-bridge:state", state));
 	const unsubscribeWatches = services.watches?.onChanged((rows) => forwardRendererEvent("coordinator:watches:changed", rows));
 	const unsubscribeAlerts = services.watches?.onAlert((alert) => forwardRendererEvent("coordinator:alert", alert));
@@ -1627,6 +1676,7 @@ export function registerIpc(
 			unsubscribeEditor?.();
 			unsubscribeWatches?.();
 			unsubscribeAlerts?.();
+			unsubscribeBoards?.();
 			unsubscribeHandoffs?.();
 			unsubscribeQuotaChanges?.();
 			specialists.dispose();

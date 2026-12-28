@@ -27,6 +27,18 @@ const styles = stylex.create({
   heading: { justifyContent: 'flex-start', columnGap: 10 },
   name: { minWidth: 0, flexShrink: 1, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   needsInput: { flex: '0 0 auto', marginLeft: 'auto', paddingLeft: 6, fontWeight: 550, fontSize: 'var(--fs-micro)', whiteSpace: 'nowrap' },
+  liveTokenRunning: {
+    borderTopColor: 'var(--apex)',
+    borderRightColor: 'var(--apex)',
+    borderBottomColor: 'var(--apex)',
+    borderLeftColor: 'var(--apex)',
+  },
+  liveTokenWaiting: {
+    borderTopColor: 'var(--warning)',
+    borderRightColor: 'var(--warning)',
+    borderBottomColor: 'var(--warning)',
+    borderLeftColor: 'var(--warning)',
+  },
 })
 
 /** Computes how many 24px overlapped tokens fit inside `width` without horizontal scrolling. */
@@ -173,7 +185,17 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
       exit={exit}
       transition={enter(index)}
     >
-      <SpecialistEngineMark specialist={specialist} />
+      <span
+        aria-hidden="true"
+        data-status={specialist.status}
+        className={`summary-agent-token is-${specialist.status} ${stylex.props(
+          inspectorStyles.summaryAgentToken,
+          specialist.status === 'running' && styles.liveTokenRunning,
+          specialist.status === 'waiting' && styles.liveTokenWaiting,
+        ).className ?? ''}`}
+      >
+        <SpecialistEngineMark specialist={specialist} neutral />
+      </span>
       <strong {...stylex.props(styles.name)}>{specialist.agent}</strong>
       <span>{specialist.activity || specialist.mission}</span>
       {specialist.status === 'waiting' ? <span {...stylex.props(styles.needsInput, agentsStyles.waiting)}>Needs input</span> : null}

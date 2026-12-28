@@ -434,6 +434,7 @@ const InspectorContent = memo(function InspectorContent({
 			case "changes":
 				return (
 					<ChangesPanel
+						repositories={project?.repositories}
 						key={cwd ?? "no-workspace"}
 						cwd={cwd ?? project?.primaryFolder}
 						harness={editorHarness}

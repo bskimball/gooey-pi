@@ -76,13 +76,17 @@ it('keeps Overview names and logos steady while showing both the waiting task an
   expect(waiting.textContent).toContain('Needs input')
   expect(container.querySelector('.status-mark')).toBeNull()
   const marks = () => [...container.querySelectorAll('button span[aria-hidden] > svg')].map(svg => svg.parentElement!.className)
+  const rings = () => [...container.querySelectorAll('.summary-agent-list .summary-agent-token')].map(el => el.className)
   const tones = marks()
-  expect(new Set(tones).size).toBe(2)
+  const ringStyles = rings()
+  expect(new Set(tones).size).toBe(1)
+  expect(new Set(ringStyles).size).toBe(2)
   const name = container.querySelector('.is-running strong')!
   const nameStyle = name.className
   instant.mockReturnValue(true)
   await render()
   expect(marks()).toEqual(tones)
+  expect(rings()).toEqual(ringStyles)
   expect(name.className).toBe(nameStyle)
   await act(async () => waiting.click())
   expect(onOpen).toHaveBeenCalledWith('task_2')

@@ -4,14 +4,16 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, Code, File, FileCode, GitBranch, MagnifyingGlass, Plus, Sparkle } from '../icons'
-import { AnimatePresence } from 'motion/react'
+import { assign, fromPromise, setup } from 'xstate'
+import { arrivalMotionProps, useInstantMotion } from '../ContentMotion'
+import { AnimatePresence, motion } from 'motion/react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSplitDiffRows, parseUnifiedDiffWithLineNumbers, type EnrichedDiffLine } from '@/lib/word-diff'
 import { DiffModeToggle, DiffWords, type DiffMode } from '../transcript/edit-diff'
 import { useMachine } from '@xstate/react'
 import { errorMessage } from '@/lib/errors'
 import type { EditorActions } from './editorPanelMachine'
-import type { GitStatus, HarnessId } from '@/types/api'
+import type { GitStatus, HarnessId, ProjectRepositorySummary } from '@/types/api'
 import { boundLines } from '@/lib/render-bounds'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
@@ -216,13 +218,63 @@ const DiffView = memo(function DiffView({ text, path, scope, mode, query, match,
   </ContextExcerpt></>
 })
 
-type PanelProps = EditorActions & { cwd?: string; harness?: HarnessId; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }
+type PanelProps = EditorActions & { repositories?: ProjectRepositorySummary[]; selector?: React.ReactNode; cwd?: string; harness?: HarnessId; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }
+const repositoryStatus = setup({
+  types: {} as {
+    input: { cwd: string }
+    context: { cwd: string; git?: GitStatus }
+    events: { type: 'REFRESH' }
+  },
+  actors: { status: fromPromise<GitStatus, string>(({ input }) => window.apex!.git.status(input)) },
+}).createMachine({
+  context: ({ input }) => input,
+  initial: 'loading',
+  states: {
+    loading: {
+      on: { REFRESH: { target: 'loading', reenter: true } },
+      invoke: {
+        src: 'status', input: ({ context }) => context.cwd,
+        onDone: { target: 'ready', actions: assign({ git: ({ event }) => event.output }) },
+        onError: { target: 'ready', actions: assign({ git: ({ event }) => ({ isRepo: true, files: [], error: errorMessage(event.error) }) }) },
+      },
+    },
+    ready: { on: { REFRESH: 'loading' } },
+  },
+})
+
+function LinkedChanges(props: PanelProps & { cwd: string }) {
+  const [state, send] = useMachine(repositoryStatus, { input: { cwd: props.cwd } })
+  const git = state.context.git
+  if (!git) return <>{props.selector}<span role="status">Loading changes…</span></>
+  return <SessionChanges {...props} git={git} onRefreshGit={() => send({ type: 'REFRESH' })}/>
+}
+
 export function ChangesPanel(props: PanelProps) {
+  const [selected, select] = useState<string>()
+  const instant = useInstantMotion()
+  const repos = props.repositories ?? []
+  if (!repos.length || (repos.length === 1 && (props.git.isRepo || props.cwd === repos[0].path))) return <SessionChanges {...props}/>
+  const options = repos.map(repo => ({ value: repo.path, label: repo.name, description: repo.path }))
+  if (props.git.isRepo && props.cwd && !repos.some(repo => repo.path === props.cwd)) {
+    options.unshift({ value: props.cwd, label: 'Session repository', description: props.cwd })
+  }
+  const cwd = options.find(option => option.value === selected)?.value ??
+    options.find(option => option.value === props.cwd)?.value ?? options[0].value
+  const selector = options.length > 1 && <Selector label="Repository" isLabelHidden size="sm" variant="secondary"
+    value={cwd} onChange={select} options={options}/>
+  return <AnimatePresence initial={false}>
+    <motion.div key={cwd} {...stylex.props(inspectorStyles.changesPanel)} {...arrivalMotionProps(instant, true)}>
+      {cwd === props.cwd ? <SessionChanges {...props} selector={selector}/> : <LinkedChanges {...props} cwd={cwd} selector={selector}/>}
+    </motion.div>
+  </AnimatePresence>
+}
+
+function SessionChanges(props: PanelProps) {
   const workflow = useTaskWorkflowContext()
   return <Panel key={JSON.stringify([props.cwd, workflow?.sessionFile, props.git.branch])} {...props} />
 }
 
-function Panel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, git, readOnly = false, onGrantProject, onRefreshGit }: PanelProps) {
+function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, git, readOnly = false, onGrantProject, onRefreshGit }: PanelProps) {
   const [mode, setMode] = useState<DiffMode>('unified')
   const machine = useMemo(() => changesPanelMachine.provide({ actions: { refreshGit: () => void onRefreshGit() } }), [onRefreshGit])
   const [snapshot, send] = useMachine(machine, {
@@ -347,17 +399,18 @@ function Panel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, git, readO
   }
   const spinning = refreshing || loading
 
-  if (!git.isRepo) return <EmptyState icon={<GitBranch size={24} />} title="No Git repository">Open a project backed by Git to review, stage, and commit changes.</EmptyState>
+  if (!git.isRepo) return <>{selector}<EmptyState icon={<GitBranch size={24} />} title="No Git repository">Open a project backed by Git to review, stage, and commit changes.</EmptyState></>
   if (git.error) {
-    return <EmptyState
+    return <>{selector}<EmptyState
       icon={<GitBranch size={24} />}
       title="Git status unavailable"
       action={<ApexButton icon={<ArrowsClockwise className={[spinning ? 'spin' : '', stylex.props(spinning && activityStyles.spin, spinning && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={13} />} onClick={() => void refreshGit()}>Try again</ApexButton>}
-    >{git.error}</EmptyState>
+    >{git.error}</EmptyState></>
   }
   return (
     <div className={`changes-panel ${stylex.props(inspectorStyles.changesPanel).className ?? ""}`}>
       <div className={`changes-toolbar ${stylex.props(inspectorStyles.changesToolbar, styles.toolbar).className ?? ''}`}>
+        {selector}
         <div className={`changes-toolbar__branch ${stylex.props(inspectorStyles.changesToolbarBranch, styles.branch).className ?? ''}`} title={`${git.branch ?? 'Repository'}${git.ahead ? ` · ${git.ahead} ahead` : ''}`}>
           <GitBranch size={13} />
           <strong {...stylex.props(styles.branchName)}>{git.branch ?? 'Repository'}</strong>

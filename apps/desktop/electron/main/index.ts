@@ -82,6 +82,8 @@ import {
 	HarnessDiscoveryService,
 	reconcileActiveHarness,
 } from "./harness-discovery";
+import { AgentProfileStore } from "./agent-profiles";
+import { TaskBoards } from "./task-boards";
 import { type IpcRegistration, isTrustedRendererUrl, registerIpc } from "./ipc";
 import {
 	PACKAGED_RENDERER_URL,
@@ -1350,6 +1352,9 @@ async function bootstrap(): Promise<void> {
 		},
 	});
 	designBridge = localDesignBridge;
+	const taskBoards = new TaskBoards(join(userDataPath, "task-boards.sqlite"));
+	taskBoards.releaseAllStaleClaims();
+	app.once("will-quit", () => taskBoards.close());
 	const nativeHarnessesInstance = new NativeHarnessManager({
 		editorAutocomplete: { getSettings: () => stateStore.getSettings() },
 		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
@@ -1359,6 +1364,7 @@ async function bootstrap(): Promise<void> {
 		authorizeCwd,
 		git,
 		mcpServices: {
+			boards: taskBoards,
 			editor: {
 				context: (cwd) => localEditorBridge.editorRequest(cwd, "editor.context"),
 				read: (cwd, params) => localEditorBridge.editorRequest(cwd, "editor.read", params),
@@ -1377,6 +1383,7 @@ async function bootstrap(): Promise<void> {
 			},
 			mcpHub: localMcpHub,
 		},
+		agentProfiles: new AgentProfileStore(join(userDataPath, "agent-profiles.json")),
 		customAcp,
 		sessionStorePath: join(userDataPath, "native-sessions.json"),
 		appVersion: app.getVersion(),
@@ -1614,6 +1621,7 @@ async function bootstrap(): Promise<void> {
 			watches,
 			isShutdownStarted: () => isShutdownStarted(shutdown),
 			handoffs,
+			boards: taskBoards,
 			terminals,
 			backgroundJobs: jobsBridge,
 			desktopUi: uiBridge,
