@@ -422,20 +422,6 @@ export interface RuntimeInfo {
 
 export const APEX_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ApexThinkingLevel = (typeof APEX_THINKING_LEVELS)[number]
-export interface AgentProfile {
-  id: string
-  name: string
-  description?: string
-  whenToUse?: string
-  modelKey?: string
-  thinking?: ApexThinkingLevel
-  fast?: boolean
-  permissionMode?: NativePermissionMode
-  systemPrompt?: string
-  updatedAt: string
-}
-export type AgentProfileInput = Omit<AgentProfile, 'updatedAt'>
-
 export const APEX_THINKING_LABELS: Record<ApexThinkingLevel, string> = {
   off: 'Off',
   minimal: 'Minimal',
@@ -1738,11 +1724,6 @@ export interface ApexApi {
     stop(runtimeId: string): Promise<boolean>
     list(): Promise<RuntimeInfo[]>
     onEvent(callback: (envelope: ApexEventEnvelope) => void): () => void
-  }
-  agentProfiles?: {
-    list(): Promise<AgentProfile[]>
-    save(input: AgentProfileInput): Promise<AgentProfile>
-    remove(id: string): Promise<void>
   }
   customAcp?: {
     list(): Promise<CustomAcpProvider[]>

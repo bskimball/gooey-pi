@@ -39,7 +39,6 @@ import { CodexDriver } from './codex-driver'
 import { engineStatus, probeExecutable, type EngineDriverHost, type NativeEngineDriver } from './engine-driver'
 import { EditorAutocompleteService, type EditorAutocompleteOptions } from './editor-autocomplete'
 import { buildThreadContinuityPrompt, initialTurn, isContextOverflowError, stripNativeRouting, threadHistoryPage, trackTurn } from './continuity'
-import type { AgentProfileStore } from '../agent-profiles'
 import { buildNativeOrchestrationInstructions, nativeCapabilities, NativeDelegationRegistry, type NativeBundledSkillPromptEntry } from './orchestration'
 import { delegatingBoard, type BoardParent } from './board-tools'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
@@ -86,7 +85,6 @@ export interface NativeHarnessManagerOptions {
   authorizeCwd: (cwd: string) => Promise<string>
   git?: RelayGitReader
   mcpServices?: NativeMcpServices
-  agentProfiles?: AgentProfileStore
   customAcp?: CustomAcpStore
   sessionStorePath?: string
   appVersion?: string
@@ -165,7 +163,6 @@ export class NativeHarnessManager {
     retireIfIdle?: () => Promise<boolean>,
   ) => Promise<{ release(): void }>
   private readonly appVersion: string
-  readonly agentProfiles?: AgentProfileStore
   readonly customAcp: CustomAcpStore
   private readonly customDrivers = new Map<CustomAcpEngineId, CustomAcpDriver>()
   private readonly drivers: Record<typeof NATIVE_EXTERNAL_ENGINE_IDS[number], NativeEngineDriver>
@@ -203,7 +200,6 @@ export class NativeHarnessManager {
       codexComputerUse: ({ runtimeId, engine }) => (runtimeId && this.driver(engine).computerUse?.(this.projections.get(runtimeId)?.backendId ?? runtimeId)) || 'unknown',
       threadHistory: { read: async (file, args) => threadHistoryPage(await this.readSession(file), args) },
     })
-    this.agentProfiles = options.agentProfiles
     this.customAcp = options.customAcp ?? new CustomAcpStore()
     this.sessionStore = new NativeSessionStore(options.sessionStorePath)
     this.appVersion = options.appVersion ?? '0.0.0'
@@ -807,12 +803,7 @@ export class NativeHarnessManager {
     const tenant = this.mcpBridge.registerTenant({ cwd, engine, boardParent, isChild: isSubagent, permissionMode, threadFile, sessionKey: threadFile }, !threadFile && !isSubagent, Boolean(coordinator))
     const mcpServers = this.mcpHub?.listPromptServers?.(cwd, nativeEngineDescriptor(engine).nativeComputerUse ? 'unknown' : undefined)
     const bundledSkills = this.resolveBundledSkills ? await this.resolveBundledSkills(cwd) : undefined
-    let agentProfiles
-    if (!isSubagent) {
-      try { agentProfiles = this.agentProfiles?.list() }
-      catch (error) { console.warn('Skipping unavailable agent profiles', error) }
-    }
-    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers, bundledSkills, agentProfiles })
+    const orchestration = buildNativeOrchestrationInstructions(engine, { isSubagent, mcpServers, bundledSkills })
     const instructions = coordinator ? `${orchestration}\n\n${buildCoordinatorInstructions(coordinator.space, 'native')}` : orchestration
     const launch = (sessionId?: string) => driver.start({
       cwd, sessionId, model, thinking, fast: options.fast, permissionMode, instructions, tenant,

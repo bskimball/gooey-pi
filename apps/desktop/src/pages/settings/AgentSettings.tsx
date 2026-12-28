@@ -14,7 +14,6 @@ import { HARNESS_AGENT_NAMES } from '@/lib/harness'
 import { detectRendererPlatform, shortcutLabel } from '@/lib/platform-shortcuts'
 import type { SettingsMetaSectionProps } from './contracts'
 import { DraftSettingField } from './DraftSettingField'
-import { AgentProfilesSection } from './AgentProfilesSection'
 import { McpHubSection } from './McpHubSection'
 import { SettingsToggle } from './SettingsToggle'
 
@@ -40,9 +39,6 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
   return (
     <>
       <header><h1>{t('settings.harness')}</h1><p>Configure agent executables, transcript, and message shortcuts.</p></header>
-      {typeof window !== 'undefined' && window.apex?.agentProfiles && (
-        <AgentProfilesSection api={window.apex.agentProfiles} providers={window.apex.providers} harness={settings.activeHarness} key={settings.activeHarness} />
-      )}
       <section className={`settings-group ${stylex.props(settingsStyles.settingsGroup).className ?? ""}`}>
         <div className={`settings-group__heading ${stylex.props(settingsStyles.settingsGroupHeading).className ?? ""}`}>
           <h2>Runtime</h2>

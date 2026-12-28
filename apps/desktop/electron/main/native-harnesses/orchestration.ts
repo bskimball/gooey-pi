@@ -4,8 +4,7 @@ import { lstat, mkdtemp, readdir, readFile, realpath, rm, rmdir } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { formatAgentProfilesForOrchestration } from 'apex-core/agent-profiles'
-import type { AgentProfile, ApexEventEnvelope, ApexModelCatalog, NativeRetryRequest, SpecialistRosterEntry, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
+import type { ApexEventEnvelope, ApexModelCatalog, NativeRetryRequest, SpecialistRosterEntry, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
 import { CustomAcpEngineSchema } from './custom-acp-store'
 import { nativeEngineDescriptor, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
 import * as S from 'effect/Schema'
@@ -39,7 +38,6 @@ function formatBundledSkillGuidance(
 export function buildNativeOrchestrationInstructions(
   engine: Engine,
   options?: {
-    agentProfiles?: readonly AgentProfile[]
     isSubagent?: boolean
     platform?: NodeJS.Platform
     mcpServers?: readonly McpHubPromptServer[]
@@ -60,10 +58,9 @@ export function buildNativeOrchestrationInstructions(
   if (options?.isSubagent) {
     return `${computerUse}${shell}${agyCommands}You are a delegated sub-agent working on a bounded task for a parent session. Do the work yourself; do not start further sub-agents unless your task explicitly requires it. For Design artboards, read the design-tab skill and write self-contained offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, complete static first-paint, no external URLs/CDN/fetch/storage) + relative assets inside .apex/designs/<slug>/, then verify with apex_design_export(format:"png"). Return a concise, evidence-backed report.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}${mcpServerGuidance ? `\n${mcpServerGuidance}` : ''}`
   }
-  const routing = formatAgentProfilesForOrchestration(options?.agentProfiles ?? [])
   const mcpDiscovery = mcpServerGuidance || 'MCP Hub: apex_mcp_search, apex_mcp_describe, apex_mcp_call.'
   return `${computerUse}${shell}${agyCommands}Work directly by default. Always use apex_delegate_task for sub-agents (never ${subagentTools}).
-First call apex_orchestrator_capabilities once/thread. Use live keys only, no substitutions. Args: model, task, role, thinking (live, default medium), isolation (shared/worktree), wait (default true).${routing ? `\n${routing}` : ''}
+First call apex_orchestrator_capabilities once/thread. Use live keys only, no substitutions. Args: model, task, role, thinking (live, default medium), isolation (shared/worktree), wait (default true).
 ${engine === 'antigravity-acp' ? 'Blocking waits cap at 150s. For multi-minute sub-agents or parallel work, prefer' : 'Parallel:'} wait: false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel: apex_task_cancel.
 Drive tasks to resolution and recover stalled subagents. Verify UI/editor fixes via live browser or dev:inspect. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}

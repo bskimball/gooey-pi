@@ -296,11 +296,6 @@ const api: ApexApi = {
 		onEvent: (callback) =>
 			subscribe<ApexEventEnvelope>("agent:event", callback),
 	},
-	agentProfiles: {
-		list: () => invoke("agent-profiles:list"),
-		save: (input) => invoke("agent-profiles:save", input),
-		remove: (id) => invoke("agent-profiles:remove", id),
-	},
 	customAcp: {
 		list: () => invoke("custom-acp:list"),
 		save: (input) => invoke("custom-acp:save", input),

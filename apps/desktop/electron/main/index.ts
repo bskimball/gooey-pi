@@ -82,7 +82,6 @@ import {
 	HarnessDiscoveryService,
 	reconcileActiveHarness,
 } from "./harness-discovery";
-import { AgentProfileStore } from "./agent-profiles";
 import { TaskBoards } from "./task-boards";
 import { type IpcRegistration, isTrustedRendererUrl, registerIpc } from "./ipc";
 import {
@@ -1383,7 +1382,6 @@ async function bootstrap(): Promise<void> {
 			},
 			mcpHub: localMcpHub,
 		},
-		agentProfiles: new AgentProfileStore(join(userDataPath, "agent-profiles.json")),
 		customAcp,
 		sessionStorePath: join(userDataPath, "native-sessions.json"),
 		appVersion: app.getVersion(),
