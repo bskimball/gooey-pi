@@ -5,7 +5,7 @@ import { canonicalSessionPath } from 'apex-core/session-paths'
 import { isRecord, requireId } from 'apex-core/validation'
 import type { FinishLocalUse, FinishObservation, FinishReview, FinishedTask, RuntimeOwnerView, SessionRecord } from '../../src/types/api'
 import type { AgentRpcManager } from './agent-rpc'
-import { listGitWorktrees, resolveGitRepositoryRoot, type GitService } from './git'
+import { listGitWorktrees, removeLinkedWorktree, resolveGitRepositoryRoot, type GitService } from './git'
 import type { RepositoryUseGate } from './repository-use-gate'
 import type { WorktreeProvenance } from './worktree-provenance'
 
@@ -87,7 +87,7 @@ export class FinishTaskService {
     if (git.status.error || git.status.truncated || !git.status.isRepo) nextActions.push('Resolve the unavailable or incomplete Git status')
     if (git.integration.kind !== 'integrated') nextActions.push('Review the configured integration target and integrate manually if appropriate')
     if (git.integration.kind !== 'unknown' && git.integration.evidence === 'local-cached-remote-tracking-ref') nextActions.push('Remote-tracking evidence is locally cached; verify the remote separately if needed')
-    nextActions.push('Stop the task runtime and review manually before any worktree cleanup; Apex will not remove it')
+    nextActions.push('Stop the task runtime before manual cleanup, or explicitly confirm eligible removal here.')
     return { sessionFile, cwd, git, worktree: { root, kind, head, ownership: created ? 'apex-created' : 'unknown', ownershipReason }, conflicts, cleanup: { eligible: reasons.length === 0, reasons }, nextActions }
   }
   async review(runtimeValue: unknown, sessionValue: unknown): Promise<FinishReview> {
@@ -103,21 +103,44 @@ export class FinishTaskService {
     })
   }
   async finish(runtimeValue: unknown, sessionValue: unknown, tokenValue: unknown, confirmation: unknown): Promise<FinishedTask> {
-    const runtimeId = requireId(runtimeValue, 'runtime id')
-    const session = await this.requireSession(sessionValue)
-    const token = requireId(tokenValue, 'finish token')
     if (confirmation !== 'finish') throw new Error('Finish requires explicit confirmation')
-    const reservation = this.reservations.get(token)
-    if (!reservation || reservation.expires < Date.now() || reservation.runtimeId !== runtimeId || reservation.session !== canonicalSessionPath(session)) throw new Error('Finish review is invalid or expired')
-    this.reservations.delete(token)
-    return this.manager.withRewind(runtimeId, session, async (runtime) => {
-      const fresh = await this.observe(runtimeId, session, runtime.snapshot().cwd)
-      if (JSON.stringify(fresh) !== JSON.stringify(reservation.observation)) throw new Error('Finish review is stale; review again')
+    return this.withReview(runtimeValue, sessionValue, tokenValue, false, async (fresh, session) => {
       const record: FinishedTask = { status: 'finished', sessionFile: session, finishedAt: new Date().toISOString(), review: fresh }
       const destination = this.path(session); const temporary = `${destination}.${randomUUID()}.tmp`
       try { writeFileSync(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600 }); renameSync(temporary, destination) }
       finally { rmSync(temporary, { force: true }) }
       return record
+    })
+  }
+
+  async cleanupWorktree(runtimeId: string, session: string, token: string, confirmation: unknown, options?: { deleteBranch?: boolean }) {
+    if (confirmation !== 'remove-worktree') throw new Error('Removal requires explicit confirmation')
+    return this.withReview(runtimeId, session, token, true, async (fresh) => {
+      const { worktree, git, conflicts, cleanup } = fresh
+      if (!cleanup.eligible || worktree.kind !== 'linked' || worktree.ownership !== 'apex-created' ||
+        !worktree.root || !worktree.head || conflicts.length || !git.status.isRepo || git.status.error ||
+        git.status.truncated || git.status.files.length || git.integration.kind !== 'integrated') {
+        throw new Error('Worktree cleanup refused. ' + cleanup.reasons.join('. '))
+      }
+      await removeLinkedWorktree(worktree.root, worktree.head, options?.deleteBranch === true)
+    })
+  }
+
+  private async withReview<T>(runtimeValue: unknown, sessionValue: unknown, tokenValue: unknown, exclusive: boolean,
+    apply: (fresh: FinishObservation, session: string) => Promise<T>): Promise<T> {
+    const runtimeId = requireId(runtimeValue, 'runtime id')
+    const session = await this.requireSession(sessionValue)
+    const token = requireId(tokenValue, 'finish token')
+    const reservation = this.reservations.get(token)
+    if (!reservation || reservation.expires < Date.now() || reservation.runtimeId !== runtimeId || reservation.session !== canonicalSessionPath(session)) throw new Error('Finish review is invalid or expired')
+    this.reservations.delete(token)
+    return this.manager.withRewind(runtimeId, session, async (runtime) => {
+      const run = async () => {
+        const fresh = await this.observe(runtimeId, session, runtime.snapshot().cwd)
+        if (reservation.expires < Date.now() || JSON.stringify(fresh) !== JSON.stringify(reservation.observation)) throw new Error('Finish review is stale; review again')
+        return apply(fresh, session)
+      }
+      return exclusive ? this.gate.runExclusiveWorktree(reservation.observation.worktree.root ?? reservation.observation.cwd, runtimeId, run) : run()
     })
   }
 }

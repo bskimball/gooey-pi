@@ -2,7 +2,7 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { AnimatePresence } from 'motion/react'
-import { memo, useEffect, type ReactNode } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import { useMachine } from '@xstate/react'
 import * as stylex from '@stylexjs/stylex'
 import type { FinishReview, RunHistoricalContent } from '@/types/api'
@@ -83,7 +83,7 @@ function FinishSummary({ review }: { review: FinishReview }) {
       <Row label="Other uses" tone={usesTone}>
         {review.conflicts.length ? <ul {...stylex.props(styles.list)}>{review.conflicts.map((use, index) => <li key={index}>{use.kind}: {use.kind === 'agent' ? use.runtimeId : use.kind === 'terminal' ? use.terminalId : `${use.app} · ${use.label} · ${use.session}`}</li>)}</ul> : 'No other local uses observed.'}
       </Row>
-      <Row label="Cleanup">{review.cleanup.eligible ? 'Candidate for manual review only.' : 'Not a cleanup candidate.'}</Row>
+      <Row label="Cleanup">{review.cleanup.eligible ? 'Eligible for confirmed removal.' : 'Not a cleanup candidate.'}</Row>
     </dl>
     <p role="note" {...stylex.props(styles.callout)}>The task runtime is still attached. Stop it before any manual cleanup.</p>
     {review.nextActions.length ? <section {...stylex.props(styles.section)}>
@@ -114,6 +114,7 @@ function HistoricalContent({ content, path, version, runId }: { content: RunHist
 }
 
 function TaskWorkflowDialogBody({ dialog, workflow }: { dialog: NonNullable<Workflow['dialog']>; workflow: Workflow }) {
+  const [deleteBranch, setDeleteBranch] = useState(false)
   const [state, send] = useMachine(runFilePreviewMachine)
   const { restore, path, file, fileError } = state.context
   const loading = state.matches('loading')
@@ -156,6 +157,12 @@ function TaskWorkflowDialogBody({ dialog, workflow }: { dialog: NonNullable<Work
         <ul>{dialog.preview.restore.changes.map((change) => <li key={change.path}><code>{change.path}</code> · {change.kind}</li>)}</ul>
       </> : <>
         <FinishSummary review={dialog.review} />
+        {dialog.review.cleanup.eligible && <details>
+          <summary {...stylex.props(styles.inlineSummary)}>Remove worktree…</summary>
+          <p>Delete <code>{dialog.review.worktree.root}</code> including ignored files? The runtime will remain attached to the removed folder. This action cannot be undone.</p>
+          <CheckboxInput label="Also delete merged branch" value={deleteBranch} onChange={setDeleteBranch} />
+          <ApexButton variant="danger" disabled={!workflow.idle || workflow.pending} onClick={() => workflow.confirm(false, { deleteBranch })}>Remove worktree</ApexButton>
+        </details>}
       </>}
     </div>
   </Modal>
@@ -165,7 +172,7 @@ export const TaskWorkflowDialogs = memo(function TaskWorkflowDialogs({ workflow 
   const { dialog } = workflow
   return (
     <AnimatePresence initial={false}>
-      {dialog ? <TaskWorkflowDialogBody key={dialog.kind} dialog={dialog} workflow={workflow} /> : null}
+      {dialog ? <TaskWorkflowDialogBody key={dialog.kind === 'finish' ? dialog.review.token : dialog.kind} dialog={dialog} workflow={workflow} /> : null}
     </AnimatePresence>
   )
 })

@@ -1235,6 +1235,27 @@ export function registerIpc(
 		services.desktopUi?.handleResult(result);
 	});
 
+	const gitCwd = S.decodeUnknownSync(trimmedNonEmpty(4096));
+	const gitPath = S.decodeUnknownSync(S.UndefinedOr(trimmedNonEmpty(4096)));
+	const gitSha = S.decodeUnknownSync(S.String.check(S.isPattern(/^[0-9a-f]{7,40}$/i)));
+	const commitLimit = S.decodeUnknownSync(S.UndefinedOr(S.Int.check(S.isBetween({ minimum: 1, maximum: 100 }))));
+	const pushOptions = S.decodeUnknownSync(S.UndefinedOr(S.Struct({ setUpstream: S.optional(S.Boolean) })));
+	const prInput = S.decodeUnknownSync(S.Struct({
+		title: trimmedNonEmpty(256), base: S.optional(trimmedNonEmpty(255)), draft: S.optional(S.Boolean),
+		body: S.optional(S.String.check(S.isMaxLength(20_000), S.makeFilter(value => !value.includes("\0")))),
+	}));
+	handle("taskWorkflow:cleanup-worktree", (_event, runtimeId, session, token, confirmation, options) => {
+		const id = S.decodeUnknownSync(trimmedNonEmpty(256));
+		return services.finishTask.cleanupWorktree(id(runtimeId), gitCwd(session), id(token),
+			S.decodeUnknownSync(S.Literal("remove-worktree"))(confirmation),
+			S.decodeUnknownSync(S.UndefinedOr(S.Struct({ deleteBranch: S.optional(S.Boolean) })))(options));
+	});
+	handle("git:push", (_event, cwd, options) => services.git.push(gitCwd(cwd), pushOptions(options)));
+	handle("git:branch-diff", (_event, cwd, path) => services.git.branchDiff(gitCwd(cwd), gitPath(path)));
+	handle("git:commits", (_event, cwd, limit) => services.git.commits(gitCwd(cwd), commitLimit(limit)));
+	handle("git:commit-diff", (_event, cwd, sha, path) => services.git.commitDiff(gitCwd(cwd), gitSha(sha), gitPath(path)));
+	handle("git:pr-status", (_event, cwd) => services.git.prStatus(gitCwd(cwd)));
+	handle("git:create-pr", (_event, cwd, input) => services.git.createPr(gitCwd(cwd), prInput(input)));
 	handle("git:status", (_event, cwd) => services.git.status(cwd));
 	handle("git:diff", (_event, cwd, path, staged) =>
 		services.git.diff(cwd, path, staged),

@@ -13,13 +13,23 @@ export interface ProjectScriptRun {
   tabId?: string
 }
 
+interface HookReview {
+  projectId: string
+  harness: HarnessId
+  cwd: string
+  label: string
+  commands: string[]
+}
+
 interface Context {
+  review?: HookReview
   run?: ProjectScriptRun
   exitCode?: number
   setupFailure?: { projectId: string; error: string }
 }
 
 export type ProjectScriptEvent =
+  | { type: 'REVIEW'; review: HookReview }
   | { type: 'REQUEST' }
   | { type: 'ABORT' }
   | { type: 'START'; run: ProjectScriptRun }
@@ -38,19 +48,21 @@ export function projectScriptFinishEvent(outcome: TerminalCommandOutcome): Proje
 }
 
 export function isProjectScriptBusy(snapshot: ProjectScriptSnapshot): boolean {
-  return snapshot.matches('starting') || snapshot.matches('settingUp') || snapshot.matches('running')
+  return snapshot.matches('reviewing') || snapshot.matches('starting') || snapshot.matches('settingUp') || snapshot.matches('running')
 }
 
 // One lifecycle for setup and run scripts. `starting` covers the async grant and
 // markSetupStarted calls before a terminal exists, so busy checks cover the whole span.
 export const projectScriptMachine = setup({
   types: { context: {} as Context, events: {} as ProjectScriptEvent },
+  actions: { reviewHook: assign({ review: ({ event }) => event.type === 'REVIEW' ? event.review : undefined }) },
 }).createMachine({
   id: 'projectScript',
   context: {},
   initial: 'idle',
   states: {
-    idle: { on: { REQUEST: { target: 'starting', actions: assign({ setupFailure: undefined }) } } },
+    reviewing: { on: { CANCEL: { target: 'idle', actions: assign({ review: undefined }) } } },
+    idle: { on: { REQUEST: { target: 'starting', actions: assign({ setupFailure: undefined }) }, REVIEW: { target: 'reviewing', actions: 'reviewHook' } } },
     starting: {
       on: {
         ABORT: { target: 'idle' },
@@ -79,7 +91,7 @@ export const projectScriptMachine = setup({
         CANCEL: { target: 'idle', actions: assign({ run: undefined }) },
       },
     },
-    setupFailed: { on: { REQUEST: { target: 'starting', actions: assign({ setupFailure: undefined }) } } },
-    exited: { on: { REQUEST: { target: 'starting', actions: assign({ setupFailure: undefined }) } } },
+    setupFailed: { on: { REQUEST: { target: 'starting', actions: assign({ setupFailure: undefined }) }, REVIEW: { target: 'reviewing', actions: 'reviewHook' } } },
+    exited: { on: { REQUEST: { target: 'starting', actions: assign({ setupFailure: undefined }) }, REVIEW: { target: 'reviewing', actions: 'reviewHook' } } },
   },
 })

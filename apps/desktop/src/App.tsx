@@ -45,7 +45,8 @@ import { findProjectForSession, gitStatusForWorkspace, shouldRefreshGitOnSession
 import { isAgentBusy, isSubmissionAdmitting, QUEUE_FLUSH_RETRY_MS, useAgentTurn } from '@/app/agentTurnMachine'
 import { indexSessionProjects } from '@/lib/session-projects'
 import { waitForVoiceSession } from '@/lib/voice'
-import { activeProjectScriptKind, ProjectScriptBusyError, setupNeedsRun } from '@/lib/project-scripts'
+import { ApexButton, Modal } from '@/components/ui'
+import { autoPreview, activeProjectScriptKind, ProjectScriptBusyError, setupNeedsRun } from '@/lib/project-scripts'
 import { isProjectScriptBusy, projectScriptFinishEvent, projectScriptMachine, type ProjectScriptEvent, type ProjectScriptRun, type ProjectScriptSnapshot } from '@/components/projectScriptMachine'
 import { initialTransition, transition } from 'xstate'
 import { SAMPLE_GIT, SAMPLE_PROJECTS, SAMPLE_SCHEDULES, SAMPLE_SESSIONS, SAMPLE_SKILLS, SAMPLE_TRANSCRIPT } from '@/lib/data'
@@ -170,6 +171,10 @@ const WorkspaceSubscriptions = memo(function WorkspaceSubscriptions({
   useLayoutEffect(() => onEditor(editor), [editor, onEditor])
   useLayoutEffect(() => onRosters(rosters), [rosters, onRosters])
   return null
+})
+
+const hookStyles = stylex.create({
+  commands: { maxHeight: '40vh', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
 })
 
 export default function App() {
@@ -761,6 +766,15 @@ export default function App() {
       return kept.map((item, index) => index === existing ? project : item)
     })
   }, [])
+  const reviewHook = useStableCallback((project: ProjectRecord, commands: string[], label: string) => {
+    if (project.inferred || project.readOnly || project.id !== activeProject?.id || project.harness !== activeProject.harness ||
+        activeProject.readOnly || activeProject.inferred || activeCwd !== project.primaryFolder || activeProject.primaryFolder !== activeCwd) {
+      setToast('Open the granted worktree before running its commands.')
+      return
+    }
+    if (isProjectScriptBusy(projectScriptRef.current)) return reportError(new ProjectScriptBusyError())
+    sendProjectScript({ type: 'REVIEW', review: { projectId: project.id, harness: project.harness, cwd: activeCwd, commands, label } })
+  })
   const executeCheckout = useCallback(async (action: CheckoutAction) => {
     if (!bridge || !activeProject) return
     try {
@@ -769,8 +783,16 @@ export default function App() {
       if (result.kind !== 'applied') return
       addOrReplaceProject(result.project)
       newSession(result.project)
+      const setup = result.worktreeSetup
+      if (setup && (setup.copiedFiles.length || setup.skippedFiles.length || setup.setupCommands.length)) {
+        const canReview = setup.setupCommands.length && !result.project.inferred && !result.project.readOnly
+        setToast({
+          message: `Worktree created. Copied ${setup.copiedFiles.length} files, skipped ${setup.skippedFiles.length}. ${setup.setupCommands.length} setup commands.`,
+          action: canReview ? { label: 'Review setup', onAction: () => reviewHook(result.project, setup.setupCommands, 'Worktree setup') } : undefined,
+        })
+      }
     } catch (error) { reportError(error); throw error }
-  }, [activeProject, addOrReplaceProject, bridge, newSession, reportError])
+  }, [activeProject, addOrReplaceProject, bridge, newSession, reportError, reviewHook, setToast])
 
   const toggleTerminal = useCallback(async () => {
     // Toggling visibility must not dispose the PTYs. Only explicit closes remove tabs.
@@ -1016,8 +1038,27 @@ export default function App() {
     }
   }, [activeCwd, activeProject, activeTerminalSessionPath, bridge, finishProjectScriptRun, grantProject, patchProjectScripts, sendProjectScript, setTerminalCollapsed, terminalWorkspaceKey, terminalSessions])
   const runToolbarScript = useStableCallback((target: ProjectScriptTarget) => {
-    void startProjectScript(target).catch(reportError)
+    if (typeof target !== 'string' && target.hookCommands && activeProject) {
+      return reviewHook(activeProject, target.hookCommands, target.label ?? 'Worktree commands')
+    }
+    void startProjectScript(target).then(() => {
+      const url = typeof target === 'string' ? undefined : autoPreview(target)
+      if (url) openTerminalLink(url, false)
+    }).catch(reportError)
   })
+  const review = projectScript.context.review
+  const closeReview = () => sendProjectScript({ type: 'CANCEL' })
+  const confirmReview = () => {
+    if (!review || projectScriptRef.current.context.review !== review) return
+    closeReview()
+    if (activeProject?.id !== review.projectId || activeProject.harness !== review.harness || activeProject.readOnly ||
+        activeProject.inferred || activeCwd !== review.cwd || activeProject.primaryFolder !== review.cwd) {
+      setToast('Worktree changed. Commands were not started.')
+      return
+    }
+    const separator = /cmd\.exe$/i.test(settingsState.settings.terminalShell) ? ' && ' : '\n'
+    runToolbarScript({ command: review.commands.join(separator), label: review.label })
+  }
   const stopProjectScript = useCallback(() => {
     const run = projectScriptRef.current.context.run
     if (!run) return
@@ -1366,6 +1407,12 @@ export default function App() {
     </div>
     {voiceOrbOpen && bridge ? <Suspense fallback={null}><VoiceOrb voice={bridge.voice} harness={activeHarness} onClose={() => { setFocusPetVoiceControl(false); setVoiceOrbOpen(false); setRestorePetVoiceFocus(settingsState.settings.petEnabled) }} onTaskStarted={handleVoiceTaskStarted} pet={{ pets: bridge.pets, petId: settingsState.settings.petId, petSize: settingsState.settings.petSize, agentBusy: busy, reduceMotion: settingsState.settings.reduceMotion }} focusPetControl={focusPetVoiceControl} onPetControlFocused={() => setFocusPetVoiceControl(false)} /></Suspense> : null}
     {settingsState.settings.petEnabled && bridge && !voiceOrbOpen ? <Suspense fallback={null}><DesktopPet defaultToRail={view === 'session' && (layout.compactLayout || !inspectorDocked)} pets={bridge.pets} petId={settingsState.settings.petId} petSize={settingsState.settings.petSize} agentBusy={busy} voiceActive={false} reduceMotion={settingsState.settings.reduceMotion} focusVoiceControl={restorePetVoiceFocus} onVoiceControlFocused={() => setRestorePetVoiceFocus(false)} onDismiss={() => { setRestorePetVoiceFocus(false); void settingsState.updateSettings({ petEnabled: false }) }} onOpenVoice={() => { setRestorePetVoiceFocus(false); setFocusPetVoiceControl(true); setVoiceOrbOpen(true) }} /></Suspense> : null}
+    <AnimatePresence initial={false}>
+      {review && <Modal title={review.label} onClose={closeReview} footer={<ApexButton variant="primary" onClick={confirmReview}>Run in terminal</ApexButton>}>
+        <p>Review these commands from apex.json before running them in {review.cwd}.</p>
+        <pre {...stylex.props(hookStyles.commands)}>{review.commands.join('\n')}</pre>
+      </Modal>}
+    </AnimatePresence>
     {paletteOpen ? <Suspense fallback={null}><CommandPalette open liveBySession={liveBySession} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onNewSession={newSession} onPreviousSession={selectPreviousSession} onBackToSession={view === 'session' ? undefined : backToSession} onToggleSidebar={handleUserToggleSidebar} onToggleTerminal={handleUserToggleTerminal} onOpenBrowser={openBrowser} onOpenInspectorTab={showInspectorTab} harness={activeHarness} projects={projects} sessions={sidebarSessions} activeProject={activeProject} activeSessionId={workspace.activeSessionId} onSelectSession={(session) => void selectSession(session)} onSelectProject={selectProject} onOpenFile={bridge ? openPathInVsCode : undefined} platform={platform} /></Suspense> : null}
     <AnimatePresence initial={false}>{extension.extensionUi && !dockedQuestion ? <Suspense key={`${extension.extensionUi.runtimeId}:${extension.extensionUi.request.id}`} fallback={<LoadingPanel label="request" />}><ExtensionUiModal request={extension.extensionUi.request} deadline={extension.extensionUi.deadline} onRespond={(response) => void extension.respondToExtensionUi(response)} platform={platform} /></Suspense> : null}</AnimatePresence>
     <AnimatePresence initial={false}>{meta && !detectedHarnesses.length && !noHarnessPromptDismissed ? (

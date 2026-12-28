@@ -4,24 +4,19 @@ import { createAndSwitchGitBranch, createGitWorktree, isNotARepositoryFailure, l
 import type { ProjectService } from './projects'
 import type { WorktreeProvenance } from './worktree-provenance'
 import { RepositoryUseError, type RepositoryUseGate } from './repository-use-gate'
-import { rejectUnknownKeys, requireId, requireRecord, requireString } from 'apex-core/validation'
+import * as S from 'effect/Schema'
+import { requireId } from 'apex-core/validation'
+import { readApexConfig } from './apex-config'
+import { copyWorktreeIncludes } from './worktree-include'
+import { collectWorktreeSetupCommands } from './project-scripts'
 
-function parseAction(value: unknown): CheckoutAction {
-  const action = requireRecord(value, 'checkout action')
-  rejectUnknownKeys(action, action.strategy === 'worktree' && action.operation === 'open'
-    ? ['strategy', 'operation', 'path']
-    : ['strategy', 'operation', 'branch'], 'checkout action')
-  if (action.strategy === 'worktree' && action.operation === 'open') {
-    return { strategy: 'worktree', operation: 'open', path: requireString(action.path, 'checkout path', { min: 1, max: 4096 }) }
-  }
-  if (action.strategy === 'worktree' && action.operation === 'create') {
-    return { strategy: 'worktree', operation: 'create', branch: requireString(action.branch, 'branch', { min: 1, max: 255, trim: true }) }
-  }
-  if (action.strategy === 'branch' && (action.operation === 'switch' || action.operation === 'create')) {
-    return { strategy: 'branch', operation: action.operation, branch: requireString(action.branch, 'branch', { min: 1, max: 255, trim: true }) }
-  }
-  throw new TypeError('checkout action has an invalid strategy or operation')
-}
+const branch = S.Trim.check(S.isMinLength(1), S.isMaxLength(255), S.makeFilter(value => !value.includes('\0')))
+const parseAction = S.decodeUnknownSync(S.Union([
+  S.Struct({ strategy: S.Literal('worktree'), operation: S.Literal('open'),
+    path: S.String.check(S.isMinLength(1), S.isMaxLength(4096), S.makeFilter(value => !value.includes('\0'))) }),
+  S.Struct({ strategy: S.Literal('worktree'), operation: S.Literal('create'), branch }),
+  S.Struct({ strategy: S.Literal('branch'), operation: S.Literals(['create', 'switch']), branch }),
+]), { onExcessProperty: 'error' })
 
 function strategyRefusal(strategy: CheckoutStrategy): CheckoutChangeResult {
   return { kind: 'refused', code: 'strategy-changed', message: `Checkout style changed to ${strategy === 'worktree' ? 'worktrees' : 'branches'}. Reopen the checkout menu and try again.` }
@@ -37,7 +32,7 @@ export class CheckoutService {
 
   async list(projectIdValue: unknown): Promise<CheckoutCatalog> {
     const project = await this.projects.resolveCheckoutProject(requireId(projectIdValue, 'project id'))
-    const strategy = this.strategy()
+    const strategy = project.apexConfig?.defaultCheckoutStrategy ?? this.strategy()
     if (strategy === 'branch') {
       const checkouts = await listLocalGitBranches(project.primaryFolder)
       return { strategy, activeName: checkouts.find((branch) => branch.current)?.name ?? '', checkouts }
@@ -53,9 +48,9 @@ export class CheckoutService {
   async execute(projectIdValue: unknown, actionValue: unknown): Promise<CheckoutChangeResult> {
     const projectId = requireId(projectIdValue, 'project id')
     const action = parseAction(actionValue)
-    const strategy = this.strategy()
-    if (action.strategy !== strategy) return strategyRefusal(strategy)
     const project = await this.projects.resolveCheckoutProject(projectId)
+    const strategy = project.apexConfig?.defaultCheckoutStrategy ?? this.strategy()
+    if (action.strategy !== strategy) return strategyRefusal(strategy)
     if (action.strategy === 'worktree') return this.executeWorktree(project, action)
     try {
       const repositoryRoot = await resolveGitRepositoryRoot(project.primaryFolder)
@@ -88,7 +83,12 @@ export class CheckoutService {
     const next = await this.projects.adoptCheckoutWorktree(project.id, project.primaryFolder, targetPath)
     try { this.provenance?.recordCreated(targetPath) }
     catch (error) { throw new Error(`Worktree was created and registered at ${targetPath}, but its provenance could not be saved: ${error instanceof Error ? error.message : String(error)}`) }
-    return { kind: 'applied', project: next, checkout: { strategy: 'worktree', path: targetPath } }
+    const config = await readApexConfig(project.primaryFolder)
+    const { copied, skipped } = await copyWorktreeIncludes(project.primaryFolder, targetPath, config.worktree?.include)
+    return {
+      kind: 'applied', project: next, checkout: { strategy: 'worktree', path: targetPath },
+      worktreeSetup: { copiedFiles: copied, skippedFiles: skipped, setupCommands: collectWorktreeSetupCommands(config) },
+    }
   }
 
   private async executeBranch(

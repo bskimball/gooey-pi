@@ -2,7 +2,7 @@ import { ProjectRunControl, type ProjectScriptTarget } from './ProjectRunControl
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
-import { availableProjectScripts } from '@/lib/project-scripts'
+import { availableProjectScripts, scriptTarget } from '@/lib/project-scripts'
 import type { ProjectRecord } from '@/types/api'
 import { Code, DotsThree, Terminal } from './icons'
 import { IconButton } from './ui'
@@ -38,10 +38,10 @@ export function ProjectTools({
   const runItems = project && onRunProjectScript && onStopProjectScript
     ? activeProjectScriptKind
       ? [{ id: 'stop', label: 'Stop project', onClick: onStopProjectScript }]
-      : scripts.map(({ name, command }, index) => ({
+      : scripts.map((script, index) => ({
           id: `run-${index}`,
-          label: scripts.length > 1 ? `Run ${name}` : 'Run project',
-          onClick: () => { void onRunProjectScript({ command, label: name }) },
+          label: scripts.length > 1 || script.hookCommands ? `Run ${script.name}` : 'Run project',
+          onClick: () => { void onRunProjectScript(scriptTarget(script)) },
         }))
     : []
   const code = onOpenInVsCode && {

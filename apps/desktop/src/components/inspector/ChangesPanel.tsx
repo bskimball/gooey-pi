@@ -3,9 +3,9 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, Code, File, FileCode, GitBranch, Sparkle } from '../icons'
+import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, Code, File, FileCode, GitBranch, MagnifyingGlass, Plus, Sparkle } from '../icons'
 import { AnimatePresence } from 'motion/react'
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSplitDiffRows, parseUnifiedDiffWithLineNumbers, type EnrichedDiffLine } from '@/lib/word-diff'
 import { DiffModeToggle, DiffWords, type DiffMode } from '../transcript/edit-diff'
 import { useMachine } from '@xstate/react'
@@ -16,7 +16,10 @@ import { boundLines } from '@/lib/render-bounds'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { EmptyState, ApexButton, IconButton, Modal } from '../ui'
-import { changesPanelMachine } from './changesPanelMachine'
+import { Selector } from '@astryxdesign/core/Selector'
+import { useTaskWorkflowContext } from '@/lib/task-context'
+import { DiffReviewControls, FindBar } from './DiffReviewControls'
+import { changesPanelMachine, type PanelSend } from './changesPanelMachine'
 import { ContextExcerpt } from '../ContextExcerpt'
 
 const MAX_RENDERED_DIFF_CHARACTERS = 2 * 1024 * 1024
@@ -24,13 +27,17 @@ const MAX_RENDERED_DIFF_LINES = 4_000
 
 const styles = stylex.create({
   toolbar: {
-    flexWrap: 'nowrap',
+    flexWrap: 'wrap',
     columnGap: 6,
     paddingTop: 0,
     paddingBottom: 0,
     paddingRight: 8,
     borderBottomColor: 'var(--border-subtle)',
   },
+  commentLine: { gridTemplateColumns: '20px 36px minmax(0, 1fr)' },
+  plus: { width: 18, height: 17, minHeight: 0, padding: 0, opacity: { default: 0.6, ':hover': 1 } },
+  current: { backgroundColor: '#ffab46', color: '#161616' },
+  result: { backgroundColor: '#ffeb88', color: '#161616' },
   branch: { minWidth: 0, color: 'var(--text-secondary)', whiteSpace: 'nowrap' },
   branchName: { fontSize: 'var(--fs-meta)', fontWeight: 500 },
   scope: { display: 'flex', alignSelf: 'stretch', columnGap: 10, marginRight: 6 },
@@ -47,6 +54,9 @@ const styles = stylex.create({
     ':focus-visible': { outline: '2px solid var(--focus)', outlineOffset: -2 },
   },
   selectedScope: { color: 'var(--text)', borderBottomColor: 'var(--interaction-accent, var(--apex))' },
+  fileRow: { width: '100%', textAlign: 'left', justifyContent: 'start', paddingInline: 7 },
+  fileLabel: { width: '100%', minWidth: 0, display: 'grid', gridTemplateColumns: '14px minmax(0, 1fr) auto auto 16px', alignItems: 'center', gap: 5 },
+  selectedFile: { backgroundColor: 'var(--surface-hover)' },
   action: { fontSize: 'var(--fs-meta)', paddingInline: 6, whiteSpace: 'nowrap' },
   commit: {
     backgroundColor: {
@@ -78,6 +88,7 @@ const styles = stylex.create({
   },
   fileCount: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' },
   diffPane: { container: 'changes-diff / inline-size' },
+  inSearch: { position: 'static' },
   diffHeader: { paddingTop: 5, paddingBottom: 5, columnGap: 6, rowGap: 4 },
   diffPath: {
     flexGrow: 1,
@@ -129,8 +140,15 @@ function displayDiff(text: string) {
   return { displayLines, splitLines: parsed.length ? parsed : displayLines, truncated }
 }
 
-function DiffCell({ line, number, side, displayLine }: {
-  line?: EnrichedDiffLine; number?: number; side?: 'left' | 'right'; displayLine?: number
+interface Cell {
+  line?: EnrichedDiffLine
+  number?: number
+  side?: 'left' | 'right'
+  displayLine?: number
+}
+function DiffCell({ cell: { line, number, side, displayLine }, path, scope, send, matches, active, query }: {
+  cell: Cell; path?: string; scope: string; send: PanelSend
+  matches: { index: number; offset: number }[]; active: number; query: string
 }) {
   const divider = side === 'right' && inspectorStyles.diffSplitDivider
   if (!line) return <span aria-hidden="true" {...stylex.props(inspectorStyles.diffSplitEmpty, divider)} />
@@ -138,41 +156,90 @@ function DiffCell({ line, number, side, displayLine }: {
   const modifier = hunk ? 'hunk' : line.kind === 'add' || line.kind === 'remove' ? line.kind : undefined
   const props = stylex.props(inspectorStyles.diffLine, side && inspectorStyles.diffSplitCell, divider,
     line.kind === 'gap' && inspectorStyles.diffSplitFullWidth, hunk && inspectorStyles.diffLineHunk,
-    line.kind === 'add' && inspectorStyles.diffLineAdd, line.kind === 'remove' && inspectorStyles.diffLineRemove)
+    line.kind === 'add' && inspectorStyles.diffLineAdd, line.kind === 'remove' && inspectorStyles.diffLineRemove, !!path && styles.commentLine)
+  const raw = diffPrefix[line.kind] + line.text
+  const location = hunk ? 'hunk ' + line.text.split('@@')[1].trim()
+    : side === 'left' || line.kind === 'remove' ? 'old line ' + line.oldLine
+    : line.newLine ? 'line ' + line.newLine : 'patch line ' + (displayLine ?? number)
+  const content = matches.length ? matches.flatMap(({ index, offset }, i) => [
+    raw.slice(i ? matches[i - 1].offset + query.length : 0, offset),
+    <mark key={index} data-find-active={active === index || undefined} {...stylex.props(active === index ? styles.current : styles.result)}>{raw.slice(offset, offset + query.length)}</mark>,
+    i === matches.length - 1 ? raw.slice(offset + query.length) : '',
+  ]) : <>{diffPrefix[line.kind]}<DiffWords line={line} /></>
   return <span className={`diff-line ${modifier ? `diff-line--${modifier}` : ''} ${props.className ?? ''}`}
     data-context-line={displayLine} data-context-line-kind={displayLine ? 'diff display lines' : undefined}>
-    <i>{number}</i><code>{diffPrefix[line.kind]}<DiffWords line={line} /></code>
+    {path && <IconButton size="small" xstyle={styles.plus} label={'Comment on ' + location} onClick={() => send({
+      type: 'COMMENT', anchor: { path, scope, location, snippet: raw.length > 1500 ? raw.slice(0, 1500) + '…' : raw },
+    })}><Plus size={12} /></IconButton>}
+    <i>{number}</i><code>{content}</code>
   </span>
 }
 
-const DiffView = memo(function DiffView({ text, path, scope, mode }: { text: string; path?: string; scope: string; mode: DiffMode }) {
+const DiffView = memo(function DiffView({ text, path, scope, mode, query, match, finding, send }: {
+  text: string; path?: string; scope: string; mode: DiffMode; query: string; match: number; finding: boolean; send: PanelSend
+}) {
   const { displayLines, splitLines, truncated } = useMemo(() => displayDiff(text), [text])
-  if (!text) return <div className={`diff-placeholder ${stylex.props(inspectorStyles.diffPlaceholder).className ?? ''}`}><FileCode size={22} /><span>Select a changed file to inspect its diff.</span></div>
+  const workflow = useTaskWorkflowContext()
+  const pre = useRef<HTMLPreElement>(null)
   const split = mode === 'split'
-  return <ContextExcerpt key={`${path}:${scope}`} source={`Live ${scope} diff`} path={path} text={text}>
-    <pre className={`diff-view ${split ? 'diff-view--split' : ''} ${stylex.props(inspectorStyles.diffView, split && inspectorStyles.diffViewSplit).className ?? ''}`}>
-      {split ? buildSplitDiffRows(splitLines).map((row, index) => row.gap !== undefined
-        ? <DiffCell key={index} line={{ kind: 'gap', text: row.gap }} />
-        : <Fragment key={index}><DiffCell line={row.left} number={row.left?.oldLine} side="left" /><DiffCell line={row.right} number={row.right?.newLine} side="right" /></Fragment>)
-        : displayLines.map((line, index) => <DiffCell key={index} line={line} number={index + 1} displayLine={index + 1} />)}
+  const { rows, count } = useMemo(() => {
+    const cells: Cell[] = split ? buildSplitDiffRows(splitLines).flatMap<Cell>((row, i) => row.gap !== undefined
+      ? [{ line: { kind: 'gap', text: row.gap }, number: i + 1 }]
+      : [{ line: row.left, number: row.left?.oldLine, side: 'left' }, { line: row.right, number: row.right?.newLine, side: 'right' }])
+      : displayLines.map((line, i) => ({ line, number: i + 1, displayLine: i + 1 }))
+    let count = 0
+    const needle = query.toLowerCase()
+    const rows = cells.map(cell => {
+      const matches = []
+      if (needle && cell.line) {
+        const raw = (diffPrefix[cell.line.kind] + cell.line.text).toLowerCase()
+        for (let offset = raw.indexOf(needle); offset >= 0 && count < 5000; offset = raw.indexOf(needle, offset + needle.length)) {
+          matches.push({ index: count++, offset })
+        }
+      }
+      return { cell, matches }
+    })
+    return { rows, count }
+  }, [displayLines, splitLines, split, query])
+  const active = count ? match % count : 0
+  useEffect(() => {
+    pre.current?.querySelector('[data-find-active]')?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+  }, [rows, active])
+  if (!text) return <div className={`diff-placeholder ${stylex.props(inspectorStyles.diffPlaceholder).className ?? ''}`}><FileCode size={22} /><span>Select a changed file to inspect its diff.</span></div>
+  return <>
+    {finding && <FindBar send={send} query={query} match={active} count={count} />}
+    <ContextExcerpt key={`${path}:${scope}`} source={`Live ${scope} diff`} path={path} text={text}>
+    <pre ref={pre} className={`diff-view ${split ? 'diff-view--split' : ''} ${stylex.props(inspectorStyles.diffView, split && inspectorStyles.diffViewSplit).className ?? ''}`}>
+      {rows.map((row, index) => <DiffCell key={index} {...row} active={active} query={query} send={send} path={workflow?.sessionFile ? path : undefined} scope={scope} />)}
       {truncated && <span className={`diff-line diff-line--truncated ${stylex.props(inspectorStyles.diffLine, inspectorStyles.diffLineTruncated, inspectorStyles.diffSplitFullWidth).className ?? ''}`}><i>…</i><code>Diff truncated in the desktop view. Open the file or use Git for the complete diff.</code></span>}
     </pre>
-  </ContextExcerpt>
+  </ContextExcerpt></>
 })
 
-export function ChangesPanel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, git, readOnly = false, onGrantProject, onRefreshGit }: EditorActions & { cwd?: string; harness?: HarnessId; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }) {
+type PanelProps = EditorActions & { cwd?: string; harness?: HarnessId; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }
+export function ChangesPanel(props: PanelProps) {
+  const workflow = useTaskWorkflowContext()
+  return <Panel key={JSON.stringify([props.cwd, workflow?.sessionFile, props.git.branch])} {...props} />
+}
+
+function Panel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, git, readOnly = false, onGrantProject, onRefreshGit }: PanelProps) {
   const [mode, setMode] = useState<DiffMode>('unified')
-  const [snapshot, send] = useMachine(changesPanelMachine, {
-    input: { initialSelectedPath: git.files[0]?.path },
+  const machine = useMemo(() => changesPanelMachine.provide({ actions: { refreshGit: () => void onRefreshGit() } }), [onRefreshGit])
+  const [snapshot, send] = useMachine(machine, {
+    input: { cwd, initialSelectedPath: git.files[0]?.path },
   })
   const { scope, selectedPath, diff, commitMessage, confirmUndoTarget, actionError } = snapshot.context
-  const loading = snapshot.matches({ diffView: 'loading' })
+  const { history, pr, query, match } = snapshot.context
+  const historical = scope === 'branch' || scope === 'commits'
+  const finding = snapshot.matches({ find: 'open' })
+  const remoteBusy = !snapshot.matches({ remote: 'idle' })
+  const loading = snapshot.matches({ catalog: 'reading' }) || snapshot.matches({ diffView: 'loading' })
   const commitOpen = snapshot.matches({ modal: 'commit' })
   const commitSubmitting = snapshot.matches({ modal: { commit: 'submitting' } })
   const confirmUndoOpen = snapshot.matches({ modal: 'confirmUndo' })
   const confirmUndoRestoring = snapshot.matches({ modal: { confirmUndo: 'restoring' } })
   const nextRequestIdRef = useRef(0)
-  const visibleFiles = git.files.filter((file) => scope === 'staged' ? file.staged : !file.staged)
+  const visibleFiles = historical ? history.files : git.files.filter((file) => scope === 'staged' ? file.staged : !file.staged)
   const activeSelectedPath = visibleFiles.some((file) => file.path === selectedPath) ? selectedPath : undefined
 
   const target = cwd && activeSelectedPath ? {
@@ -186,7 +253,7 @@ export function ChangesPanel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCo
         send({ type: 'SELECT_PATH', path: fallback })
       }
     }
-  }, [git.files, scope, selectedPath, send])
+  }, [git.files, history, scope, selectedPath, send])
 
   useEffect(() => {
     if (!cwd || !activeSelectedPath || !window.apex) {
@@ -207,13 +274,18 @@ export function ChangesPanel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCo
     nextRequestIdRef.current += 1
     const requestId = nextRequestIdRef.current
     send({ type: 'DIFF_LOAD_START', requestId })
-    window.apex.git.diff(cwd, activeSelectedPath, scope === 'staged').then((value) => {
-      if (!cancelled) send({ type: 'DIFF_LOAD_SUCCESS', requestId, diff: value.text })
+    const request = scope === 'branch'
+      ? window.apex.git.branchDiff(cwd, activeSelectedPath).then(result => result.diff ?? result.error ?? '')
+      : scope === 'commits'
+        ? window.apex.git.commitDiff(cwd, history.sha!, activeSelectedPath).then(result => result.text || result.error || '')
+        : window.apex.git.diff(cwd, activeSelectedPath, scope === 'staged').then(result => result.text)
+    request.then((value) => {
+      if (!cancelled) send({ type: 'DIFF_LOAD_SUCCESS', requestId, diff: value })
     }).catch(() => {
       if (!cancelled) send({ type: 'DIFF_LOAD_ERROR', requestId })
     })
     return () => { cancelled = true }
-  }, [cwd, activeSelectedPath, scope, send])
+  }, [cwd, activeSelectedPath, scope, history, send])
 
   const mutate = async (kind: 'stage' | 'unstage' | 'restore', paths: string[]): Promise<boolean> => {
     if (readOnly || !cwd || !window.apex) return false
@@ -269,6 +341,7 @@ export function ChangesPanel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCo
     try {
       await onRefreshGit()
     } finally {
+      send({ type: 'REFRESH_HISTORY' })
       setRefreshing(false)
     }
   }
@@ -288,42 +361,75 @@ export function ChangesPanel({ cwd, harness = 'pi', onOpenInEditor, onOpenInVsCo
         <div className={`changes-toolbar__branch ${stylex.props(inspectorStyles.changesToolbarBranch, styles.branch).className ?? ''}`} title={`${git.branch ?? 'Repository'}${git.ahead ? ` · ${git.ahead} ahead` : ''}`}>
           <GitBranch size={13} />
           <strong {...stylex.props(styles.branchName)}>{git.branch ?? 'Repository'}</strong>
-          {git.ahead ? <small aria-label={`${git.ahead} ahead`}>↑{git.ahead}</small> : null}
         </div>
         <div role="group" aria-label="Diff scope" {...stylex.props(styles.scope)}>
-          <button type="button" aria-pressed={scope === 'unstaged'} {...stylex.props(styles.scopeButton, scope === 'unstaged' && styles.selectedScope)} onClick={() => send({ type: 'SET_SCOPE', scope: 'unstaged' })}>Unstaged</button>
-          <button type="button" aria-pressed={scope === 'staged'} {...stylex.props(styles.scopeButton, scope === 'staged' && styles.selectedScope)} onClick={() => send({ type: 'SET_SCOPE', scope: 'staged' })}>Staged</button>
+          {(['unstaged', 'staged', 'branch', 'commits'] as const).map(value =>
+            <ApexButton key={value} disabled={scope === value && loading} variant="quiet" compact aria-pressed={scope === value} xstyle={[styles.scopeButton, scope === value && styles.selectedScope]} onClick={() => send({ type: 'SET_SCOPE', scope: value })}>
+              {value[0].toUpperCase() + value.slice(1)}
+            </ApexButton>)}
         </div>
+        <ApexButton compact variant="quiet" disabled={readOnly || !cwd || remoteBusy || git.branch?.startsWith('HEAD (')} onClick={() => send({ type: 'PUSH' })}>
+          {snapshot.matches({ remote: 'pushing' }) ? 'Pushing…' : 'Push'}{git.ahead ? ' ↑' + git.ahead : ''}
+        </ApexButton>
+        <ApexButton compact variant="quiet" title={pr ? [pr.title, pr.state, pr.mergeStateStatus, pr.checksSummary].filter(Boolean).join(' · ') : 'Pull request'}
+          disabled={readOnly || !cwd || remoteBusy} onClick={() => send({ type: 'PR' })}>
+          {snapshot.matches({ remote: 'checking' }) ? 'Checking…' : pr ? 'PR #' + pr.number : 'PR'}
+        </ApexButton>
         <ApexButton variant="quiet" compact xstyle={[styles.action, styles.commit]} disabled={readOnly || !git.files.some((file) => file.staged)} onClick={() => send({ type: 'OPEN_COMMIT' })}>Commit</ApexButton>
         <IconButton size="small" label="Refresh changes" onClick={() => void refreshGit()}><ArrowsClockwise className={[spinning ? 'spin' : '', stylex.props(spinning && activityStyles.spin, spinning && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={14} /></IconButton>
       </div>
+      {scope === 'commits' && !!history.commits.length && <Selector label="Commit" value={history.sha ?? ''} onChange={sha => send({ type: 'SELECT_COMMIT', sha })}
+        options={history.commits.map(c => ({ value: c.sha, label: c.shortSha + ' · ' + c.subject, description: c.author + ' · ' + c.filesChanged + ' files' }))} />}
+      {history.baseRef && <span {...stylex.props(styles.action)}>Compared with {history.baseRef}</span>}
+      {history.truncated && <span role="note">Large comparison. Some files or lines may be omitted.</span>}
+      <DiffReviewControls state={snapshot} send={send} />
       {readOnly ? <div className={`changes-read-only ${stylex.props(inspectorStyles.changesReadOnly).className ?? ""}`} role="note"><span>This project is read-only because it was discovered from session history.</span>{onGrantProject ? <ApexButton compact onClick={() => void onGrantProject()}>Add project</ApexButton> : null}</div> : null}
       {actionError ? <Banner status="error" role="alert" title={actionError} /> : null}
       <div className={`changes-body ${stylex.props(inspectorStyles.changesBody, styles.body).className ?? ''}`}>
         <div className={`file-changes scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.fileChanges, styles.files).className ?? ''}`}>
           <div className={`file-changes__header ${stylex.props(inspectorStyles.fileChangesHeader, styles.header).className ?? ''}`}>
             <span {...stylex.props(styles.fileCount)}>{visibleFiles.length} changed {visibleFiles.length === 1 ? 'file' : 'files'}</span>
-            {visibleFiles.length ? <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', visibleFiles.map((file) => file.path))}>{scope === 'staged' ? 'Unstage all' : 'Stage all'}</ApexButton> : null}
+            {!historical && visibleFiles.length ? <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', visibleFiles.map((file) => file.path))}>{scope === 'staged' ? 'Unstage all' : 'Stage all'}</ApexButton> : null}
           </div>
-          {visibleFiles.map((file) => <button type="button" key={file.path} className={selectedPath === file.path ? 'is-selected' : ''} onClick={() => send({ type: 'SELECT_PATH', path: file.path })}><File size={13} /><FilePathLabel path={file.path} /><small className="additions">+{file.additions}</small><small className="deletions">−{file.deletions}</small><span className={`file-status ${stylex.props(inspectorStyles.fileStatus).className ?? ""}`}>{file.status}</span></button>)}
-          {visibleFiles.length === 0 ? <div className="compact-state"><EmptyState title={`No ${scope} changes.`}>{null}</EmptyState></div> : null}
+          {visibleFiles.map(file => <ApexButton variant="quiet" compact key={file.path} aria-pressed={selectedPath === file.path}
+            xstyle={[styles.fileRow, selectedPath === file.path && styles.selectedFile]} className={selectedPath === file.path ? 'is-selected' : ''}
+            onClick={() => send({ type: 'SELECT_PATH', path: file.path })}>
+            <span {...stylex.props(styles.fileLabel)}>
+              <File size={13} /><FilePathLabel path={file.path} />
+              <small className="additions">+{file.additions}</small><small className="deletions">−{file.deletions}</small>
+              <span className={`file-status ${stylex.props(inspectorStyles.fileStatus).className ?? ''}`}>{file.status}</span>
+            </span>
+          </ApexButton>)}
+          {!loading && visibleFiles.length === 0 ? <div className="compact-state"><EmptyState title={`No ${scope} changes.`}>{null}</EmptyState></div> : null}
         </div>
-        <div className={`diff-pane scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.diffPane, styles.diffPane).className ?? ''}`}>
+        <div tabIndex={0} onKeyDown={event => {
+          if (diff && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+            event.preventDefault()
+            event.stopPropagation()
+            send({ type: 'FIND' })
+            event.currentTarget.querySelector<HTMLInputElement>('[role="search"] input')?.select()
+          } else if (finding && event.key === 'Escape') {
+            event.stopPropagation()
+            send({ type: 'CLOSE_FIND' })
+            event.currentTarget.focus()
+          }
+        }} className={`diff-pane scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.diffPane, styles.diffPane).className ?? ''}`}>
           {selectedPath ? (
-            <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader, styles.header, styles.diffHeader).className ?? ''}`}>
+            <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader, styles.header, styles.diffHeader, finding && styles.inSearch).className ?? ''}`}>
               <div {...stylex.props(styles.diffPath)}><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>
               {!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}
               <div {...stylex.props(styles.diffActions)}>
+                {diff && <IconButton size="small" label="Find in diff" onClick={() => send({ type: 'FIND' })}><MagnifyingGlass size={13} /></IconButton>}
                 {target && onOpenInEditor && <IconButton size="small" label="Open in Editor" onClick={() => onOpenInEditor(target)}><FileCode size={13} /></IconButton>}
                 {target && onOpenInVsCode && <IconButton size="small" label="Open in VS Code" onClick={() => onOpenInVsCode(target.fullPath)}><Code size={13} /></IconButton>}
-                <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', [selectedPath])}>
+                {!historical && <><ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', [selectedPath])}>
                   {scope === 'staged' ? 'Unstage' : 'Stage'}
                 </ApexButton>
-                <ApexButton variant="quiet" compact xstyle={styles.action} className="danger-action" icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => send({ type: 'OPEN_CONFIRM_UNDO', path: selectedPath })}>Undo changes</ApexButton>
+                <ApexButton variant="quiet" compact xstyle={styles.action} className="danger-action" icon={<ArrowUUpLeft size={12} />} disabled={readOnly} onClick={() => send({ type: 'OPEN_CONFIRM_UNDO', path: selectedPath })}>Undo changes</ApexButton></>}
               </div>
             </div>
           ) : null}
-          {loading ? <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div> : <DiffView text={diff} path={activeSelectedPath} scope={scope} mode={mode} />}
+          {loading ? <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div> : <DiffView text={diff} path={activeSelectedPath} scope={history.sha ?? scope} mode={mode} send={send} query={query} match={match} finding={finding} />}
         </div>
       </div>
       <AnimatePresence initial={false}>

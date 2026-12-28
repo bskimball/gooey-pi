@@ -56,6 +56,15 @@ describe('ProjectRunControl', () => {
     expect(onRun).toHaveBeenCalledWith({ command: 'pnpm run dev', label: 'dev' })
   })
 
+  it('passes the configured preview through the primary action', () => {
+    const onRun = vi.fn()
+    const preview = { previewUrl: 'http://localhost:5173/', autoOpenPreview: true }
+    const project = { ...baseProject, discoveredScripts: [{ name: 'web', command: 'start web', ...preview }] }
+    act(() => root.render(<ProjectRunControl project={project} onRun={onRun} onStop={vi.fn()} />))
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Run web"]')?.click())
+    expect(onRun).toHaveBeenCalledWith({ command: 'start web', label: 'web', ...preview })
+  })
+
   it('changes the primary action to Stop while active', () => {
     const onRun = vi.fn()
     const onStop = vi.fn()

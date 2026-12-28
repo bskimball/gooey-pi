@@ -1,3 +1,4 @@
+import { readApexConfig, type ApexConfig } from './apex-config'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DiscoveredProjectScript } from '../../src/types/api'
@@ -190,7 +191,22 @@ async function discoverMakefileScripts(rootDir: string): Promise<DiscoveredProje
  * Reads project manifests from an already-authorized directory without executing
  * any commands. Returns discovered runnable scripts or an empty array.
  */
-export async function discoverProjectScripts(rootDir: string): Promise<DiscoveredProjectScript[]> {
+export async function discoverProjectScripts(rootDir: string, config?: ApexConfig): Promise<DiscoveredProjectScript[]> {
+  const { scripts = [] } = config ?? await readApexConfig(rootDir)
+  const configured = new Map<string, DiscoveredProjectScript>()
+  for (const script of scripts) configured.set(script.name, { ...script, source: 'apex.json' })
+  const inferred = await discoverManifestScripts(rootDir)
+  return [...configured.values(), ...inferred.filter((script) => !configured.has(script.name))]
+}
+
+export function collectWorktreeSetupCommands(config: ApexConfig): string[] {
+  return [
+    ...config.worktree?.setup ?? [],
+    ...(config.scripts ?? []).filter((script) => script.runOnWorktreeCreate).map((script) => script.command),
+  ]
+}
+
+async function discoverManifestScripts(rootDir: string): Promise<DiscoveredProjectScript[]> {
   const nodeScripts = await discoverPackageJsonScripts(rootDir)
   if (nodeScripts.length > 0) return nodeScripts
 

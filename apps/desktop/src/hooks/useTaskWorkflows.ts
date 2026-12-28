@@ -170,7 +170,7 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
     guard()
     send({ type: 'DIALOG', dialog: { kind: 'finish', review, runtimeId: owner.runtimeId, sessionFile } })
   }) }
-  const confirm = (restoreFiles: boolean) => { void run(async () => {
+  const confirm = (restoreFiles: boolean, cleanup?: { deleteBranch: boolean }) => { void run(async () => {
     if (!bridge || !dialog || dialog.kind === 'history' || !idle || dialog.sessionFile !== sessionFile) return
     const guard = guardSelection(true)
     const owner = (await bridge.agent.list()).find((item) => item.runtimeId === dialog.runtimeId && item.harness === 'pi' && item.sessionFile === dialog.sessionFile)
@@ -178,6 +178,12 @@ export function useTaskWorkflows({ bridge, session, runtime, busy, loading = fal
     if (!owner) throw new Error('The session runtime changed. Close this dialog and review again.')
     if (owner.isStreaming || owner.isCompacting) throw new Error('This session is busy. Retry when it is idle.')
     if (dialog.kind === 'finish') {
+      if (cleanup && dialog.review.cleanup.eligible) {
+        await bridge.taskWorkflow.cleanupWorktree(dialog.runtimeId, dialog.sessionFile, dialog.review.token, 'remove-worktree', cleanup)
+        guard()
+        send({ type: 'DIALOG', dialog: null })
+        return
+      }
       const finished = await bridge.sessions.finishTask(dialog.runtimeId, dialog.sessionFile, dialog.review.token, 'finish')
       guard()
       send({ type: 'FINISHED', task: finished })

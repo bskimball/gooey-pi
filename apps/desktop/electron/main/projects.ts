@@ -7,7 +7,8 @@ import { homedir } from 'node:os'
 import { sortProjects } from '../../src/lib/project-order'
 import type { GitWorktree, ProjectFileEntry, ProjectFileListing, ProjectRecord, ProjectScripts, SessionRecord } from '../../src/types/api'
 import { listGitWorktrees } from './git'
-import { discoverProjectScripts } from './project-scripts'
+import { readApexConfig } from './apex-config'
+import { collectWorktreeSetupCommands, discoverProjectScripts } from './project-scripts'
 import { readWorkspaceText, writeWorkspaceText } from './workspace-text'
 import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspacePath, duplicateWorkspacePath, renameWorkspacePath } from './workspace-files'
 import { HARNESSES } from './harness'
@@ -139,6 +140,22 @@ function isSameFolderIdentity(expected: FolderIdentity, current: FolderIdentity,
     // whose birth time and the desktop clock have different precision.
     return BigInt(current.birthtimeNs) <= BigInt(Math.ceil(grantedAtMs + 5_000)) * 1_000_000n
   } catch { return false }
+}
+
+async function enrichScripts(record: ProjectRecord) {
+  const config = await readApexConfig(record.primaryFolder)
+  if (Object.keys(config).length) {
+    record.apexConfig = {
+      iconPath: config.iconPath,
+      defaultCheckoutStrategy: config.defaultCheckoutStrategy,
+      worktreeSetupCommands: collectWorktreeSetupCommands(config),
+      worktreeTeardownCommands: [...config.worktree?.teardown ?? []],
+      ignorePaths: [...config.ignorePaths ?? []],
+    }
+  }
+  const discovered = await discoverProjectScripts(record.primaryFolder, config)
+  if (discovered.length) record.discoveredScripts = discovered
+  return record
 }
 
 /**
@@ -532,8 +549,7 @@ export class ProjectService {
         branchLookupFailed = true
         throw error
       }
-      const discovered = await discoverProjectScripts(target.cwd)
-      if (discovered.length > 0) target.record.discoveredScripts = discovered
+      await enrichScripts(target.record)
       return target
     })
     return sortProjects(records, 'recent')
@@ -622,7 +638,7 @@ export class ProjectService {
     }
     this.authorizationRevision += 1
     this.authorizedRoots.set(path, identity)
-    return { ...project, sessionCount: sessions.filter((session) => resolve(session.projectPath) === path).length, gitBranch }
+    return enrichScripts({ ...project, sessionCount: sessions.filter((session) => resolve(session.projectPath) === path).length, gitBranch })
   }
 
   private async persistWorktree(parentCwd: string, path: string, identity: FolderIdentity): Promise<ProjectRecord> {
@@ -676,7 +692,7 @@ export class ProjectService {
     this.authorizationRevision += 1
     this.authorizedRoots.set(path, identity)
     const granted = new Set(project.folders.map((folder) => resolve(folder)))
-    return { ...project, sessionCount: sessions.filter((session) => granted.has(resolve(session.projectPath))).length, gitBranch }
+    return enrichScripts({ ...project, sessionCount: sessions.filter((session) => granted.has(resolve(session.projectPath))).length, gitBranch })
   }
 
   async add(): Promise<ProjectRecord | null> {

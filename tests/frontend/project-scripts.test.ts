@@ -51,6 +51,17 @@ describe('project script lifecycle machine', () => {
   const run = (kind: ProjectScriptRun['kind']): ProjectScriptRun => ({ requestId: 'r1', projectId: 'project-a', harness: 'pi', kind, command: 'npm run dev' })
   const fold = (events: ProjectScriptEvent[]) => events.reduce((snapshot, event) => transition(projectScriptMachine, snapshot, event)[0], initialTransition(projectScriptMachine)[0])
 
+  it('requires review before starting hooks and protects an in-flight launch from a stale review', () => {
+    const review = { projectId: 'p', harness: 'pi' as const, cwd: '/worktree', label: 'Setup', commands: ['install'] }
+    const event = { type: 'REVIEW' as const, review }
+    const reviewing = fold([event])
+    expect(reviewing.matches('reviewing')).toBe(true)
+    expect(reviewing.context.review).toEqual(review)
+    expect(reviewing.context.run).toBeUndefined()
+    expect(fold([event, { type: 'CANCEL' }]).context.review).toBeUndefined()
+    expect(fold([{ type: 'REQUEST' }, event]).matches('starting')).toBe(true)
+  })
+
   it('records a setup terminal start failure as setupFailed with its error, and clears it on the next request', () => {
     const failed = fold([{ type: 'REQUEST' }, { type: 'START', run: run('setup') }, { type: 'TAB_STARTED', tabId: 't1' }, projectScriptFinishEvent({ error: 'spawn failed' })])
     expect(failed.matches('setupFailed')).toBe(true)

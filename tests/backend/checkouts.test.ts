@@ -56,6 +56,30 @@ async function setup() {
 }
 
 describe('CheckoutService', () => {
+  it('copies ignored files and offers setup only when creating a worktree', async () => {
+    const { root, dir, projects, service } = await setup()
+    const target = join(dir, 'created')
+    const config = {
+      defaultCheckoutStrategy: 'worktree', worktree: { include: ['.env'], setup: ['echo setup'], teardown: ['echo cleanup'] },
+      scripts: [{ name: 'prepare', command: 'echo ready', runOnWorktreeCreate: true }],
+    }
+    writeFileSync(join(root, 'apex.json'), JSON.stringify(config))
+    writeFileSync(join(root, '.gitignore'), '.env\n')
+    writeFileSync(join(root, '.env'), 'local')
+    runGit(root, 'add', 'apex.json', '.gitignore')
+    runGit(root, 'commit', '-qm', 'project config')
+    vi.spyOn(projects, 'chooseCheckoutWorktreePath').mockResolvedValue(target)
+    expect((await service.list('project')).strategy).toBe('worktree')
+    const result = await service.execute('project', { strategy: 'worktree', operation: 'create', branch: 'test-hooks' })
+    expect(result).toMatchObject({
+      kind: 'applied',
+      project: { apexConfig: { worktreeTeardownCommands: ['echo cleanup'] } },
+      worktreeSetup: { copiedFiles: ['.env'], skippedFiles: [], setupCommands: ['echo setup', 'echo ready'] },
+    })
+    expect(readFileSync(join(target, '.env'), 'utf8')).toBe('local')
+    expect(await service.execute('project', { strategy: 'worktree', operation: 'open', path: root })).not.toHaveProperty('worktreeSetup')
+  })
+
   it('records only successfully created linked worktrees, not adopted worktrees', async () => {
     const { root, dir, projects, service, provenance, provenanceDir, setStrategy } = await setup()
     setStrategy('worktree')

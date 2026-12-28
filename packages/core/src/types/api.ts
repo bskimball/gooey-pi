@@ -169,6 +169,11 @@ export interface AppUpdateState {
 }
 
 export interface DiscoveredProjectScript {
+  source?: 'apex.json'
+  kind?: 'run' | 'task' | 'service'
+  runOnWorktreeCreate?: boolean
+  previewUrl?: string
+  autoOpenPreview?: boolean
   name: string
   command: string
 }
@@ -198,6 +203,13 @@ export interface ProjectRecord {
   inferred?: boolean
   readOnly?: boolean
   scripts?: ProjectScripts
+  apexConfig?: {
+    iconPath?: string
+    defaultCheckoutStrategy?: CheckoutStrategy
+    worktreeSetupCommands: string[]
+    worktreeTeardownCommands: string[]
+    ignorePaths: string[]
+  }
   discoveredScripts?: DiscoveredProjectScript[]
 }
 
@@ -611,8 +623,14 @@ export type CheckoutRefusalCode =
   | 'checkout-not-found'
   | 'checkout-already-exists'
 
+export interface WorktreeSetup {
+  copiedFiles: string[]
+  skippedFiles: Array<{ path: string; reason: string }>
+  setupCommands: string[]
+}
+
 export type CheckoutChangeResult =
-  | { kind: 'applied'; project: ProjectRecord; checkout: CheckoutSelection }
+  | { kind: 'applied'; project: ProjectRecord; checkout: CheckoutSelection; worktreeSetup?: WorktreeSetup }
   | { kind: 'unchanged'; project: ProjectRecord; checkout: CheckoutSelection }
   | { kind: 'cancelled' }
   | { kind: 'refused'; code: CheckoutRefusalCode; message: string }
@@ -634,6 +652,16 @@ export interface GitStatus {
   truncated?: boolean
   /** False when the host cannot supply additions/deletions; omitted means the counts are real. */
   lineCounts?: boolean
+  error?: string
+}
+export interface GitCommit { sha: string; shortSha: string; subject: string; author: string; date: string; filesChanged: number }
+export interface GitBranchDiff { baseRef: string; files: GitFileChange[]; diff?: string; truncated?: boolean; error?: string }
+export interface GitCommitDiff { sha: string; files: GitFileChange[]; text: string; truncated?: boolean; error?: string }
+export interface CreatePrInput { title: string; body?: string; base?: string; draft?: boolean }
+export interface GitPrStatus {
+  available: boolean
+  authenticated: boolean
+  pr?: { number: number; title: string; url: string; state: string; isDraft: boolean; baseRefName: string; mergeStateStatus: string; checksSummary?: string }
   error?: string
 }
 export interface GitDiff { path?: string; staged: boolean; text: string; truncated: boolean; error?: string }
@@ -1685,7 +1713,17 @@ export interface ApexApi {
     watchWorkspace(cwd: string | undefined, slug: string | null): Promise<void>
     onEvent(callback: (event: DesignBridgeEvent) => void): () => void
   }
-  git: { status(cwd: string): Promise<GitStatus>; diff(cwd: string, path?: string, staged?: boolean): Promise<GitDiff>; stage(cwd: string, paths: string[]): Promise<boolean>; unstage(cwd: string, paths: string[]): Promise<boolean>; restore(cwd: string, paths: string[]): Promise<boolean>; commit(cwd: string, message: string): Promise<ProcessOutcome> }
+  taskWorkflow: {
+    cleanupWorktree(runtimeId: string, session: string, token: string, confirmation: 'remove-worktree', options?: { deleteBranch?: boolean }): Promise<void>
+  }
+  git: {
+    push(cwd: string, options?: { setUpstream?: boolean }): Promise<ProcessOutcome>
+    branchDiff(cwd: string, path?: string): Promise<GitBranchDiff>
+    commits(cwd: string, limit?: number): Promise<GitCommit[]>
+    commitDiff(cwd: string, sha: string, path?: string): Promise<GitCommitDiff>
+    prStatus(cwd: string): Promise<GitPrStatus>
+    createPr(cwd: string, input: CreatePrInput): Promise<GitPrStatus>
+    status(cwd: string): Promise<GitStatus>; diff(cwd: string, path?: string, staged?: boolean): Promise<GitDiff>; stage(cwd: string, paths: string[]): Promise<boolean>; unstage(cwd: string, paths: string[]): Promise<boolean>; restore(cwd: string, paths: string[]): Promise<boolean>; commit(cwd: string, message: string): Promise<ProcessOutcome> }
   plugins: {
     list(projectPath?: string, harness?: HarnessId): Promise<PluginCatalog>
     install(source: string, harness?: HarnessId): Promise<ProcessOutcome>

@@ -1,100 +1,19 @@
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
-import type { GitDiff, GitFileChange, GitIntegrationReview, GitStatus, GitWorktree, LocalGitBranch, ProcessOutcome } from '../../src/types/api'
-import { restrictedGitEnvironment, runProcess, type ProcessResult } from './process-utils'
+import type { CreatePrInput, GitDiff, GitFileChange, GitIntegrationReview, GitStatus, GitWorktree, LocalGitBranch, ProcessOutcome } from '../../src/types/api'
+import { restrictedGitEnvironment, runProcess } from './process-utils'
 import { errorMessage, isPathWithin, requireGitPath, requireString, stripAnsi } from 'apex-core/validation'
 
-interface Numstat { additions: number; deletions: number }
-interface ParsedNumstat { values: Map<string, Numstat>; truncated: boolean }
+import {
+  runGit, requireProcessSuccess, processError, hardenedGitArgs, isNotARepositoryFailure,
+  nextNulField, parseNumstat, capDiffLines, type Numstat, type ParsedNumstat,
+  GIT_DIFF_LINE_LIMIT, GIT_STATUS_ENTRY_LIMIT, GIT_STATUS_OUTPUT_LIMIT, GIT_CONFIG_OUTPUT_LIMIT,
+  GIT_DIFF_OUTPUT_LIMIT, GIT_ERROR_LIMIT, GIT_IDENTITY_VALUE_LIMIT, GIT_WORKTREE_OUTPUT_LIMIT,
+  GIT_WORKTREE_LIMIT, GIT_BRANCH_OUTPUT_LIMIT, GIT_BRANCH_LIMIT,
+} from './git-command'
+import * as review from './git-pr'
 
-export const GIT_STATUS_ENTRY_LIMIT = 1_000
-export const GIT_DIFF_LINE_LIMIT = 5_000
-const GIT_STATUS_OUTPUT_LIMIT = 4 * 1024 * 1024
-const GIT_CONFIG_OUTPUT_LIMIT = 512 * 1024
-const GIT_DIFF_OUTPUT_LIMIT = 2 * 1024 * 1024
-const GIT_ERROR_LIMIT = 2_000
-const GIT_IDENTITY_VALUE_LIMIT = 320
-const GIT_WORKTREE_OUTPUT_LIMIT = 1024 * 1024
-const GIT_WORKTREE_LIMIT = 1_000
-const GIT_BRANCH_OUTPUT_LIMIT = 1024 * 1024
-const GIT_BRANCH_LIMIT = 1_000
-const EMPTY_CONFIG_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null'
-const BASE_GIT_CONFIG = [
-  'core.fsmonitor=false',
-  `core.hooksPath=${EMPTY_CONFIG_PATH}`,
-  'diff.external=',
-  'commit.gpgSign=false',
-  'tag.gpgSign=false',
-  'status.submoduleSummary=false',
-  'submodule.recurse=false',
-] as const
-
-function hardenedGitArgs(args: readonly string[], extraConfig: readonly string[] = []): string[] {
-  const result = ['--no-pager']
-  for (const config of [...BASE_GIT_CONFIG, ...extraConfig]) result.push('-c', config)
-  return [...result, ...args]
-}
-
-function runGit(cwd: string, args: readonly string[], options: { timeoutMs: number; maxBytes: number; input?: string }, extraConfig: readonly string[] = []): Promise<ProcessResult> {
-  return runProcess('git', hardenedGitArgs(args, extraConfig), { cwd, ...options, env: restrictedGitEnvironment() })
-}
-
-function resultDetail(result: ProcessResult): string {
-  return stripAnsi(result.stderr || result.stdout).trim().slice(0, GIT_ERROR_LIMIT)
-}
-
-function processError(operation: string, result: ProcessResult): Error {
-  if (result.outputExceeded) return new Error(`${operation} output exceeded the safety limit; the result is incomplete`)
-  if (result.timedOut) return new Error(`${operation} timed out; the result is unknown`)
-  const detail = resultDetail(result)
-  const suffix = result.signal ? ` (signal ${result.signal})` : ` (exit ${result.code})`
-  return new Error(detail ? `${operation} failed: ${detail}` : `${operation} failed${suffix}`)
-}
-
-function requireProcessSuccess(operation: string, result: ProcessResult): void {
-  if (result.code !== 0 || result.timedOut || result.outputExceeded) throw processError(operation, result)
-}
-
-export function isNotARepositoryFailure(error: unknown): boolean {
-  return /not a git repository/i.test(errorMessage(error))
-}
-
-function nextNulField(output: string, cursor: number): { value: string; cursor: number } {
-  const end = output.indexOf('\0', cursor)
-  if (end < 0) return { value: output.slice(cursor), cursor: output.length }
-  return { value: output.slice(cursor, end), cursor: end + 1 }
-}
-
-function parseNumstat(output: string, maxEntries = GIT_STATUS_ENTRY_LIMIT): ParsedNumstat {
-  const values = new Map<string, Numstat>()
-  let cursor = 0
-  let truncated = false
-  while (cursor < output.length) {
-    const header = nextNulField(output, cursor)
-    cursor = header.cursor
-    if (!header.value) continue
-    const firstTab = header.value.indexOf('\t')
-    const secondTab = header.value.indexOf('\t', firstTab + 1)
-    if (firstTab < 0 || secondTab < 0) continue
-    const additions = Number.parseInt(header.value.slice(0, firstTab), 10)
-    const deletions = Number.parseInt(header.value.slice(firstTab + 1, secondTab), 10)
-    let path = header.value.slice(secondTab + 1)
-    if (!path) {
-      // With -z, renames are: numstat header, old path, new path.
-      const oldPath = nextNulField(output, cursor)
-      const newPath = nextNulField(output, oldPath.cursor)
-      cursor = newPath.cursor
-      path = newPath.value || oldPath.value
-    }
-    if (!path) continue
-    if (values.size >= maxEntries) { truncated = true; break }
-    values.set(path, {
-      additions: Number.isFinite(additions) ? additions : 0,
-      deletions: Number.isFinite(deletions) ? deletions : 0,
-    })
-  }
-  return { values, truncated }
-}
+export { GIT_STATUS_ENTRY_LIMIT, GIT_DIFF_LINE_LIMIT, isNotARepositoryFailure }
 
 function parseBranch(header: string, status: GitStatus): void {
   let value = header.slice(3)
@@ -143,22 +62,6 @@ function parseStatus(output: string, staged: ParsedNumstat, unstaged: ParsedNums
     if (hasWorktreeChange && !addStatusChange(status, path, code, false, unstaged.values)) break
   }
   return status
-}
-
-function capDiffLines(text: string): { text: string; truncated: boolean } {
-  let lines = 1
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) !== 10) continue
-    lines += 1
-    if (lines > GIT_DIFF_LINE_LIMIT) {
-      return {
-        text: `${text.slice(0, index)}
-[Apex: diff truncated at ${GIT_DIFF_LINE_LIMIT.toLocaleString('en-US')} lines.]`,
-        truncated: true,
-      }
-    }
-  }
-  return { text, truncated: false }
 }
 
 function filterDriverFromKey(key: string): string | undefined {
@@ -426,6 +329,7 @@ export async function listGitWorktrees(cwd: string): Promise<GitWorktree[]> {
 export async function validateGitBranch(cwd: string, branchValue: unknown): Promise<string> {
   const repositoryRoot = await inspectRepositoryRoot(cwd)
   const branch = requireString(branchValue, 'branch', { min: 1, max: 255, trim: true })
+  if (branch.startsWith('-') || branch.includes('@{')) throw new Error('Invalid Git branch')
   const check = await runGit(repositoryRoot, ['check-ref-format', '--branch', branch], { timeoutMs: 5_000, maxBytes: 64 * 1024 })
   requireProcessSuccess('Git branch validation', check)
   return branch
@@ -438,6 +342,25 @@ export async function createGitWorktree(cwd: string, targetPath: string, branchV
   const result = await runGit(repositoryRoot, ['worktree', 'add', '-b', branch, '--', resolve(targetPath)], { timeoutMs: 2 * 60_000, maxBytes: GIT_WORKTREE_OUTPUT_LIMIT }, await lineEndingOverrides(repositoryRoot))
   checkoutRevision++
   requireProcessSuccess('Git worktree creation', result)
+}
+
+/** Called under the finish reservation and exclusive worktree lease. */
+export async function removeLinkedWorktree(root: string, head: string, deleteBranch: boolean) {
+  const [primary, ...linked] = await listGitWorktrees(root)
+  const tree = linked.find(item => item.current)
+  if (!primary || !tree || tree.head !== head) throw new Error('Linked worktree changed. Review again.')
+  const branch = deleteBranch && tree.branch ? await validateGitBranch(root, tree.branch) : undefined
+  const overrides = [...filterOverridesFromConfig(await repositoryConfig(root)), ...await lineEndingOverrides(root)]
+  if ((await inspectGitWorktreeCleanAtRoot(root, overrides)).kind !== 'clean') throw new Error('Worktree is dirty')
+  const limits = { timeoutMs: 60_000, maxBytes: GIT_WORKTREE_OUTPUT_LIMIT }
+  const result = await runGit(primary.path, ['worktree', 'remove', '--', tree.path], limits, overrides)
+  checkoutRevision++
+  requireProcessSuccess('Worktree removal', result)
+  if (branch) {
+    const current = await runGit(primary.path, ['rev-parse', '--verify', 'refs/heads/' + branch], limits, overrides)
+    if (current.code || current.stdout.trim() !== head) throw new Error('Worktree removed. Branch changed and was kept.')
+    requireProcessSuccess('Worktree removed. Branch deletion', await runGit(primary.path, ['branch', '-d', '--', branch], limits, overrides))
+  }
 }
 
 export async function listLocalGitBranches(cwd: string): Promise<LocalGitBranch[]> {
@@ -581,6 +504,33 @@ export class GitService {
     overrides.push(...await globalExcludesOverride(cwd, config), ...await lineEndingOverrides(cwd))
     if (paths?.length) await rejectFilteredPaths(cwd, paths, overrides)
     return { cwd, overrides, config }
+  }
+
+  async push(cwd: string, options?: { setUpstream?: boolean }) {
+    const context = await this.withRepositoryGuards(cwd)
+    return review.push(context, validateGitBranch, options).finally(() => this.invalidate(context.cwd))
+  }
+
+  async branchDiff(cwd: string, path?: string) {
+    return review.branchDiff(await this.withRepositoryGuards(cwd, undefined, { readOnly: true }), path)
+  }
+
+  async commits(cwd: string, limit?: number) {
+    return review.commits(await this.withRepositoryGuards(cwd, undefined, { readOnly: true }), limit)
+  }
+
+  async commitDiff(cwd: string, sha: string, path?: string) {
+    return review.commitDiff(await this.withRepositoryGuards(cwd, undefined, { readOnly: true }), sha, path)
+  }
+
+  async prStatus(cwd: string) {
+    return review.pullRequest((await this.withRepositoryGuards(cwd)).cwd)
+  }
+
+  async createPr(cwd: string, input: CreatePrInput) {
+    const context = await this.withRepositoryGuards(cwd)
+    if (input.base) await validateGitBranch(context.cwd, input.base)
+    return review.pullRequest(context.cwd, input)
   }
 
   async branch(cwd: string): Promise<string | undefined> {

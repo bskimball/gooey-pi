@@ -367,7 +367,17 @@ const api: ApexApi = {
 		watchWorkspace: (cwd, slug) => invoke("design:watch-workspace", cwd, slug),
 		onEvent: (callback) => subscribe<DesignBridgeEvent>("design:event", callback),
 	},
+	taskWorkflow: {
+		cleanupWorktree: (runtimeId, session, token, confirmation, options) =>
+			invoke("taskWorkflow:cleanup-worktree", runtimeId, session, token, confirmation, options),
+	},
 	git: {
+		push: (cwd, options) => invoke("git:push", cwd, options),
+		branchDiff: (cwd, path) => invoke("git:branch-diff", cwd, path),
+		commits: (cwd, limit) => invoke("git:commits", cwd, limit),
+		commitDiff: (cwd, sha, path) => invoke("git:commit-diff", cwd, sha, path),
+		prStatus: (cwd) => invoke("git:pr-status", cwd),
+		createPr: (cwd, input) => invoke("git:create-pr", cwd, input),
 		status: (cwd) => invoke("git:status", cwd),
 		diff: (cwd, path, staged) => invoke("git:diff", cwd, path, staged),
 		stage: (cwd, paths) => invoke("git:stage", cwd, paths),

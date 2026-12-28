@@ -4,11 +4,16 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { CaretDown, Check, Play, Square } from './icons'
 import { ApexButton, IconButton } from './ui'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { availableProjectScripts, resolveSelectedProjectScript } from '@/lib/project-scripts'
+import { availableProjectScripts, resolveSelectedProjectScript, scriptTarget } from '@/lib/project-scripts'
 import type { DiscoveredProjectScript, ProjectRecord } from '@/types/api'
 
+const styles = stylex.create({
+  icon: { display: 'inline-flex' },
+  menu: { transformOrigin: 'top right' },
+})
+
 export type ProjectScriptKind = 'setup' | 'run'
-export type ProjectScriptTarget = ProjectScriptKind | { command: string; label?: string }
+export type ProjectScriptTarget = ProjectScriptKind | { command: string; label?: string; previewUrl?: string; autoOpenPreview?: boolean; hookCommands?: string[] }
 
 interface ProjectRunControlProps {
   project: ProjectRecord
@@ -45,7 +50,7 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
   const running = activeKind !== undefined
   const availableScripts = useMemo(
     () => availableProjectScripts(project),
-    [project.discoveredScripts, project.scripts],
+    [project],
   )
   const selected = useMemo(
     () => resolveSelectedProjectScript(availableScripts, selectedName),
@@ -79,7 +84,7 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
   if (availableScripts.length === 0 && !running) return null
 
   const startScript = (script: DiscoveredProjectScript) => {
-    void Promise.resolve(onRun({ command: script.command, label: script.name })).catch(() => undefined)
+    void Promise.resolve(onRun(scriptTarget(script))).catch(() => undefined)
   }
 
   const selectScript = (script: DiscoveredProjectScript) => {
@@ -109,10 +114,10 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
           icon={<AnimatePresence mode="popLayout" initial={false}>
             <motion.span
               key={running ? 'stop' : 'run'}
-              style={{ display: 'inline-flex' }}
-              initial={instant ? false : { opacity: 0, scale: 0.5, filter: 'blur(3px)' }}
+              {...stylex.props(styles.icon)}
+              initial={instant ? false : { opacity: 0, scale: 0.95, filter: 'blur(3px)' }}
               animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
-              exit={instant ? undefined : { opacity: 0, scale: 0.5, filter: 'blur(3px)' }}
+              exit={instant ? undefined : { opacity: 0, scale: 0.95, filter: 'blur(3px)' }}
               transition={instant ? { duration: 0 } : { type: 'spring', duration: 0.25, bounce: 0 }}
             >
               {running ? <Square size={16} fill="currentColor" /> : <Play size={16} />}
@@ -140,8 +145,7 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
             id={menuId}
             role="menu"
             aria-label={`Scripts for ${project.name}`}
-            className={`project-run-menu project-run-menu--scripts ${stylex.props(workbenchStyles.projectRunMenu).className ?? ''}`}
-            style={{ transformOrigin: 'top right' }}
+            className={`project-run-menu project-run-menu--scripts ${stylex.props(workbenchStyles.projectRunMenu, styles.menu).className ?? ''}`}
             initial={instant ? false : { opacity: 0, scale: 0.96, y: -2 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={instant ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.10, ease: [0.2, 0, 0, 1] } }}
@@ -150,7 +154,7 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
             {availableScripts.map((script) => {
               const isSelected = selected?.name === script.name
               return (
-                <button
+                <ApexButton variant="quiet"
                   key={script.name}
                   type="button"
                   role="menuitemradio"
@@ -169,7 +173,7 @@ export function ProjectRunControl({ project, activeKind, onRun, onStop }: Projec
                   <span className="project-run-menu__item-check" aria-hidden="true" {...stylex.props(workbenchStyles.projectRunMenuItemCheck)}>
                     {isSelected ? <Check size={12} /> : null}
                   </span>
-                </button>
+                </ApexButton>
               )
             })}
           </motion.div>

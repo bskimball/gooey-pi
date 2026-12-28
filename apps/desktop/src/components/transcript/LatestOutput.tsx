@@ -23,6 +23,7 @@ const styles = stylex.create({
   status: { gridColumn: '1', display: 'flex', alignItems: 'center', minWidth: 0, gap: 6, overflow: 'hidden' },
   fullWidth: { gridColumn: '1 / -1' },
   label: { minWidth: 0, position: 'relative', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  liveLabel: { fontSize: 'var(--fs-ui)', fontWeight: 550, lineHeight: '20px' },
   jump: {
     gridColumn: '2', height: 30, paddingInline: 10, borderRadius: 'var(--radius-md)',
     fontWeight: 550, fontSize: 'var(--fs-meta)', color: 'var(--text)',
@@ -71,7 +72,7 @@ function LiveStatus({ latest, showTools, instant }: Pick<LatestOutputProps, 'lat
   const activity: LiveActivity = current ?? held ?? { label: 'Thinking' }
   return <>
     {activity.step && <span aria-hidden="true" {...stylex.props(transcriptStyles.activityLineIcon, transcriptStyles.activeTool)}>{toolIcon(activity.step.kind, true)}</span>}
-    <span {...stylex.props(styles.label)} title={activity.label}>
+    <span {...stylex.props(styles.label, styles.liveLabel)} title={activity.label}>
       <LiveActivityText activity={activity} instant={instant} />
     </span>
   </>
