@@ -108,6 +108,11 @@ export async function copyWorktreeIncludes(sourceRoot: string, targetRoot: strin
   }
 
   async function walk(dir: string, parts: string[], glob: boolean): Promise<void> {
+    if (visited.size >= 10_000) {
+      limitReached = true
+      skip(dir || '.', 'Directory scan limit reached')
+      return
+    }
     const key = dir + '\0' + parts.join('/')
     if (visited.has(key)) return
     visited.add(key)
@@ -117,6 +122,7 @@ export async function copyWorktreeIncludes(sourceRoot: string, targetRoot: strin
     const names = pattern.includes('*') ? await readdir(join(source, dir)) : [pattern]
     for (const name of names) {
       if (limitReached) return
+      if (pattern.includes('*') && name === 'node_modules') continue
       if (!matches(name, pattern)) continue
       const path = dir ? dir + '/' + name : name
       if (!safeRepoPath(path) || name.includes('\\')) {

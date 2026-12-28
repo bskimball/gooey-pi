@@ -45,7 +45,7 @@ type Event =
 
 function provider({ draft, original, rows }: Context): CustomAcpProvider {
   if (!original && rows.some(row => row.id === draft.id)) throw new Error('This provider ID is already in use.')
-  if (!CUSTOM_ACP_ID_PATTERN.test(draft.id)) throw new Error('Use 2?32 lowercase letters, numbers or hyphens. Start with a letter or number.')
+  if (!CUSTOM_ACP_ID_PATTERN.test(draft.id)) throw new Error('Use 2–32 lowercase letters, numbers or hyphens. Start with a letter or number.')
   if (!isCustomAcpId(draft.id)) throw new Error('This provider ID is reserved for Apex.')
   const args = S.decodeUnknownOption(S.fromJsonString(S.Array(S.String)))(draft.args || '[]')
   const env = S.decodeUnknownOption(S.fromJsonString(S.Record(S.String, S.String)))(draft.env || '{}')
@@ -64,7 +64,7 @@ const machine = setup({
       const { context, preview } = input
       const result = await context.api.test(preview ? provider(context) : context.draft.id)
       if (!result.ok) throw new Error(result.error ?? 'Connection failed')
-      return ['Connected', result.agentName, result.agentVersion, result.models?.join(', ')].filter(Boolean).join(' ? ')
+      return ['Connected', result.agentName, result.agentVersion, result.models?.join(', ')].filter(Boolean).join(' · ')
     }),
   },
   actions: {
@@ -167,7 +167,7 @@ export function CustomAcpSection(props: Input) {
           <SettingsToggle label={row.name} description={'acp-' + row.id + ' / ' + (row.defaultModel ?? 'default')} checked={row.enabled} disabled={!ready} onChange={() => send({ type: 'toggle', row })} />
           <div {...stylex.props(styles.actions)}>
             <Badge variant="neutral" label={row.command} />
-            <ApexButton compact disabled={!ready} onClick={() => send({ type: 'test', row })}>{state.matches('testing') && original === row.id ? 'Testing?' : 'Test connection'}</ApexButton>
+            <ApexButton compact disabled={!ready} onClick={() => send({ type: 'test', row })}>{state.matches('testing') && original === row.id ? 'Testing…' : 'Test connection'}</ApexButton>
             <ApexButton compact disabled={!ready} onClick={() => send({ type: 'edit', row })}>Edit</ApexButton>
             <ApexButton compact variant="quiet" disabled={!ready} onClick={() => send({ type: 'delete', row })}>Delete</ApexButton>
           </div>
@@ -185,7 +185,7 @@ export function CustomAcpSection(props: Input) {
         {editor ? (
           <Modal key="edit" title={original ? 'Edit ACP provider' : 'Add ACP provider'} onClose={cancel} footer={<>
             <ApexButton variant="quiet" disabled={busy} onClick={cancel}>Cancel</ApexButton>
-            <ApexButton disabled={incomplete} onClick={() => send({ type: 'preview' })}>{state.matches('previewing') ? 'Testing?' : 'Test connection'}</ApexButton>
+            <ApexButton disabled={incomplete} onClick={() => send({ type: 'preview' })}>{state.matches('previewing') ? 'Testing…' : 'Test connection'}</ApexButton>
             <ApexButton variant="primary" disabled={incomplete} onClick={() => send({ type: 'save' })}>Save provider</ApexButton>
           </>}>
             <div {...stylex.props(styles.stack)}>

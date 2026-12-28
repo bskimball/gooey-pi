@@ -84,16 +84,26 @@ export function redactKnownSecrets(text: string) {
   return result
 }
 
-export function redactAgentPayload(payload: unknown): unknown {
+const REDACT_SKIP_KEYS = new Set(['type', 'role', 'runtimeId', 'id', 'sessionId', 'filePath', 'projectPath'])
+
+function redactValue(payload: unknown, isRoot: boolean): unknown {
   if (typeof payload === 'string') return redactKnownSecrets(payload)
-  if (Array.isArray(payload)) return payload.map(redactAgentPayload)
+  if (Array.isArray(payload)) return payload.map((item) => redactValue(item, false))
   if (!payload || Object.getPrototypeOf(payload) !== Object.prototype) return payload
+  const record = payload as Record<string, unknown>
+  const skipRootCommand = isRoot && record.type === 'response'
   return Object.fromEntries(
-    Object.entries(payload).map(([key, value]) => [
+    Object.entries(record).map(([key, value]) => [
       key,
-      ['type', 'role', 'runtimeId', 'id', 'sessionId', 'filePath', 'projectPath', 'command'].includes(key) && typeof value === 'string' ? value : redactAgentPayload(value),
+      typeof value === 'string' && (REDACT_SKIP_KEYS.has(key) || (skipRootCommand && key === 'command'))
+        ? value
+        : redactValue(value, false),
     ]),
   )
+}
+
+export function redactAgentPayload(payload: unknown): unknown {
+  return redactValue(payload, true)
 }
 
 const prompt = S.Struct({ type: S.Literals(['prompt', 'steer', 'follow_up', 'attached_prompt']), message: S.String })

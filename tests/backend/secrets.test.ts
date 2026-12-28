@@ -4,6 +4,7 @@ import {
   clearEphemeralSecrets,
   deleteEphemeral,
   dispatchAgentCommand,
+  redactAgentPayload,
   redactKnownSecrets,
   resolveOpReference,
   resolvePlaceholders,
@@ -80,5 +81,24 @@ describe('ephemeral secrets', () => {
     })
     expect(response).toEqual({ data: [{ text: '••••••••' }] })
     expect(command.message).not.toContain('hidden')
+  })
+
+  it('redacts secrets inside nested tool args.command while preserving root response command names', () => {
+    storeEphemeral('token', 'super-secret-token')
+    const toolEvent = redactAgentPayload({
+      type: 'tool_execution_start',
+      toolName: 'bash',
+      args: { command: 'curl -H "Authorization: Bearer super-secret-token" https://example.com' },
+    }) as { args: { command: string } }
+    expect(toolEvent.args.command).toBe('curl -H "Authorization: Bearer ••••••••" https://example.com')
+
+    const rpcResponse = redactAgentPayload({
+      type: 'response',
+      command: 'prompt',
+      data: { title: 'Use [[apex-private]]super-secret-token[[/apex-private]]', preview: 'super-secret-token' },
+    }) as { command: string; data: { title: string; preview: string } }
+    expect(rpcResponse.command).toBe('prompt')
+    expect(rpcResponse.data.title).toBe('Use ••••••••')
+    expect(rpcResponse.data.preview).toBe('••••••••')
   })
 })

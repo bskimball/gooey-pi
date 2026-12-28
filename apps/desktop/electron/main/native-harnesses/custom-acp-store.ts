@@ -15,20 +15,21 @@ export const CustomAcpIdSchema = S.String.check(
   S.isPattern(CUSTOM_ACP_ID_PATTERN),
   S.makeFilter(id => isCustomAcpId(id) || 'Reserved provider ID'),
 )
-const singleLine = S.NonEmptyString.check(S.makeFilter(value => value.trim() === value && !/[\0\r\n]/.test(value)))
-const argument = S.String.check(S.makeFilter(value => !value.includes('\0')))
+const singleLine = S.NonEmptyString.check(S.makeFilter(value => value.length <= 256 && value.trim() === value && !/[\0\r\n]/.test(value)))
+const argument = S.String.check(S.makeFilter(value => value.length <= 4096 && !value.includes('\0')))
 export const CustomAcpProviderSchema = S.Struct({
   id: CustomAcpIdSchema,
   name: singleLine,
   command: singleLine.check(S.makeFilter(value => isAbsolute(value) || (value !== '.' && value !== '..' && /^[\w.+@-]+$/.test(value)) || 'Enter an executable name or absolute path')),
-  args: S.Array(argument),
+  args: S.Array(argument).check(S.isMaxLength(64)),
   env: S.optional(S.Record(S.String, argument).check(
-    S.makeFilter(env => Object.keys(env).every(key => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) || 'Invalid environment variable name'),
+    S.makeFilter(env => Object.keys(env).length <= 64 && Object.keys(env).every(key => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) || 'Invalid environment variable name'),
   )),
   defaultModel: S.optional(singleLine),
   enabled: S.Boolean,
 })
 const decodeFile = S.decodeUnknownSync(S.fromJsonString(S.Array(CustomAcpProviderSchema).check(
+  S.isMaxLength(32),
   S.makeFilter(rows => new Set(rows.map(row => row.id)).size === rows.length),
 )))
 
@@ -55,6 +56,7 @@ export class CustomAcpStore {
     const row = S.decodeUnknownSync(CustomAcpProviderSchema)(input)
     const rows = this.list()
     const index = rows.findIndex(item => item.id === row.id)
+    if (index < 0 && rows.length >= 32) throw new RangeError('Up to 32 custom ACP providers are supported')
     rows[index < 0 ? rows.length : index] = row
     this.write(rows)
   }

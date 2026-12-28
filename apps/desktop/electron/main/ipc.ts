@@ -1,4 +1,4 @@
-import { check1Password, deleteEphemeral, dispatchAgentCommand, redactAgentPayload, resolveOpReference, storeEphemeral } from "./secrets";
+import { check1Password, deleteEphemeral, dispatchAgentCommand, redactAgentPayload, redactKnownSecrets, resolveOpReference, storeEphemeral } from "./secrets";
 import type { TaskBoards } from "./task-boards";
 import * as S from "effect/Schema";
 import { prepareInspectorWindow } from "./inspector-window";
@@ -874,7 +874,7 @@ export function registerIpc(
 			const existing = await native.getSessionRecord(validatedPath);
 			if (!existing) throw new Error("Native session was not found.");
 			await projectsFor("native").authorizePath(existing.projectPath);
-			return existing;
+			return redactAgentPayload(existing);
 		}
 		if (!sourceIsNative && targetHarness === "pi") {
 			const resolved = await sessionsForPath(validatedPath);
@@ -884,19 +884,19 @@ export function registerIpc(
 			if (!existing) throw new Error("Pi session was not found.");
 			if (existing.role === "coordinator") throw new Error("Coordinator sessions cannot be opened as chats.");
 			await projectsFor("pi").authorizePath(existing.projectPath);
-			return existing;
+			return redactAgentPayload(existing);
 		}
 		if (sourceIsNative && targetHarness === "pi") {
 			const native = nativeManager();
 			const source = await native.getSessionRecord(validatedPath);
 			if (!source) throw new Error("Native session was not found.");
 			const cwd = await projectsFor("pi").authorizePath(source.projectPath);
-			const messages = await native.readSession(validatedPath);
-			return services.sessions.createFromTranscript(cwd, {
-				title: source.title,
+			const messages = redactAgentPayload(await native.readSession(validatedPath)) as Awaited<ReturnType<typeof native.readSession>>;
+			return redactAgentPayload(await services.sessions.createFromTranscript(cwd, {
+				title: redactKnownSecrets(source.title),
 				messages,
 				sourceFile: validatedPath,
-			});
+			}));
 		}
 		// Pi -> Native
 		const native = nativeManager();
@@ -907,19 +907,19 @@ export function registerIpc(
 		if (!source) throw new Error("Pi session was not found.");
 		if (source.role === "coordinator") throw new Error("Coordinator sessions cannot be opened as chats.");
 		const cwd = await projectsFor("native").authorizePath(source.projectPath);
-		const messages = await resolved.service.read(canonicalPath);
+		const messages = redactAgentPayload(await resolved.service.read(canonicalPath)) as Awaited<ReturnType<typeof resolved.service.read>>;
 		const preferredEngine =
 			requestedEngine ??
 			nativeEngineForModelKey(services.settings.get().lastSelectedModels.native) ??
 			"antigravity-acp";
-		return native.importSession({
+		return redactAgentPayload(await native.importSession({
 			cwd,
-			title: source.title,
-			firstPrompt: source.preview,
+			title: redactKnownSecrets(source.title),
+			firstPrompt: source.preview ? redactKnownSecrets(source.preview) : undefined,
 			messages,
 			sourceFile: canonicalPath,
 			engine: preferredEngine,
-		});
+		}));
 	});
 	handle("sessions:runtime-owners", () => services.sessionHandoff.otherOwners());
 	handle("runtime:effective-config", (_event, cwd) => configRequests.run(cwd));

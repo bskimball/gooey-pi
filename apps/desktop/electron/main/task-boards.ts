@@ -79,6 +79,12 @@ export class TaskBoards {
     if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) throw new BoardError('Invalid board name')
     if (!scopeKey.trim() || scopeKey.includes('\0')) throw new BoardError('Invalid board scope key')
     return this.write((now, changed) => {
+      const existing = this.db.prepare(`SELECT ${boardFields} FROM boards WHERE scope=? AND scope_key=? AND name=?`).get(scope, scopeKey, name) as unknown as TaskBoard | undefined
+      if (existing) return existing
+      const scopeCount = (this.db.prepare('SELECT COUNT(*) AS count FROM boards WHERE scope=? AND scope_key=?').get(scope, scopeKey) as { count: number }).count
+      if (scopeCount >= 64) throw new BoardError('Scope board limit reached (64)')
+      const totalCount = (this.db.prepare('SELECT COUNT(*) AS count FROM boards').get() as { count: number }).count
+      if (totalCount >= 256) throw new BoardError('Global board limit reached (256)')
       const id = randomUUID()
       const inserted = this.db
         .prepare(`INSERT INTO boards (id,name,scope,scope_key,created_at,updated_at)

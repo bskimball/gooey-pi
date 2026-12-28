@@ -48,7 +48,7 @@ it('prefills the preset, probes without saving and refreshes the catalog on save
   await click('Test connection')
   expect(api.test).toHaveBeenCalledWith(expect.objectContaining(row))
   expect(api.save).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('Agent ? 1.2 ? alpha')
+  expect(document.body.textContent).toContain('Agent · 1.2 · alpha')
   await click('Save provider')
   expect(api.save).toHaveBeenCalledWith(expect.objectContaining(row))
   expect(onRefresh).toHaveBeenCalledOnce()

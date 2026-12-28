@@ -364,8 +364,8 @@ export class ProjectService extends ProjectAuthorization {
     const removal = randomUUID()
     markRootRemoval(this.rootRemovals, path, removal)
     this.authorizationRevision++
+    const shared = this.ownProjects(this.store.snapshot().projects).some(item => item.id !== id && projectRoots(item).includes(path))
     try {
-      const shared = this.ownProjects(this.store.snapshot().projects).some(item => item.id !== id && projectRoots(item).includes(path))
       if (!shared) await this.stopProjectProcesses([path])
       await this.store.update(state => {
         const target = this.ownProjects(state.projects).find(item => item.id === id)
@@ -375,8 +375,10 @@ export class ProjectService extends ProjectAuthorization {
         if (!this.ownProjects(state.projects).some(item => projectRoots(item).includes(path))) state.dismissedProjectPaths.push(path)
       })
     } finally {
-      this.authorizedRoots.delete(path)
-      this.readOnlyRoots.delete(path)
+      if (!shared) {
+        this.authorizedRoots.delete(path)
+        this.readOnlyRoots.delete(path)
+      }
       this.authorizationRevision++
       releaseRootRemoval(this.rootRemovals, path, removal)
     }

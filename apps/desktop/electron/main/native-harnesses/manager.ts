@@ -45,6 +45,7 @@ import { delegatingBoard, type BoardParent } from './board-tools'
 import { ApexNativeMcpBridge, type NativeMcpServices } from './mcp-bridge'
 import { buildRelayPacket, decodeNativeRelayRequest, type RelayGitReader } from './relay'
 import { buildCoordinatorInstructions } from '../collaboration/coordinator'
+import { redactKnownSecrets } from '../secrets'
 import { DesktopSessionProjection } from '../desktop-link-projection'
 import { bindingEngines, isEmptySession, NativeSessionStore, parseNativeSessionFile, toNativeSessionFile, transcriptBindings, workspaceKey, type NativeSessionRecord } from './session-store'
 
@@ -535,9 +536,9 @@ export class NativeHarnessManager {
     const nativeSessionId = randomUUID()
     const filePath = toNativeSessionFile(engine, nativeSessionId)
     const now = Date.now()
-    const firstUserText = stripNativeRouting(options.firstPrompt?.trim()
-      || options.messages.find((m) => m.role === 'user')?.parts.find((p): p is Extract<typeof p, { type: 'text' }> => p.type === 'text' && Boolean(p.text.trim()))?.text.trim() || '').slice(0, 500)
-    const title = stripNativeRouting(options.title ?? '').slice(0, 200) || firstUserText?.slice(0, 100) || 'Imported session'
+    const firstUserText = redactKnownSecrets(stripNativeRouting(options.firstPrompt?.trim()
+      || options.messages.find((m) => m.role === 'user')?.parts.find((p): p is Extract<typeof p, { type: 'text' }> => p.type === 'text' && Boolean(p.text.trim()))?.text.trim() || '')).slice(0, 500)
+    const title = redactKnownSecrets(stripNativeRouting(options.title ?? '')).slice(0, 200) || firstUserText?.slice(0, 100) || 'Imported session'
     const copied = options.messages.map((m) => ({ ...m, parts: [...m.parts] }))
     this.sessionStore.saveTranscript(engine, nativeSessionId, copied)
     this.sessionStore.upsert({
@@ -627,7 +628,7 @@ export class NativeHarnessManager {
     if (this.childFiles.has(threadFile)) return
     const record = this.sessionStore.get(anchorEngine, anchorId)
     if (!record) return
-    const firstPrompt = record.firstPrompt ?? (prompt !== undefined ? stripNativeRouting(prompt).slice(0, 500) : undefined)
+    const firstPrompt = record.firstPrompt ?? (prompt !== undefined ? redactKnownSecrets(stripNativeRouting(prompt)).slice(0, 500) : undefined)
     const bindings = synced ? {
       ...record.bindings, [engine]: { sessionId: backendSessionId, syncedMessageCount: messages.length },
     } : record.bindings

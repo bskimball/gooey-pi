@@ -96,7 +96,8 @@ const decodePr = S.decodeUnknownSync(S.fromJsonString(S.Struct({
 })))
 
 async function findGh() {
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+  for (const rawDir of (process.env.PATH ?? '').split(delimiter)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '')
     if (!isAbsolute(dir)) continue
     const file = join(dir, process.platform === 'win32' ? 'gh.exe' : 'gh')
     try { await access(file, constants.X_OK); return file } catch { continue }
@@ -107,9 +108,11 @@ async function findGh() {
 export async function pullRequest(cwd: string, input?: CreatePrInput, executable?: string): Promise<GitPrStatus> {
   const gh = executable ?? await findGh()
   if (!gh) return { available: false, authenticated: false, error: 'Install GitHub CLI (gh) to manage pull requests.' }
-  const env = { ...restrictedGitEnvironment(), GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath',
+  const env = { ...restrictedGitEnvironment(), GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.hooksPath',
     GIT_CONFIG_VALUE_0: process.platform === 'win32' ? 'NUL' : '/dev/null',
-    GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1',
+    GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false',
+    GIT_CONFIG_KEY_2: 'diff.external', GIT_CONFIG_VALUE_2: '',
+    GIT_ALLOW_PROTOCOL: 'https:ssh:file', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1',
     APPDATA: process.env.APPDATA, GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN }
   const run = (args: string[]) => runProcess(gh, args, { cwd, env, timeoutMs: 30_000, maxBytes: 256 * 1024 })
   let authenticated = false
