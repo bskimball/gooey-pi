@@ -3,6 +3,13 @@ import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAllowedTabUrl, MAX_EVALUATE_CHARS, MAX_TYPE_CHARS } from 'apex-core/browser/service-support'
 import { cleanDesignFile, cleanWorkspaceSlug, DesignBoardDraw, DESIGN_PRESETS } from 'apex-core/design'
+import {
+  cleanWidgetSlug,
+  MAX_WIDGET_DESCRIPTION_CHARS,
+  MAX_WIDGET_HTML_BYTES,
+  MAX_WIDGET_TITLE_CHARS,
+  utf8ByteLength,
+} from 'apex-core/widgets'
 import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
 import { NETWORK_MCP_AUTH_UNAVAILABLE } from '../../../src/lib/mcp-policy'
 import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
@@ -51,6 +58,10 @@ export interface NativeMcpServices {
   }
   design?: {
     listWorkspaces(cwd: string): unknown
+    call?(scope: { cwd: string; sessionFile?: string }, params: Record<string, unknown>): Promise<unknown>
+  }
+  widgets?: {
+    list(cwd: string): unknown
     call?(scope: { cwd: string; sessionFile?: string }, params: Record<string, unknown>): Promise<unknown>
   }
   terminals?: { readActive(sessionKey: string): unknown }
@@ -122,6 +133,19 @@ const openArgs = Schema.Struct({ ...designTarget, name: Schema.optional(Schema.N
 })
 const exportArgs = Schema.Struct({ ...designTarget, format: Schema.Literals(['html', 'png', 'pdf']), scale: Schema.optional(Schema.Literals([1, 2])) })
 const clearPinsArgs = Schema.Struct({ ids: Schema.optional(Schema.NonEmptyArray(Schema.NonEmptyString.check(Schema.makeFilter(id => Boolean(id.trim())))).check(Schema.isMaxLength(200))) })
+const widgetSlug = Schema.NonEmptyString.check(Schema.isMaxLength(80), Schema.makeFilter(value => Boolean(cleanWidgetSlug(value))))
+const widgetOpenArgs = Schema.Struct({ slug: Schema.optional(widgetSlug) })
+const widgetSaveArgs = Schema.Struct({
+  slug: Schema.optional(widgetSlug),
+  title: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(MAX_WIDGET_TITLE_CHARS))),
+  description: Schema.optional(Schema.String.check(Schema.isMaxLength(MAX_WIDGET_DESCRIPTION_CHARS))),
+  html: Schema.NonEmptyString.check(Schema.makeFilter(value => utf8ByteLength(value) <= MAX_WIDGET_HTML_BYTES)),
+  state: Schema.optional(Schema.Unknown),
+})
+const widgetSetStateArgs = Schema.Struct({
+  slug: Schema.optional(widgetSlug),
+  state: Schema.Unknown,
+})
 const layoutArgs = Schema.Struct({
   view: Schema.optional(Schema.Literals(WORKSPACE_VIEWS)), inspectorTab: Schema.optional(Schema.Literals(INSPECTOR_TABS)),
   inspectorOpen: flag, inspectorExpanded: flag, sidebarOpen: flag, terminalOpen: flag,
@@ -235,7 +259,7 @@ function collaborationTools(call: Collaborate) {
   ]
 }
 
-function desktopTools({ git, editor, browser, design, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
+function desktopTools({ git, editor, browser, design, widgets, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
   const { cwd } = scope
   const child = scope.isChild || scope.isSubagent
   const tools = []
@@ -361,6 +385,21 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
       }
     }
   }
+  if (widgets) {
+    tools.push(tool('apex_widget_list', 'List saved persistent HTML widgets for this project.', noArgs, () => widgets.list(cwd), READ_ONLY))
+    const call = widgets.call?.bind(widgets)
+    if (call) {
+      const widgetSession = () => (isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined)
+      const widgetAction = (action: string) => (args: Record<string, unknown>) => call({ cwd, sessionFile: widgetSession() }, { action, ...args })
+      tools.push(tool('apex_widget_status', 'Inspect the Widgets panel state, active widget slug, and persisted widget state.', noArgs, widgetAction('status'), READ_ONLY))
+      tools.push(tool('apex_widget_save', 'Create or update a persistent offline HTML widget (<= 200 KB) with optional initial JSON state.', widgetSaveArgs, widgetAction('save'), SAFE_ACTION))
+      tools.push(tool('apex_widget_set_state', 'Persist or clear JSON state (<= 256 KB) for a widget.', widgetSetStateArgs, widgetAction('set_state'), SAFE_ACTION))
+      if (!child) {
+        tools.push(tool('apex_widget_open', 'Open the Widgets panel and optionally select a widget slug.', widgetOpenArgs, widgetAction('open'), SAFE_ACTION))
+        tools.push(tool('apex_widget_close', 'Close the Widgets panel.', noArgs, widgetAction('close'), SAFE_ACTION))
+      }
+    }
+  }
   if (terminals && hasSession) tools.push(tool('apex_terminal_read', 'Read the active terminal for this task.', noArgs, () => {
     const active = terminals.readActive(sessionKey())
     if (!active) throw new NativeToolError('No active terminal is open for this task.')
@@ -409,6 +448,7 @@ function isCustomMcpContent(value: unknown): value is { __mcpContent: McpContent
 // Only expose known desktop validation and domain failures, never raw filesystem or Electron errors.
 const desktopErrorPrefixes = [
   'Design workspace "', 'No HTML frame found', 'Frame "', 'Exporting "', 'Too many pending desktop UI requests',
+  'Widget "', 'Widget limit reached', 'Widget HTML exceeds', 'Widget state ', 'Invalid widget ',
   'That browser tab ', 'The browser tab ', 'Browser tab access changed', 'Browser extension is not connected',
   'Tab is paused by the user', 'There is no page to go ', 'The Preview tab ', "The user's Preview tab ",
   'This thread already has ', 'Close unused browser tabs', 'Apex has too many open agent browser tabs',
@@ -534,10 +574,10 @@ function toolErrorMessage(name: string, error: unknown): string {
     if (error.message.startsWith('No connected VS Code window matches this project.'))
       return 'No connected VS Code window matches this project. Open the project in VS Code with the Apex extension enabled.'
   }
-  if (/^apex_(browser|design|desktop_ui)_/.test(name) && error instanceof Error) {
+  if (/^apex_(browser|design|widget|desktop_ui)_/.test(name) && error instanceof Error) {
     const message = error.message
     if (/[\r\n]/.test(message)) return toolFailure
-    if (error instanceof TypeError && /^(?:\w+ must be |Provide either ref|No active design workspace|Invalid (workspace slug|file path)|At least one layout field|x and y must be )/.test(message)) return message.slice(0, 300)
+    if (error instanceof TypeError && /^(?:\w+ must be |Provide either ref|No active design workspace|Invalid (workspace slug|widget slug|file path)|At least one layout field|x and y must be |Widget (HTML|state) |slug is required)/.test(message)) return message.slice(0, 300)
     if (desktopErrorPrefixes.some(prefix => message.startsWith(prefix))) return message.slice(0, 300)
     if (message.startsWith('This thread has no browser tab yet')) return 'No browser tab is open. Use apex_browser_open_tab first.'
   }

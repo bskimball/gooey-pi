@@ -49,6 +49,10 @@ import type { DesktopUiBridge } from "./desktop-ui-bridge";
 import type { DesignBridge } from "./design/agent-bridge";
 import { registerDesignIpc } from "./design/ipc";
 import type { DesignStoreService } from "./design/store";
+import type { WidgetsBridge } from "./widgets/agent-bridge";
+import { registerWidgetsIpc } from "./widgets/ipc";
+import type { WidgetProtocolRegistry } from "./widgets/protocol";
+import type { WidgetsStoreService } from "./widgets/store";
 import type { SessionHandoff } from "./session-handoff";
 import type { EditorBridgeServer } from "./editor-bridge";
 import { diagnoseWorkspaceFile, formatWorkspaceText } from "./editor-tools";
@@ -122,6 +126,11 @@ interface Services {
 	design?: {
 		store: DesignStoreService;
 		bridge?: Pick<DesignBridge, "reportState">;
+	};
+	widgets?: {
+		store: WidgetsStoreService;
+		registry: WidgetProtocolRegistry;
+		bridge?: Pick<WidgetsBridge, "reportState">;
 	};
 	mcpHub?: McpHubService;
 	git: GitService;
@@ -460,6 +469,7 @@ export function registerIpc(
 			() => services.plugins.authorizeReveal(requested),
 			...(services.nativePlugins ? [() => services.nativePlugins!.authorizeReveal(requested)] : []),
 			...(services.design ? [() => services.design!.store.authorizeGlobalPath(requested)] : []),
+			...(services.widgets ? [() => services.widgets!.store.authorizeGlobalPath(requested)] : []),
 		];
 		for (const authorize of authorizations) {
 			let authorized: string;
@@ -1380,6 +1390,36 @@ export function registerIpc(
 		},
 	);
 
+	if (services.widgets) {
+		registerWidgetsIpc({
+			store: services.widgets.store,
+			registry: services.widgets.registry,
+			bridge: services.widgets.bridge,
+			authorizeProjectPath: (requested) => services.projects.authorizePath(requested),
+			handle,
+		});
+	}
+
+	const unsubscribeWidgetsChanges = services.widgets?.store.onWidgetsChanged(
+		(event) => {
+			for (const [id, contents] of authorized) {
+				if (contents.isDestroyed()) {
+					authorized.delete(id);
+					continue;
+				}
+				if (
+					isTrustedRendererUrl(contents.getURL(), expectedRendererUrl) &&
+					isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)
+				) {
+					contents.send("widgets:event", {
+						type: "widgets-changed",
+						...event,
+					});
+				}
+			}
+		},
+	);
+
 	handle("browser:extension-status", () =>
 		services.browser.getExtensionStatus(),
 	);
@@ -1636,6 +1676,7 @@ export function registerIpc(
 			services.coordinator?.dispose();
 			unsubscribeExtensionStatus?.();
 			unsubscribeDesignChanges?.();
+			unsubscribeWidgetsChanges?.();
 			unsubscribeNativeRoster?.();
 			unsubscribeSessionChanges();
 			unsubscribeEditor?.();

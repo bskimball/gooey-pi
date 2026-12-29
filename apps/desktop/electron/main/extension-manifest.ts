@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HarnessId } from '../../src/types/api'
 
-export type ExtensionCapability = 'schedule' | 'browser' | 'browserAgent' | 'askUser' | 'collaboration' | 'piFastMode' | 'editor' | 'visualPreview' | 'desktopUi' | 'design' | 'mcpHub'
+export type ExtensionCapability = 'schedule' | 'browser' | 'browserAgent' | 'askUser' | 'collaboration' | 'piFastMode' | 'editor' | 'visualPreview' | 'desktopUi' | 'design' | 'widgets' | 'mcpHub'
 
 export interface ExtensionInjection {
   readonly capability: ExtensionCapability
@@ -23,6 +23,7 @@ const injectionsByHarness = {
     { capability: 'collaboration', filename: 'apex-collaboration.ts', environmentVariable: 'GOOEYPI_COLLABORATION_EXTENSION_PATH' },
     { capability: 'desktopUi', filename: 'apex-desktop-ui.ts', environmentVariable: 'APEX_DESKTOP_UI_EXTENSION_PATH' },
     { capability: 'design', filename: 'apex-design.ts', environmentVariable: 'APEX_DESIGN_EXTENSION_PATH' },
+    { capability: 'widgets', filename: 'apex-widgets.ts', environmentVariable: 'APEX_WIDGETS_EXTENSION_PATH' },
     { capability: 'mcpHub', filename: 'apex-mcp-hub.ts', environmentVariable: 'APEX_MCP_HUB_EXTENSION_PATH' },
   ],
 } as const satisfies Readonly<Record<HarnessId, readonly ExtensionInjection[]>>

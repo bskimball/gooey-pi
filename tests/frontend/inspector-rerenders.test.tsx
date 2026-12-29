@@ -142,7 +142,7 @@ describe('Phase 2 coordination', () => {
 })
 
 describe('dynamic inspector tabs', () => {
-  const optionalTabs = ['Changes', 'Agents', 'Files', 'Editor', 'Browser', 'Design']
+  const optionalTabs = ['Changes', 'Agents', 'Files', 'Editor', 'Browser', 'Design', 'Widgets']
 
   it('pins Overview, lists only unopened views, and activates the selected view', async () => {
     await renderApp()

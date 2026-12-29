@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, lazy, memo, type ReactNode, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AnimationPlaybackControls, AnimatePresence, animate, motion, useIsPresent } from "motion/react";
 import { pathToFileUrl } from "@/lib/desktop-actions";
 import type {
@@ -12,6 +12,7 @@ import type {
 } from "@/hooks/useAgentBrowserTabs";
 import type { BrowserAnnotationsApi } from "@/hooks/useBrowserAnnotations";
 import type { DesignWorkspaceApi } from "@/hooks/useDesignWorkspace";
+import type { WidgetWorkspaceApi } from "@/hooks/useWidgetWorkspace";
 import type {
 	ApexModelDescriptor,
 	AgentBrowserTabRecord,
@@ -33,6 +34,10 @@ import { ArrowSquareOut, ArrowsInSimple, ArrowsOutSimple, SidebarRight } from ".
 import { BrowserPanel } from "./inspector/BrowserPanel";
 import { ChangesPanel } from "./inspector/ChangesPanel";
 import { DesignPanel } from "./inspector/design/DesignPanel";
+
+const WidgetsPanel = lazy(() =>
+	import("./inspector/WidgetsPanel").then((module) => ({ default: module.WidgetsPanel })),
+);
 import { useActorRef } from "@xstate/react";
 import { EditorPanel, type EditorSelectionContext } from "./inspector/EditorPanel";
 import { editorPanelMachine, type EditorActions, type EditorActor, type EditorRequest } from "./inspector/editorPanelMachine";
@@ -94,6 +99,8 @@ export interface InspectorProps extends EditorActions {
 	onBrowserNavigationRequestHandled?(id: number): void;
 	browserAnnotations: BrowserAnnotationsApi;
 	design?: DesignWorkspaceApi;
+	widgets?: WidgetWorkspaceApi;
+	onWidgetFeedback?(text: string): void;
 	agentBrowserTabs: AgentBrowserTabRecord[];
 	activeAgentTabId: string | null;
 	agentPreviewSelected: boolean;
@@ -239,6 +246,8 @@ const InspectorContent = memo(function InspectorContent({
 	onBrowserNavigationRequestHandled,
 	browserAnnotations,
 	design,
+	widgets,
+	onWidgetFeedback,
 	agentBrowserTabs,
 	activeAgentTabId,
 	agentPreviewSelected,
@@ -384,7 +393,7 @@ const InspectorContent = memo(function InspectorContent({
 	}, [rawSummary, trackedSpecialists]);
 	const [selectReadiness] = useState(createReadinessSelector);
 	const readiness = useMemo(() => selectReadiness(messages), [messages, selectReadiness]);
-	const counts: Partial<Record<InspectorTab, number>> = { changes: git.files.length, specialists: summary.specialists.length, design: design?.pins.length };
+	const counts: Partial<Record<InspectorTab, number>> = { changes: git.files.length, specialists: summary.specialists.length, design: design?.pins.length, widgets: widgets?.widgets.length };
 	const handleOpenFile = useCallback(
 		(path: string) => onOpenExternal(pathToFileUrl(path)),
 		[onOpenExternal],
@@ -491,6 +500,15 @@ const InspectorContent = memo(function InspectorContent({
 						design={design}
 						onRevealPath={onRevealPath}
 					/>
+				) : null;
+			case "widgets":
+				return widgets ? (
+					<Suspense fallback={null}>
+						<WidgetsPanel
+							widgets={widgets}
+							onWidgetFeedback={onWidgetFeedback}
+						/>
+					</Suspense>
 				) : null;
 			case "browser":
 				return (

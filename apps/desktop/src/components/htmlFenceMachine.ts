@@ -3,8 +3,10 @@ import { assign, fromPromise, setup } from 'xstate'
 type Input = { draftKey: string | null }
 type Draft = { text: string; revision: string }
 type Submit = { type: 'SUBMIT'; deliver: (text: string) => Promise<void> }
+type Pin = { type: 'PIN'; pin: (title: string, html: string) => Promise<void>; title: string; html: string }
 type Event =
   | Submit
+  | Pin
   | { type: 'EDIT'; text: string }
   | { type: 'PREPARE'; text: string }
   | { type: 'TOGGLE_EXPANDED' }
@@ -58,6 +60,9 @@ export const htmlFenceMachine = setup({
       } catch {
         /* Storage is optional. */
       }
+    }),
+    pin: fromPromise<void, { pin: Pin['pin']; title: string; html: string }>(async ({ input }) => {
+      await input.pin(input.title, input.html)
     }),
   },
 }).createMachine({
@@ -118,6 +123,25 @@ export const htmlFenceMachine = setup({
         },
         sent: {},
         failed: {},
+      },
+    },
+    pin: {
+      initial: 'idle',
+      states: {
+        idle: { on: { PIN: 'pinning' } },
+        pinning: {
+          invoke: {
+            src: 'pin',
+            input: ({ event }) => {
+              if (event.type !== 'PIN') throw new Error('Missing pin payload')
+              return { pin: event.pin, title: event.title, html: event.html }
+            },
+            onDone: 'pinned',
+            onError: 'failed',
+          },
+        },
+        pinned: { on: { PIN: 'pinning' } },
+        failed: { on: { PIN: 'pinning' } },
       },
     },
   },

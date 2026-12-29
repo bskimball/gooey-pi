@@ -6,6 +6,7 @@ import { styles as markdownStyles } from 'apex-ui/styles/markdown.stylex'
 import { useEffect, useRef } from 'react'
 import { useMachine } from '@xstate/react'
 import { htmlFenceMachine } from './htmlFenceMachine'
+import { PushPin } from './icons'
 import { ApexButton } from './ui'
 import { interactivePreviewUrl } from 'apex-core/interactive-preview'
 import { useInteractiveChat, type InteractiveChatContextValue } from './InteractiveChatContext'
@@ -47,6 +48,14 @@ export function htmlPreviewDocument(source: string): string {
   return `<!doctype html><html><head>${PREVIEW_POLICY}</head><body>${source}</body></html>`
 }
 
+function extractHtmlTitle(source: string): string {
+  const titleMatch = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(source)
+  if (titleMatch?.[1]?.trim()) return titleMatch[1].trim()
+  const headingMatch = /<h1[^>]*>([^<]{1,120})<\/h1>/i.exec(source)
+  if (headingMatch?.[1]?.trim()) return headingMatch[1].trim()
+  return 'Pinned Widget'
+}
+
 type Props = { source: string; xstyle?: stylex.StyleXStyles; sourceXstyle?: stylex.StyleXStyles }
 
 export function HtmlFence(props: Props) {
@@ -60,6 +69,7 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
   const [state, send] = useMachine(htmlFenceMachine, { input: { draftKey } })
   const { showSource, expanded, revision, enlarged, frameLoaded, draft } = state.context
   const status = state.value.feedback
+  const pinStatus = state.value.pin
   const frameRef = useRef<HTMLIFrameElement>(null)
   const feedbackEnabled = desktopPreview && Boolean(chat && !chat.disabled)
   const frameVisible = expanded && !showSource
@@ -93,6 +103,15 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
       <ApexButton onClick={() => send({ type: 'TOGGLE_SOURCE' })}>{showSource ? 'Preview' : 'Source'}</ApexButton>
       <ApexButton onClick={() => send({ type: 'TOGGLE_SIZE' })} aria-pressed={enlarged}>{enlarged ? 'Fit in chat' : 'Enlarge'}</ApexButton>
       <ApexButton onClick={() => send({ type: 'RESET_FRAME' })}>Reset preview</ApexButton>
+      {chat?.onPinWidget ? (
+        <ApexButton
+          icon={<PushPin size={13} />}
+          disabled={pinStatus === 'pinning'}
+          onClick={() => send({ type: 'PIN', pin: chat.onPinWidget!, title: extractHtmlTitle(source), html: source })}
+        >
+          {pinStatus === 'pinning' ? 'Pinning…' : pinStatus === 'pinned' ? 'Pinned' : 'Pin as Widget'}
+        </ApexButton>
+      ) : null}
     </div>
     {frameVisible ? <div {...stylex.props(cardStyles.frameShell, enlarged && cardStyles.enlarged)}><iframe
       ref={frameRef}

@@ -36,6 +36,24 @@ export type {
   DesignWorkspaceInfo,
   DesignWorkspaceManifest,
 } from '../design'
+import type {
+  SaveWidgetInput,
+  WidgetBridgeEvent,
+  WidgetBundle,
+  WidgetListing,
+  WidgetState,
+} from '../widgets'
+export type {
+  SaveWidgetInput,
+  WidgetBridgeEvent,
+  WidgetBundle,
+  WidgetListing,
+  WidgetManifest,
+  WidgetPostMessage,
+  WidgetRecord,
+  WidgetScope,
+  WidgetState,
+} from '../widgets'
 
 /**
  * Session partition shared by the in-app browser webviews. The renderer's
@@ -65,7 +83,7 @@ export interface ApexExtensionApi {
 export type ThemeMode = 'system' | 'light' | 'dark'
 export const WORKSPACE_VIEWS = ['session', 'projects', 'activity', 'scheduled', 'plugins', 'settings', 'quota'] as const
 export type WorkspaceView = (typeof WORKSPACE_VIEWS)[number]
-export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'design', 'files', 'editor'] as const
+export const INSPECTOR_TABS = ['summary', 'specialists', 'changes', 'browser', 'design', 'widgets', 'files', 'editor'] as const
 export type InspectorTab = (typeof INSPECTOR_TABS)[number]
 
 export interface DesktopUiLayoutSnapshot {
@@ -1769,6 +1787,17 @@ export interface ApexApi {
     reportState(sessionFile: string | undefined, state: DesignState): Promise<void>
     watchWorkspace(cwd: string | undefined, slug: string | null): Promise<void>
     onEvent(callback: (event: DesignBridgeEvent) => void): () => void
+  }
+  widgets?: {
+    list(cwd?: string): Promise<WidgetListing>
+    read(cwd: string | undefined, slug: string): Promise<WidgetBundle | null>
+    save(cwd: string | undefined, input: SaveWidgetInput): Promise<WidgetBundle>
+    delete(cwd: string | undefined, slug: string): Promise<boolean>
+    readState(cwd: string | undefined, slug: string): Promise<unknown>
+    writeState(cwd: string | undefined, slug: string, state: unknown): Promise<{ bytes: number; updatedAt: number }>
+    watch(cwd: string | undefined, active: boolean): Promise<void>
+    reportState(sessionFile: string | undefined, state: WidgetState): Promise<void>
+    onEvent(callback: (event: WidgetBridgeEvent) => void): () => void
   }
   taskWorkflow: {
     cleanupWorktree(runtimeId: string, session: string, token: string, confirmation: 'remove-worktree', options?: { deleteBranch?: boolean }): Promise<void>

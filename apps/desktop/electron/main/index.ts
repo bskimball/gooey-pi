@@ -127,9 +127,13 @@ import { isAllowedRendererAudioPermission } from "./voice-permissions";
 import { installInteractivePreviews, isAllowedRendererFrameUrl, prepareProjectPreviewSession, projectPreviewOrigin } from "./interactive-previews";
 import { DESIGN_FRAME_SCHEME } from "apex-core/design";
 import { INTERACTIVE_PREVIEW_SCHEME, isProjectPreviewPartition, projectPreviewUrl } from "apex-core/interactive-preview";
+import { WIDGET_SCHEME } from "apex-core/widgets";
 import { DesignBridge } from "./design/agent-bridge";
 import { installDesignFrameProtocol } from "./design/frame-protocol";
 import { DesignStoreService } from "./design/store";
+import { WidgetsBridge } from "./widgets/agent-bridge";
+import { installWidgetProtocol, WidgetProtocolRegistry } from "./widgets/protocol";
+import { WidgetsStoreService } from "./widgets/store";
 import { McpHubAgentBridge } from "./mcp-hub/agent-bridge";
 import { McpHubClientPool } from "./mcp-hub/client-pool";
 import { githubSignIn } from "./mcp-hub/github-auth";
@@ -140,6 +144,7 @@ import { SkillPreferencesStore } from "./plugins/skill-preferences";
 protocol.registerSchemesAsPrivileged([
 	{ scheme: INTERACTIVE_PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
 	{ scheme: DESIGN_FRAME_SCHEME, privileges: { standard: true, secure: true } },
+	{ scheme: WIDGET_SCHEME, privileges: { standard: true, secure: true } },
 	{
 		scheme: "prime-work",
 		privileges: { standard: true, secure: true, supportFetchAPI: true },
@@ -169,6 +174,9 @@ let backgroundJobBridge: BackgroundJobBridge | null = null;
 let desktopUiBridge: DesktopUiBridge | null = null;
 let designStore: DesignStoreService | null = null;
 let designBridge: DesignBridge | null = null;
+const widgetProtocolRegistry = new WidgetProtocolRegistry();
+let widgetsStore: WidgetsStoreService | null = null;
+let widgetsBridge: WidgetsBridge | null = null;
 let mcpHubService: McpHubService | null = null;
 let mcpHubBridge: McpHubAgentBridge | null = null;
 let backgroundMode: BackgroundController | null = null;
@@ -208,7 +216,7 @@ function appIconPath(): string {
 // One policy for every surface that serves renderer content: the app protocol
 // response headers and the packaged browser-session header rewrite.
 const RENDERER_CONTENT_SECURITY_POLICY =
-	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' apex-preview: apex-design:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' apex-preview: apex-design: apex-widget:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 const rendererContentTypes: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -1266,6 +1274,8 @@ async function bootstrap(): Promise<void> {
 	});
 	const localDesignStore = new DesignStoreService();
 	designStore = localDesignStore;
+	const localWidgetsStore = new WidgetsStoreService();
+	widgetsStore = localWidgetsStore;
 	function requireSecureStorage() {
 		if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && ["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend()))) {
 			throw new Error("Unlock a secure OS credential store before connecting this integration.");
@@ -1350,6 +1360,22 @@ async function bootstrap(): Promise<void> {
 		},
 	});
 	designBridge = localDesignBridge;
+	const localWidgetsBridge = new WidgetsBridge({
+		store: localWidgetsStore,
+		emitEvent: (event) => {
+			const renderer = mainWindow?.webContents;
+			if (
+				!isShutdownStarted(shutdown) &&
+				renderer &&
+				!renderer.isDestroyed() &&
+				isTrustedRendererUrl(renderer.getURL(), trustedRendererUrl) &&
+				isTrustedRendererUrl(renderer.mainFrame.url, trustedRendererUrl)
+			) {
+				renderer.send("widgets:event", event);
+			}
+		},
+	});
+	widgetsBridge = localWidgetsBridge;
 	const nativeHarnessesInstance = new NativeHarnessManager({
 		editorAutocomplete: { getSettings: () => stateStore.getSettings() },
 		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
@@ -1370,6 +1396,10 @@ async function bootstrap(): Promise<void> {
 			design: {
 				listWorkspaces: (cwd) => localDesignStore.listWorkspaces(cwd),
 				call: (scope, params) => localDesignBridge.execute(scope, params),
+			},
+			widgets: {
+				list: (cwd) => localWidgetsStore.listWidgets(cwd),
+				call: (scope, params) => localWidgetsBridge.execute(scope, params),
 			},
 			desktopUi: {
 				get: (sessionFile) => uiBridge.execute({ sessionFile }, "get"),
@@ -1443,6 +1473,7 @@ async function bootstrap(): Promise<void> {
 		jobsBridge.start(),
 		uiBridge.start(),
 		localDesignBridge.start(),
+		localWidgetsBridge.start(),
 		localMcpHubBridge.start(),
 	]);
 	agentScheduleBridges = [piScheduleBridge];
@@ -1475,6 +1506,7 @@ async function bootstrap(): Promise<void> {
 			["background jobs", jobsBridge, environment.APEX_BACKGROUND_JOBS_TOKEN],
 			["desktop ui", uiBridge, environment.APEX_DESKTOP_UI_TOKEN],
 			["design", localDesignBridge, environment.APEX_DESIGN_TOKEN],
+			["widgets", localWidgetsBridge, environment.APEX_WIDGETS_TOKEN],
 			["mcp hub", localMcpHubBridge, environment.APEX_MCP_HUB_TOKEN],
 		];
 		for (const [name, bridge, token] of claims) {
@@ -1524,6 +1556,8 @@ async function bootstrap(): Promise<void> {
 			APEX_DESKTOP_UI_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'desktopUi').filename, extensionPathContext),
 			...localDesignBridge.environmentFor(scope),
 			APEX_DESIGN_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'design').filename, extensionPathContext),
+			...localWidgetsBridge.environmentFor(scope),
+			APEX_WIDGETS_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'widgets').filename, extensionPathContext),
 			...localMcpHubBridge.environmentFor(scope),
 			APEX_MCP_HUB_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'mcpHub').filename, extensionPathContext),
 			GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: piFastModeExtensionPath,
@@ -1549,6 +1583,7 @@ async function bootstrap(): Promise<void> {
 		jobsBridge.bindSession(environment.APEX_BACKGROUND_JOBS_TOKEN, info.sessionFile);
 		uiBridge.bindSession(environment.APEX_DESKTOP_UI_TOKEN, info.sessionFile);
 		localDesignBridge.bindSession(environment.APEX_DESIGN_TOKEN, info.sessionFile, info.cwd);
+		localWidgetsBridge.bindSession(environment.APEX_WIDGETS_TOKEN, info.sessionFile, info.cwd);
 	});
 	piManager.setRuntimeEndListener((environment) =>
 		revokeRuntimeCapabilities(environment, piScheduleBridge),
@@ -1618,6 +1653,7 @@ async function bootstrap(): Promise<void> {
 			backgroundJobs: jobsBridge,
 			desktopUi: uiBridge,
 			design: { store: localDesignStore, bridge: localDesignBridge },
+			widgets: { store: localWidgetsStore, registry: widgetProtocolRegistry, bridge: localWidgetsBridge },
 			mcpHub: localMcpHub,
 			git,
 			plugins: piPlugins,
@@ -1771,6 +1807,7 @@ else
 		.then(async () => {
 			installInteractivePreviews(session.defaultSession);
 			installDesignFrameProtocol(session.defaultSession);
+			installWidgetProtocol(session.defaultSession, widgetProtocolRegistry);
 			// Parsed from the first instance's own argv only: a second-instance command
 			// line must never be able to make a running application write a marker and quit.
 			const requestedSmokeMarker = packagedSmokeMarkerPath(process.argv);
@@ -1839,7 +1876,8 @@ else
 				browserSession.webRequest.onHeadersReceived((details, callback) => {
 					if (
 						details.url.startsWith(`${INTERACTIVE_PREVIEW_SCHEME}:`) ||
-						details.url.startsWith(`${DESIGN_FRAME_SCHEME}:`)
+						details.url.startsWith(`${DESIGN_FRAME_SCHEME}:`) ||
+						details.url.startsWith(`${WIDGET_SCHEME}:`)
 					) {
 						callback({ responseHeaders: details.responseHeaders });
 						return;
@@ -1921,6 +1959,9 @@ app.on("before-quit", (event) => {
 		desktopUiBridge?.stop() ?? Promise.resolve(),
 		designBridge?.stop() ?? Promise.resolve(),
 		Promise.resolve(designStore?.dispose()),
+		widgetsBridge?.stop() ?? Promise.resolve(),
+		Promise.resolve(widgetsStore?.dispose()),
+		Promise.resolve(widgetProtocolRegistry.clear()),
 		mcpHubBridge?.stop() ?? Promise.resolve(),
 		mcpHubService?.close() ?? Promise.resolve(),
 		automation?.stop() ?? Promise.resolve(),

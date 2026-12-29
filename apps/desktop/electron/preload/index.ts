@@ -20,6 +20,7 @@ import type {
 	SpecialistWorkerChange,
 	TerminalDataEvent,
 	TerminalExitEvent,
+	WidgetBridgeEvent,
 } from "../../src/types/api";
 
 function subscribe<T>(
@@ -385,6 +386,17 @@ const api: ApexApi = {
 		reportState: (sessionFile, state) => invoke("design:report-state", sessionFile, state),
 		watchWorkspace: (cwd, slug) => invoke("design:watch-workspace", cwd, slug),
 		onEvent: (callback) => subscribe<DesignBridgeEvent>("design:event", callback),
+	},
+	widgets: {
+		list: (cwd) => invoke("widgets:list", cwd),
+		read: (cwd, slug) => invoke("widgets:read", cwd, slug),
+		save: (cwd, input) => invoke("widgets:save", cwd, input),
+		delete: (cwd, slug) => invoke("widgets:delete", cwd, slug),
+		readState: (cwd, slug) => invoke("widgets:read-state", cwd, slug),
+		writeState: (cwd, slug, state) => invoke("widgets:write-state", cwd, slug, state),
+		watch: (cwd, active) => invoke("widgets:watch", cwd, active),
+		reportState: (sessionFile, state) => invoke("widgets:report-state", sessionFile, state),
+		onEvent: (callback) => subscribe<WidgetBridgeEvent>("widgets:event", callback),
 	},
 	taskWorkflow: {
 		cleanupWorktree: (runtimeId, session, token, confirmation, options) =>

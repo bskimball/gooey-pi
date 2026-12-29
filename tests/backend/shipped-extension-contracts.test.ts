@@ -83,6 +83,7 @@ const expectedRegistrations: Record<string, Registration[]> = {
   'apex-visual-previews.ts': [{ kind: 'event', name: 'before_agent_start' }],
   'apex-desktop-ui.ts': [{ kind: 'tool', name: 'desktop_ui_get' }, { kind: 'tool', name: 'desktop_ui_set' }, { kind: 'event', name: 'before_agent_start' }],
   'apex-design.ts': [{ kind: 'tool', name: 'design' }, { kind: 'event', name: 'before_agent_start' }],
+  'apex-widgets.ts': [{ kind: 'tool', name: 'widgets' }, { kind: 'event', name: 'before_agent_start' }],
   'apex-mcp-hub.ts': [
     ...['apex_mcp_search', 'apex_mcp_describe', 'apex_mcp_call', 'apex_mcp_list_servers', 'apex_mcp_manage'].map((name) => ({ kind: 'tool' as const, name })),
     { kind: 'event', name: 'before_agent_start' },
@@ -97,6 +98,7 @@ const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly
   collaboration: ['GOOEYPI_COLLABORATION_URL', 'GOOEYPI_COLLABORATION_TOKEN'],
   desktopUi: ['APEX_DESKTOP_UI_URL', 'APEX_DESKTOP_UI_TOKEN'],
   design: ['APEX_DESIGN_URL', 'APEX_DESIGN_TOKEN'],
+  widgets: ['APEX_WIDGETS_URL', 'APEX_WIDGETS_TOKEN'],
   mcpHub: ['APEX_MCP_HUB_URL', 'APEX_MCP_HUB_TOKEN'],
 }
 
@@ -109,6 +111,7 @@ const UNPREFIXED_TOOLS = [
   'scheduled_task_update', 'scheduled_task_manage',
   'desktop_ui_get', 'desktop_ui_set',
   'design',
+  'widgets',
   'apex_mcp_search', 'apex_mcp_describe', 'apex_mcp_call', 'apex_mcp_list_servers', 'apex_mcp_manage',
 ]
 

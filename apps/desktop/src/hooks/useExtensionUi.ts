@@ -1,10 +1,22 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMachine } from '@xstate/react'
 import { extensionUiMachine } from './extensionUiMachine'
 import type { AgentTurnHandle } from '@/app/agentTurnMachine'
 import { applySessionStatusEvent } from '@/app/session-attention'
 import type { ExtensionUiResponse } from '@/components/ExtensionUiModal'
-import { ASK_USER_TIMEOUT_MS, blockingExtensionUiRequestId, parseExtensionUiRequest, type ExtensionUiRequest } from '@/lib/extension-ui'
+import {
+  applyExtensionStatusUpdate,
+  applyExtensionWidgetUpdate,
+  ASK_USER_TIMEOUT_MS,
+  blockingExtensionUiRequestId,
+  parseExtensionStatusRequest,
+  parseExtensionUiRequest,
+  parseExtensionWidgetRequest,
+  pruneExtensionRuntimeMap,
+  type ExtensionStatusEntry,
+  type ExtensionUiRequest,
+  type ExtensionWidgetEntry,
+} from '@/lib/extension-ui'
 import { PI_FUSION_PAIR_STATUS_KEY, PI_HYDRA_STATUS_KEY, type ActivePiHydraTier, type PiBehaviorMode, type PiFusionPair, parsePiFusionPairStatus, parsePiHydraStatus, piModeFromStatusText, piModeWithHydra, piSessionMode, publishActivePiBehaviorMode, publishActivePiFusionPair, publishActivePiHydraTier, readDefaultPiBehaviorMode, readDefaultPiHydraTier, savePiBehaviorMode, savePiHydraTier } from '@/lib/harness'
 import type { ApexApi, RuntimeInfo, SessionRecord } from '@/types/api'
 
@@ -43,6 +55,9 @@ function requestIds(pending: PendingExtensionUi): string[] {
     : [pending.request.id]
 }
 
+const EMPTY_STATUSES: readonly ExtensionStatusEntry[] = []
+const EMPTY_WIDGETS: readonly ExtensionWidgetEntry[] = []
+
 export function useExtensionUi({
   bridge,
   activeRuntimeId,
@@ -69,6 +84,18 @@ export function useExtensionUi({
   }))
   const extensionUi = snapshot.context.visible
   const pendingByRuntime = snapshot.context.pendingByRuntime
+  const [statusesByRuntime, setStatusesByRuntime] = useState<ReadonlyMap<string, ReadonlyMap<string, ExtensionStatusEntry>>>(() => new Map())
+  const [widgetsByRuntime, setWidgetsByRuntime] = useState<ReadonlyMap<string, ReadonlyMap<string, ExtensionWidgetEntry>>>(() => new Map())
+  const extensionStatuses = useMemo<readonly ExtensionStatusEntry[]>(() => {
+    if (!activeRuntimeId) return EMPTY_STATUSES
+    const map = statusesByRuntime.get(activeRuntimeId)
+    return map && map.size > 0 ? Array.from(map.values()) : EMPTY_STATUSES
+  }, [activeRuntimeId, statusesByRuntime])
+  const extensionWidgets = useMemo<readonly ExtensionWidgetEntry[]>(() => {
+    if (!activeRuntimeId) return EMPTY_WIDGETS
+    const map = widgetsByRuntime.get(activeRuntimeId)
+    return map && map.size > 0 ? Array.from(map.values()) : EMPTY_WIDGETS
+  }, [activeRuntimeId, widgetsByRuntime])
   const [editorDrafts, setEditorDrafts] = useState<ReadonlyMap<string, { id: string; text: string }>>(() => new Map())
   const fileDraftKey = activeSessionFile ? `file:${activeSessionFile}` : undefined
   const runtimeDraftKey = activeRuntimeId ? `runtime:${activeRuntimeId}` : undefined
@@ -118,6 +145,8 @@ export function useExtensionUi({
     if (clearMode && runtimeId) {
       modeByRuntimeRef.current.delete(runtimeId)
       hydraByRuntimeRef.current.delete(runtimeId)
+      setStatusesByRuntime((current) => pruneExtensionRuntimeMap(current, runtimeId))
+      setWidgetsByRuntime((current) => pruneExtensionRuntimeMap(current, runtimeId))
     }
     if (!targetRuntimeId) return
     send({ type: 'CLEAR', runtimeId: targetRuntimeId })
@@ -230,6 +259,8 @@ export function useExtensionUi({
         hydraByRuntimeRef.current.delete(runtimeId)
         setFusionPair(runtimeId, undefined)
       }
+      setStatusesByRuntime((current) => pruneExtensionRuntimeMap(current, runtimeId))
+      setWidgetsByRuntime((current) => pruneExtensionRuntimeMap(current, runtimeId))
       const key = `runtime:${runtimeId}`
       setEditorDrafts((current) => {
         if (!current.has(key)) return current
@@ -305,6 +336,20 @@ export function useExtensionUi({
           if (mode === 'utopia') publishActivePiHydraTier(activeHydra ?? 'off')
           savePiBehaviorMode(effectiveMode)
         }
+      }
+      return
+    }
+    if (rawEvent.type === 'extension_ui_request' && rawEvent.method === 'setStatus') {
+      const statusUpdate = parseExtensionStatusRequest(rawEvent)
+      if (statusUpdate) {
+        setStatusesByRuntime((current) => applyExtensionStatusUpdate(current, runtimeId, statusUpdate))
+      }
+      return
+    }
+    if (rawEvent.type === 'extension_ui_request' && rawEvent.method === 'setWidget') {
+      const widgetUpdate = parseExtensionWidgetRequest(rawEvent)
+      if (widgetUpdate) {
+        setWidgetsByRuntime((current) => applyExtensionWidgetUpdate(current, runtimeId, widgetUpdate))
       }
       return
     }
@@ -417,6 +462,8 @@ export function useExtensionUi({
   return {
     extensionUi,
     pendingByRuntime,
+    extensionStatuses,
+    extensionWidgets,
     editorDraft,
     consumeEditorDraft,
     clearExtensionUi,
