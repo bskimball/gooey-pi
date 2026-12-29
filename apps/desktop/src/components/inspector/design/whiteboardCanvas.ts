@@ -110,18 +110,31 @@ function bounds(ctx: Context, e: Element) {
   return [left, top, right, bottom]
 }
 
-export function erase(ctx: Context, board: Board, points: number[]) {
-  ctx.save()
-  ctx.resetTransform()
+const MAX_ERASER_PROBES = 8192
+
+function eraserProbes(points: number[]) {
   const samples = simplifyStrokePoints(points, 1)
+  let length = 0
+  for (let i = 2; i < samples.length; i += 2) length += Math.hypot(samples[i] - samples[i - 2], samples[i + 1] - samples[i - 1])
+  // Reserve one probe per vertex for rounding, then distribute the rest across the entire gesture.
+  const spacing = Math.max(6, length / (MAX_ERASER_PROBES - samples.length / 2))
   const probes: number[] = [samples[0], samples[1]]
   for (let i = 2; i < samples.length; i += 2) {
     const dx = samples[i] - samples[i - 2],
       dy = samples[i + 1] - samples[i - 1]
-    const steps = Math.min(2048, Math.ceil(Math.hypot(dx, dy) / 6))
+    const steps = Math.ceil(Math.hypot(dx, dy) / spacing)
     for (let j = 1; j <= steps; j++) probes.push(samples[i - 2] + (dx * j) / steps, samples[i - 1] + (dy * j) / steps)
   }
+  return probes
+}
+
+export function erase(ctx: Context, board: Board, points: number[]) {
+  ctx.save()
+  ctx.resetTransform()
+  const probes = eraserProbes(points)
+  let remaining = MAX_ERASER_PROBES
   const result = board.elements.filter((e) => {
+    if (!remaining) return true
     let shape: Path2D | undefined
     if (e.kind === 'text') {
       ctx.font = e.fontSize + 'px sans-serif'
@@ -135,7 +148,13 @@ export function erase(ctx: Context, board: Board, points: number[]) {
       if (x < left - radius || x > right + radius || y < top - radius || y > bottom + radius) continue
       if (e.kind === 'text') return false
       shape ??= path(e)
-      if (ctx.isPointInStroke(shape, x, y) || ('fill' in e && e.fill && ctx.isPointInPath(shape, x, y))) return false
+      remaining--
+      if (ctx.isPointInStroke(shape, x, y)) return false
+      if (remaining && 'fill' in e && e.fill) {
+        remaining--
+        if (ctx.isPointInPath(shape, x, y)) return false
+      }
+      if (!remaining) break
     }
     return true
   })

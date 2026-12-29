@@ -2,13 +2,14 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { useSelector } from '@xstate/react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useState, useLayoutEffect, useEffect, useRef, type RefObject, type PointerEvent } from 'react'
+import { useContext, useState, useLayoutEffect, useEffect, useRef, type RefObject, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { createActor } from 'xstate'
 import { formatBoardSummary, MAX_BOARD_ELEMENTS, MAX_STROKE_POINTS, roundBoardPoint, type DesignBoardBundle, type DesignBoardElement } from 'apex-core/design-board'
 import { arrivalMotionProps, useInstantMotion } from '@/components/ContentMotion'
 import { ApexButton, IconButton } from '@/components/ui'
 import type { DesignWorkspaceApi } from '@/hooks/useDesignWorkspace'
+import { InspectorWindowContext } from '../../InspectorWindow'
 import { designWhiteboardMachine, inks, tools, type Tool } from './designWhiteboardMachine'
 import { styles } from './designWhiteboard.stylex'
 import { prepare, paint, erase, preview, type Gesture } from './whiteboardCanvas'
@@ -30,6 +31,8 @@ function png(canvas: HTMLCanvasElement) {
 }
 
 export default function DesignWhiteboardFrame({ board, active, panning, viewport, activate, save, share }: Props) {
+  const { popup } = useContext(InspectorWindowContext)
+  const ownerWindow = popup && !popup.closed ? popup : window
   const committed = useRef<HTMLCanvasElement>(null),
     live = useRef<HTMLCanvasElement>(null)
   const gesture = useRef<Gesture | null>(null)
@@ -51,45 +54,49 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
   const { send } = actor
   useLayoutEffect(() => {
     actor.start()
-    const win = live.current!.ownerDocument.defaultView!
     const flush = () => send({ type: 'FLUSH' })
-    win.addEventListener('pagehide', flush)
-    win.addEventListener('blur', flush)
+    ownerWindow.addEventListener('pagehide', flush)
+    ownerWindow.addEventListener('blur', flush)
     return () => {
-      win.removeEventListener('pagehide', flush)
-      win.removeEventListener('blur', flush)
+      ownerWindow.removeEventListener('pagehide', flush)
+      ownerWindow.removeEventListener('blur', flush)
       flush()
-      if (gesture.current) cancelAnimationFrame(gesture.current.raf)
+      if (gesture.current) {
+        ownerWindow.cancelAnimationFrame(gesture.current.raf)
+        gesture.current = null
+        live.current?.getContext('2d')?.clearRect(0, 0, live.current.width, live.current.height)
+      }
     }
-  }, [actor, send])
+  }, [actor, send, ownerWindow])
   useEffect(() => {
     send({ type: 'EXTERNAL', board })
   }, [board, send])
   useLayoutEffect(() => {
     const canvas = committed.current!,
       overlay = live.current!
-    const win = canvas.ownerDocument.defaultView!
+    let query: MediaQueryList | undefined
     const redraw = () => {
-      const ctx = prepare(canvas, doc, win.devicePixelRatio)
-      prepare(overlay, doc, win.devicePixelRatio)
+      const dpr = ownerWindow.devicePixelRatio
+      query?.removeEventListener('change', redraw)
+      query = ownerWindow.matchMedia?.(`(resolution: ${dpr}dppx)`)
+      query?.addEventListener('change', redraw)
+      const ctx = prepare(canvas, doc, dpr)
+      prepare(overlay, doc, dpr)
       ctx.clearRect(0, 0, doc.width, doc.height)
       ctx.fillStyle = doc.background
       ctx.fillRect(0, 0, doc.width, doc.height)
       for (const element of doc.elements) paint(ctx, element)
     }
     redraw()
-    const query = win.matchMedia?.('(resolution: ' + win.devicePixelRatio + 'dppx)')
-    query?.addEventListener('change', redraw)
     return () => query?.removeEventListener('change', redraw)
-  }, [doc])
+  }, [doc, ownerWindow])
 
   useEffect(() => {
     if (!active) return
-    const win = live.current!.ownerDocument.defaultView!
     function key(e: KeyboardEvent) {
       const target = e.target as HTMLElement
       if (e.defaultPrevented || e.altKey || e.isComposing || gesture.current || target?.closest?.('input,textarea,[contenteditable],dialog,[role=menu]')) return
-      if (target !== win.document.body && !viewport.current?.contains(target)) return
+      if (target !== ownerWindow.document.body && !viewport.current?.contains(target)) return
       const key = e.key.toUpperCase()
       const next = toolKeys.find((t) => tools[t] === key)
       if ((e.ctrlKey || e.metaKey) && key === 'D') send({ type: 'FLUSH' })
@@ -100,17 +107,17 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
       else return
       e.preventDefault()
     }
-    win.addEventListener('keydown', key, true)
-    return () => win.removeEventListener('keydown', key, true)
-  }, [active, viewport, send])
+    ownerWindow.addEventListener('keydown', key, true)
+    return () => ownerWindow.removeEventListener('keydown', key, true)
+  }, [active, viewport, send, ownerWindow])
 
   function append(element: DesignBoardElement) {
     const current = actor.getSnapshot().context.board.document
     if (current.elements.length < MAX_BOARD_ELEMENTS) send({ type: 'COMMIT', elements: [...current.elements, element] })
   }
-  function finishText() {
+  function finishText(id?: string) {
     const edit = actor.getSnapshot().context.editor
-    if (!edit) return
+    if (!edit || (id && edit.id !== id)) return
     send({ type: 'EDIT' })
     if (edit.text.trim()) append({ kind: 'text', id: crypto.randomUUID(), x: edit.x, y: edit.y, text: edit.text.trim(), fontSize: 24, color })
   }
@@ -129,7 +136,7 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
   }
   function schedule(g: Gesture) {
     if (g.raf) return
-    g.raf = requestAnimationFrame(() => {
+    g.raf = ownerWindow.requestAnimationFrame(() => {
       g.raf = 0
       const ctx = live.current!.getContext('2d')!
       if (g.tool === 'rect' || g.tool === 'arrow') ctx.clearRect(0, 0, doc.width, doc.height)
@@ -140,16 +147,19 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
   function down(e: PointerEvent<HTMLCanvasElement>) {
     if (panning || e.button !== 0 || gesture.current) return
     e.stopPropagation()
+    if (tool === 'text') e.preventDefault()
+    const bounds = e.currentTarget.getBoundingClientRect()
+    if (!bounds.width || !bounds.height) return
     if (!active) activate()
     finishText()
-    e.currentTarget.focus({ preventScroll: true })
-    if (tool !== 'eraser' && doc.elements.length >= MAX_BOARD_ELEMENTS) return
-    const g: Gesture = { id: crypto.randomUUID(), pointer: e.pointerId, tool, strokeWidth, color, bounds: e.currentTarget.getBoundingClientRect(), points: [], painted: 0, raf: 0 }
+    if (tool !== 'eraser' && actor.getSnapshot().context.board.document.elements.length >= MAX_BOARD_ELEMENTS) return
+    const g: Gesture = { id: crypto.randomUUID(), pointer: e.pointerId, tool, strokeWidth, color, bounds, points: [], painted: 0, raf: 0 }
     collect(g, e.nativeEvent)
     if (tool === 'text') {
-      send({ type: 'EDIT', editor: { x: g.points[0], y: g.points[1], text: '' } })
+      send({ type: 'EDIT', editor: { id: g.id, x: g.points[0], y: g.points[1], text: '' } })
       return
     }
+    e.currentTarget.focus({ preventScroll: true })
     e.currentTarget.setPointerCapture(e.pointerId)
     gesture.current = g
     schedule(g)
@@ -166,7 +176,7 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
     const g = gesture.current
     if (!g || g.pointer !== e.pointerId) return
     gesture.current = null
-    cancelAnimationFrame(g.raf)
+    ownerWindow.cancelAnimationFrame(g.raf)
     const ctx = e.currentTarget.getContext('2d')!
     ctx.clearRect(0, 0, doc.width, doc.height)
     if (e.type !== 'pointerup') return
@@ -291,12 +301,13 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
             style={{ left: 'min(' + (editor.x / doc.width) * 100 + '%, calc(100% - 240px))', top: 'min(' + (editor.y / doc.height) * 100 + '%, calc(100% - 42px))' }}
           >
             <TextInput
+              key={editor.id}
               label="Whiteboard text"
               isLabelHidden
               hasAutoFocus
               value={editor.text}
               onChange={(text) => send({ type: 'EDIT', editor: { ...editor, text: text.slice(0, 4096) } })}
-              onBlur={finishText}
+              onBlur={() => finishText(editor.id)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) finishText()
                 if (e.key === 'Escape') send({ type: 'EDIT' })
