@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { blankDesignBoard } from 'apex-core/design'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -62,6 +63,10 @@ describe('useDesignWorkspace root watching', () => {
     }))
     const readWorkspace = vi.fn(async (_cwd: string | undefined, slug: string) => workspaces.find((ws) => ws.slug === slug) ?? null)
     const readBundle = vi.fn(async (_cwd: string | undefined, _slug: string, file: string) => makeBundle(file))
+    const readBoard = vi.fn(async () => ({ file: 'plan.board.json', document: blankDesignBoard(), revision: 'one', mtimeMs: 1 }))
+    const writeBoard = vi.fn(async () => ({ revision: 'two', mtimeMs: 2 }))
+    const saveBoardSnapshot = vi.fn(async () => '/project/.apex/designs/first/.exports/sketch.png')
+    const onBoardDraft = vi.fn()
     const readImageAsset = vi.fn(async () => ({ mime: 'image/png', data: 'png' }))
     const addFrame = vi.fn<NonNullable<ApexApi['design']>['addFrame']>()
     const deleteFrame = vi.fn<NonNullable<ApexApi['design']>['deleteFrame']>()
@@ -80,6 +85,7 @@ describe('useDesignWorkspace root watching', () => {
         listWorkspaces,
         readWorkspace,
         readBundle,
+        readBoard, writeBoard, saveBoardSnapshot,
         readImageAsset,
         addFrame,
         deleteFrame,
@@ -101,6 +107,7 @@ describe('useDesignWorkspace root watching', () => {
         cwd,
         sessionFile,
         isOpen,
+        onBoardDraft,
         onOpenDesignTab,
         onCloseDesignTab,
       })
@@ -118,10 +125,33 @@ describe('useDesignWorkspace root watching', () => {
       },
       mocks: {
         watchWorkspace, listWorkspaces, readWorkspace, readBundle, readImageAsset, reportState, onOpenDesignTab, onCloseDesignTab,
+        readBoard, writeBoard, saveBoardSnapshot, onBoardDraft,
         addFrame, deleteFrame, duplicateFrame, renameFrame,
       },
     }
   }
+
+  it('loads boards separately, refreshes only the edited board and drafts a saved PNG with semantics', async () => {
+    const ws = makeWorkspace('first')
+    const file = 'plan.board.json'
+    ws.frames.push({ ...ws.frames[0], file, kind: 'whiteboard' })
+    const { Harness, mocks, getApi, emit } = setupHarness([ws])
+    act(() => root.render(<Harness isOpen />))
+    await flush()
+    expect(getApi().boards[file].revision).toBe('one')
+    await act(async () => { await getApi().applyBoardEdit(file, blankDesignBoard(), 'one') })
+    expect(getApi().boards[file].revision).toBe('two')
+    mocks.readBoard.mockResolvedValueOnce({ file, document: blankDesignBoard(), revision: 'agent', mtimeMs: 3 })
+    act(() => emit({ type: 'workspace-changed', workspace: ws.slug, reason: 'board-written', file }))
+    await flush()
+    expect(getApi().boards[file].revision).toBe('agent')
+    expect(mocks.readBundle).toHaveBeenCalledTimes(1)
+    expect(mocks.readImageAsset).not.toHaveBeenCalled()
+    const data = new Uint8Array([1, 2])
+    await getApi().sendBoardToChat(file, data, 'Start -> Finish')
+    expect(mocks.saveBoardSnapshot).toHaveBeenCalledWith('C:\\repo', 'first', file, data)
+    expect(mocks.onBoardDraft).toHaveBeenCalledWith(expect.stringMatching(/\.exports\/sketch\.png[\s\S]+Start -> Finish/))
+  })
 
   function mixedWorkspace() {
     const ws = makeWorkspace('first')

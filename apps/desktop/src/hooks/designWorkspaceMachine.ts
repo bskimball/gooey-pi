@@ -1,5 +1,5 @@
 import { assign, setup } from 'xstate'
-import type { DesignAssetPayload, DesignBundle, DesignFrameDiagnostics, DesignPin, DesignSelection, DesignWorkspaceInfo } from '@/types/api'
+import type { DesignAssetPayload, DesignBoardBundle, DesignBundle, DesignFrameDiagnostics, DesignPin, DesignSelection, DesignWorkspaceInfo } from '@/types/api'
 
 interface HistoryStack {
   past: string[]
@@ -17,6 +17,7 @@ interface WorkspaceList {
 interface WorkspaceContext extends WorkspaceList {
   activeWorkspace: DesignWorkspaceInfo | null
   activeFile: string | null
+  boards: Record<string, DesignBoardBundle>
   bundles: Record<string, DesignBundle>
   imageAssets: Record<string, DesignAssetPayload>
   selection: DesignSelection | null
@@ -42,7 +43,8 @@ type WorkspaceEvent =
   | { type: 'SET_PINS'; pins: DesignPin[] }
   | { type: 'SET_FRAME_DIAGNOSTICS'; file: string; diagnostics: DesignFrameDiagnostics }
   | { type: 'BUNDLE_UPDATED'; file: string; bundle: DesignBundle }
-  | { type: 'FRAME_CONTENTS_LOADED'; bundles: WorkspaceContext['bundles']; imageAssets: WorkspaceContext['imageAssets'] }
+  | { type: 'BOARD_UPDATED'; file: string; board: DesignBoardBundle }
+  | { type: 'FRAME_CONTENTS_LOADED'; boards?: WorkspaceContext['boards']; bundles: WorkspaceContext['bundles']; imageAssets: WorkspaceContext['imageAssets'] }
   | { type: 'IMAGE_ASSET_UPDATED'; file: string; asset: DesignAssetPayload }
   | { type: 'PUSH_HISTORY'; file: string; html: string; direction: 'past' | 'future' }
   | { type: 'UNDO' | 'REDO' }
@@ -56,6 +58,7 @@ function initialContext(): WorkspaceContext {
     scope: 'global',
     activeWorkspace: null,
     activeFile: null,
+    boards: {},
     bundles: {},
     imageAssets: {},
     selection: null,
@@ -115,7 +118,8 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
     // A concurrent list refresh can finish before readWorkspace. Keep loading through frame reads.
     WORKSPACE_OPENED: {
       target: '.loading',
-      actions: assign(({ event: { workspace, preferredFile } }) => ({
+      actions: assign(({ context, event: { workspace, preferredFile } }) => ({
+        boards: workspace.path === context.activeWorkspace?.path ? context.boards : {},
         activeWorkspace: workspace,
         activeFile: preferredFile && workspace.frames.some((frame) => frame.file === preferredFile) ? preferredFile : (workspace.frames[0]?.file ?? null),
         selection: null,
@@ -131,11 +135,12 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
     LOAD_FAILED: { target: '.error', actions: assign(({ event }) => ({ error: event.error })) },
     WORKSPACE_UPDATED: { actions: assign(({ context, event }) => updateWorkspace(context, event.workspace)) },
     WORKSPACE_REMOVED: {
-      actions: assign({ activeWorkspace: null, activeFile: null, bundles: {}, imageAssets: {}, selection: null, frameDiagnostics: {} }),
+      actions: assign({ activeWorkspace: null, activeFile: null, boards: {}, bundles: {}, imageAssets: {}, selection: null, frameDiagnostics: {} }),
     },
     FRAME_DELETED: {
       actions: assign(({ context, event }) => ({
         ...updateWorkspace(context, event.workspace),
+        boards: moveFile(context.boards, event.file),
         bundles: moveFile(context.bundles, event.file),
         imageAssets: moveFile(context.imageAssets, event.file),
         frameDiagnostics: moveFile(context.frameDiagnostics, event.file),
@@ -150,7 +155,8 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
         ...updateWorkspace(context, workspace),
         activeFile: context.activeFile === oldFile ? newFile : context.activeFile,
         selection: context.selection?.file === oldFile ? { ...context.selection, file: newFile } : context.selection,
-        pins: context.pins.map((pin) => pin.workspace === workspace.slug && pin.file === oldFile ? { ...pin, file: newFile } : pin),
+        pins: context.pins.map((pin) => (pin.workspace === workspace.slug && pin.file === oldFile ? { ...pin, file: newFile } : pin)),
+        boards: moveFile(context.boards, oldFile, newFile, (b) => ({ ...b, file: newFile })),
         bundles: moveFile(context.bundles, oldFile, newFile, (bundle) => ({ ...bundle, file: newFile })),
         imageAssets: moveFile(context.imageAssets, oldFile, newFile),
         frameDiagnostics: moveFile(context.frameDiagnostics, oldFile, newFile),
@@ -168,7 +174,8 @@ export const designWorkspaceMachine = setup<WorkspaceContext, WorkspaceEvent>({}
     BUNDLE_UPDATED: {
       actions: assign(({ context, event }) => ({ bundles: { ...context.bundles, [event.file]: event.bundle } })),
     },
-    FRAME_CONTENTS_LOADED: { actions: assign(({ event }) => ({ bundles: event.bundles, imageAssets: event.imageAssets })) },
+    BOARD_UPDATED: { actions: assign(({ context, event }) => ({ boards: { ...context.boards, [event.file]: event.board } })) },
+    FRAME_CONTENTS_LOADED: { actions: assign(({ event }) => ({ boards: event.boards ?? {}, bundles: event.bundles, imageAssets: event.imageAssets })) },
     IMAGE_ASSET_UPDATED: {
       actions: assign(({ context, event }) => ({ imageAssets: { ...context.imageAssets, [event.file]: event.asset } })),
     },

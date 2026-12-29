@@ -9,6 +9,8 @@ import {
   isExecutableScriptType,
   parseHtmlSource,
 } from './design-html'
+import { isDesignBoardFile } from './design-board'
+export * from './design-board'
 export * from './design-html'
 
 export const DESIGN_FRAME_SCHEME = 'apex-design'
@@ -54,12 +56,11 @@ export const isDesignPreset = (v: unknown): v is DesignPreset =>
 export const DESIGN_IMAGE_RE = /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|ico)$/i
 export const DESIGN_HTML_RE = /\.html?$/i
 
-export type DesignFrameKind = 'html' | 'image'
+export type DesignFrameKind = 'html' | 'image' | 'whiteboard'
 
 export const isDesignImageFile = (file: string): boolean => DESIGN_IMAGE_RE.test(file)
 export const isDesignHtmlFile = (file: string): boolean => DESIGN_HTML_RE.test(file)
-export const designFrameKind = (file: string): DesignFrameKind | undefined =>
-  isDesignHtmlFile(file) ? 'html' : isDesignImageFile(file) ? 'image' : undefined
+export const designFrameKind = (file: string): DesignFrameKind | undefined => (isDesignHtmlFile(file) ? 'html' : isDesignImageFile(file) ? 'image' : isDesignBoardFile(file) ? 'whiteboard' : undefined)
 
 export const cleanDesignFile = cleanDesignFilePath
 
@@ -204,7 +205,7 @@ export interface DesignState {
 export type DesignBridgeEvent =
   | { type: 'open'; cwd?: string; sessionFile?: string; workspace: string; file?: string }
   | { type: 'close'; sessionFile?: string }
-  | { type: 'workspace-changed'; cwd?: string; workspace: string; reason: string }
+  | { type: 'workspace-changed'; cwd?: string; workspace: string; reason: string; file?: string }
   | { type: 'clear-pins'; sessionFile?: string; ids?: string[] }
 
 export function sanitizeFrameLayout(raw: unknown): DesignFrameLayout | undefined {
@@ -213,7 +214,7 @@ export function sanitizeFrameLayout(raw: unknown): DesignFrameLayout | undefined
   const file = typeof record.file === 'string' ? cleanDesignFile(record.file) : undefined
   if (!file) return undefined
   const inferred = designFrameKind(file)
-  const kind: DesignFrameKind | undefined = record.kind === 'html' || record.kind === 'image' ? record.kind : inferred
+  const kind: DesignFrameKind | undefined = inferred ?? (record.kind === 'html' || record.kind === 'image' ? record.kind : undefined)
   if (!kind) return undefined
   const clampPos = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? Math.max(-50_000, Math.min(50_000, Math.round(n))) : 0)
   const clampSize = (n: unknown, fallback: number) =>
@@ -616,7 +617,7 @@ export function formatDesignStatus(
       lines.push('Frames:')
       for (const f of workspaceInfo.frames) {
         const label = f.label ? ` — ${f.label}` : ''
-        const active = state.activeFile === f.file ? ' [active]' : ''
+        const active = state.activeFile === f.file ? (f.kind === 'whiteboard' ? ' [active, editable with draw]' : ' [active]') : ''
         lines.push(`  - ${f.file} (${f.kind}, ${f.width}×${f.height} at ${f.x},${f.y})${label}${active}`)
       }
     } else {

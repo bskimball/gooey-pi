@@ -679,6 +679,7 @@ export default function App() {
   }, [activeSessionFilePath, workspace.loadingSession, trackedRosters, activeSpecialists, activeTrackedSpecialists])
   const openSessionSpecialist = useOpenSessionSpecialist({ activeSessionId: workspace.activeSessionId, loadingSession: workspace.loadingSession, isSessionView: view === 'session', selectSession, openSpecialist })
   const designWorkspace = useDesignWorkspace({
+    onBoardDraft: (text) => setReferenceDraft({ id: --referenceDraftId.current, text }),
     bridge,
     cwd: activeCwd,
     sessionFile: activeRuntimeSessionFile ?? activeSessionFilePath,

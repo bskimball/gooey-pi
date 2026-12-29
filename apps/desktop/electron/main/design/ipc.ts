@@ -13,6 +13,7 @@ import {
   type DesignSelection,
   type DesignState,
 } from 'apex-core/design'
+import * as S from 'effect/Schema'
 import { requireRecord, requireString } from 'apex-core/validation'
 import type { DesignBridge } from './agent-bridge'
 import { renderDesignExport } from './export'
@@ -212,7 +213,8 @@ export function registerDesignIpc(deps: DesignIpcDeps): void {
     const label = typeof input.label === 'string' ? input.label.trim().slice(0, 120) : undefined
     const preset = optionalPreset(input.preset)
     const html = typeof input.html === 'string' ? input.html : undefined
-    return store.addFrame(cwd, requireSlug(rawSlug), { file, label, preset, html })
+    const kind = S.decodeUnknownSync(S.UndefinedOr(S.Literals(['html', 'whiteboard'])))(input.kind)
+    return store.addFrame(cwd, requireSlug(rawSlug), { kind, file, label, preset, html })
   })
 
   handle('design:update-frame', async (_event, rawCwd, rawSlug, rawFile, rawPatch) => {
@@ -243,6 +245,14 @@ export function registerDesignIpc(deps: DesignIpcDeps): void {
     return store.deleteFrame(cwd, requireSlug(rawSlug), requireFile(rawFile))
   })
 
+  handle('design:read-board', async (_event, cwd, slug, file) => store.readBoard(await resolveAuthorizedCwd(cwd), requireSlug(slug), requireFile(file)))
+  handle('design:write-board', async (_event, cwd, slug, file, document, revision) =>
+    store.writeBoard(await resolveAuthorizedCwd(cwd), requireSlug(slug), requireFile(file), document, S.decodeUnknownSync(S.NonEmptyString)(revision)),
+  )
+  handle('design:save-board-snapshot', async (_event, cwd, slug, file, bytes) =>
+    store.saveBoardSnapshot(await resolveAuthorizedCwd(cwd), requireSlug(slug), requireFile(file), S.decodeUnknownSync(S.Uint8Array)(bytes)),
+  )
+
   handle('design:read-bundle', async (_event, rawCwd, rawSlug, rawFile) => {
     const cwd = await resolveAuthorizedCwd(rawCwd)
     return store.readBundle(cwd, requireSlug(rawSlug), requireFile(rawFile))
@@ -272,6 +282,7 @@ export function registerDesignIpc(deps: DesignIpcDeps): void {
       properties: ['openFile', 'multiSelections'],
       filters: [
         { name: 'Design Files (HTML & Images)', extensions: ['html', 'htm', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif'] },
+        { name: 'Whiteboards (.board.json)', extensions: ['json'] },
         { name: 'HTML Files', extensions: ['html', 'htm'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif'] },
       ],

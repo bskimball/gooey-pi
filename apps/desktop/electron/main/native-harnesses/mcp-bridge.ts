@@ -2,7 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAllowedTabUrl, MAX_EVALUATE_CHARS, MAX_TYPE_CHARS } from 'apex-core/browser/service-support'
-import { cleanDesignFile, cleanWorkspaceSlug, DESIGN_PRESETS } from 'apex-core/design'
+import { cleanDesignFile, cleanWorkspaceSlug, DesignBoardDraw, DESIGN_PRESETS } from 'apex-core/design'
 import { INSPECTOR_TABS, WORKSPACE_VIEWS } from 'apex-core/types/api'
 import { NETWORK_MCP_AUTH_UNAVAILABLE } from '../../../src/lib/mcp-policy'
 import { DESKTOP_SETTINGS_SECTIONS } from '../desktop-ui-bridge'
@@ -354,6 +354,7 @@ function desktopTools({ git, editor, browser, design, terminals, desktopUi, orch
       tools.push(tool('apex_design_export', 'Export an HTML artboard offline (html/png/pdf) with render diagnostics. Pass workspace-relative file names and use format="png" to visually verify artboards before presenting them.', exportArgs,
         args => call({ cwd, sessionFile: isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined }, { action: 'export', ...args }), SAFE_ACTION))
       if (!child) {
+        tools.push(tool('apex_design_draw','Append, replace or clear elements on a .board.json whiteboard. Defaults to the active board or creates whiteboard.board.json.', DesignBoardDraw, sessionAction('draw'), { ...SAFE_ACTION, destructiveHint: true }))
         tools.push(tool('apex_design_open', 'Open a Design workspace and register artboards. Pass workspace-relative file/files (e.g. "01-option.html"). Returns frame layout and preflight diagnostics.', openArgs, sessionAction('open'), SAFE_ACTION))
         tools.push(tool('apex_design_clear_pins', 'Clear the given Design pins or all pins if omitted.', clearPinsArgs, sessionAction('clear_pins'), SAFE_ACTION))
         tools.push(tool('apex_design_close', 'Close the Design view.', noArgs, sessionAction('close'), SAFE_ACTION))

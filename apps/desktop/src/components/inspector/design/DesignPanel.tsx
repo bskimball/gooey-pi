@@ -358,6 +358,9 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             ref={canvasRef}
             workspace={design.activeWorkspace}
             activeFile={design.activeFile}
+            boards={design.boards}
+            applyBoardEdit={design.applyBoardEdit}
+            sendBoardToChat={design.sendBoardToChat}
             bundles={design.bundles}
             imageAssets={design.imageAssets}
             mode={mode}
@@ -385,7 +388,15 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             onFrameDiagnostics={(file, diag) => design.reportFrameDiagnostics?.(file, diag)}
           />
           <div {...stylex.props(designStyles.overlays)}>
-            <DesignFloatingHud hasActiveFrame={Boolean(activeFrame)} mode={mode} onMode={setMode} zoom={zoom} canvas={canvasRef} pinCount={design.pins.length} />
+            <DesignFloatingHud
+              whiteboard={activeFrame?.kind === 'whiteboard'}
+              hasActiveFrame={Boolean(activeFrame)}
+              mode={mode}
+              onMode={setMode}
+              zoom={zoom}
+              canvas={canvasRef}
+              pinCount={design.pins.length}
+            />
             <DesignFloatingPalette
               state={palette}
               send={send}
@@ -421,6 +432,9 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
               <div {...stylex.props(designStyles.emptyActions)}>
                 <ApexButton compact icon={<Plus size={13} />} onClick={() => void design.createWorkspace({ name: 'Untitled Design' })}>
                   New Design
+                </ApexButton>
+                <ApexButton compact variant="quiet" onClick={() => void design.addWhiteboardFrame()}>
+                  New Whiteboard
                 </ApexButton>
                 <ApexButton compact variant="quiet" onClick={() => void design.importFiles()}>
                   Load File…

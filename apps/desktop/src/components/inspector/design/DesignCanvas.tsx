@@ -1,7 +1,8 @@
 import { Button } from '@astryxdesign/core/Button'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import * as stylex from '@stylexjs/stylex'
-import { useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
+import type { DesignWorkspaceApi } from '@/hooks/useDesignWorkspace'
+import { lazy, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type Ref } from 'react'
 import {
   DESIGN_PRESETS,
   type DesignAssetPayload,
@@ -78,7 +79,8 @@ const IMAGE_HANDLES: Array<{ dir: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 
   { dir: 'w', cursor: 'ew-resize', style: { top: '50%', left: -5, transform: 'translateY(-50%)' } },
 ]
 
-export interface DesignCanvasProps {
+const DesignWhiteboardFrame = lazy(() => import('./DesignWhiteboardFrame'))
+export interface DesignCanvasProps extends Pick<DesignWorkspaceApi, 'boards' | 'applyBoardEdit' | 'sendBoardToChat'> {
   ref?: Ref<DesignCanvasHandle>
   workspace: DesignWorkspaceInfo
   activeFile: string | null
@@ -110,6 +112,9 @@ export function DesignCanvas({
   ref,
   workspace,
   activeFile,
+  boards,
+  applyBoardEdit,
+  sendBoardToChat,
   bundles,
   imageAssets,
   mode,
@@ -205,10 +210,11 @@ export function DesignCanvas({
     const contentW = Math.max(200, maxX - minX)
     const contentH = Math.max(200, maxY - minY)
     const pad = 48
-    const nextZoom = Math.max(DESIGN_MIN_ZOOM, Math.min(1, Math.min((vw - pad * 2) / contentW, (vh - pad * 2) / contentH)))
+    const toolbar = frames.some((frame) => frame.kind === 'whiteboard') ? (vw < 840 ? 80 : 22) : 0
+    const nextZoom = Math.max(DESIGN_MIN_ZOOM, Math.min(1, Math.min((vw - pad * 2) / contentW, (vh - toolbar - pad * 2) / contentH)))
     const roundedZoom = Math.round(nextZoom * 100) / 100
     const cx = (vw - contentW * roundedZoom) / 2 - minX * roundedZoom
-    const cy = (vh - contentH * roundedZoom) / 2 - minY * roundedZoom
+    const cy = (vh + toolbar - contentH * roundedZoom) / 2 - minY * roundedZoom
     zoomRef.current = roundedZoom
     onZoomChangeRef.current(roundedZoom)
     setPan({ x: Math.round(cx), y: Math.round(cy) })
@@ -267,6 +273,14 @@ export function DesignCanvas({
     fittedSlugRef.current = workspace.slug
     requestAnimationFrame(() => fitAll())
   }, [workspace.slug, fitAll])
+
+  // New boards are placed to the right and can be entirely outside the viewport.
+  const priorFrames = useRef(workspace.frames)
+  useEffect(() => {
+    const previous = priorFrames.current
+    priorFrames.current = workspace.frames
+    if (activeFile && !previous.some((frame) => frame.file === activeFile) && workspace.frames.some((frame) => frame.file === activeFile && frame.kind === 'whiteboard')) fitFrame(activeFile)
+  }, [activeFile, workspace.frames, fitFrame])
 
   useImperativeHandle(
     ref,
@@ -457,7 +471,7 @@ export function DesignCanvas({
           const frame = draft ? { ...saved, ...draft } : saved
           const framePins = pinsByFile.get(frame.file) ?? EMPTY_PINS
           const isActive = activeFile === frame.file
-          if (frame.kind === 'image') {
+          if (frame.kind !== 'html') {
             const asset = imageAssets[frame.file]
             const dataSrc = asset ? `data:${asset.mime};base64,${asset.data}` : undefined
             return (
@@ -528,6 +542,7 @@ export function DesignCanvas({
                   {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)}
                   style={{ width: frame.width, height: frame.height }}
                   onPointerDown={(e) => {
+                    if (frame.kind === 'whiteboard') return
                     e.stopPropagation()
                     onSelectFrame(frame.file)
                     onSelectElement(null)
@@ -545,8 +560,22 @@ export function DesignCanvas({
                     }
                   }}
                 >
+                  {frame.kind === 'whiteboard' && boards[frame.file] && (
+                    <Suspense fallback={null}>
+                      <DesignWhiteboardFrame
+                        key={workspace.path}
+                        board={boards[frame.file]}
+                        active={isActive}
+                        viewport={viewportRef}
+                        panning={spaceDown}
+                        activate={() => onSelectFrame(frame.file)}
+                        save={applyBoardEdit}
+                        share={sendBoardToChat}
+                      />
+                    </Suspense>
+                  )}
                   {surfaceReady && dataSrc ? <img src={dataSrc} alt={frame.label || frame.file} draggable={false} {...stylex.props(styles.image)} /> : null}
-                  {isActive
+                  {isActive && frame.kind === 'image'
                     ? IMAGE_HANDLES.map((h) => (
                         <div
                           key={h.dir}

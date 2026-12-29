@@ -1,5 +1,9 @@
+import * as S from 'effect/Schema'
 import { CapabilityBridge, type CapabilityClaim, type CapabilityScope } from 'apex-core/lib/capability-bridge'
 import {
+  DesignBoardDraw,
+  isDesignBoardFile,
+  formatBoardSummary,
   cleanDesignFile,
   cleanWorkspaceSlug,
   formatDesignStatus,
@@ -25,7 +29,7 @@ interface ClaimBinding {
   sessionFile?: string
 }
 
-const VALID_ACTIONS = new Set(['list', 'open', 'status', 'export', 'clear_pins', 'close'])
+const VALID_ACTIONS = new Set(['list', 'open', 'status', 'export', 'draw', 'clear_pins', 'close'])
 
 export class DesignBridge extends CapabilityBridge {
   protected readonly rateLimit = 120
@@ -139,6 +143,23 @@ export class DesignBridge extends CapabilityBridge {
         ...(wsInfo ? { workspace: wsInfo } : {}),
         ...(staticDiagnostics && Object.keys(staticDiagnostics).length ? { diagnostics: staticDiagnostics } : {}),
       }
+    }
+
+    if (action === 'draw') {
+      const { workspace, file, operation, elements = [] } = S.decodeUnknownSync(DesignBoardDraw)(params)
+      const state = this.stateFor(sessionFile)
+      const slug = cleanWorkspaceSlug(workspace ?? state.workspace ?? 'default')
+      if (!slug) throw new TypeError('Invalid workspace')
+      const active = state.workspace === slug ? state.activeFile : undefined
+      const target = cleanDesignFile(file ?? (active && isDesignBoardFile(active) ? active : 'whiteboard.board.json'))
+      if (!target || !isDesignBoardFile(target)) throw new TypeError('Expected a .board.json file')
+      let ws = store.readWorkspace(cwd, slug) ?? store.createWorkspace(cwd, { slug, name: slug, blank: false })
+      if (!ws.frames.some((f) => f.file === target)) ws = store.registerExistingFrames(cwd, slug, [target])
+      if (!ws.frames.some((f) => f.file === target)) store.addFrame(cwd, slug, { file: target, kind: 'whiteboard' })
+      const { document, revision } = store.readBoard(cwd, slug, target)
+      const next = { ...document, elements: operation === 'clear' ? [] : operation === 'replace' ? elements : [...document.elements, ...elements] }
+      const result = store.writeBoard(cwd, slug, target, next, revision)
+      return { workspace: slug, file: target, ...result, summary: formatBoardSummary(next) }
     }
 
     if (action === 'open') {

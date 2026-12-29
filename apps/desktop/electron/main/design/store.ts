@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   existsSync,
@@ -20,6 +20,12 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import {
+  blankDesignBoard,
+  decodeDesignBoard,
+  encodeDesignBoard,
+  isDesignBoardFile,
+  MAX_BOARD_BYTES,
+  type DesignBoardBundle,
   blankDesignHtml,
   cleanDesignFile,
   cleanWorkspaceSlug,
@@ -301,21 +307,21 @@ export class DesignStoreService {
   private readonly watchers = new Map<string, { watcher: FSWatcher; timer: NodeJS.Timeout | null }>()
   private readonly localChanges = new Map<string, Stats | undefined>()
   private clearLocalChanges?: NodeJS.Timeout
-  private readonly listeners = new Set<(event: { cwd?: string; workspace: string; reason: string }) => void>()
+  private readonly listeners = new Set<(event: { cwd?: string; workspace: string; reason: string; file?: string }) => void>()
 
   constructor(options?: { globalRoot?: string }) {
     this.globalRoot = resolve(options?.globalRoot ?? join(homedir(), '.apex', 'designs'))
   }
 
-  onWorkspaceChanged(listener: (event: { cwd?: string; workspace: string; reason: string }) => void): () => void {
+  onWorkspaceChanged(listener: (event: { cwd?: string; workspace: string; reason: string; file?: string }) => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
 
-  private emitChanged(cwd: string | undefined, workspace: string, reason: string): void {
+  private emitChanged(cwd: string | undefined, workspace: string, reason: string, file?: string): void {
     for (const listener of this.listeners) {
       try {
-        listener({ ...(cwd ? { cwd } : {}), workspace, reason })
+        listener({ ...(cwd ? { cwd } : {}), workspace, reason, ...(file ? { file } : {}) })
       } catch {
         // Ignore listener errors
       }
@@ -479,22 +485,22 @@ export class DesignStoreService {
       }
     }
 
-    // Auto-discover top-level HTML files for non-indexed workspaces
+    // Auto-discover top-level HTML files and boards for non-indexed workspaces
     if (!parsedManifest.indexed) {
       const known = new Set(existingFrames.map((f) => f.file))
       try {
         const entries = readdirSync(dir, { withFileTypes: true })
-          .filter((e) => e.isFile() && !e.isSymbolicLink() && isDesignHtmlFile(e.name))
+          .filter((e) => e.isFile() && !e.isSymbolicLink() && (isDesignHtmlFile(e.name) || isDesignBoardFile(e.name)))
           .map((e) => e.name)
           .sort((a, b) => a.localeCompare(b))
         for (const name of entries) {
           const clean = cleanDesignFile(name)
           if (!clean || known.has(clean)) continue
           const pos = nextFramePosition(existingFrames)
-          const dims = this.defaultHtmlFrameDims(dir, clean)
+          const dims = this.frameDimensions(dir, clean)
           existingFrames.push({
             file: clean,
-            kind: 'html',
+            kind: isDesignBoardFile(clean) ? 'whiteboard' : 'html',
             ...(dims.label ? { label: dims.label } : {}),
             x: pos.x,
             y: pos.y,
@@ -564,13 +570,26 @@ export class DesignStoreService {
     return `${base}-${Date.now().toString(36)}`
   }
 
+  private frameDimensions(dir: string, file: string, preset?: DesignPreset): { width: number; height: number; label?: string; preset?: DesignPreset } {
+    if (!isDesignBoardFile(file)) return this.defaultHtmlFrameDims(dir, file, preset)
+    try {
+      const { width, height } = decodeDesignBoard(readBoundedFileInDir(dir, file, MAX_BOARD_BYTES).bytes.toString('utf8'))
+      return { width, height }
+    } catch {
+      return { width: 1024, height: 768 }
+    }
+  }
+
   private uniqueFileName(dir: string, preferred: string): string {
-    const ext = extname(preferred)
-    const stem = basename(preferred, ext).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'artboard'
+    const ext = isDesignBoardFile(preferred) ? preferred.slice(-'.board.json'.length) : extname(preferred)
+    const stem =
+      basename(preferred, ext)
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'artboard'
     const first = `${stem}${ext}`
     if (!existsSync(join(dir, first))) return first
     for (let i = 2; i < 1000; i += 1) {
-      const candidate = `${stem}-${i}${ext}`
+      const candidate = `${first === 'whiteboard.board.json' ? 'board' : stem}-${i}${ext}`
       if (!existsSync(join(dir, candidate))) return candidate
     }
     return `${stem}-${Date.now().toString(36)}${ext}`
@@ -668,32 +687,37 @@ export class DesignStoreService {
   addFrame(
     cwd: string | undefined,
     slug: string,
-    opts: { file?: string; label?: string; preset?: DesignPreset; html?: string } = {},
+    opts: { kind?: 'html' | 'whiteboard'; file?: string; label?: string; preset?: DesignPreset; html?: string } = {},
   ): { workspace: DesignWorkspaceInfo; frame: DesignFrameLayout } {
     const cur = this.readWorkspace(cwd, slug)
     const resolved = this.resolveWorkspaceDir(cwd, slug)
     if (!cur || !resolved) throw new Error(`Design workspace "${slug}" not found`)
 
     const desired = opts.file ? cleanDesignFile(opts.file) : undefined
+    if (opts.file && !desired) throw new Error('Invalid frame path')
     const file = desired
-      ? (existsSync(join(resolved.dir, desired)) ? this.uniqueFileName(resolved.dir, desired) : desired)
-      : this.uniqueFileName(resolved.dir, 'artboard.html')
+      ? existsSync(join(resolved.dir, desired))
+        ? this.uniqueFileName(resolved.dir, desired)
+        : desired
+      : this.uniqueFileName(resolved.dir, opts.kind === 'whiteboard' ? 'whiteboard.board.json' : 'artboard.html')
     const kind = designFrameKind(file)
-    if (!kind) throw new Error(`Unsupported design frame file "${file}"`)
+    if (!kind || (opts.kind && kind !== opts.kind)) throw new Error(`Unsupported design frame file "${file}"`)
 
     const preset = opts.preset && opts.preset !== 'auto' ? opts.preset : undefined
     const presetInfo = DESIGN_PRESETS.find((p) => p.id === preset)
     const width = presetInfo?.width ?? 1024
     const height = presetInfo?.height ?? 768
-    const label = opts.label?.trim() || basename(file, extname(file))
+    const label = opts.label?.trim() || basename(file, kind === 'whiteboard' ? file.slice(-'.board.json'.length) : extname(file))
 
-    if (kind === 'html') {
+    if (kind === 'whiteboard') {
+      safeWriteBytes(resolved.dir, join(resolved.dir, file), Buffer.from(encodeDesignBoard(blankDesignBoard(width, height))))
+    } else if (kind === 'html') {
       const content = opts.html ?? blankDesignHtml({ title: label, preset, width, height })
       safeWriteBytes(resolved.dir, join(resolved.dir, file), Buffer.from(content, 'utf8'))
     }
 
     const pos = nextFramePosition(cur.frames)
-    const dims = kind === 'html' ? this.defaultHtmlFrameDims(resolved.dir, file, preset) : { width: 800, height: 600 }
+    const dims = kind === 'html' ? this.defaultHtmlFrameDims(resolved.dir, file, preset) : kind === 'whiteboard' ? { width, height } : { width: 800, height: 600 }
     const frame: DesignFrameLayout = {
       file,
       kind,
@@ -745,7 +769,7 @@ export class DesignStoreService {
         const prefix = readFilePrefixInDir(resolved.dir, clean, MAX_IMAGE_HEADER_BYTES)
         dims = canvasImageSize(readImageDimensions(prefix, extname(clean)))
       } else {
-        dims = this.defaultHtmlFrameDims(resolved.dir, clean, preset)
+        dims = this.frameDimensions(resolved.dir, clean, preset)
       }
       frames.push({
         file: clean,
@@ -816,7 +840,7 @@ export class DesignStoreService {
     const fromClean = cleanDesignFile(file)
     const toClean = cleanDesignFile(to)
     if (!fromClean || !toClean) throw new Error('Invalid frame file name')
-    if (!designFrameKind(toClean)) throw new Error(`Unsupported frame extension for "${toClean}"`)
+    if (isDesignBoardFile(toClean) !== isDesignBoardFile(fromClean) || !designFrameKind(toClean)) throw new Error(`Unsupported frame extension for "${toClean}"`)
     if (!cur.frames.some((f) => f.file === fromClean)) throw new Error(`Frame "${fromClean}" is not registered in workspace "${slug}"`)
     if (fromClean === toClean) return { workspace: cur, file: toClean }
 
@@ -829,7 +853,7 @@ export class DesignStoreService {
     assertNoSymlinkSegments(resolved.dir, dirname(toTarget))
     if (existsSync(toTarget)) throw new Error(`"${toClean}" already exists in this workspace`)
 
-    const { bytes } = readBoundedFileInDir(resolved.dir, fromClean, MAX_IMPORT_FILE_BYTES)
+    const { bytes } = readBoundedFileInDir(resolved.dir, fromClean, isDesignBoardFile(fromClean) ? MAX_BOARD_BYTES : MAX_IMPORT_FILE_BYTES)
     safeWriteBytes(resolved.dir, toTarget, bytes)
     rmSync(fromTarget, { force: true })
     const frames = cur.frames.map((f) => (f.file === fromClean ? { ...f, file: toClean } : f))
@@ -852,7 +876,8 @@ export class DesignStoreService {
     const clean = cleanDesignFile(file)
     const source = cur.frames.find((f) => f.file === clean)
     if (!clean || !source) throw new Error(`Frame "${file}" not found`)
-    const { bytes } = readBoundedFileInDir(resolved.dir, clean, MAX_IMPORT_FILE_BYTES)
+    const { bytes } = readBoundedFileInDir(resolved.dir, clean, source.kind === 'whiteboard' ? MAX_BOARD_BYTES : MAX_IMPORT_FILE_BYTES)
+    if (source.kind === 'whiteboard') decodeDesignBoard(bytes.toString('utf8'))
     const nextFile = this.uniqueFileName(resolved.dir, clean)
     safeWriteBytes(resolved.dir, join(resolved.dir, nextFile), bytes)
     const pos = nextFramePosition(cur.frames)
@@ -903,11 +928,45 @@ export class DesignStoreService {
     return workspace
   }
 
+  private boardPath(cwd: string | undefined, slug: string, file: string) {
+    const resolved = this.resolveWorkspaceDir(cwd, slug)
+    const clean = cleanDesignFile(file)
+    if (!resolved || !clean || !isDesignBoardFile(clean)) throw new Error('Invalid whiteboard path')
+    return { dir: resolved.dir, clean }
+  }
+
+  readBoard(cwd: string | undefined, slug: string, file: string): DesignBoardBundle {
+    const { dir, clean } = this.boardPath(cwd, slug, file)
+    const { bytes, mtimeMs } = readBoundedFileInDir(dir, clean, MAX_BOARD_BYTES)
+    return { file: clean, mtimeMs, revision: revisionOf(bytes), document: decodeDesignBoard(bytes.toString('utf8')) }
+  }
+
+  writeBoard(cwd: string | undefined, slug: string, file: string, document: unknown, expectedRevision: string) {
+    const { dir, clean } = this.boardPath(cwd, slug, file)
+    const bytes = Buffer.from(encodeDesignBoard(document))
+    const current = readBoundedFileInDir(dir, clean, MAX_BOARD_BYTES)
+    if (revisionOf(current.bytes) !== expectedRevision) throw new DesignConflictError('Whiteboard was modified on disk since it was loaded.')
+    const target = join(dir, clean)
+    safeWriteBytes(dir, target, bytes)
+    this.recordFrameChanges(dir, [clean])
+    this.emitChanged(cwd, slug, 'board-written', clean)
+    return { mtimeMs: lstatSync(target).mtimeMs, revision: revisionOf(bytes) }
+  }
+
+  saveBoardSnapshot(cwd: string | undefined, slug: string, file: string, bytes: Uint8Array) {
+    const { dir, clean } = this.boardPath(cwd, slug, file)
+    readBoundedFileInDir(dir, clean, MAX_BOARD_BYTES)
+    if (bytes.length > MAX_IMPORT_FILE_BYTES || !Buffer.from(bytes.subarray(0, 8)).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('Invalid or oversized PNG')
+    const path = join(dir, '.exports', randomUUID() + '.png')
+    safeWriteBytes(dir, path, Buffer.from(bytes))
+    return path
+  }
+
   readBundle(cwd: string | undefined, slug: string, file: string): DesignBundle {
     const resolved = this.resolveWorkspaceDir(cwd, slug)
     if (!resolved) throw new Error(`Design workspace "${slug}" not found`)
     const clean = cleanDesignFile(file)
-    if (!clean) throw new Error(`Invalid design file path: ${file}`)
+    if (!clean || isDesignBoardFile(clean)) throw new Error(`Invalid design file path: ${file}`)
     const { bytes, mtimeMs } = readBoundedFileInDir(resolved.dir, clean, MAX_HTML_BYTES)
     const html = bytes.toString('utf8')
     const revision = revisionOf(bytes)
@@ -990,11 +1049,12 @@ export class DesignStoreService {
     const rawName = basename(opts.name).replace(/[/\\:\0]/g, '-').trim()
     const kind = designFrameKind(rawName)
     if (!kind) {
-      throw new Error(`Cannot load "${rawName}": only HTML (.html) and image files (PNG, JPG, WebP, GIF, SVG, AVIF) are supported.`)
+      throw new Error(`Cannot load "${rawName}": only whiteboard (.board.json), HTML (.html) and image files (PNG, JPG, WebP, GIF, SVG, AVIF) are supported.`)
     }
     if (opts.bytes.length > MAX_IMPORT_FILE_BYTES) {
       throw new Error(`"${rawName}" exceeds the 25 MB import limit.`)
     }
+    if (kind === 'whiteboard') decodeDesignBoard(opts.bytes.toString('utf8'))
     let cur = opts.workspace ? this.readWorkspace(cwd, opts.workspace) : null
     if (!cur) {
       const stem = rawName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() || 'Imported Design'
@@ -1005,9 +1065,7 @@ export class DesignStoreService {
     safeWriteBytes(resolved.dir, join(resolved.dir, file), opts.bytes)
 
     const pos = nextFramePosition(cur.frames)
-    const dims: { width: number; height: number; label?: string } = kind === 'image'
-      ? canvasImageSize(readImageDimensions(opts.bytes, extname(file)))
-      : this.defaultHtmlFrameDims(resolved.dir, file)
+    const dims: { width: number; height: number; label?: string } = kind === 'image' ? canvasImageSize(readImageDimensions(opts.bytes, extname(file))) : this.frameDimensions(resolved.dir, file)
     const frame: DesignFrameLayout = {
       file,
       kind,
@@ -1254,7 +1312,7 @@ export class DesignStoreService {
           // Directory timestamp changes on Windows do not change the workspace list.
           if (eventType === 'change' || (filename && root.expected && filename !== root.expected)) return
         } else if (filename) {
-          if (/^exports(?:[\\/]|$)/i.test(filename)) return
+          if (/^\.?exports(?:[\\/]|$)/i.test(filename)) return
           if (this.ignoreFileChange(join(key, filename), process.platform === 'win32' && eventType === 'change')) return
         }
         const entry = this.watchers.get(key)

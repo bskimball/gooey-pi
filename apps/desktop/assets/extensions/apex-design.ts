@@ -114,7 +114,7 @@ async function resolveHostTypebox(): Promise<ApexTypebox> {
 
 interface BridgeResult { ok: boolean; result?: unknown; error?: string }
 
-const DESIGN_ACTIONS = ['list', 'open', 'status', 'export', 'clear_pins', 'close'] as const
+const DESIGN_ACTIONS = ['list', 'open', 'status', 'export', 'draw', 'clear_pins', 'close'] as const
 const DESIGN_PRESETS = ['auto', 'desktop', 'tablet', 'mobile', 'flyer-a4', 'flyer-letter', 'square', 'story', 'slide'] as const
 const EXPORT_FORMATS = ['html', 'png', 'pdf'] as const
 
@@ -171,6 +171,8 @@ function registerTools(pi: ApexDesignExtensionApi, Type: ApexTypebox): void {
     preset?: string
     format?: string
     scale?: number
+    operation?: string
+    elements?: unknown[]
     ids?: string[]
   }>({
     name: 'design',
@@ -179,11 +181,11 @@ function registerTools(pi: ApexDesignExtensionApi, Type: ApexTypebox): void {
       'Control and inspect the Apex Design view: a multi-frame infinite canvas for HTML artboards and reference images. Use open and close only when the user explicitly asks. ' +
       'Actions: list (show designs directory and workspaces), open (open/create a workspace and display frames side by side), ' +
       'status (read open workspace, frames, currently selected element, and pinned annotations), ' +
-      'export (render an HTML artboard offline to standalone html, png, or pdf), clear_pins (clear resolved annotations), close (close Design tab).',
+      'draw (edit the active whiteboard or create whiteboard.board.json), export (render an HTML artboard offline to standalone html, png, or pdf), clear_pins (clear resolved annotations), close (close Design tab).',
     promptGuidelines: [...DESIGN_PROMPT_GUIDELINES],
     parameters: Type.Object({
       action: Type.Enum(DESIGN_ACTIONS, {
-        description: 'Design operation to perform: list, open, status, export, clear_pins, or close.',
+        description: 'Design operation to perform: list, open, status, export, draw, clear_pins, or close.',
       }),
       workspace: Type.Optional(Type.String({
         description: 'Workspace slug (lowercase letters, digits, hyphens). Defaults to the active workspace or "default".',
@@ -192,10 +194,10 @@ function registerTools(pi: ApexDesignExtensionApi, Type: ApexTypebox): void {
         description: 'Display name when creating a new workspace via open.',
       })),
       file: Type.Optional(Type.String({
-        description: 'Single relative HTML or image file path inside the workspace folder.',
+        description: 'Single relative HTML, image or whiteboard file path inside the workspace folder.',
       })),
       files: Type.Optional(Type.Array(Type.String(), {
-        description: 'Multiple relative HTML or image file paths inside the workspace folder to display side by side.',
+        description: 'Multiple relative HTML, image or whiteboard file paths inside the workspace folder to display side by side.',
       })),
       preset: Type.Optional(Type.Enum(DESIGN_PRESETS, {
         description: 'Artboard dimension preset (desktop, tablet, mobile, flyer-a4, flyer-letter, square, story, slide, auto).',
@@ -206,6 +208,25 @@ function registerTools(pi: ApexDesignExtensionApi, Type: ApexTypebox): void {
       scale: Type.Optional(Type.Number({
         description: 'PNG export scale factor (1 or 2; defaults to 2).',
       })),
+      operation: Type.Optional(Type.Enum(['append', 'replace', 'clear'])),
+      elements: Type.Optional(
+        Type.Array(
+          Type.Object({
+            kind: Type.Enum(['stroke', 'rect', 'ellipse', 'line', 'arrow', 'text']),
+            id: Type.String(),
+            color: Type.String(),
+            ...Object.fromEntries(['x', 'y', 'width', 'height', 'x1', 'x2', 'y1', 'y2', 'strokeWidth', 'fontSize'].map((key) => [key, Type.Optional(Type.Number())])),
+            label: Type.Optional(Type.String()),
+            fill: Type.Optional(Type.String()),
+            text: Type.Optional(Type.String()),
+            points: Type.Optional(Type.Array(Type.Number())),
+          }),
+          {
+            description:
+              'Use unique ids and hex colors. Strokes take flat x,y pairs. Boxes and ellipses take x,y,width,height. Lines and arrows take x1,y1,x2,y2. Include strokeWidth except for text which takes x,y,text,fontSize.',
+          },
+        ),
+      ),
       ids: Type.Optional(Type.Array(Type.String(), {
         description: 'Specific pin IDs to clear for action="clear_pins" (omit to clear all pins).',
       })),

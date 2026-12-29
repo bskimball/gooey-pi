@@ -3,6 +3,8 @@ export type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
 import type {
   DesignAssetPayload,
   DesignBridgeEvent,
+  DesignBoardBundle,
+  DesignBoardDocument,
   DesignBundle,
   DesignExportFormat,
   DesignExportResult,
@@ -15,10 +17,13 @@ export type {
   DesignArtboardMeta,
   DesignAssetPayload,
   DesignBridgeEvent,
+  DesignBoardBundle,
+  DesignBoardDocument,
   DesignBundle,
   DesignExportFormat,
   DesignExportResult,
   DesignFrameDiagnostics,
+  DesignBoardElement,
   DesignFrameKind,
   DesignFrameLayout,
   DesignPin,
@@ -1746,11 +1751,14 @@ export interface ApexApi {
     createWorkspace(cwd: string | undefined, input: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }): Promise<DesignWorkspaceInfo>
     renameWorkspace(cwd: string | undefined, slug: string, name: string): Promise<DesignWorkspaceInfo>
     deleteWorkspace(cwd: string | undefined, slug: string): Promise<boolean>
-    addFrame(cwd: string | undefined, slug: string, input: { file?: string; label?: string; preset?: DesignPreset; html?: string }): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
+    addFrame(cwd: string | undefined, slug: string, input: { kind?: 'whiteboard' | 'html'; file?: string; label?: string; preset?: DesignPreset; html?: string }): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
     updateFrame(cwd: string | undefined, slug: string, file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>): Promise<DesignWorkspaceInfo>
     renameFrame(cwd: string | undefined, slug: string, file: string, to: string): Promise<{ workspace: DesignWorkspaceInfo; file: string }>
     duplicateFrame(cwd: string | undefined, slug: string, file: string): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
     deleteFrame(cwd: string | undefined, slug: string, file: string): Promise<DesignWorkspaceInfo>
+    readBoard(cwd: string | undefined, slug: string, file: string): Promise<DesignBoardBundle>
+    writeBoard(cwd: string | undefined, slug: string, file: string, document: DesignBoardDocument, revision: string): Promise<{ mtimeMs: number; revision: string }>
+    saveBoardSnapshot(cwd: string | undefined, slug: string, file: string, bytes: Uint8Array): Promise<string>
     readBundle(cwd: string | undefined, slug: string, file: string): Promise<DesignBundle>
     readImageAsset(cwd: string | undefined, slug: string, file: string): Promise<DesignAssetPayload>
     writeHtml(cwd: string | undefined, slug: string, file: string, html: string, expectedRevision?: string): Promise<{ mtimeMs: number; revision: string }>

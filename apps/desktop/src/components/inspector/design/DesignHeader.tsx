@@ -169,7 +169,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
   const instant = useInstantMotion()
   const active = design.activeWorkspace
   const html = active?.frames.filter((f) => f.kind === 'html')
-  const file = html?.find((f) => f.file === design.activeFile)?.file ?? html?.[0]?.file
+  const file = active?.frames.some((f) => f.file === design.activeFile && f.kind === 'whiteboard') ? undefined : (html?.find((f) => f.file === design.activeFile)?.file ?? html?.[0]?.file)
   const close = () => send({ type: 'CLOSE' })
   useEffect(() => {
     if (menu === 'closed') return
@@ -218,9 +218,10 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
           <ApexButton compact variant="quiet" role="menuitem" xstyle={focus.item} onClick={() => send({ type: 'NEW' })}>
             New workspace
           </ApexButton>
+          {item('New Whiteboard', () => void design.addWhiteboardFrame())}
           {active && item('New blank artboard', () => void design.addFrame({ label: `Artboard ${active.frames.length + 1}` }))}
           <div {...stylex.props(designStyles.menuDivider)} />
-          {item('Load file (HTML or image)…', () => void design.importFiles())}
+          {item('Load file (HTML, image or whiteboard)…', () => void design.importFiles())}
           {item('Open folder (requires index.html)…', () => void design.importFolder())}
         </>
       )}

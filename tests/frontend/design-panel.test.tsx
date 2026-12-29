@@ -18,6 +18,10 @@ function makeMockDesign(overrides: Partial<DesignWorkspaceApi> = {}): DesignWork
     scope: 'project',
     activeWorkspace: null,
     activeFile: null,
+    boards: {},
+    applyBoardEdit: vi.fn(),
+    sendBoardToChat: vi.fn(),
+    addWhiteboardFrame: vi.fn(),
     bundles: {},
     imageAssets: {},
     selection: null,
@@ -82,6 +86,15 @@ describe('DesignPanel & DesignPinTray', () => {
     expect(newBtn).toBeTruthy()
     act(() => newBtn.click())
     expect(design.createWorkspace).toHaveBeenCalledWith({ name: 'Untitled Design' })
+  })
+
+  it('offers a new whiteboard from the empty state and header menu', () => {
+    const design = makeMockDesign()
+    act(() => root.render(<DesignPanel design={design} />))
+    act(() => [...container.querySelectorAll('button')].find((button) => button.textContent === 'New Whiteboard')!.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="New or import design"]')!.click())
+    act(() => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === 'New Whiteboard')!.click())
+    expect(design.addWhiteboardFrame).toHaveBeenCalledTimes(2)
   })
 
   it('names and creates a workspace from the add menu without a native prompt', () => {

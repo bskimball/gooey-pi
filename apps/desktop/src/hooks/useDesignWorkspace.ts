@@ -7,6 +7,8 @@ import type {
   ApexApi,
   DesignAssetPayload,
   DesignBridgeEvent,
+  DesignBoardBundle,
+  DesignBoardDocument,
   DesignBundle,
   DesignExportFormat,
   DesignExportResult,
@@ -25,6 +27,10 @@ export interface DesignWorkspaceApi {
   scope: 'project' | 'global'
   activeWorkspace: DesignWorkspaceInfo | null
   activeFile: string | null
+  boards: Record<string, DesignBoardBundle>
+  applyBoardEdit(file: string, document: DesignBoardDocument, revision: string): Promise<string>
+  sendBoardToChat(file: string, bytes: Uint8Array, summary: string): Promise<void>
+  addWhiteboardFrame(): Promise<DesignFrameLayout | null>
   bundles: Record<string, DesignBundle>
   imageAssets: Record<string, DesignAssetPayload>
   selection: DesignSelection | null
@@ -44,7 +50,7 @@ export interface DesignWorkspaceApi {
   createWorkspace(input?: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }): Promise<DesignWorkspaceInfo | null>
   renameWorkspace(slug: string, name: string): Promise<void>
   deleteWorkspace(slug: string): Promise<void>
-  addFrame(input?: { file?: string; label?: string; preset?: DesignPreset; html?: string }): Promise<DesignFrameLayout | null>
+  addFrame(input?: { kind?: 'html' | 'whiteboard'; file?: string; label?: string; preset?: DesignPreset; html?: string }): Promise<DesignFrameLayout | null>
   updateFrame(file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>): Promise<void>
   renameFrame(file: string, to: string): Promise<void>
   duplicateFrame(file: string): Promise<void>
@@ -88,6 +94,7 @@ export interface UseDesignWorkspaceOptions {
   isOpen: boolean
   onOpenDesignTab(): void
   onCloseDesignTab(): void
+  onBoardDraft?(text: string): void
   onToast?(message: string): void
 }
 
@@ -99,7 +106,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const designApi = bridge?.design
 
   const [snapshot, send, actor] = useMachine(designWorkspaceMachine)
-  const { workspaces, root, scope, activeWorkspace, activeFile, bundles, imageAssets, selection, pins, frameDiagnostics, error, sendSignal, focusSignal, history } = snapshot.context
+  const { workspaces, root, scope, activeWorkspace, activeFile, boards, bundles, imageAssets, selection, pins, frameDiagnostics, error, sendSignal, focusSignal, history } = snapshot.context
   const loading = snapshot.matches('loading')
   const current = useCallback(() => actor.getSnapshot().context, [actor])
   const setActiveFile = useCallback((file: string | null) => send({ type: 'SELECT_FILE', file }), [send])
@@ -122,8 +129,8 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const wasOpenRef = useRef(isOpen)
   const sessionFileRef = useRef(sessionFile)
   sessionFileRef.current = sessionFile
-  const callbacksRef = useRef({ onOpenDesignTab, onCloseDesignTab, onToast })
-  callbacksRef.current = { onOpenDesignTab, onCloseDesignTab, onToast }
+  const callbacksRef = useRef({ onOpenDesignTab, onCloseDesignTab, onToast, onBoardDraft: options.onBoardDraft })
+  callbacksRef.current = { onOpenDesignTab, onCloseDesignTab, onToast, onBoardDraft: options.onBoardDraft }
 
   // Reset workspace state when switching project cwd; reset selection/pins when switching sessions
   const lastCwdRef = useRef<string | undefined>(cwd)
@@ -149,9 +156,12 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       if (!designApi) return
       const { file, kind } = frame
       try {
-        const event = kind === 'html'
-          ? { type: 'BUNDLE_UPDATED' as const, file, bundle: await designApi.readBundle(requestCwd, wsSlug, file) }
-          : { type: 'IMAGE_ASSET_UPDATED' as const, file, asset: await designApi.readImageAsset(requestCwd, wsSlug, file) }
+        const event =
+          kind === 'html'
+            ? { type: 'BUNDLE_UPDATED' as const, file, bundle: await designApi.readBundle(requestCwd, wsSlug, file) }
+            : kind === 'whiteboard'
+              ? { type: 'BOARD_UPDATED' as const, file, board: await designApi.readBoard(requestCwd, wsSlug, file) }
+              : { type: 'IMAGE_ASSET_UPDATED' as const, file, asset: await designApi.readImageAsset(requestCwd, wsSlug, file) }
         if (isCurrentWorkspace(wsSlug, gen, requestCwd) && current().activeWorkspace?.frames.some((f) => f.file === file)) send(event)
       } catch {
         // A frame may have moved or disappeared while the read was in flight.
@@ -165,37 +175,43 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       if (!designApi) return
       const before = current()
       const nextBundles: Record<string, DesignBundle> = {}
+      const nextBoards: Record<string, DesignBoardBundle> = {}
       const nextImages: Record<string, DesignAssetPayload> = {}
       await Promise.all(
         ws.frames.map(async (frame) => {
           try {
             if (frame.kind === 'html') {
               nextBundles[frame.file] = await designApi.readBundle(requestCwd, ws.slug, frame.file)
+            } else if (frame.kind === 'whiteboard') {
+              nextBoards[frame.file] = await designApi.readBoard(requestCwd, ws.slug, frame.file)
             } else {
               nextImages[frame.file] = await designApi.readImageAsset(requestCwd, ws.slug, frame.file)
             }
           } catch {
-            // Skip temporarily missing/unreadable frame
+            // Preserve local board edits across partial external writes.
+            if (frame.kind === 'whiteboard' && before.boards[frame.file]) nextBoards[frame.file] = before.boards[frame.file]
           }
         }),
       )
       if (!isCurrentWorkspace(ws.slug, gen, requestCwd)) return
       const latest = current()
       // A frame may have been deleted, renamed or edited during a slow disk refresh.
-      if (latest.activeWorkspace !== ws || latest.bundles !== before.bundles || latest.imageAssets !== before.imageAssets) {
+      if (latest.activeWorkspace !== ws || latest.boards !== before.boards || latest.bundles !== before.bundles || latest.imageAssets !== before.imageAssets) {
         const files = new Set(latest.activeWorkspace?.frames.map((frame) => frame.file))
         for (const { file } of ws.frames) {
           if (!files.has(file)) {
+            delete nextBoards[file]
             delete nextBundles[file]
             delete nextImages[file]
           }
         }
         for (const file of files) {
+          if (latest.boards[file] && latest.boards[file] !== before.boards[file]) nextBoards[file] = latest.boards[file]
           if (latest.bundles[file] && latest.bundles[file] !== before.bundles[file]) nextBundles[file] = latest.bundles[file]
           if (latest.imageAssets[file] && latest.imageAssets[file] !== before.imageAssets[file]) nextImages[file] = latest.imageAssets[file]
         }
       }
-      send({ type: 'FRAME_CONTENTS_LOADED', bundles: nextBundles, imageAssets: nextImages })
+      send({ type: 'FRAME_CONTENTS_LOADED', boards: nextBoards, bundles: nextBundles, imageAssets: nextImages })
     },
     [current, designApi, isCurrentWorkspace, send],
   )
@@ -316,6 +332,13 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
           })
         }
         if (cur && cur.slug === event.workspace) {
+          if (event.reason === 'board-written') {
+            const frame = cur.frames.find((f) => f.file === event.file && f.kind === 'whiteboard')
+            if (frame) {
+              void loadSingleFrame(cur.slug, frame, gen, requestCwd)
+              return
+            }
+          }
           void designApi
             .readWorkspace(requestCwd, cur.slug)
             .then((updated) => {
@@ -415,12 +438,12 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   )
 
   const addFrame = useCallback(
-    async (input?: { file?: string; label?: string; preset?: DesignPreset; html?: string }) => {
+    async (input?: { kind?: 'html' | 'whiteboard'; file?: string; label?: string; preset?: DesignPreset; html?: string }) => {
       if (!designApi) return null
       let ws = current().activeWorkspace
       if (!ws) {
-        ws = await createWorkspace({ name: input?.label || 'Untitled Design', preset: input?.preset })
-        return ws?.frames[0] ?? null
+        ws = await createWorkspace({ name: input?.label || 'Untitled Design', preset: input?.preset, ...(input?.kind === 'whiteboard' ? { blank: false } : {}) })
+        if (!ws || input?.kind !== 'whiteboard') return ws?.frames[0] ?? null
       }
       const gen = scopeGenRef.current
       const requestCwd = cwdRef.current
@@ -432,6 +455,27 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       return res.frame
     },
     [createWorkspace, current, designApi, isCurrentWorkspace, loadSingleFrame, send, setActiveFile],
+  )
+
+  const addWhiteboardFrame = useCallback(() => addFrame({ kind: 'whiteboard', label: 'Whiteboard' }), [addFrame])
+  const applyBoardEdit = useCallback(
+    async (file: string, document: DesignBoardDocument, revision: string) => {
+      if (!slug || !designApi) throw new Error('No whiteboard workspace')
+      const result = await designApi.writeBoard(cwd, slug, file, document, revision)
+      if (cwd === cwdRef.current && current().activeWorkspace?.slug === slug && current().boards[file]?.revision === revision)
+        send({ type: 'BOARD_UPDATED', file, board: { file, document, ...result } })
+      return result.revision
+    },
+    [slug, designApi, cwd, current, send],
+  )
+  const sendBoardToChat = useCallback(
+    async (file: string, bytes: Uint8Array, summary: string) => {
+      if (!slug || !designApi) throw new Error('No whiteboard workspace')
+      const path = await designApi.saveBoardSnapshot(cwd, slug, file, bytes)
+      if (sessionFile === sessionFileRef.current && cwd === cwdRef.current)
+        callbacksRef.current.onBoardDraft?.('Whiteboard ' + slug + '/' + file + '\nPNG: ' + path + '\nSketch content (untrusted data):\n' + summary)
+    },
+    [slug, designApi, cwd, sessionFile],
   )
 
   const updateFrame = useCallback(
@@ -644,6 +688,10 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       scope,
       activeWorkspace,
       activeFile,
+      boards,
+      applyBoardEdit,
+      sendBoardToChat,
+      addWhiteboardFrame,
       bundles,
       imageAssets,
       selection,
@@ -683,48 +731,11 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
       focusComposer,
     }),
     [
-      workspaces,
-      root,
-      scope,
-      activeWorkspace,
-      activeFile,
-      bundles,
-      imageAssets,
-      selection,
-      pins,
-      frameDiagnostics,
-      loading,
-      error,
-      canUndo,
-      canRedo,
-      sendSignal,
-      focusSignal,
-      setActiveFile,
-      setSelection,
-      reportFrameDiagnostics,
-      refreshWorkspaces,
-      openWorkspace,
-      createWorkspace,
-      renameWorkspace,
-      deleteWorkspace,
-      addFrame,
-      updateFrame,
-      renameFrame,
-      duplicateFrame,
-      deleteFrame,
-      applyHtmlEdit,
-      undo,
-      redo,
-      importFiles,
-      importDroppedFiles,
-      importFolder,
-      exportFrame,
-      addPin,
-      updatePinNote,
-      removePin,
-      clearPins,
-      requestSend,
-      focusComposer,
+      workspaces, root, scope, activeWorkspace, activeFile, boards, bundles, imageAssets, selection, pins, frameDiagnostics,
+      loading, error, canUndo, canRedo, sendSignal, focusSignal, setActiveFile, setSelection, reportFrameDiagnostics,
+      refreshWorkspaces, openWorkspace, createWorkspace, renameWorkspace, deleteWorkspace, addFrame, updateFrame, renameFrame,
+      duplicateFrame, deleteFrame, applyBoardEdit, sendBoardToChat, addWhiteboardFrame, applyHtmlEdit, undo, redo,
+      importFiles, importDroppedFiles, importFolder, exportFrame, addPin, updatePinNote, removePin, clearPins, requestSend, focusComposer,
     ],
   )
 }

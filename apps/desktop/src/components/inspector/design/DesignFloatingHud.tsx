@@ -26,33 +26,36 @@ const modes = [
 interface Props {
   mode: DesignToolMode
   onMode(mode: DesignToolMode): void
+  whiteboard: boolean
   hasActiveFrame: boolean
   pinCount: number
   zoom: number
   canvas: RefObject<DesignCanvasHandle | null>
 }
 
-export function DesignFloatingHud({ mode, onMode, hasActiveFrame, pinCount, zoom, canvas }: Props) {
+export function DesignFloatingHud({ whiteboard, mode, onMode, hasActiveFrame, pinCount, zoom, canvas }: Props) {
   return (
     <>
-      <div role="group" aria-label="Design canvas mode" {...stylex.props(focus.capsule, focus.hud, styles.dock, styles.left)}>
-        {modes.map(([id, label, Icon, title]) => (
-          <ApexButton
-            key={id}
-            compact
-            variant="quiet"
-            label={label}
-            title={title}
-            aria-pressed={mode === id}
-            xstyle={[focus.hudButton, styles.mode, mode === id && styles.active]}
-            icon={<Icon size={12} />}
-            endIcon={id === 'annotate' && pinCount > 0 ? <span {...stylex.props(focus.count)}>{pinCount}</span> : undefined}
-            onClick={() => onMode(id)}
-          >
-            <span {...stylex.props(styles.label)}>{label}</span>
-          </ApexButton>
-        ))}
-      </div>
+      {!whiteboard && (
+        <div role="group" aria-label="Design canvas mode" {...stylex.props(focus.capsule, focus.hud, styles.dock, styles.left)}>
+          {modes.map(([id, label, Icon, title]) => (
+            <ApexButton
+              key={id}
+              compact
+              variant="quiet"
+              label={label}
+              title={title}
+              aria-pressed={mode === id}
+              xstyle={[focus.hudButton, styles.mode, mode === id && styles.active]}
+              icon={<Icon size={12} />}
+              endIcon={id === 'annotate' && pinCount > 0 ? <span {...stylex.props(focus.count)}>{pinCount}</span> : undefined}
+              onClick={() => onMode(id)}
+            >
+              <span {...stylex.props(styles.label)}>{label}</span>
+            </ApexButton>
+          ))}
+        </div>
+      )}
       <div role="group" aria-label="Zoom controls" {...stylex.props(focus.capsule, focus.hud, styles.dock)}>
         <IconButton size="small" label="Zoom out" title="Zoom out (Ctrl/Cmd + -)" disabled={zoom <= DESIGN_MIN_ZOOM} xstyle={styles.zoom} onClick={() => canvas.current?.zoomOut()}>
           <Minus size={12} />
