@@ -25,6 +25,14 @@ export const styles = stylex.create({
     },
     transition: 'border-color 140ms ease-out, box-shadow 140ms ease-out',
   },
+  floating: {
+    minHeight: 98,
+    paddingBlock: 10,
+    paddingInline: 12,
+    backgroundColor: 'color-mix(in srgb, var(--surface-raised) 75%, transparent)',
+    boxShadow: { default: 'none', ':focus-within': '0 0 0 1px color-mix(in srgb, var(--focus) 34%, transparent)' },
+  },
+  compactInput: { minHeight: 46 },
   dragging: { borderColor: 'var(--focus)', boxShadow: '0 0 0 2px color-mix(in srgb, var(--focus) 28%, transparent)' },
   busyEdge: {
     position: 'absolute',

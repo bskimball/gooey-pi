@@ -222,6 +222,7 @@ interface ComposerProps {
 	draftKey?: string;
 	/** Keep this draft independent of the legacy shared crash snapshot. */
 	isolatedDraft?: boolean;
+	floating?: boolean;
 	/** Hide workspace-only mode and checkout controls for non-workspace conversations. */
 	conversationOnly?: boolean;
 	/** Working directory searched by `@` file completion and used to relativize dropped files. */
@@ -327,6 +328,7 @@ export const Composer = memo(function Composer({
 	onClearTerminalSelection = noop,
 	draftKey,
 	isolatedDraft = false,
+	floating = false,
 	conversationOnly = false,
 	fileRoot,
 	projectPath,
@@ -1142,7 +1144,7 @@ export const Composer = memo(function Composer({
 			</AnimatePresence>
 			<div
 				ref={dockRef}
-				className={`composer ${stylex.props(composerMarker, styles.composer, showUtilities && styles.withUtilities, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
+				className={`composer ${stylex.props(composerMarker, styles.composer, floating && styles.floating, showUtilities && styles.withUtilities, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
 				{...imageAttachments.dragHandlers}
 			>
 				<ComposerBusyIndicator busy={busy} admitting={admitting} instant={instant} />
@@ -1321,16 +1323,16 @@ export const Composer = memo(function Composer({
 						</motion.div>
 					) : null}
 				</AnimatePresence>
-				<div {...stylex.props(styles.input)}>
+				<div {...stylex.props(styles.input, floating && styles.compactInput)}>
 					<ComposerTypeaheadOverlay value={value} ghostText={ghostText} mirrorRef={mirrorRef} textareaRef={textareaRef} />
 					<textarea
-						{...stylex.props(styles.inputLayer, styles.textarea)}
+						{...stylex.props(styles.inputLayer, styles.textarea, floating && styles.compactInput)}
 						data-isolated-draft={isolatedDraft || undefined}
 						data-composer-draft-key={draftKey}
 						ref={textareaRef}
 						value={value}
 						disabled={disabled}
-						rows={2}
+						rows={floating ? 1 : 2}
 						onScroll={(event) => {
 							if (mirrorRef.current && mirrorRef.current.scrollTop !== event.currentTarget.scrollTop) {
 								mirrorRef.current.scrollTop = event.currentTarget.scrollTop;
@@ -1484,7 +1486,7 @@ export const Composer = memo(function Composer({
 								event.preventDefault();
 								void submit(intent);
 							}
-							if (event.key === "Escape") {
+							if (event.key === "Escape" && (menu || !floating)) {
 								event.preventDefault();
 								setMenu(null);
 							}

@@ -30,6 +30,7 @@ import type {
 } from "@/types/api";
 import { reconcileSpecialists } from "@/lib/specialist-status";
 import type { AgentSlotRect } from "./AgentBrowserLayer";
+import { focusStyles, type BrowserFocusControls } from "./BrowserFocus";
 import { ArrowSquareOut, ArrowsInSimple, ArrowsOutSimple, SidebarRight } from "./icons";
 import { BrowserPanel } from "./inspector/BrowserPanel";
 import { ChangesPanel } from "./inspector/ChangesPanel";
@@ -132,6 +133,7 @@ export interface InspectorProps extends EditorActions {
 	onShellMotionComplete?(): void;
 	expanded?: boolean;
 	onToggleExpanded?(): void;
+	browserFocus?: BrowserFocusControls;
 	browserActive?: boolean;
 }
 
@@ -273,6 +275,7 @@ const InspectorContent = memo(function InspectorContent({
 	onShellMotionComplete,
 	expanded = false,
 	onToggleExpanded,
+	browserFocus,
 	browserActive = false,
 	platform = "darwin",
 	homeDir,
@@ -513,6 +516,7 @@ const InspectorContent = memo(function InspectorContent({
 			case "browser":
 				return (
 					<BrowserPanel
+						browserFocus={browserDetached ? undefined : browserFocus}
 						visible={browserDetached || (dockedVisible && browserSelected)}
 						sliding={!browserDetached && ((dockedVisible && browserSliding) || (browserSelected && shellSliding))}
 						slideViewport={browserDetached ? null : bodyEl}
@@ -554,7 +558,7 @@ const InspectorContent = memo(function InspectorContent({
 			<InspectorShell visible={dockedVisible} overlay={overlay} onClose={onClose} label="Session inspector" instant={instantShell} onMotionStart={startShellMotion} onMotionComplete={completeShellMotion} viewportRef={setShellViewport}>
 				{resizeHandle}
 				<div
-					className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs]).className ?? ""}`}
+					className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs], browserFocus?.active && focusStyles.hidden).className ?? ""}`}
 				>
 					<InspectorTabStrip
 						openTabs={openTabs}

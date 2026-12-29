@@ -14,6 +14,7 @@ import { MAX_BROWSER_ANNOTATIONS, sanitizeCapturedElement } from "@/lib/browser-
 import { detectRendererPlatform } from "@/lib/platform-shortcuts";
 import { type AgentBrowserTabRecord, BROWSER_PARTITION, type BrowserSourceResult } from "@/types/api";
 import { AgentCursorOverlay, type AgentSlotRect } from "../AgentBrowserLayer";
+import { BrowserFocusToggle, focusStyles, useBrowserFocusKeys, type BrowserFocusControls } from "../BrowserFocus";
 import { InspectorWindowContext } from "../InspectorWindow";
 import { ExtensionStatusIndicator, ExtensionTabCard } from "../ExtensionTabControls";
 import {
@@ -33,6 +34,7 @@ const addressStyles = stylex.create({
 });
 
 interface BrowserPanelProps {
+	browserFocus?: BrowserFocusControls;
 	cwd?: string;
 	navigationRequest?: { id: number; url: string };
 	onNavigationRequestHandled?(id: number): void;
@@ -94,7 +96,7 @@ function agentTabLabel(tab: AgentBrowserTabRecord): string {
 }
 
 export function BrowserPanel({
-	home, cwd, navigationRequest, onNavigationRequestHandled, onOpenExternal, annotations,
+	browserFocus, home, cwd, navigationRequest, onNavigationRequestHandled, onOpenExternal, annotations,
 	agentTabs = [], activeAgentTabId = null, previewSelected = true,
 	onSelectAgentTab, onCloseAgentTab, onShowPreview, onAgentSlotRect, agentSessionKey,
 	onPreviewContext, previewPointerEvent = null, onNavigateAgentTab, extension,
@@ -120,11 +122,9 @@ export function BrowserPanel({
 	const annotationsRef = useRef(annotations);
 	annotationsRef.current = annotations;
 	const lastMarkersRef = useRef("");
-	const activeAgentTab =
-		agentTabs.find((tab) => tab.tabId === activeAgentTabId) ?? null;
+	const activeAgentTab = agentTabs.find(tab => tab.tabId === activeAgentTabId) ?? null;
 	const showAgentTab = !previewSelected && activeAgentTab !== null;
-	const showExtensionTab =
-		showAgentTab && activeAgentTab?.backend === "extension";
+	const showExtensionTab = showAgentTab && activeAgentTab?.backend === "extension";
 	// Keep the guest positioned while the pane slides out after losing visibility.
 	const publishAgentSlot = (visible || sliding) && showAgentTab && !showExtensionTab;
 	const slideRef = useRef({ sliding, slideViewport, shellViewport });
@@ -133,9 +133,7 @@ export function BrowserPanel({
 	const slotRef = useRef<HTMLDivElement | null>(null);
 	const onAgentSlotRectRef = useRef(onAgentSlotRect);
 	onAgentSlotRectRef.current = onAgentSlotRect;
-	const lastAgentSlotRectRef = useRef<AgentSlotRect | null | undefined>(
-		undefined,
-	);
+	const lastAgentSlotRectRef = useRef<AgentSlotRect | null | undefined>(undefined);
 	const onPreviewContextRef = useRef(onPreviewContext);
 	onPreviewContextRef.current = onPreviewContext;
 	const [agentAddress, setAgentAddress] = useState("");
@@ -465,10 +463,17 @@ export function BrowserPanel({
 		return true;
 	};
 
+	const focus = popup ? undefined : browserFocus;
+	useBrowserFocusKeys(focus, !showAgentTab && (picking || Boolean(pendingElement)), () => {
+		if (!showAgentTab && historyOpen) previewActorRef.send({ type: "CLOSE_HISTORY" });
+		else if (!showAgentTab && (picking || pendingElement)) {
+			previewActorRef.send({ type: "DISARM_SELECTION" });
+			sendAnnotation({ type: "CANCEL" });
+		} else focus?.send({ type: "ESCAPE" });
+	});
+	const toggleWidth = focus && <BrowserFocusToggle {...focus} />;
 	const count = annotations.annotations.length;
-	const staleCount = annotations.annotations.filter(
-		(annotation) => annotation.stale,
-	).length;
+	const staleCount = annotations.annotations.filter(annotation => annotation.stale).length;
 
 	return (
 		<div className={`browser-panel ${stylex.props(inspectorStyles.browserPanel).className ?? ""}`}>
@@ -536,7 +541,7 @@ export function BrowserPanel({
 				className={`browser-preview ${showAgentTab ? "browser-preview--hidden" : ""}`}
 				inert={showAgentTab ? true : undefined}
 			>
-				<div className={`browser-toolbar ${stylex.props(inspectorStyles.browserToolbar).className ?? ""}`}>
+				<div className={`browser-toolbar ${stylex.props(inspectorStyles.browserToolbar, focus && focusStyles.toolbar).className ?? ""}`}>
 					<IconButton
 						label="Back"
 						disabled={!canBack}
@@ -562,7 +567,7 @@ export function BrowserPanel({
 						{loading ? <X size={14} /> : <ArrowsClockwise size={14} />}
 					</IconButton>
 					<form
-						className={`address-field ${stylex.props(inspectorStyles.addressField).className ?? ""}`}
+						className={`address-field ${stylex.props(inspectorStyles.addressField, focus && focusStyles.address).className ?? ""}`}
 						onSubmit={(event) => {
 							event.preventDefault();
 							navigate(address);
@@ -606,6 +611,7 @@ export function BrowserPanel({
 					>
 						<ArrowSquareOut size={14} />
 					</IconButton>
+					{!showAgentTab && toggleWidth}
 				</div>
 				{historyOpen ? (
 					<div className={`browser-history ${stylex.props(inspectorStyles.browserHistory).className ?? ""}`}>
@@ -664,11 +670,12 @@ export function BrowserPanel({
 			</div>
 			{activeAgentTab && showExtensionTab && extension ? (
 				<div className={`browser-agent-area browser-agent-area--extension ${stylex.props(inspectorStyles.browserAgentArea, inspectorStyles.browserAgentAreaExtension).className ?? ""}`}>
+					{focus?.active && toggleWidth}
 					<ExtensionTabCard tab={activeAgentTab} extension={extension} />
 				</div>
 			) : showAgentTab && activeAgentTab ? (
 				<div className={`browser-agent-area ${stylex.props(inspectorStyles.browserAgentArea).className ?? ""}`}>
-					<div className={`browser-agent-urlbar ${stylex.props(inspectorStyles.browserAgentUrlbar).className ?? ""}`}>
+					<div className={`browser-agent-urlbar ${stylex.props(inspectorStyles.browserAgentUrlbar, focus && focusStyles.toolbar).className ?? ""}`}>
 						<IconButton
 							label="Back"
 							disabled={!activeAgentTab.canGoBack}
@@ -694,7 +701,7 @@ export function BrowserPanel({
 							<ArrowsClockwise size={14} />
 						</IconButton>
 						<form
-							className={`address-field ${stylex.props(inspectorStyles.addressField).className ?? ""}`}
+							className={`address-field ${stylex.props(inspectorStyles.addressField, focus && focusStyles.address).className ?? ""}`}
 							onSubmit={(event) => {
 								event.preventDefault();
 								agentAddressEditingRef.current = false;
@@ -729,6 +736,7 @@ export function BrowserPanel({
 								Pop out to Browser
 							</ApexButton>
 						) : null}
+						{toggleWidth}
 					</div>
 					<div
 						className={`browser-agent-slot ${stylex.props(inspectorStyles.browserAgentSlot).className ?? ""}`}

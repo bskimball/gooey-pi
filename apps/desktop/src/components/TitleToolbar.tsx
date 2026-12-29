@@ -7,7 +7,7 @@ import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowLeft, GitBranch, SidebarLeft, SidebarRight } from './icons'
 import { MorphInline, useInstantMotion } from './ContentMotion'
-import { IconButton } from './ui'
+import { IconButton, PiMark } from './ui'
 import { ProjectTools, type ProjectToolsProps } from './ProjectTools'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
 import type { HarnessId, WorkspaceView } from '@/types/api'
@@ -16,6 +16,7 @@ import { memo, type ReactNode } from 'react'
 
 const styles = stylex.create({
   toolbar: { containerType: 'inline-size', columnGap: { default: 8, '@media (max-width: 560px)': 2 } },
+  macFullWidth: { paddingInlineStart: 90 },
   macClearance: { paddingInlineStart: 46 },
   identity: { overflow: 'hidden' },
   active: { color: 'var(--apex)', backgroundColor: 'var(--surface-selected)' },
@@ -56,6 +57,7 @@ const viewTitles: Record<Exclude<WorkspaceView, 'session'>, MessageKey> = {
 
 interface TitleToolbarProps extends ProjectToolsProps {
   activeHarness?: HarnessId
+  browserFocused?: boolean
   sidebarOpen?: boolean
   onToggleSidebar?(): void
   sessionControls?: ReactNode
@@ -74,14 +76,14 @@ interface TitleToolbarProps extends ProjectToolsProps {
   onBackToSession?(): void
 }
 
-export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
+export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
   const branch = gitBranch ?? project?.gitBranch
   return (
-    <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, styles.toolbar, platform === 'darwin' && !sidebarOpen && styles.macClearance, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
+    <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, styles.toolbar, platform === 'darwin' && !sidebarOpen && styles.macClearance, platform === 'darwin' && browserFocused && styles.macFullWidth, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
       <span className="ink-bloom" aria-hidden="true" />
-      {onToggleSidebar && (
+      {browserFocused ? <span {...stylex.props(styles.back)}><PiMark size={25} /></span> : onToggleSidebar && (
         <IconButton xstyle={sidebarOpen && styles.active} className={`${stylex.props(baseStyles.noDrag).className} ${sidebarOpen ? 'is-active' : ''}`}
           label={`${sidebarOpen ? 'Hide' : 'Show'} sidebar (${shortcutLabel(platform, ['Primary', 'B'])})`}
           aria-pressed={sidebarOpen} onClick={onToggleSidebar}><SidebarLeft size={18} /></IconButton>
@@ -115,12 +117,12 @@ export const TitleToolbar = memo(function TitleToolbar({ project, sessionTitle, 
         ) : null}
         {branch && view === 'session' ? <Badge icon={<GitBranch size={12} />} label={branch} className="branch-pill" xstyle={[workbenchStyles.branchPill, styles.branchBadge, responsiveStyles.branchPill]} /> : null}
       </div>
-      <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
+      {!browserFocused && <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
         {view === 'session' ? sessionActions : null}
         {sessionControls}
         {view === 'session' && <ProjectTools {...tools} project={project} platform={platform} />}
         {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}
-      </div>
+      </div>}
     </header>
   )
 })

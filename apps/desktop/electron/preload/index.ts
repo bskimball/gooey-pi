@@ -126,6 +126,7 @@ const api: ApexApi = {
 			windowModeListeners.add(callback);
 			return () => { windowModeListeners.delete(callback); };
 		},
+		onBrowserEscape: (callback) => subscribe("app:browser-escape", callback),
 		onOpenSettings: (callback) =>
 			subscribeSignal("app:open-settings", callback),
 		pathForFile: (file) => {

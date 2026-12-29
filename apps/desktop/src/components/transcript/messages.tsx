@@ -486,9 +486,29 @@ function UserWorkflowActions({ messageId }: { messageId: string }) {
   )
 }
 
+function promptText(message: TranscriptMessage) {
+  return message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
+}
+
+const exchangeStyles = stylex.create({
+  prompt: {
+    width: 'fit-content', maxWidth: '88%', marginLeft: 'auto', marginBottom: 12, padding: '8px 12px', borderRadius: 12,
+    backgroundColor: 'var(--surface-selected)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+  },
+})
+
+/** A text-only excerpt keeps tools, rich embeds and attached context in the full transcript. */
+export function RecentExchange({ prompt, reply }: { prompt?: TranscriptMessage; reply: string }) {
+  const question = prompt && promptText(prompt)
+  return <>
+    {question && <div {...stylex.props(exchangeStyles.prompt)}>{question}</div>}
+    <div><InlineText text={reply} /></div>
+  </>
+}
+
 export const UserMessage = memo(function UserMessage({ message, variant = 'thread', turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; variant?: 'thread' | 'chat'; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
   const saveShortcut = useContext(SaveShortcutContext)
-  const copyableText = message.parts.filter((part) => part.type === 'text').map((part) => visibleUserText(part.text)).filter(Boolean).join('\n')
+  const copyableText = promptText(message)
   const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
   const images = message.parts.filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
   const referencedImages = new Set(message.parts.flatMap((part) => part.type === 'text' ? parseAnnotationReferences(splitAnnotationBlock(splitTerminalContextBlock(splitTaskContext(splitEditorContextBlock(splitVsCodeContextBlock(splitSpaceContextBlock(part.text).text).text).text).text).text).block ?? '').flatMap((reference) => reference.imageIndex === undefined ? [] : [reference.imageIndex]) : []))

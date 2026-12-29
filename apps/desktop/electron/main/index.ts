@@ -388,6 +388,11 @@ export function hardenRenderer(
 		contents.on("will-frame-navigate", (event) => {
 			if (!isAllowedBrowserUrl(event.url)) event.preventDefault();
 		});
+		contents.on("before-input-event", (_event, input) => {
+			if (input.type !== "keyDown" || input.key !== "Escape" || input.isAutoRepeat || input.isComposing ||
+				input.control || input.meta || input.alt || input.shift) return;
+			if (!window.isDestroyed()) window.webContents.send("app:browser-escape", { webContentsId: contents.id });
+		});
 		contents.once("destroyed", () => downloads?.cancelOwner(contents.id));
 		// Guests reaching this point passed the will-attach-webview partition and
 		// URL gates above, which makes them eligible for agent control.
