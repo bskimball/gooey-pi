@@ -1402,6 +1402,21 @@ export function registerIpc(
 
 	const unsubscribeWidgetsChanges = services.widgets?.store.onWidgetsChanged(
 		(event) => {
+			const payload =
+				event.kind === "state"
+					? {
+							type: "state-changed" as const,
+							...(event.cwd ? { cwd: event.cwd } : {}),
+							slug: event.slug,
+							source: event.source,
+							stateRevision: event.stateRevision,
+						}
+					: {
+							type: "widgets-changed" as const,
+							...(event.cwd ? { cwd: event.cwd } : {}),
+							...(event.slug ? { slug: event.slug } : {}),
+							reason: event.reason,
+						};
 			for (const [id, contents] of authorized) {
 				if (contents.isDestroyed()) {
 					authorized.delete(id);
@@ -1411,10 +1426,7 @@ export function registerIpc(
 					isTrustedRendererUrl(contents.getURL(), expectedRendererUrl) &&
 					isTrustedRendererUrl(contents.mainFrame.url, expectedRendererUrl)
 				) {
-					contents.send("widgets:event", {
-						type: "widgets-changed",
-						...event,
-					});
+					contents.send("widgets:event", payload);
 				}
 			}
 		},

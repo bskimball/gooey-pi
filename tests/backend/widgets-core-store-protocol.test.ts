@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +17,7 @@ import {
 } from 'apex-core/widgets'
 import { installInteractivePreviews, isAllowedRendererFrameUrl } from '../../apps/desktop/electron/main/interactive-previews'
 import { buildWidgetDocument, WidgetProtocolRegistry, widgetProtocolResponse } from '../../apps/desktop/electron/main/widgets/protocol'
-import { WidgetsStoreService } from '../../apps/desktop/electron/main/widgets/store'
+import { MAX_WIDGET_SCAN_ENTRIES, WidgetsStoreService, type WidgetsStoreChangeEvent } from '../../apps/desktop/electron/main/widgets/store'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -63,6 +63,26 @@ describe('core widgets schemas and bounds', () => {
     })).toBeUndefined()
     expect(decodeWidgetPostMessage({ type: 'apex:widget:unknown', text: 'hi' })).toBeUndefined()
     expect(() => serializeWidgetStateJson({ big: 'x'.repeat(MAX_WIDGET_STATE_BYTES) })).toThrow(/exceeds/)
+  })
+
+  it('rejects non-JSON structured-clone objects (ArrayBuffer, Map, Set, Date, NaN) and returns a clean JSON copy', () => {
+    const input = { nested: { list: [1, 'two', true, null] } }
+    const decoded = decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: input })
+    expect(decoded).toEqual({ type: 'apex:widget:save-state', state: input })
+    if (decoded?.type === 'apex:widget:save-state') {
+      expect(decoded.state).not.toBe(input)
+      expect((decoded.state as { nested: unknown }).nested).not.toBe(input.nested)
+    }
+
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: new ArrayBuffer(8) })).toBeUndefined()
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: { buf: new ArrayBuffer(4) } })).toBeUndefined()
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: new Map([['a', 1]]) })).toBeUndefined()
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: new Set([1, 2]) })).toBeUndefined()
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: new Date() })).toBeUndefined()
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: { bad: Number.NaN } })).toBeUndefined()
+    expect(decodeWidgetPostMessage({ type: 'apex:widget:save-state', state: { bad: Number.POSITIVE_INFINITY } })).toBeUndefined()
+    expect(() => serializeWidgetStateJson(new Map([['k', 'v']]))).toThrow(/plain JSON/)
+    expect(() => serializeWidgetStateJson(new Uint8Array([1, 2, 3]))).toThrow(/plain JSON/)
   })
 })
 
@@ -137,6 +157,64 @@ describe('WidgetsStoreService confinement and persistence', () => {
     const store = new WidgetsStoreService({ globalRoot: makeTempDir('widgets-global-') })
     expect(store.listWidgets(projectDir).widgets).toEqual([])
     expect(store.readWidget(projectDir, 'evil-link')).toBeNull()
+    store.dispose()
+  })
+
+  it('does not treat empty/unrelated directories without index.html as widgets, cannot delete them, and bounds discovery', () => {
+    const projectDir = makeTempDir('widgets-empty-dir-')
+    const store = new WidgetsStoreService({ globalRoot: makeTempDir('widgets-global-') })
+    const widgetsRoot = join(projectDir, '.apex', 'widgets')
+    const unrelatedDir = join(widgetsRoot, 'unrelated-folder')
+    mkdirSync(unrelatedDir, { recursive: true })
+    writeFileSync(join(unrelatedDir, 'notes.txt'), 'keep me')
+
+    // Empty/unrelated dir must not be deleted or accept state writes
+    expect(store.deleteWidget(projectDir, 'unrelated-folder')).toBe(false)
+    expect(existsSync(join(unrelatedDir, 'notes.txt'))).toBe(true)
+    expect(() => store.writeState(projectDir, 'unrelated-folder', { a: 1 })).toThrow(/not found/)
+
+    // Fill to MAX_WIDGETS_PER_SCOPE valid widgets; unrelated-folder must NOT bypass capacity limit
+    for (let i = 0; i < MAX_WIDGETS_PER_SCOPE; i += 1) {
+      store.saveWidget(projectDir, { slug: `cap-${i}`, html: `<p>${i}</p>` })
+    }
+    expect(() => store.saveWidget(projectDir, { slug: 'unrelated-folder', html: '<p>bypass</p>' })).toThrow(/Widget limit reached/)
+
+    // Populate > MAX_WIDGET_SCAN_ENTRIES extra directories externally; listWidgets stays bounded
+    for (let i = 0; i < MAX_WIDGET_SCAN_ENTRIES + 20; i += 1) {
+      mkdirSync(join(widgetsRoot, `junk-${i}`), { recursive: true })
+    }
+    const listing = store.listWidgets(projectDir)
+    expect(listing.widgets.length).toBeLessThanOrEqual(MAX_WIDGETS_PER_SCOPE)
+    store.dispose()
+  })
+
+  it('separates self state-change notifications from widget HTML/manifest changes and cleans up temp files on failed writes', () => {
+    const projectDir = makeTempDir('widgets-events-')
+    const store = new WidgetsStoreService({ globalRoot: makeTempDir('widgets-global-') })
+    const events: WidgetsStoreChangeEvent[] = []
+    store.onWidgetsChanged((event) => events.push(event))
+
+    store.saveWidget(projectDir, { slug: 'counter', html: '<p>v1</p>' })
+    expect(events.at(-1)).toMatchObject({ kind: 'widget', slug: 'counter', reason: 'widget-created' })
+
+    events.length = 0
+    const res = store.writeState(projectDir, 'counter', { n: 1 }, { source: 'self' })
+    expect(res.stateRevision).toBeTruthy()
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      kind: 'state',
+      slug: 'counter',
+      reason: 'state-updated',
+      source: 'self',
+      stateRevision: res.stateRevision,
+    })
+
+    // Simulate rename collision by replacing state.json with a directory; temp file must be cleaned up
+    const widgetDir = join(projectDir, '.apex', 'widgets', 'counter')
+    rmSync(join(widgetDir, 'state.json'), { force: true })
+    mkdirSync(join(widgetDir, 'state.json'))
+    expect(() => store.writeState(projectDir, 'counter', { n: 2 })).toThrow(/Refusing to overwrite/)
+    expect(readdirSync(widgetDir).some((name) => name.includes('.apex-'))).toBe(false)
     store.dispose()
   })
 })

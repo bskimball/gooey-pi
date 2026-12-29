@@ -1794,7 +1794,7 @@ export interface ApexApi {
     save(cwd: string | undefined, input: SaveWidgetInput): Promise<WidgetBundle>
     delete(cwd: string | undefined, slug: string): Promise<boolean>
     readState(cwd: string | undefined, slug: string): Promise<unknown>
-    writeState(cwd: string | undefined, slug: string, state: unknown): Promise<{ bytes: number; updatedAt: number }>
+    writeState(cwd: string | undefined, slug: string, state: unknown): Promise<{ bytes: number; updatedAt: number; stateRevision?: string }>
     watch(cwd: string | undefined, active: boolean): Promise<void>
     reportState(sessionFile: string | undefined, state: WidgetState): Promise<void>
     onEvent(callback: (event: WidgetBridgeEvent) => void): () => void

@@ -95,6 +95,59 @@ describe('WidgetsBridge actions and session isolation', () => {
       store.dispose()
     }
   })
+
+  it('fails closed on unbound open/close and rejects invalid initial state before mutating disk', async () => {
+    const projectDir = makeTempDir('widgets-bridge-failclosed-')
+    const store = new WidgetsStoreService({ globalRoot: makeTempDir('widgets-bridge-global-') })
+    const events: WidgetBridgeEvent[] = []
+    const bridge = new WidgetsBridge({
+      store,
+      emitEvent: (event) => events.push(event),
+    })
+
+    try {
+      // Save an existing widget first
+      store.saveWidget(projectDir, { slug: 'existing', title: 'Original', html: '<p>original</p>' })
+
+      // Unbound open/close must reject without emitting any UI event
+      await expect(bridge.execute({ cwd: projectDir }, { action: 'open', slug: 'existing' }))
+        .rejects.toThrow(/session is not bound/i)
+      await expect(bridge.execute({ cwd: projectDir }, { action: 'close' }))
+        .rejects.toThrow(/session is not bound/i)
+      expect(events).toEqual([])
+
+      // Oversized initial state on save must NOT overwrite existing widget HTML/manifest
+      await expect(bridge.execute(
+        { cwd: projectDir, sessionFile: '/sessions/a.jsonl' },
+        {
+          action: 'save',
+          slug: 'existing',
+          title: 'Corrupted',
+          html: '<p>mutated</p>',
+          state: { huge: 'x'.repeat(300 * 1024) },
+        },
+      )).rejects.toThrow(/exceeds/)
+
+      const unchanged = store.readWidget(projectDir, 'existing')
+      expect(unchanged?.html).toBe('<p>original</p>')
+      expect(unchanged?.widget.title).toBe('Original')
+
+      // Non-JSON initial state on a new widget must NOT create index.html on disk
+      await expect(bridge.execute(
+        { cwd: projectDir, sessionFile: '/sessions/a.jsonl' },
+        {
+          action: 'save',
+          slug: 'never-created',
+          title: 'Bad',
+          html: '<p>should not write</p>',
+          state: new Map([['bad', 1]]),
+        },
+      )).rejects.toThrow(/plain JSON/)
+      expect(store.readWidget(projectDir, 'never-created')).toBeNull()
+    } finally {
+      store.dispose()
+    }
+  })
 })
 
 describe('Native MCP bridge widget tools', () => {
@@ -189,6 +242,39 @@ describe('Native MCP bridge widget tools', () => {
       })
       expect(closeRes.result?.isError).toBe(false)
       expect(events.some((e) => e.type === 'close')).toBe(true)
+
+      // Unbound tenant (no threadFile) must fail closed on apex_widget_open / apex_widget_close
+      const unboundTenant = mcp.registerTenant({
+        cwd: projectDir,
+        engine: 'codex-app-server',
+      })
+      const postUnbound = async (body: unknown) => {
+        const res = await fetch(unboundTenant.url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${unboundTenant.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        })
+        return (await res.json()) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } }
+      }
+      const eventsBefore = events.length
+      const unboundOpen = await postUnbound({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: { name: 'apex_widget_open', arguments: { slug: 'checklist' } },
+      })
+      const unboundClose = await postUnbound({
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: { name: 'apex_widget_close', arguments: {} },
+      })
+      expect(unboundOpen.result?.isError).toBe(true)
+      expect(unboundClose.result?.isError).toBe(true)
+      expect(events.length).toBe(eventsBefore)
     } finally {
       await mcp.close()
       store.dispose()

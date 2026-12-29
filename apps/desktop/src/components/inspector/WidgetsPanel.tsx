@@ -2,8 +2,9 @@ import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import * as stylex from '@stylexjs/stylex'
 import { decodeWidgetPostMessage } from 'apex-core/widgets'
-import { memo, useEffect, useRef } from 'react'
+import { memo, useContext, useEffect, useRef } from 'react'
 import type { WidgetWorkspaceApi } from '@/hooks/useWidgetWorkspace'
+import { InspectorWindowContext } from '../InspectorWindow'
 import { ArrowClockwise, ArrowCounterClockwise, Cube, Trash } from '../icons'
 import { EmptyState, IconButton, SelectControl } from '../ui'
 import { styles } from './widgetsPanel.stylex'
@@ -25,32 +26,48 @@ export const WidgetsPanel = memo(function WidgetsPanel({
   widgets,
   onWidgetFeedback,
 }: WidgetsPanelProps) {
+  const { popup } = useContext(InspectorWindowContext)
+  const ownerWindow = popup && !popup.closed ? popup : window
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
-  const rateTimestampsRef = useRef<number[]>([])
+  const rateTimestampsByKeyRef = useRef<Map<string, number[]>>(new Map())
   const feedbackRef = useRef(onWidgetFeedback)
   feedbackRef.current = onWidgetFeedback
+  const saveWidgetStateRef = useRef(widgets.saveWidgetState)
+  saveWidgetStateRef.current = widgets.saveWidgetState
 
   const activeBundle = widgets.activeBundle
   const activeSlug = activeBundle?.widget.slug ?? widgets.activeSlug
+  const activeScope = activeBundle?.widget.scope
+  const activeCwd = activeScope === 'project' ? widgets.activeCwd : undefined
+  const activeFrameKey = activeBundle
+    ? `${activeBundle.widget.slug}:${widgets.frameRevision}:${activeBundle.frameUrl ?? activeBundle.revision}`
+    : null
   const mountFrame = widgets.shouldMountFrame && activeBundle !== null
 
   useEffect(() => {
-    if (!mountFrame || !activeBundle) return
-    rateTimestampsRef.current = []
-    const slug = activeBundle.widget.slug
+    if (!mountFrame || !activeFrameKey || !activeSlug || !activeScope) return
+    const capturedSlug = activeSlug
+    const capturedScope = activeScope
+    const capturedCwd = activeCwd
+    const bucketKey = activeFrameKey
 
     const handleMessage = (event: MessageEvent<unknown>) => {
       const frameWindow = iframeRef.current?.contentWindow
       if (!frameWindow || event.source !== frameWindow) return
 
       const now = Date.now()
-      const recent = rateTimestampsRef.current.filter((ts) => now - ts < MESSAGE_RATE_WINDOW_MS)
+      const existing = rateTimestampsByKeyRef.current.get(bucketKey) ?? []
+      const recent = existing.filter((ts) => now - ts < MESSAGE_RATE_WINDOW_MS)
       if (recent.length >= MESSAGE_RATE_MAX) {
-        rateTimestampsRef.current = recent
+        rateTimestampsByKeyRef.current.set(bucketKey, recent)
         return
       }
       recent.push(now)
-      rateTimestampsRef.current = recent
+      if (rateTimestampsByKeyRef.current.size > 32 && !rateTimestampsByKeyRef.current.has(bucketKey)) {
+        const oldestKey = rateTimestampsByKeyRef.current.keys().next().value
+        if (oldestKey !== undefined) rateTimestampsByKeyRef.current.delete(oldestKey)
+      }
+      rateTimestampsByKeyRef.current.set(bucketKey, recent)
 
       const parsed = decodeWidgetPostMessage(event.data)
       if (!parsed) return
@@ -59,14 +76,17 @@ export const WidgetsPanel = memo(function WidgetsPanel({
         feedbackRef.current?.(parsed.text)
         return
       }
-      widgets.saveWidgetState(slug, parsed.state)
+      saveWidgetStateRef.current(capturedSlug, parsed.state, {
+        cwd: capturedCwd,
+        scope: capturedScope,
+      })
     }
 
-    window.addEventListener('message', handleMessage)
+    ownerWindow.addEventListener('message', handleMessage)
     return () => {
-      window.removeEventListener('message', handleMessage)
+      ownerWindow.removeEventListener('message', handleMessage)
     }
-  }, [activeBundle, mountFrame, widgets])
+  }, [activeCwd, activeFrameKey, activeScope, activeSlug, mountFrame, ownerWindow])
 
   return (
     <div {...stylex.props(styles.root)}>
@@ -143,10 +163,10 @@ export const WidgetsPanel = memo(function WidgetsPanel({
       ) : null}
 
       <div {...stylex.props(styles.stage)}>
-        {mountFrame && activeBundle ? (
+        {mountFrame && activeBundle && activeFrameKey ? (
           <iframe
             ref={iframeRef}
-            key={`${activeBundle.widget.slug}:${widgets.frameRevision}:${activeBundle.frameUrl ?? activeBundle.revision}`}
+            key={activeFrameKey}
             title={activeBundle.widget.title}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"

@@ -23,6 +23,7 @@ interface Context extends Input {
   draft: string
   draftRevision: string | null
   userEdited: boolean
+  pinError: string | null
 }
 
 function readDraft(key: string | null): Draft | null {
@@ -80,6 +81,7 @@ export const htmlFenceMachine = setup({
       draft: saved?.text ?? '',
       draftRevision: saved?.revision ?? null,
       userEdited: Boolean(saved?.text),
+      pinError: null,
     }
   },
   states: {
@@ -128,7 +130,7 @@ export const htmlFenceMachine = setup({
     pin: {
       initial: 'idle',
       states: {
-        idle: { on: { PIN: 'pinning' } },
+        idle: { on: { PIN: { target: 'pinning', actions: assign({ pinError: null }) } } },
         pinning: {
           invoke: {
             src: 'pin',
@@ -136,12 +138,22 @@ export const htmlFenceMachine = setup({
               if (event.type !== 'PIN') throw new Error('Missing pin payload')
               return { pin: event.pin, title: event.title, html: event.html }
             },
-            onDone: 'pinned',
-            onError: 'failed',
+            onDone: { target: 'pinned', actions: assign({ pinError: null }) },
+            onError: {
+              target: 'failed',
+              actions: assign({
+                pinError: ({ event }) => {
+                  const err = event.error
+                  return err instanceof Error && err.message.trim()
+                    ? err.message.trim()
+                    : 'Could not pin widget. Try again.'
+                },
+              }),
+            },
           },
         },
-        pinned: { on: { PIN: 'pinning' } },
-        failed: { on: { PIN: 'pinning' } },
+        pinned: { on: { PIN: { target: 'pinning', actions: assign({ pinError: null }) } } },
+        failed: { on: { PIN: { target: 'pinning', actions: assign({ pinError: null }) } } },
       },
     },
   },

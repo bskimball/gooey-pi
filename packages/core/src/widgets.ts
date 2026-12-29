@@ -9,6 +9,7 @@ export const WIDGET_POLICY =
 
 export const MAX_WIDGET_HTML_BYTES = 200_000
 export const MAX_WIDGET_STATE_BYTES = 256 * 1024
+export const MAX_WIDGET_STATE_DEPTH = 64
 export const MAX_WIDGETS_PER_SCOPE = 50
 export const MAX_WIDGET_TITLE_CHARS = 120
 export const MAX_WIDGET_DESCRIPTION_CHARS = 500
@@ -73,6 +74,7 @@ export const WidgetBundleSchema = Schema.Struct({
   state: Schema.Unknown,
   mtimeMs: Schema.Finite,
   revision: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  stateRevision: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
   frameUrl: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(512))),
 })
 export type WidgetBundle = typeof WidgetBundleSchema.Type
@@ -106,6 +108,8 @@ export const WidgetBridgeEventSchema = Schema.Union([
     type: Schema.Literal('state-changed'),
     cwd: Schema.optional(Schema.String),
     slug: WidgetSlugSchema,
+    source: Schema.optional(Schema.Literals(['self', 'external'])),
+    stateRevision: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
   }),
 ])
 export type WidgetBridgeEvent = typeof WidgetBridgeEventSchema.Type
@@ -185,21 +189,72 @@ export function decodeWidgetState(raw: unknown): WidgetState | undefined {
   return result._tag === 'Some' ? result.value : undefined
 }
 
-export function serializeWidgetStateJson(state: unknown): { json: string; bytes: number } {
+function assertJsonOnlyValue(value: unknown, seen = new Set<object>(), depth = 0): void {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError('Widget state must contain only finite JSON numbers')
+    }
+    return
+  }
+  if (typeof value !== 'object') {
+    throw new TypeError('Widget state must contain only plain JSON values')
+  }
+  if (depth > MAX_WIDGET_STATE_DEPTH) {
+    throw new TypeError(`Widget state exceeds maximum nesting depth of ${MAX_WIDGET_STATE_DEPTH}`)
+  }
+  if (seen.has(value)) {
+    throw new TypeError('Widget state must be JSON-serializable')
+  }
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      throw new TypeError('Widget state must contain only plain JSON values')
+    }
+    seen.add(value)
+    for (let i = 0; i < value.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, i)) {
+        throw new TypeError('Widget state must contain only plain JSON values')
+      }
+      assertJsonOnlyValue(value[i], seen, depth + 1)
+    }
+    seen.delete(value)
+    return
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    throw new TypeError('Widget state must contain only plain JSON values')
+  }
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    throw new TypeError('Widget state must contain only plain JSON values')
+  }
+  seen.add(value)
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    const desc = Object.getOwnPropertyDescriptor(record, key)
+    if (!desc || desc.get || desc.set) {
+      throw new TypeError('Widget state must contain only plain JSON values')
+    }
+    assertJsonOnlyValue(desc.value, seen, depth + 1)
+  }
+  seen.delete(value)
+}
+
+export function serializeWidgetStateJson(state: unknown): { json: string; bytes: number; value: unknown } {
+  assertJsonOnlyValue(state)
   let json: string
   try {
     const encoded = JSON.stringify(state)
     if (encoded === undefined) throw new TypeError('Widget state must be JSON-serializable')
     json = encoded
   } catch (error) {
-    if (error instanceof TypeError && error.message === 'Widget state must be JSON-serializable') throw error
+    if (error instanceof TypeError && error.message.startsWith('Widget state')) throw error
     throw new TypeError('Widget state must be JSON-serializable')
   }
   const bytes = utf8ByteLength(json)
   if (bytes > MAX_WIDGET_STATE_BYTES) {
     throw new TypeError(`Widget state exceeds ${MAX_WIDGET_STATE_BYTES} byte limit`)
   }
-  return { json, bytes }
+  return { json, bytes, value: JSON.parse(json) as unknown }
 }
 
 export function decodeWidgetPostMessage(raw: unknown): WidgetPostMessage | undefined {
@@ -207,7 +262,8 @@ export function decodeWidgetPostMessage(raw: unknown): WidgetPostMessage | undef
   if (result._tag === 'None') return undefined
   if (result.value.type === 'apex:widget:save-state') {
     try {
-      serializeWidgetStateJson(result.value.state)
+      const { value } = serializeWidgetStateJson(result.value.state)
+      return { type: 'apex:widget:save-state', state: value }
     } catch {
       return undefined
     }

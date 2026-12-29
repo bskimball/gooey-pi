@@ -7,6 +7,7 @@ export interface WidgetWorkspaceContext {
   scope: WidgetScope
   activeSlug: string | null
   activeBundle: WidgetBundle | null
+  activeCwd: string | undefined
   isVisible: boolean
   frameRevision: number
   error: string | null
@@ -17,10 +18,11 @@ export type WidgetWorkspaceEvent =
   | { type: 'LOAD_STARTED' }
   | { type: 'WIDGETS_LOADED'; list: WidgetListing }
   | { type: 'SELECT_WIDGET'; slug: string | null }
-  | { type: 'WIDGET_LOADED'; bundle: WidgetBundle }
-  | { type: 'WIDGET_SAVED'; bundle: WidgetBundle }
+  | { type: 'WIDGET_LOADED'; bundle: WidgetBundle; cwd?: string; forceReload?: boolean }
+  | { type: 'WIDGET_SAVED'; bundle: WidgetBundle; cwd?: string }
   | { type: 'WIDGET_DELETED'; slug: string }
-  | { type: 'STATE_UPDATED'; slug: string; state: unknown; hasState: boolean }
+  | { type: 'STATE_UPDATED'; slug: string; state?: unknown; hasState: boolean; stateRevision?: string; updateState?: boolean }
+  | { type: 'STATE_SAVE_FAILED'; error: string }
   | { type: 'REFRESH_FRAME' }
   | { type: 'LOAD_FAILED'; error: string }
   | { type: 'RESET' }
@@ -32,6 +34,7 @@ function initialContext(): WidgetWorkspaceContext {
     scope: 'global',
     activeSlug: null,
     activeBundle: null,
+    activeCwd: undefined,
     isVisible: false,
     frameRevision: 0,
     error: null,
@@ -85,31 +88,54 @@ export const widgetWorkspaceMachine = setup({
               widgets: list.widgets,
               activeSlug: nextSlug,
               activeBundle: keepBundle ? context.activeBundle : null,
+              activeCwd: keepBundle ? context.activeCwd : undefined,
               error: null,
             }
           }),
         },
         SELECT_WIDGET: {
-          actions: assign(({ context, event }) => ({
-            activeSlug: event.slug,
-            activeBundle: event.slug && context.activeBundle?.widget.slug === event.slug ? context.activeBundle : null,
-            error: null,
-          })),
+          actions: assign(({ context, event }) => {
+            const keepBundle = Boolean(event.slug && context.activeBundle?.widget.slug === event.slug)
+            return {
+              activeSlug: event.slug,
+              activeBundle: keepBundle ? context.activeBundle : null,
+              activeCwd: keepBundle ? context.activeCwd : undefined,
+              error: null,
+            }
+          }),
         },
         WIDGET_LOADED: {
           target: '.ready',
-          actions: assign(({ context, event: { bundle } }) => ({
-            activeSlug: bundle.widget.slug,
-            activeBundle: bundle,
-            widgets: upsertWidgetRecord(context.widgets, bundle.widget),
-            error: null,
-          })),
+          actions: assign(({ context, event: { bundle, cwd, forceReload } }) => {
+            const nextCwd = bundle.widget.scope === 'project' ? cwd : undefined
+            const prev = context.activeBundle
+            const sameWidget =
+              prev !== null &&
+              prev.widget.slug === bundle.widget.slug &&
+              context.activeCwd === nextCwd
+            const unchangedContent =
+              sameWidget &&
+              !forceReload &&
+              prev.revision === bundle.revision &&
+              (prev.stateRevision ?? '') === (bundle.stateRevision ?? '')
+            const nextBundle: WidgetBundle = unchangedContent && prev.frameUrl
+              ? { ...bundle, frameUrl: prev.frameUrl }
+              : bundle
+            return {
+              activeSlug: nextBundle.widget.slug,
+              activeBundle: nextBundle,
+              activeCwd: nextCwd,
+              widgets: upsertWidgetRecord(context.widgets, nextBundle.widget),
+              error: null,
+            }
+          }),
         },
         WIDGET_SAVED: {
           target: '.ready',
-          actions: assign(({ context, event: { bundle } }) => ({
+          actions: assign(({ context, event: { bundle, cwd } }) => ({
             activeSlug: bundle.widget.slug,
             activeBundle: bundle,
+            activeCwd: bundle.widget.scope === 'project' ? cwd : undefined,
             widgets: upsertWidgetRecord(context.widgets, bundle.widget),
             frameRevision: context.frameRevision + 1,
             error: null,
@@ -124,6 +150,7 @@ export const widgetWorkspaceMachine = setup({
               widgets: remaining,
               activeSlug: wasActive ? (remaining[0]?.slug ?? null) : context.activeSlug,
               activeBundle: wasActive ? null : context.activeBundle,
+              activeCwd: wasActive ? undefined : context.activeCwd,
               error: null,
             }
           }),
@@ -134,11 +161,16 @@ export const widgetWorkspaceMachine = setup({
             activeBundle: context.activeBundle && context.activeBundle.widget.slug === event.slug
               ? {
                   ...context.activeBundle,
-                  state: event.state,
+                  ...(event.updateState === false ? {} : { state: event.state }),
+                  ...(event.stateRevision !== undefined ? { stateRevision: event.stateRevision } : {}),
                   widget: { ...context.activeBundle.widget, hasState: event.hasState },
                 }
               : context.activeBundle,
+            ...(event.updateState === false ? {} : { error: null }),
           })),
+        },
+        STATE_SAVE_FAILED: {
+          actions: assign(({ event }) => ({ error: event.error })),
         },
         REFRESH_FRAME: {
           actions: assign(({ context }) => ({ frameRevision: context.frameRevision + 1 })),

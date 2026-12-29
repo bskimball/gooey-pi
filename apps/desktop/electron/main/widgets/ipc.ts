@@ -89,7 +89,7 @@ export function registerWidgetsIpc(deps: WidgetsIpcDeps): void {
 
   handle('widgets:write-state', async (_event, rawCwd, rawSlug, rawState) => {
     const cwd = await resolveAuthorizedCwd(rawCwd)
-    return store.writeState(cwd, requireSlug(rawSlug), rawState)
+    return store.writeState(cwd, requireSlug(rawSlug), rawState, { source: 'self' })
   })
 
   handle('widgets:watch', async (_event, rawCwd, rawActive) => {

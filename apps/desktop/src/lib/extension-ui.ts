@@ -159,11 +159,16 @@ export function parseExtensionWidgetRequest(raw: Record<string, unknown>): Exten
   if (widgetLines === null || (widgetLines === undefined && (text === undefined || text === null))) {
     return { key, lines: null, placement }
   }
-  const rawLines = Array.isArray(widgetLines)
-    ? widgetLines.slice(0, MAX_EXTENSION_WIDGET_LINES)
-    : typeof text === 'string'
-      ? text.split(/\r?\n/).slice(0, MAX_EXTENSION_WIDGET_LINES)
-      : []
+  const rawLines: string[] = []
+  if (Array.isArray(widgetLines)) {
+    for (const entry of widgetLines) {
+      const remaining = MAX_EXTENSION_WIDGET_LINES - rawLines.length
+      if (remaining <= 0) break
+      rawLines.push(...entry.split(/\r?\n/, remaining))
+    }
+  } else if (typeof text === 'string') {
+    rawLines.push(...text.split(/\r?\n/, MAX_EXTENSION_WIDGET_LINES))
+  }
   if (!rawLines.length) return { key, lines: null, placement }
 
   const lines: string[] = []

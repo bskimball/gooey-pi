@@ -6,6 +6,7 @@ import {
   MAX_WIDGET_DESCRIPTION_CHARS,
   MAX_WIDGET_HTML_BYTES,
   MAX_WIDGET_TITLE_CHARS,
+  serializeWidgetStateJson,
   utf8ByteLength,
   type WidgetBridgeEvent,
   type WidgetState,
@@ -116,10 +117,11 @@ export class WidgetsBridge extends CapabilityBridge {
     }
     const params = decoded.value
     const { store, emitEvent } = this.options
+    const boundSession = typeof sessionFile === 'string' && sessionFile.trim() ? sessionFile.trim() : undefined
 
     if (params.action === 'list') {
       const listing = store.listWidgets(cwd)
-      const state = this.stateFor(sessionFile)
+      const state = this.stateFor(boundSession)
       return {
         text: formatWidgetsStatus(state, listing),
         ...listing,
@@ -127,7 +129,7 @@ export class WidgetsBridge extends CapabilityBridge {
     }
 
     if (params.action === 'status') {
-      const state = this.stateFor(sessionFile)
+      const state = this.stateFor(boundSession)
       const listing = store.listWidgets(cwd)
       const activeState = state.activeSlug ? store.readState(cwd, state.activeSlug) : null
       return {
@@ -145,24 +147,42 @@ export class WidgetsBridge extends CapabilityBridge {
       if (utf8ByteLength(params.html) > MAX_WIDGET_HTML_BYTES) {
         throw new TypeError(`Widget HTML exceeds ${MAX_WIDGET_HTML_BYTES} byte limit`)
       }
+      // Validate optional initial state BEFORE mutating disk so invalid/oversized
+      // state never partially commits HTML or manifest files.
+      let validatedState: unknown
+      let hasInitialState = false
+      if (params.state !== undefined) {
+        if (params.state === null) {
+          validatedState = null
+          hasInitialState = true
+        } else {
+          validatedState = serializeWidgetStateJson(params.state).value
+          hasInitialState = true
+        }
+      }
       const bundle = store.saveWidget(cwd, {
         slug: params.slug,
         title: params.title,
         description: params.description,
         html: params.html,
       })
-      if (params.state !== undefined) {
-        store.writeState(cwd, bundle.widget.slug, params.state)
+      let savedWidget = bundle.widget
+      if (hasInitialState) {
+        store.writeState(cwd, bundle.widget.slug, validatedState, { source: 'external', silent: true })
+        savedWidget = { ...savedWidget, hasState: validatedState !== null }
       }
       return {
-        text: `Saved widget "${bundle.widget.slug}" ("${bundle.widget.title}") at ${bundle.widget.path}`,
-        widget: bundle.widget,
+        text: `Saved widget "${savedWidget.slug}" ("${savedWidget.title}") at ${savedWidget.path}`,
+        widget: savedWidget,
       }
     }
 
     if (params.action === 'open') {
+      if (!boundSession) {
+        throw new Error('Widget session is not bound yet.')
+      }
       const listing = store.listWidgets(cwd)
-      const state = this.stateFor(sessionFile)
+      const state = this.stateFor(boundSession)
       const requestedSlug = params.slug?.trim()
       let slug: string | undefined
       if (requestedSlug) {
@@ -177,7 +197,7 @@ export class WidgetsBridge extends CapabilityBridge {
       emitEvent({
         type: 'open',
         ...(cwd ? { cwd } : {}),
-        ...(sessionFile ? { sessionFile } : {}),
+        sessionFile: boundSession,
         ...(slug ? { slug } : {}),
       })
       const nextState: WidgetState = {
@@ -186,7 +206,7 @@ export class WidgetsBridge extends CapabilityBridge {
         scope: listing.scope,
         updatedAt: Date.now(),
       }
-      this.reportState(sessionFile, nextState)
+      this.reportState(boundSession, nextState)
       return {
         text: slug ? `Opened widget "${slug}" in Widgets panel.` : 'Opened Widgets panel.',
         state: nextState,
@@ -194,16 +214,18 @@ export class WidgetsBridge extends CapabilityBridge {
     }
 
     if (params.action === 'set_state') {
-      const state = this.stateFor(sessionFile)
+      const state = this.stateFor(boundSession)
       const rawSlug = params.slug?.trim() || state.activeSlug
       if (!rawSlug) throw new TypeError('slug is required when no widget is active')
       const slug = cleanWidgetSlug(rawSlug)
       if (!slug) throw new TypeError(`Invalid widget slug: "${rawSlug}"`)
-      const result = store.writeState(cwd, slug, params.state ?? null)
+      const result = store.writeState(cwd, slug, params.state ?? null, { source: 'external', silent: true })
       emitEvent({
         type: 'state-changed',
         ...(cwd ? { cwd } : {}),
         slug,
+        source: 'external',
+        stateRevision: result.stateRevision,
       })
       return {
         text: result.bytes === 0
@@ -221,9 +243,9 @@ export class WidgetsBridge extends CapabilityBridge {
       if (!slug) throw new TypeError(`Invalid widget slug: "${rawSlug}"`)
       const deleted = store.deleteWidget(cwd, slug)
       if (!deleted) throw new Error(`Widget "${slug}" not found`)
-      const cur = this.stateFor(sessionFile)
+      const cur = this.stateFor(boundSession)
       if (cur.activeSlug === slug) {
-        this.reportState(sessionFile, { open: cur.open, scope: cur.scope, updatedAt: Date.now() })
+        this.reportState(boundSession, { open: cur.open, scope: cur.scope, updatedAt: Date.now() })
       }
       return {
         text: `Deleted widget "${slug}".`,
@@ -233,12 +255,15 @@ export class WidgetsBridge extends CapabilityBridge {
     }
 
     // action === 'close'
+    if (!boundSession) {
+      throw new Error('Widget session is not bound yet.')
+    }
     emitEvent({
       type: 'close',
-      ...(sessionFile ? { sessionFile } : {}),
+      sessionFile: boundSession,
     })
-    const cur = this.stateFor(sessionFile)
-    this.reportState(sessionFile, { ...cur, open: false, updatedAt: Date.now() })
+    const cur = this.stateFor(boundSession)
+    this.reportState(boundSession, { ...cur, open: false, updatedAt: Date.now() })
     return { text: 'Closed Widgets panel.' }
   }
 }

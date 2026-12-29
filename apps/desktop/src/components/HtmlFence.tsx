@@ -16,6 +16,7 @@ const PREVIEW_POLICY = `<meta http-equiv="Content-Security-Policy" content="defa
 
 const cardStyles = stylex.create({
   controls: { display: 'flex', gap: 8, padding: 8, flexWrap: 'wrap' },
+  pinError: { paddingTop: 0, paddingRight: 8, paddingBottom: 8, paddingLeft: 8 },
   feedback: { display: 'flex', flexDirection: 'column', gap: 8, padding: 8 },
   textarea: { display: 'block', width: '100%', minHeight: 64, boxSizing: 'border-box', color: 'inherit', backgroundColor: 'transparent', border: '1px solid var(--border)', borderRadius: 6, padding: 8, resize: 'vertical' },
   submit: { alignSelf: 'flex-start' },
@@ -67,7 +68,7 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
   const desktopPreview = typeof window !== 'undefined' && Boolean(window.apex)
   const draftKey = chat ? `interactive-html-feedback:${JSON.stringify([chat.sessionKey, source])}` : null
   const [state, send] = useMachine(htmlFenceMachine, { input: { draftKey } })
-  const { showSource, expanded, revision, enlarged, frameLoaded, draft } = state.context
+  const { showSource, expanded, revision, enlarged, frameLoaded, draft, pinError } = state.context
   const status = state.value.feedback
   const pinStatus = state.value.pin
   const frameRef = useRef<HTMLIFrameElement>(null)
@@ -113,6 +114,11 @@ function HtmlFenceCard({ source, xstyle, sourceXstyle, chat }: Props & { chat: I
         </ApexButton>
       ) : null}
     </div>
+    {pinStatus === 'failed' ? (
+      <div {...stylex.props(cardStyles.pinError)}>
+        <Banner status="error" role="alert" title={pinError ?? 'Could not pin widget. Try again.'} />
+      </div>
+    ) : null}
     {frameVisible ? <div {...stylex.props(cardStyles.frameShell, enlarged && cardStyles.enlarged)}><iframe
       ref={frameRef}
       key={revision}

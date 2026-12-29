@@ -391,12 +391,13 @@ function desktopTools({ git, editor, browser, design, widgets, terminals, deskto
     if (call) {
       const widgetSession = () => (isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined)
       const widgetAction = (action: string) => (args: Record<string, unknown>) => call({ cwd, sessionFile: widgetSession() }, { action, ...args })
+      const widgetSessionAction = (action: string) => (args: Record<string, unknown>) => call({ cwd, sessionFile: sessionKey() }, { action, ...args })
       tools.push(tool('apex_widget_status', 'Inspect the Widgets panel state, active widget slug, and persisted widget state.', noArgs, widgetAction('status'), READ_ONLY))
       tools.push(tool('apex_widget_save', 'Create or update a persistent offline HTML widget (<= 200 KB) with optional initial JSON state.', widgetSaveArgs, widgetAction('save'), SAFE_ACTION))
       tools.push(tool('apex_widget_set_state', 'Persist or clear JSON state (<= 256 KB) for a widget.', widgetSetStateArgs, widgetAction('set_state'), SAFE_ACTION))
       if (!child) {
-        tools.push(tool('apex_widget_open', 'Open the Widgets panel and optionally select a widget slug.', widgetOpenArgs, widgetAction('open'), SAFE_ACTION))
-        tools.push(tool('apex_widget_close', 'Close the Widgets panel.', noArgs, widgetAction('close'), SAFE_ACTION))
+        tools.push(tool('apex_widget_open', 'Open the Widgets panel and optionally select a widget slug.', widgetOpenArgs, widgetSessionAction('open'), SAFE_ACTION))
+        tools.push(tool('apex_widget_close', 'Close the Widgets panel.', noArgs, widgetSessionAction('close'), SAFE_ACTION))
       }
     }
   }
@@ -448,7 +449,7 @@ function isCustomMcpContent(value: unknown): value is { __mcpContent: McpContent
 // Only expose known desktop validation and domain failures, never raw filesystem or Electron errors.
 const desktopErrorPrefixes = [
   'Design workspace "', 'No HTML frame found', 'Frame "', 'Exporting "', 'Too many pending desktop UI requests',
-  'Widget "', 'Widget limit reached', 'Widget HTML exceeds', 'Widget state ', 'Invalid widget ',
+  'Widget "', 'Widget limit reached', 'Widget HTML exceeds', 'Widget state ', 'Widget session ', 'Invalid widget ',
   'That browser tab ', 'The browser tab ', 'Browser tab access changed', 'Browser extension is not connected',
   'Tab is paused by the user', 'There is no page to go ', 'The Preview tab ', "The user's Preview tab ",
   'This thread already has ', 'Close unused browser tabs', 'Apex has too many open agent browser tabs',

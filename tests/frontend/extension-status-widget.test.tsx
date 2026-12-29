@@ -103,6 +103,22 @@ describe('Pi extension setStatus & setWidget parsing', () => {
       widgetKey: 'tests',
       widgetLines: null,
     })).toEqual({ key: 'tests', lines: null, placement: 'aboveEditor' })
+
+    // Embedded newlines inside widgetLines entries must be split BEFORE applying the 12-line cap
+    const embeddedNewlines = parseExtensionWidgetRequest({
+      type: 'extension_ui_request',
+      method: 'setWidget',
+      widgetKey: 'multiline',
+      widgetLines: [
+        Array.from({ length: 10 }, (_, i) => `A${i + 1}`).join('\n'),
+        Array.from({ length: 10 }, (_, i) => `B${i + 1}`).join('\r\n'),
+      ],
+    })
+    expect(embeddedNewlines?.lines).toHaveLength(MAX_EXTENSION_WIDGET_LINES)
+    expect(embeddedNewlines?.lines?.every((line) => !/[\r\n]/.test(line))).toBe(true)
+    expect(embeddedNewlines?.lines?.[0]).toBe('A1')
+    expect(embeddedNewlines?.lines?.[10]).toBe('B1')
+    expect(embeddedNewlines?.lines?.[11]).toBe('B2')
   })
 
   it('caps statuses at 8 per runtime and widgets at 4 per runtime', () => {

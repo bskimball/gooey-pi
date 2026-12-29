@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
+  opendirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -38,6 +38,7 @@ const MANIFEST_FILE = 'widget.json'
 const HTML_FILE = 'index.html'
 const STATE_FILE = 'state.json'
 const MAX_MANIFEST_BYTES = 64 * 1024
+export const MAX_WIDGET_SCAN_ENTRIES = 256
 
 function revisionOf(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -125,9 +126,18 @@ function safeWriteBytes(confinedDir: string, target: string, bytes: Buffer): voi
     const lstat = lstatSync(safeTarget)
     if (lstat.isSymbolicLink() || !lstat.isFile()) throw new Error('Refusing to overwrite symlink or non-file')
   }
-  const tmp = `${safeTarget}.apex-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-  writeFileSync(tmp, bytes)
-  renameSync(tmp, safeTarget)
+  const tmp = `${safeTarget}.apex-${Date.now().toString(36)}-${randomBytes(6).toString('hex')}`
+  try {
+    writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600 })
+    renameSync(tmp, safeTarget)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // Ignore temp file cleanup errors
+    }
+    throw error
+  }
 }
 
 export interface WidgetsRootResolution {
@@ -136,15 +146,42 @@ export interface WidgetsRootResolution {
   scope: WidgetScope
 }
 
-export interface WidgetsStoreChangeEvent {
-  cwd?: string
-  slug?: string
-  reason: string
+export type WidgetsStoreChangeEvent =
+  | {
+      kind: 'widget'
+      cwd?: string
+      slug?: string
+      reason: 'widget-created' | 'widget-updated' | 'widget-deleted' | 'fs-changed'
+    }
+  | {
+      kind: 'state'
+      cwd?: string
+      slug: string
+      reason: 'state-updated' | 'state-cleared'
+      source: 'self' | 'external'
+      stateRevision: string
+    }
+
+export interface WriteWidgetStateOptions {
+  source?: 'self' | 'external'
+  silent?: boolean
+}
+
+interface WatchedWidgetRevision {
+  revision: string
+  stateRevision: string
 }
 
 export class WidgetsStoreService {
   private readonly globalRoot: string
-  private readonly watchers = new Map<string, { watcher: FSWatcher; timer: NodeJS.Timeout | null }>()
+  private readonly watchers = new Map<
+    string,
+    {
+      watcher: FSWatcher
+      timer: NodeJS.Timeout | null
+      snapshot: Map<string, WatchedWidgetRevision>
+    }
+  >()
   private readonly listeners = new Set<(event: WidgetsStoreChangeEvent) => void>()
 
   constructor(options?: { globalRoot?: string }) {
@@ -156,10 +193,10 @@ export class WidgetsStoreService {
     return () => { this.listeners.delete(listener) }
   }
 
-  private emitChanged(cwd: string | undefined, slug: string | undefined, reason: string): void {
+  private emitChanged(event: WidgetsStoreChangeEvent): void {
     for (const listener of this.listeners) {
       try {
-        listener({ ...(cwd ? { cwd } : {}), ...(slug ? { slug } : {}), reason })
+        listener(event)
       } catch {
         // Ignore listener errors
       }
@@ -244,6 +281,13 @@ export class WidgetsStoreService {
     return { dir: real, root: realBase, scope, slug: clean }
   }
 
+  private resolveValidWidgetDir(cwd: string | undefined, slug: string): { dir: string; root: string; scope: WidgetScope; slug: string } | undefined {
+    const resolved = this.resolveWidgetDir(cwd, slug)
+    if (!resolved) return undefined
+    if (!this.hasRegularFile(resolved.dir, HTML_FILE)) return undefined
+    return resolved
+  }
+
   private readManifest(dir: string, slug: string): WidgetManifest {
     const manifestPath = join(dir, MANIFEST_FILE)
     if (existsSync(manifestPath)) {
@@ -285,62 +329,139 @@ export class WidgetsStoreService {
     }
   }
 
+  private computeBundleRevision(htmlBytes: Buffer, manifest: Pick<WidgetManifest, 'title' | 'description'>): string {
+    return revisionOf(
+      Buffer.concat([
+        htmlBytes,
+        Buffer.from('\0', 'utf8'),
+        Buffer.from(JSON.stringify({ title: manifest.title, description: manifest.description ?? null }), 'utf8'),
+      ]),
+    )
+  }
+
+  private readStateWithRevision(dir: string): { state: unknown; stateRevision: string } {
+    if (!this.hasRegularFile(dir, STATE_FILE)) return { state: null, stateRevision: '' }
+    try {
+      const { bytes } = readBoundedFileInDir(dir, STATE_FILE, MAX_WIDGET_STATE_BYTES)
+      return {
+        state: JSON.parse(bytes.toString('utf8')) as unknown,
+        stateRevision: revisionOf(bytes),
+      }
+    } catch {
+      return { state: null, stateRevision: '' }
+    }
+  }
+
+  private snapshotRoot(realRoot: string): Map<string, WatchedWidgetRevision> {
+    const snapshot = new Map<string, WatchedWidgetRevision>()
+    if (!existsSync(realRoot)) return snapshot
+    try {
+      const dir = opendirSync(realRoot)
+      try {
+        let inspected = 0
+        while (inspected < MAX_WIDGET_SCAN_ENTRIES) {
+          const entry = dir.readSync()
+          if (!entry) break
+          inspected += 1
+          if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+          const slug = cleanWidgetSlug(entry.name)
+          if (!slug) continue
+          const candidate = join(realRoot, slug)
+          try {
+            const st = lstatSync(candidate)
+            if (!st.isDirectory() || st.isSymbolicLink()) continue
+            const realDir = realpathSync(candidate)
+            if (!isInside(realRoot, realDir)) continue
+            if (!this.hasRegularFile(realDir, HTML_FILE)) continue
+            const { bytes: htmlBytes } = readBoundedFileInDir(realDir, HTML_FILE, MAX_WIDGET_HTML_BYTES)
+            const manifest = this.readManifest(realDir, slug)
+            const { stateRevision } = this.readStateWithRevision(realDir)
+            snapshot.set(slug, {
+              revision: this.computeBundleRevision(htmlBytes, manifest),
+              stateRevision,
+            })
+            if (snapshot.size >= MAX_WIDGETS_PER_SCOPE) break
+          } catch {
+            // Skip unreadable entry
+          }
+        }
+      } finally {
+        dir.closeSync()
+      }
+    } catch {
+      // Ignore directory read errors
+    }
+    return snapshot
+  }
+
+  private syncWatcherSnapshot(realRoot: string, slug: string, next: WatchedWidgetRevision | null): void {
+    const watched = this.watchers.get(realRoot)
+    if (!watched) return
+    if (next === null) watched.snapshot.delete(slug)
+    else watched.snapshot.set(slug, next)
+  }
+
   listWidgets(cwd?: string): WidgetListing {
     const { root, scope } = this.resolveRoot(cwd)
     if (!existsSync(root)) return { root, scope, widgets: [] }
     const realRoot = realpathSync(root)
     const widgets: WidgetRecord[] = []
     try {
-      const entries = readdirSync(realRoot, { withFileTypes: true })
-      for (const entry of entries) {
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue
-        const slug = cleanWidgetSlug(entry.name)
-        if (!slug) continue
-        const candidate = join(realRoot, slug)
-        try {
-          const st = lstatSync(candidate)
-          if (!st.isDirectory() || st.isSymbolicLink()) continue
-          const realDir = realpathSync(candidate)
-          if (!isInside(realRoot, realDir)) continue
-          const record = this.readWidgetRecord(realDir, slug, scope)
-          if (record) widgets.push(record)
-        } catch {
-          // Skip unreadable widget entry
+      const dir = opendirSync(realRoot)
+      try {
+        let inspected = 0
+        while (inspected < MAX_WIDGET_SCAN_ENTRIES) {
+          const entry = dir.readSync()
+          if (!entry) break
+          inspected += 1
+          if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+          const slug = cleanWidgetSlug(entry.name)
+          if (!slug) continue
+          const candidate = join(realRoot, slug)
+          try {
+            const st = lstatSync(candidate)
+            if (!st.isDirectory() || st.isSymbolicLink()) continue
+            const realDir = realpathSync(candidate)
+            if (!isInside(realRoot, realDir)) continue
+            const record = this.readWidgetRecord(realDir, slug, scope)
+            if (record) widgets.push(record)
+          } catch {
+            // Skip unreadable widget entry
+          }
         }
+      } finally {
+        dir.closeSync()
       }
     } catch {
       // ignore directory read errors
     }
     widgets.sort((a, b) => b.updatedAt - a.updatedAt)
-    return { root, scope, widgets }
+    return { root, scope, widgets: widgets.slice(0, MAX_WIDGETS_PER_SCOPE) }
   }
 
   readState(cwd: string | undefined, slug: string): unknown {
-    const resolved = this.resolveWidgetDir(cwd, slug)
+    const resolved = this.resolveValidWidgetDir(cwd, slug)
     if (!resolved) return null
-    if (!this.hasRegularFile(resolved.dir, STATE_FILE)) return null
-    try {
-      const { bytes } = readBoundedFileInDir(resolved.dir, STATE_FILE, MAX_WIDGET_STATE_BYTES)
-      return JSON.parse(bytes.toString('utf8')) as unknown
-    } catch {
-      return null
-    }
+    return this.readStateWithRevision(resolved.dir).state
   }
 
   readWidget(cwd: string | undefined, slug: string): WidgetBundle | null {
-    const resolved = this.resolveWidgetDir(cwd, slug)
+    const resolved = this.resolveValidWidgetDir(cwd, slug)
     if (!resolved) return null
     const record = this.readWidgetRecord(resolved.dir, resolved.slug, resolved.scope)
     if (!record) return null
     const { bytes, mtimeMs } = readBoundedFileInDir(resolved.dir, HTML_FILE, MAX_WIDGET_HTML_BYTES)
     const html = bytes.toString('utf8')
-    const state = record.hasState ? this.readState(cwd, resolved.slug) : null
+    const { state, stateRevision } = record.hasState
+      ? this.readStateWithRevision(resolved.dir)
+      : { state: null, stateRevision: '' }
     return {
       widget: record,
       html,
       state,
       mtimeMs,
-      revision: revisionOf(bytes),
+      revision: this.computeBundleRevision(bytes, record),
+      stateRevision,
     }
   }
 
@@ -370,8 +491,8 @@ export class WidgetsStoreService {
       slug = this.uniqueSlug(root, slugifyWidgetTitle(input.title?.trim() || 'Untitled Widget'))
     }
 
-    const existing = this.resolveWidgetDir(cwd, slug)
-    const isNew = !existing
+    const existingValid = this.resolveValidWidgetDir(cwd, slug)
+    const isNew = !existingValid
     if (isNew) {
       const currentCount = this.listWidgets(cwd).widgets.length
       if (currentCount >= MAX_WIDGETS_PER_SCOPE) {
@@ -379,8 +500,8 @@ export class WidgetsStoreService {
       }
     }
 
-    const dir = existing ? existing.dir : ensureDirConfined(root, join(root, slug))
-    const prevManifest = existing ? this.readManifest(dir, slug) : undefined
+    const dir = existingValid ? existingValid.dir : ensureDirConfined(root, join(root, slug))
+    const prevManifest = existingValid ? this.readManifest(dir, slug) : undefined
     const now = Date.now()
     const title = (input.title?.trim() || prevManifest?.title || slug).slice(0, MAX_WIDGET_TITLE_CHARS)
     const description = input.description !== undefined
@@ -397,30 +518,51 @@ export class WidgetsStoreService {
     safeWriteBytes(dir, join(dir, HTML_FILE), htmlBytes)
     safeWriteBytes(dir, join(dir, MANIFEST_FILE), Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'))
 
-    this.emitChanged(cwd, slug, isNew ? 'widget-created' : 'widget-updated')
     const bundle = this.readWidget(cwd, slug)
     if (!bundle) throw new Error(`Widget "${slug}" could not be read after save`)
+    this.syncWatcherSnapshot(root, slug, {
+      revision: bundle.revision,
+      stateRevision: bundle.stateRevision ?? '',
+    })
+    this.emitChanged({
+      kind: 'widget',
+      ...(cwd ? { cwd } : {}),
+      slug,
+      reason: isNew ? 'widget-created' : 'widget-updated',
+    })
     return { ...bundle, widget: { ...bundle.widget, scope } }
   }
 
   deleteWidget(cwd: string | undefined, slug: string): boolean {
     const clean = cleanWidgetSlug(slug)
     if (!clean) return false
-    const resolved = this.resolveWidgetDir(cwd, clean)
+    const resolved = this.resolveValidWidgetDir(cwd, clean)
     if (!resolved) return false
     const entry = join(resolved.root, clean)
     const st = lstatSync(entry)
     if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('Refusing to delete symlinked widget')
     rmSync(entry, { recursive: true, force: true })
-    this.emitChanged(cwd, clean, 'widget-deleted')
+    this.syncWatcherSnapshot(resolved.root, clean, null)
+    this.emitChanged({
+      kind: 'widget',
+      ...(cwd ? { cwd } : {}),
+      slug: clean,
+      reason: 'widget-deleted',
+    })
     return true
   }
 
-  writeState(cwd: string | undefined, slug: string, state: unknown): { bytes: number; updatedAt: number } {
-    const resolved = this.resolveWidgetDir(cwd, slug)
+  writeState(
+    cwd: string | undefined,
+    slug: string,
+    state: unknown,
+    options?: WriteWidgetStateOptions,
+  ): { bytes: number; updatedAt: number; stateRevision: string } {
+    const resolved = this.resolveValidWidgetDir(cwd, slug)
     if (!resolved) throw new Error(`Widget "${slug}" not found`)
     const now = Date.now()
     const statePath = join(resolved.dir, STATE_FILE)
+    const source = options?.source ?? 'external'
 
     if (state === null || state === undefined) {
       if (existsSync(statePath)) {
@@ -429,44 +571,123 @@ export class WidgetsStoreService {
         if (st.isSymbolicLink() || !st.isFile()) throw new Error('Refusing to remove symlinked state file')
         unlinkSync(statePath)
       }
-      this.emitChanged(cwd, resolved.slug, 'state-cleared')
-      return { bytes: 0, updatedAt: now }
+      const watched = this.watchers.get(resolved.root)
+      const prev = watched?.snapshot.get(resolved.slug)
+      if (watched && prev) {
+        watched.snapshot.set(resolved.slug, { ...prev, stateRevision: '' })
+      }
+      if (!options?.silent) {
+        this.emitChanged({
+          kind: 'state',
+          ...(cwd ? { cwd } : {}),
+          slug: resolved.slug,
+          reason: 'state-cleared',
+          source,
+          stateRevision: '',
+        })
+      }
+      return { bytes: 0, updatedAt: now, stateRevision: '' }
     }
 
     const { json, bytes } = serializeWidgetStateJson(state)
-    safeWriteBytes(resolved.dir, statePath, Buffer.from(json, 'utf8'))
-    this.emitChanged(cwd, resolved.slug, 'state-updated')
-    return { bytes, updatedAt: now }
+    const stateBytes = Buffer.from(json, 'utf8')
+    const stateRevision = revisionOf(stateBytes)
+    safeWriteBytes(resolved.dir, statePath, stateBytes)
+    const watched = this.watchers.get(resolved.root)
+    const prev = watched?.snapshot.get(resolved.slug)
+    if (watched && prev) {
+      watched.snapshot.set(resolved.slug, { ...prev, stateRevision })
+    }
+    if (!options?.silent) {
+      this.emitChanged({
+        kind: 'state',
+        ...(cwd ? { cwd } : {}),
+        slug: resolved.slug,
+        reason: 'state-updated',
+        source,
+        stateRevision,
+      })
+    }
+    return { bytes, updatedAt: now, stateRevision }
+  }
+
+  private reconcileWatchedRoot(realRoot: string, cwd: string | undefined): void {
+    const entry = this.watchers.get(realRoot)
+    if (!entry) return
+    const prev = entry.snapshot
+    const next = this.snapshotRoot(realRoot)
+    entry.snapshot = next
+
+    const structuralSlugs: string[] = []
+    const externalStateChanges: Array<{ slug: string; stateRevision: string }> = []
+
+    for (const [slug, prevRev] of prev) {
+      const nextRev = next.get(slug)
+      if (!nextRev || nextRev.revision !== prevRev.revision) {
+        structuralSlugs.push(slug)
+      } else if (nextRev.stateRevision !== prevRev.stateRevision) {
+        externalStateChanges.push({ slug, stateRevision: nextRev.stateRevision })
+      }
+    }
+    for (const slug of next.keys()) {
+      if (!prev.has(slug)) {
+        structuralSlugs.push(slug)
+      }
+    }
+
+    if (structuralSlugs.length > 0) {
+      this.emitChanged({
+        kind: 'widget',
+        ...(cwd ? { cwd } : {}),
+        ...(structuralSlugs.length === 1 ? { slug: structuralSlugs[0] } : {}),
+        reason: 'fs-changed',
+      })
+      return
+    }
+
+    for (const change of externalStateChanges) {
+      this.emitChanged({
+        kind: 'state',
+        ...(cwd ? { cwd } : {}),
+        slug: change.slug,
+        reason: change.stateRevision ? 'state-updated' : 'state-cleared',
+        source: 'external',
+        stateRevision: change.stateRevision,
+      })
+    }
   }
 
   watchScope(cwd: string | undefined, active: boolean): void {
     const { root } = this.resolveRoot(cwd)
-    const key = root
+    const key = existsSync(root) ? realpathSync(root) : root
     if (!active) {
-      const existing = this.watchers.get(key)
+      const existing = this.watchers.get(key) ?? this.watchers.get(root)
       if (existing) {
         if (existing.timer) clearTimeout(existing.timer)
         try { existing.watcher.close() } catch { /* ignore */ }
         this.watchers.delete(key)
+        this.watchers.delete(root)
       }
       return
     }
     if (this.watchers.has(key)) return
-    if (!existsSync(root)) return
+    if (!existsSync(key)) return
     try {
-      const watcher = watch(root, { recursive: process.platform === 'darwin' || process.platform === 'win32' }, () => {
+      const initialSnapshot = this.snapshotRoot(key)
+      const watcher = watch(key, { recursive: process.platform === 'darwin' || process.platform === 'win32' }, (_eventType, filename) => {
+        if (typeof filename === 'string' && filename.includes('.apex-')) return
         const entry = this.watchers.get(key)
         if (!entry) return
         if (entry.timer) clearTimeout(entry.timer)
         entry.timer = setTimeout(() => {
           entry.timer = null
-          this.emitChanged(cwd, undefined, 'fs-changed')
+          this.reconcileWatchedRoot(key, cwd)
         }, 150)
       })
       watcher.on('error', () => {
         this.watchScope(cwd, false)
       })
-      this.watchers.set(key, { watcher, timer: null })
+      this.watchers.set(key, { watcher, timer: null, snapshot: initialSnapshot })
     } catch {
       // Watching is best-effort
     }
