@@ -118,10 +118,17 @@ it.each([undefined, 'unknown', null])('defaults legacy or invalid style %s witho
   expect(container.textContent).toBe('soft-aurora')
 })
 
+it('migrates legacy ink-only backdrop preference to none', () => {
+  localStorage.setItem(key, JSON.stringify({ enabled: true, backdropStyle: 'ink-only' }))
+  restoreInkBloom()
+  act(() => root.render(<Preference />))
+  expect(container.textContent).toBe('none')
+})
+
 it.each([
-  ['en', 'Chat backdrop style', ['Particle rays', 'Soft aurora', 'Ink only']],
-  ['zh-CN', '聊天背景样式', ['粒子光线', '柔和极光', '仅水墨']],
-] as const)('selects and persists the %s chat backdrop only with workspace artwork enabled', (locale, label, labels) => {
+  ['en', 'Chat backdrop style', ['Particle rays', 'Soft aurora', 'None']],
+  ['zh-CN', '聊天背景样式', ['粒子光线', '柔和极光', '无']],
+] as const)('selects and persists the %s chat backdrop independently of ink bloom artwork', (locale, label, labels) => {
   act(() => root.render(
     <I18nProvider preference={locale}>
       <AppearanceSettings settings={{ ...DEFAULT_SETTINGS, locale }} onUpdate={vi.fn()} />
@@ -129,16 +136,18 @@ it.each([
   ))
   const selector = () => container.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`)
   const trigger = selector()!
+  const controlRoot = trigger.closest('.select-control')
+  expect(controlRoot?.classList.contains('select-control--full-width')).toBe(true)
+  expect(controlRoot?.classList.contains('select-control--compact')).toBe(false)
   const listbox = document.getElementById(trigger.getAttribute('aria-controls')!)!
   const options = [...listbox.querySelectorAll<HTMLElement>('[role="option"]')]
   expect(options.map((option) => option.textContent?.trim())).toEqual(labels)
   act(() => trigger.click())
   act(() => options[2].click())
-  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ backdropStyle: 'ink-only' })
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ backdropStyle: 'none' })
   act(() => updateInkBloom({ workspace: false }))
-  expect(selector()).toBeNull()
+  expect(selector()).not.toBeNull()
   act(() => updateInkBloom({ workspace: true, enabled: false }))
-  expect(selector()).toBeNull()
-  act(() => updateInkBloom({ enabled: true }))
+  expect(selector()).not.toBeNull()
   expect(selector()?.textContent).toContain(labels[2])
 })

@@ -29,17 +29,16 @@ export interface ChatParticleBackdropProps {
 /**
  * Theme-aware ambient backdrop for Apex's main chat and Chief of Staff panes.
  * Renders React Bits ParticleRays or SoftAurora using Apex's live `--apex` and
- * `--interaction-accent` tokens, honoring workspace artwork and reduced-motion settings.
+ * `--interaction-accent` tokens, honoring backdrop style and reduced-motion settings.
  */
 export const ChatParticleBackdrop = memo(function ChatParticleBackdrop({ active = false, xstyle }: ChatParticleBackdropProps) {
   const palette = useApexThemePalette()
   const inkBloom = useInkBloom()
 
-  if (!inkBloom.enabled || !inkBloom.workspace || inkBloom.intensity <= 0 || inkBloom.backdropStyle === 'ink-only') {
+  if (inkBloom.backdropStyle === 'none') {
     return null
   }
 
-  const intensityScale = Math.min(1.25, inkBloom.intensity / 80)
   const baseIntensity = active
     ? (palette.isLight ? 0.2 : 0.28)
     : (palette.isLight ? 0.44 : 0.62)
@@ -59,8 +58,8 @@ export const ChatParticleBackdrop = memo(function ChatParticleBackdrop({ active 
           color2={palette.interactionAccent}
           lightMode={palette.isLight}
           reducedMotion={palette.reducedMotion}
-          intensity={baseIntensity * intensityScale * 1.15}
-          speed={active ? 0.55 : 0.9}
+          intensity={baseIntensity * 1.15}
+          speed={0.9}
         />
       ) : (
         <ParticleRays
@@ -68,16 +67,16 @@ export const ChatParticleBackdrop = memo(function ChatParticleBackdrop({ active 
           particleColor={palette.interactionAccent}
           lightMode={palette.isLight}
           reducedMotion={palette.reducedMotion}
-          intensity={baseIntensity * intensityScale}
+          intensity={baseIntensity}
           spread={active ? 1.15 : 1.05}
           length={active ? 0.92 : 1.08}
           rayCount={12}
           particleCount={active ? (palette.isLight ? 3600 : 4800) : (palette.isLight ? 8500 : 11500)}
           particleSize={active ? 0.9 : 1}
-          speed={active ? 0.45 : 0.72}
-          sparkle={active ? 0.42 : 0.8}
+          speed={0.72}
+          sparkle={0.8}
           hoverRadius={0.16}
-          rippleStrength={active ? 0.26 : 0.58}
+          rippleStrength={0.58}
           rippleSpeed={0.95}
           intro={!active}
           introDuration={1.35}

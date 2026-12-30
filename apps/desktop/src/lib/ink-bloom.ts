@@ -3,7 +3,7 @@ import * as Schema from 'effect/Schema'
 
 const storageKey = 'apex.ink-bloom'
 const decodePreferences = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
-const backdropSchema = Schema.Literals(['particle-rays', 'soft-aurora', 'ink-only'])
+const backdropSchema = Schema.Literals(['particle-rays', 'soft-aurora', 'none'])
 export type ChatBackdropStyle = typeof backdropSchema.Type
 export const isChatBackdropStyle = Schema.is(backdropSchema)
 const defaults = { enabled: true, intensity: 80, sidebar: true, workspace: true, inspector: true, backdropStyle: 'particle-rays' as ChatBackdropStyle }
@@ -38,7 +38,8 @@ export function restoreInkBloom() {
     if (saved === 'off') next.enabled = false
     else if (saved) {
       const data = decodePreferences(saved)
-      if (isChatBackdropStyle(data.backdropStyle)) next.backdropStyle = data.backdropStyle
+      if (data.backdropStyle === 'ink-only') next.backdropStyle = 'none'
+      else if (isChatBackdropStyle(data.backdropStyle)) next.backdropStyle = data.backdropStyle
       for (const key of ['enabled', ...areas] as const) {
         const value = data[key]
         if (typeof value === 'boolean') next[key] = value

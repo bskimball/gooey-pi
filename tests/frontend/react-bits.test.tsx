@@ -70,7 +70,7 @@ describe('React Bits StyleX integration', () => {
     })
   })
 
-  it('renders ChatParticleBackdrop with live theme awareness and workspace artwork gating', async () => {
+  it('renders ChatParticleBackdrop with live theme awareness independently of ink bloom artwork', async () => {
     act(() => root.render(<ChatParticleBackdrop active={false} />))
 
     const backdrop = () => container.querySelector<HTMLDivElement>('[data-testid="chat-particle-backdrop"]')
@@ -84,7 +84,7 @@ describe('React Bits StyleX integration', () => {
     expect(backdrop()?.getAttribute('data-backdrop-style')).toBe('soft-aurora')
     expect(backdrop()?.querySelector('canvas')).not.toBeNull()
 
-    act(() => updateInkBloom({ backdropStyle: 'ink-only' }))
+    act(() => updateInkBloom({ backdropStyle: 'none' }))
     expect(backdrop()).toBeNull()
 
     act(() => updateInkBloom({ backdropStyle: 'particle-rays' }))
@@ -99,11 +99,8 @@ describe('React Bits StyleX integration', () => {
     })
     expect(backdrop()?.getAttribute('data-theme-mode')).toBe('light')
 
-    act(() => updateInkBloom({ workspace: false }))
-    expect(backdrop()).toBeNull()
-
-    act(() => updateInkBloom({ workspace: true, intensity: 0 }))
-    expect(backdrop()).toBeNull()
+    act(() => updateInkBloom({ enabled: false, workspace: false, intensity: 0 }))
+    expect(backdrop()).not.toBeNull()
 
     act(() => updateInkBloom({ enabled: true, workspace: true, intensity: 80 }))
     expect(backdrop()).not.toBeNull()
