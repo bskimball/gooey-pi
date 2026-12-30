@@ -14,6 +14,7 @@ import remarkGfm from 'remark-gfm'
 import remarkRehype from 'remark-rehype'
 import { openExternalUrl } from '@/lib/desktop-actions'
 import { HtmlFence } from './HtmlFence'
+import { MermaidFence } from './MermaidFence'
 import { ProjectPreview } from './ProjectPreview'
 import { parseProjectPreview } from 'apex-core/interactive-preview'
 import { WorkspaceImage } from './WorkspaceImage'
@@ -266,6 +267,7 @@ function MarkdownPre({ node, children, ...props }: ComponentProps<'pre'> & Extra
   const chat = useInteractiveChat()
   const sourceXstyle = useMarkdownStyles('pre')
   const source = fenceSource(children, ['html', 'htm'])
+  const mermaidSource = fenceSource(children, ['mermaid'])
   const projectSource = fenceSource(children, ['apex-preview'])
   const widgetSource = fenceSource(children, ['apex-ui', 'apex-widget'])
   const project = projectSource === undefined ? null : parseProjectPreview(projectSource)
@@ -275,15 +277,23 @@ function MarkdownPre({ node, children, ...props }: ComponentProps<'pre'> & Extra
     if (widget) return <RichWidget widget={widget} onAction={chat?.onSendFeedback} actionsDisabled={chat?.disabled} />
     if (rendering.streaming) return <StreamingWidgetSkeleton />
   }
+  const startLine = node?.position?.start?.line
+  const isUnclosedStreamingFence =
+    rendering.streaming &&
+    rendering.unclosedFenceStartLine !== null &&
+    (startLine === rendering.unclosedFenceStartLine ||
+      (startLine === undefined && Boolean(node?.data && 'proseLast' in node.data && node.data.proseLast === true)))
+  const edgeXstyle = [
+    node?.data && 'proseFirst' in node.data && node.data.proseFirst === true && markdownStyles.firstBlock,
+    node?.data && 'proseLast' in node.data && node.data.proseLast === true && markdownStyles.lastBlock,
+  ]
+  if (mermaidSource !== undefined) {
+    if (isUnclosedStreamingFence) return <StreamingWidgetSkeleton label="Rendering diagram…" />
+    return <MermaidFence source={mermaidSource} sourceXstyle={sourceXstyle} xstyle={edgeXstyle} />
+  }
   if (source !== undefined) {
-    const startLine = node?.position?.start?.line
-    const isUnclosedStreamingFence =
-      rendering.streaming &&
-      rendering.unclosedFenceStartLine !== null &&
-      (startLine === rendering.unclosedFenceStartLine ||
-        (startLine === undefined && Boolean(node?.data && 'proseLast' in node.data && node.data.proseLast === true)))
     if (isUnclosedStreamingFence) return <StreamingWidgetSkeleton label="Rendering HTML preview…" />
-    return <HtmlFence source={source} sourceXstyle={sourceXstyle} xstyle={[node?.data && 'proseFirst' in node.data && node.data.proseFirst === true && markdownStyles.firstBlock, node?.data && 'proseLast' in node.data && node.data.proseLast === true && markdownStyles.lastBlock]} />
+    return <HtmlFence source={source} sourceXstyle={sourceXstyle} xstyle={edgeXstyle} />
   }
   return <MarkdownBlock {...props} node={node} as="pre">{isValidElement<{ block?: boolean }>(children) ? cloneElement(children, { block: true }) : children}</MarkdownBlock>
 }
