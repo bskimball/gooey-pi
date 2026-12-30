@@ -26,6 +26,8 @@ import type { ToastInput } from '@/hooks/useToast'
 import { resolveRuntimeIdForSession } from '@/hooks/useSessionLive'
 
 export interface WorkspaceActionsDeps {
+  onDeliveryFailure?(info: { message: string; prompt: string; images: PromptImage[] }): void
+  onTurnFailure?(message: string): void
   bridge: ApexApi | null
   initialized: boolean
   projects: ProjectRecord[]
@@ -714,6 +716,8 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         }
         if (queuedPromptId) workspace.removeQueuedPrompt(queuedPromptId)
         const failure = requestFailureMessage(error)
+        if (startedPrompt) getDeps().onTurnFailure?.(failure)
+        else getDeps().onDeliveryFailure?.({ message: failure, prompt, images })
         if (startedPrompt) {
           agentTurn.send({ type: 'RUNTIME_IDLE' })
           workspace.setRuntime((current) => current && current.runtimeId === submittedRuntimeId ? { ...current, isStreaming: false } : current)
@@ -727,6 +731,24 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
         throw error
       } finally { if (submissionSequence === submissionId) setSubmitting(false) }
     })().finally(() => { agentTurn.send({ type: 'ADMISSION_ENDED', submissionId }) })
+  }
+  const reloadRuntime = async () => {
+    const { bridge, workspace, agentTurn, pluginSkills, setToast, reportError } = getDeps()
+    const turn = agentTurn.current()
+    if (isAgentBusy(turn) || isSubmissionAdmitting(turn) || workspace.runtime?.isStreaming) {
+      setToast('Stop the active turn before reloading MCP & config.')
+      return
+    }
+    try {
+      const runtimeId = workspace.runtime?.runtimeId
+      if (runtimeId && bridge) {
+        const generation = workspace.workspaceRef.current.generation
+        await bridge.agent.stop(runtimeId)
+        if (workspace.runtimeIdRef.current === runtimeId) workspace.attachRuntime(undefined, generation)
+      }
+      await pluginSkills.refresh()
+      setToast('Reloaded MCP & runtime config. The next message will start a fresh session runtime.')
+    } catch (error) { reportError(error) }
   }
   const stopRuntime = async (requestedRuntimeId?: string, sessionFile?: string) => {
     const { bridge, workspace, setSessions, reportError, agentTurn } = getDeps()
@@ -878,7 +900,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
   const openChanges = () => openInspectorTab('changes')
 
   return {
-    grantProject, persistPanel, toggleSidebar, toggleInspector,
+    grantProject, persistPanel, toggleSidebar, toggleInspector, reloadRuntime,
     selectProject, selectSession, openSessionInHarness, newSession, navigate, renameSession, setSessionArchived,
     addProject, removeProject, togglePinProject, setProjectSortMode, sendPrompt, stopRuntime, installSkill, installExtension, setMcpSupport, connectMcp, setMcpEnabled, mutateCapability,
     createSchedule, updateSchedule, mutateSchedule, openScheduledSession,

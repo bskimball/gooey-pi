@@ -4,6 +4,60 @@ import { assign, fromPromise, setup, type SnapshotFrom } from 'xstate'
 
 export type DiffScope = 'unstaged' | 'staged' | 'branch' | 'commits'
 
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+export function diffFingerprintPrefix(scope: DiffScope, file: GitFileChange | undefined): string {
+  if (!file) return `${scope}|missing`
+  return `${scope}|${file.status}|${file.staged ? '1' : '0'}|${file.additions}|${file.deletions}`
+}
+
+export function diffFingerprint(scope: DiffScope, file: GitFileChange | undefined, diffText?: string): string {
+  const prefix = diffFingerprintPrefix(scope, file)
+  return diffText !== undefined ? `${prefix}|${fnv1a(diffText)}` : prefix
+}
+
+export function isFileViewed(
+  viewedByFile: Record<string, string>,
+  scope: DiffScope,
+  file: GitFileChange | undefined,
+  diffText?: string,
+): boolean {
+  if (!file) return false
+  const stored = viewedByFile[file.path]
+  if (!stored) return false
+  if (diffText !== undefined) return stored === diffFingerprint(scope, file, diffText)
+  const prefix = diffFingerprintPrefix(scope, file)
+  return stored === prefix || stored.startsWith(`${prefix}|`)
+}
+
+function isStoredDiffStale(stored: string, diffText: string, nextFingerprint?: string): boolean {
+  if (nextFingerprint !== undefined) return stored !== nextFingerprint
+  const parts = stored.split('|')
+  if (parts.length < 6) return false
+  return parts[parts.length - 1] !== fnv1a(diffText)
+}
+
+function invalidateStaleViewed(
+  viewedByFile: Record<string, string>,
+  path: string | undefined,
+  diffText: string,
+  nextFingerprint?: string,
+): Record<string, string> {
+  if (!path) return viewedByFile
+  const stored = viewedByFile[path]
+  if (!stored || !isStoredDiffStale(stored, diffText, nextFingerprint)) return viewedByFile
+  const next = { ...viewedByFile }
+  delete next[path]
+  return next
+}
+
 interface History {
   files: GitFileChange[]
   commits: GitCommit[]
@@ -38,6 +92,7 @@ export interface ChangesPanelContext {
   commitMessage: string
   confirmUndoTarget: string | null
   actionError: string
+  viewedByFile: Record<string, string>
 }
 
 export type ChangesPanelEvent =
@@ -52,9 +107,11 @@ export type ChangesPanelEvent =
   | { type: 'ADD_COMMENT'; comment: ReviewComment } | { type: 'CLEAR_COMMENTS' }
   | { type: 'SELECT_PATH'; path: string | undefined }
   | { type: 'DIFF_LOAD_START'; requestId: number }
-  | { type: 'DIFF_LOAD_SUCCESS'; requestId: number; diff: string }
+  | { type: 'DIFF_LOAD_SUCCESS'; requestId: number; diff: string; fingerprint?: string }
   | { type: 'DIFF_LOAD_ERROR'; requestId: number }
-  | { type: 'DIFF_SET_STATIC'; diff: string }
+  | { type: 'DIFF_SET_STATIC'; diff: string; fingerprint?: string }
+  | { type: 'TOGGLE_VIEWED'; path: string; fingerprint: string }
+  | { type: 'CLEAR_VIEWED' }
   | { type: 'OPEN_COMMIT' }
   | { type: 'SET_COMMIT_MESSAGE'; message: string }
   | { type: 'FILL_COMMIT_SUMMARY'; summary: string }
@@ -122,10 +179,25 @@ export const changesPanelMachine = setup({
     commitMessage: '',
     confirmUndoTarget: null,
     actionError: '',
+    viewedByFile: {},
   }),
   type: 'parallel',
   on: {
     CLEAR_COMMENTS: { actions: assign({ comments: [] }) },
+    TOGGLE_VIEWED: {
+      actions: assign({
+        viewedByFile: ({ context, event }) => {
+          const next = { ...context.viewedByFile }
+          if (next[event.path] === event.fingerprint) {
+            delete next[event.path]
+          } else {
+            next[event.path] = event.fingerprint
+          }
+          return next
+        },
+      }),
+    },
+    CLEAR_VIEWED: { actions: assign({ viewedByFile: {} }) },
     SELECT_PATH: {
       guard: ({ context, event }) => context.selectedPath !== event.path,
       actions: assign(({ event }) => ({
@@ -146,12 +218,12 @@ export const changesPanelMachine = setup({
         SET_SCOPE: {
           guard: ({ context, event }) => context.scope !== event.scope,
           target: '.route',
-          actions: assign(({ event }) => ({ scope: event.scope, history: emptyHistory, actionError: '', diff: '', match: 0 })),
+          actions: assign(({ event }) => ({ scope: event.scope, history: emptyHistory, actionError: '', diff: '', match: 0, viewedByFile: {} })),
         },
         REFRESH_HISTORY: { target: '.route', actions: assign({ history: emptyHistory, actionError: '' }) },
         SELECT_COMMIT: {
           target: '.reading',
-          actions: assign(({ context, event }) => ({ history: { ...context.history, sha: event.sha, files: [] }, diff: '', actionError: '' })),
+          actions: assign(({ context, event }) => ({ history: { ...context.history, sha: event.sha, files: [] }, diff: '', actionError: '', viewedByFile: {} })),
         },
       },
       states: {
@@ -239,6 +311,7 @@ export const changesPanelMachine = setup({
             actions: assign(({ context, event }) => ({
               requestId: context.requestId + 1,
               diff: event.diff,
+              viewedByFile: invalidateStaleViewed(context.viewedByFile, context.selectedPath, event.diff, event.fingerprint),
             })),
           },
           {
@@ -246,6 +319,7 @@ export const changesPanelMachine = setup({
             actions: assign(({ context, event }) => ({
               requestId: context.requestId + 1,
               diff: event.diff,
+              viewedByFile: invalidateStaleViewed(context.viewedByFile, context.selectedPath, event.diff, event.fingerprint),
             })),
           },
         ],
@@ -257,8 +331,9 @@ export const changesPanelMachine = setup({
             DIFF_LOAD_SUCCESS: {
               guard: 'isCurrentRequest',
               target: 'loaded',
-              actions: assign(({ event }) => ({
+              actions: assign(({ context, event }) => ({
                 diff: event.diff,
+                viewedByFile: invalidateStaleViewed(context.viewedByFile, context.selectedPath, event.diff, event.fingerprint),
               })),
             },
             DIFF_LOAD_ERROR: {
@@ -322,6 +397,7 @@ export const changesPanelMachine = setup({
                   actions: assign({
                     commitMessage: '',
                     actionError: '',
+                    viewedByFile: {},
                   }),
                 },
                 COMMIT_ERROR: {

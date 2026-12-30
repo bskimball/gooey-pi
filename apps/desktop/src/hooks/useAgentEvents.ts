@@ -11,6 +11,8 @@ import type { ApexApi, RuntimeInfo, SessionActionSnapshot, SessionRecord } from 
 const isPrediction = S.is(S.Struct({ text: S.NonEmptyString }))
 
 interface UseAgentEventsOptions {
+  onTurnFailure?(message: string): void
+  onTurnStarted?(): void
   bridge: ApexApi | null
   runtimeIdRef: React.RefObject<string | null>
   runtimeSessionsRef: React.RefObject<Map<string, string>>
@@ -33,6 +35,7 @@ interface UseAgentEventsOptions {
 }
 
 export function useAgentEvents({
+  onTurnFailure, onTurnStarted,
   bridge,
   runtimeIdRef,
   runtimeSessionsRef,
@@ -127,6 +130,15 @@ export function useAgentEvents({
         }
       }
 
+      if (activeSessionVisible) {
+        if (type === 'error' || type === 'transport_error' || (type === 'auto_retry_end' && event.success !== true)
+          || (type === 'runtime_exit' && event.expected !== true) || (type === 'agent_end' && event.errorMessage)) {
+          const detail = [event.finalError, event.errorMessage, event.error, event.message].find((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+          onTurnFailure?.(detail ?? (type === 'runtime_exit' ? 'The agent runtime exited unexpectedly.' : 'The agent encountered an error.'))
+        } else if (type === 'agent_start' || (type === 'agent_end' && event.stopReason !== 'error' && event.stopReason !== 'aborted' && event.success !== false)) {
+          onTurnStarted?.()
+        }
+      }
       queueAgentEvent(event)
       reconcileTranscriptForEvent(runtimeId, event)
       if (type === 'agent_start') {
@@ -176,6 +188,7 @@ export function useAgentEvents({
       if (gitRefreshTimer !== null) window.clearTimeout(gitRefreshTimer)
     }
   }, [
+    onTurnFailure, onTurnStarted,
     activeSessionVisible,
     bridge,
     clearExtensionUi,

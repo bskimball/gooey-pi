@@ -3,7 +3,7 @@ import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { ArrowsClockwise, ArrowUUpLeft, CircleNotch, Code, File, FileCode, GitBranch, MagnifyingGlass, Plus, Sparkle } from '../icons'
+import { ArrowsClockwise, ArrowUUpLeft, Check, CircleNotch, Code, File, FileCode, GitBranch, MagnifyingGlass, Plus, Sparkle } from '../icons'
 import { assign, fromPromise, setup } from 'xstate'
 import { arrivalMotionProps, useInstantMotion } from '../ContentMotion'
 import { AnimatePresence, motion } from 'motion/react'
@@ -16,12 +16,13 @@ import type { EditorActions } from './editorPanelMachine'
 import type { GitStatus, HarnessId, ProjectRepositorySummary } from '@/types/api'
 import { boundLines } from '@/lib/render-bounds'
 import { Banner } from '@astryxdesign/core/Banner'
+import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { EmptyState, ApexButton, IconButton, Modal } from '../ui'
 import { Selector } from '@astryxdesign/core/Selector'
 import { useTaskWorkflowContext } from '@/lib/task-context'
 import { DiffReviewControls, FindBar } from './DiffReviewControls'
-import { changesPanelMachine, type PanelSend } from './changesPanelMachine'
+import { changesPanelMachine, diffFingerprint, isFileViewed, type PanelSend } from './changesPanelMachine'
 import { ContextExcerpt } from '../ContextExcerpt'
 
 const MAX_RENDERED_DIFF_CHARACTERS = 2 * 1024 * 1024
@@ -59,6 +60,23 @@ const styles = stylex.create({
   fileRow: { width: '100%', textAlign: 'left', justifyContent: 'start', paddingInline: 7 },
   fileLabel: { width: '100%', minWidth: 0, display: 'grid', gridTemplateColumns: '14px minmax(0, 1fr) auto auto 16px', alignItems: 'center', gap: 5 },
   selectedFile: { backgroundColor: 'var(--surface-hover)' },
+  viewedFile: { opacity: 0.72 },
+  viewedIcon: { color: 'var(--success)' },
+  viewedSummary: {
+    fontSize: 'var(--fs-micro)',
+    color: 'var(--text-tertiary)',
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  viewedToggle: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    fontSize: 'var(--fs-meta)',
+    color: 'var(--text-secondary)',
+    whiteSpace: 'nowrap',
+    marginRight: 4,
+  },
   action: { fontSize: 'var(--fs-meta)', paddingInline: 6, whiteSpace: 'nowrap' },
   commit: {
     backgroundColor: {
@@ -280,7 +298,7 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
   const [snapshot, send] = useMachine(machine, {
     input: { cwd, initialSelectedPath: git.files[0]?.path },
   })
-  const { scope, selectedPath, diff, commitMessage, confirmUndoTarget, actionError } = snapshot.context
+  const { scope, selectedPath, diff, commitMessage, confirmUndoTarget, actionError, viewedByFile } = snapshot.context
   const { history, pr, query, match } = snapshot.context
   const historical = scope === 'branch' || scope === 'commits'
   const finding = snapshot.matches({ find: 'open' })
@@ -292,7 +310,15 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
   const confirmUndoRestoring = snapshot.matches({ modal: { confirmUndo: 'restoring' } })
   const nextRequestIdRef = useRef(0)
   const visibleFiles = historical ? history.files : git.files.filter((file) => scope === 'staged' ? file.staged : !file.staged)
-  const activeSelectedPath = visibleFiles.some((file) => file.path === selectedPath) ? selectedPath : undefined
+  const activeFile = visibleFiles.find((file) => file.path === selectedPath)
+  const activeSelectedPath = activeFile?.path
+  const activeFileRef = useRef(activeFile)
+  activeFileRef.current = activeFile
+  const activeFingerprint = activeFile ? diffFingerprint(scope, activeFile, diff) : ''
+  const activeViewed = activeFile ? isFileViewed(viewedByFile, scope, activeFile, loading ? undefined : diff) : false
+  const viewedCount = visibleFiles.reduce((count, file) => (
+    count + (isFileViewed(viewedByFile, scope, file, file.path === activeSelectedPath && !loading ? diff : undefined) ? 1 : 0)
+  ), 0)
 
   const target = cwd && activeSelectedPath ? {
     root: cwd, path: activeSelectedPath, fullPath: `${cwd.replace(/[\\/]$/, '')}/${activeSelectedPath}`, harness,
@@ -309,16 +335,18 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
 
   useEffect(() => {
     if (!cwd || !activeSelectedPath || !window.apex) {
-      send({
-        type: 'DIFF_SET_STATIC',
-        diff: activeSelectedPath ? `diff --git a/${activeSelectedPath} b/${activeSelectedPath}
+      const staticDiff = activeSelectedPath ? `diff --git a/${activeSelectedPath} b/${activeSelectedPath}
 --- a/${activeSelectedPath}
 +++ b/${activeSelectedPath}
 @@ -18,3 +18,6 @@
  const workspace = createWorkspace()
 +workspace.open()
 +workspace.focus()
- return workspace` : '',
+ return workspace` : ''
+      send({
+        type: 'DIFF_SET_STATIC',
+        diff: staticDiff,
+        fingerprint: activeFileRef.current ? diffFingerprint(scope, activeFileRef.current, staticDiff) : undefined,
       })
       return
     }
@@ -332,7 +360,14 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
         ? window.apex.git.commitDiff(cwd, history.sha!, activeSelectedPath).then(result => result.text || result.error || '')
         : window.apex.git.diff(cwd, activeSelectedPath, scope === 'staged').then(result => result.text)
     request.then((value) => {
-      if (!cancelled) send({ type: 'DIFF_LOAD_SUCCESS', requestId, diff: value })
+      if (!cancelled) {
+        send({
+          type: 'DIFF_LOAD_SUCCESS',
+          requestId,
+          diff: value,
+          fingerprint: activeFileRef.current ? diffFingerprint(scope, activeFileRef.current, value) : undefined,
+        })
+      }
     }).catch(() => {
       if (!cancelled) send({ type: 'DIFF_LOAD_ERROR', requestId })
     })
@@ -442,17 +477,22 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
         <div className={`file-changes scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.fileChanges, styles.files).className ?? ''}`}>
           <div className={`file-changes__header ${stylex.props(inspectorStyles.fileChangesHeader, styles.header).className ?? ''}`}>
             <span {...stylex.props(styles.fileCount)}>{visibleFiles.length} changed {visibleFiles.length === 1 ? 'file' : 'files'}</span>
+            {viewedCount > 0 ? <span {...stylex.props(styles.viewedSummary)}>{viewedCount}/{visibleFiles.length} viewed</span> : null}
             {!historical && visibleFiles.length ? <ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', visibleFiles.map((file) => file.path))}>{scope === 'staged' ? 'Unstage all' : 'Stage all'}</ApexButton> : null}
           </div>
-          {visibleFiles.map(file => <ApexButton variant="quiet" compact key={file.path} aria-pressed={selectedPath === file.path}
-            xstyle={[styles.fileRow, selectedPath === file.path && styles.selectedFile]} className={selectedPath === file.path ? 'is-selected' : ''}
-            onClick={() => send({ type: 'SELECT_PATH', path: file.path })}>
-            <span {...stylex.props(styles.fileLabel)}>
-              <File size={13} /><FilePathLabel path={file.path} />
-              <small className="additions">+{file.additions}</small><small className="deletions">−{file.deletions}</small>
-              <span className={`file-status ${stylex.props(inspectorStyles.fileStatus).className ?? ''}`}>{file.status}</span>
-            </span>
-          </ApexButton>)}
+          {visibleFiles.map(file => {
+            const viewed = isFileViewed(viewedByFile, scope, file, file.path === activeSelectedPath && !loading ? diff : undefined)
+            return <ApexButton variant="quiet" compact key={file.path} aria-pressed={selectedPath === file.path}
+              data-viewed={viewed ? 'true' : undefined}
+              xstyle={[styles.fileRow, selectedPath === file.path && styles.selectedFile, viewed && styles.viewedFile]} className={selectedPath === file.path ? 'is-selected' : ''}
+              onClick={() => send({ type: 'SELECT_PATH', path: file.path })}>
+              <span {...stylex.props(styles.fileLabel)}>
+                {viewed ? <Check size={13} {...stylex.props(styles.viewedIcon)} /> : <File size={13} />}<FilePathLabel path={file.path} />
+                <small className="additions">+{file.additions}</small><small className="deletions">−{file.deletions}</small>
+                <span className={`file-status ${stylex.props(inspectorStyles.fileStatus).className ?? ''}`}>{file.status}</span>
+              </span>
+            </ApexButton>
+          })}
           {!loading && visibleFiles.length === 0 ? <div className="compact-state"><EmptyState title={`No ${scope} changes.`}>{null}</EmptyState></div> : null}
         </div>
         <div tabIndex={0} onKeyDown={event => {
@@ -472,6 +512,14 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
               <div {...stylex.props(styles.diffPath)}><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>
               {!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}
               <div {...stylex.props(styles.diffActions)}>
+                {activeFile && !loading && (
+                  <CheckboxInput
+                    label="Viewed"
+                    xstyle={styles.viewedToggle}
+                    value={activeViewed}
+                    onChange={() => send({ type: 'TOGGLE_VIEWED', path: activeFile.path, fingerprint: activeFingerprint })}
+                  />
+                )}
                 {diff && <IconButton size="small" label="Find in diff" onClick={() => send({ type: 'FIND' })}><MagnifyingGlass size={13} /></IconButton>}
                 {target && onOpenInEditor && <IconButton size="small" label="Open in Editor" onClick={() => onOpenInEditor(target)}><FileCode size={13} /></IconButton>}
                 {target && onOpenInVsCode && <IconButton size="small" label="Open in VS Code" onClick={() => onOpenInVsCode(target.fullPath)}><Code size={13} /></IconButton>}

@@ -32,6 +32,7 @@ import { SyntaxText } from './syntax'
 import { RECENT_TIMELINE_PAGES, TIMELINE_PAGE_SIZE, TimelinePage } from './TimelinePage'
 import { diffCounts, EditDiff, editDiffLines, isEditTool } from './edit-diff'
 import { AskUserCard, askUserExchange } from './ask-user-card'
+import { extractThinkingHeading } from './thinking-heading'
 import { isSubagentCall, isSubagentWaitCall, liveSubagentTarget, pairSubagentCalls, SubagentContext, SubagentLane, subagentWaitTarget, TodoStep, type SubagentPairs, type SubagentRoster } from './subagent-lane'
 import { arrivalMotionProps, collapseMotionProps, MorphInline, useInstantMotion } from '../ContentMotion'
 
@@ -584,7 +585,10 @@ function liveActivity(message: TranscriptMessage | undefined, showTools: boolean
   const parts = message?.role === 'assistant' || message?.role === 'system' ? message.parts : []
   const tail = liveTail(parts)
   if (tail?.type === 'text' && message?.role === 'assistant' && message.streaming) return writingReply
-  if (tail?.type === 'thinking') return undefined
+  if (tail?.type === 'thinking') {
+    const heading = extractThinkingHeading(tail.text)
+    return heading ? { label: heading } : undefined
+  }
   if (tail?.type === 'compaction' && tail.status === 'running') return compacting
   if (tail?.type === 'toolCall' || tail?.type === 'toolResult') {
     const step = activeWorkStep(parts, roster)

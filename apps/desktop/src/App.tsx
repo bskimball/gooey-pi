@@ -9,7 +9,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as pagesStyles } from 'apex-ui/styles/pages.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
-import { createRef, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createRef, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { AnimatePresence, motion, MotionConfig } from 'motion/react'
 import type { CSSProperties, Dispatch, SetStateAction } from 'react'
 import { DOCKED_INSPECTOR_WINDOW, InspectorWindowContext, useDetachedRightDockTabs, useInspectorWindow } from '@/components/InspectorWindow'
@@ -54,7 +54,10 @@ import { findProjectForSession, gitStatusForWorkspace, shouldRefreshGitOnSession
 import { isAgentBusy, isSubmissionAdmitting, QUEUE_FLUSH_RETRY_MS, useAgentTurn } from '@/app/agentTurnMachine'
 import { indexSessionProjects } from '@/lib/session-projects'
 import { waitForVoiceSession } from '@/lib/voice'
-import { ApexButton, Modal } from '@/components/ui'
+import { ApexButton, IconButton, Modal } from '@/components/ui'
+import { ArrowsClockwise } from '@/components/icons'
+import { TurnRecoveryBar, useRetryTimer } from '@/components/TurnRecoveryBar'
+import { initialTurnRecovery, nextQuotaResetMs, turnRecoveryTransition } from '@/app/turnRecoveryMachine'
 import { autoPreview, activeProjectScriptKind, ProjectScriptBusyError, setupNeedsRun } from '@/lib/project-scripts'
 import { isProjectScriptBusy, projectScriptFinishEvent, projectScriptMachine, type ProjectScriptEvent, type ProjectScriptRun, type ProjectScriptSnapshot } from '@/components/projectScriptMachine'
 import { initialTransition, transition } from 'xstate'
@@ -577,7 +580,20 @@ export default function App() {
 
   const predictionEngine = firstNativeEngine(engineForModelKey(provider.model)) ?? DEFAULT_NATIVE_ENGINE
   const predictionsEnabled = !isCustomAcpEngine(predictionEngine) && settingsState.settings[PROMPT_PREDICTION_SETTINGS[predictionEngine]]
+  const [recovery, recover] = useReducer(turnRecoveryTransition, undefined, initialTurnRecovery)
+  const { failure, quotaResetAtMs } = recovery.context
+  const onTurnFailure = useCallback((message: string) => recover({ type: 'RECORD_TURN_FAILURE', message }), [])
+  const onTurnStarted = useCallback(() => recover({ type: 'TURN_STARTED' }), [])
+  useLayoutEffect(() => { recover({ type: 'WORKSPACE_CHANGED' }) }, [workspace.workspaceGeneration])
+  useEffect(() => {
+    if (!failure?.quotaLimited || quotaResetAtMs !== undefined || !bridge?.quota) return
+    void bridge.quota.getOverview().then(
+      snapshot => recover({ type: 'QUOTA_RESOLVED', failure, quotaResetAtMs: nextQuotaResetMs(snapshot, provider.model) }),
+      () => recover({ type: 'QUOTA_RESOLVED', failure, quotaResetAtMs: null }),
+    )
+  }, [bridge, failure, quotaResetAtMs, provider.model])
   const { prediction, dismissPrediction } = useAgentEvents({
+    onTurnFailure, onTurnStarted,
     bridge, runtimeIdRef: workspace.runtimeIdRef, runtimeSessionsRef: workspace.runtimeSessionsRef,
     runtimeOwnerRef: workspace.runtimeOwnerRef, workspaceRef: workspace.workspaceRef,
     setSessions, setRuntime: workspace.setRuntime, promoteStartedSession: workspace.promoteStartedSession, reconcileQueuedPrompts: workspace.reconcileQueuedPrompts,
@@ -687,12 +703,14 @@ export default function App() {
   }, [activeTerminalSession?.id, finishProjectScriptRun])
 
   const {
-    toggleSidebar, toggleInspector, grantProject,
+    toggleSidebar, toggleInspector, grantProject, reloadRuntime,
     selectProject, selectSession, openSessionInHarness, newSession, navigate, renameSession, setSessionArchived,
     addProject, removeProject, togglePinProject, setProjectSortMode, sendPrompt, stopRuntime, installSkill, installExtension, setMcpSupport, connectMcp, setMcpEnabled, mutateCapability,
     createSchedule, updateSchedule, mutateSchedule, openScheduledSession,
     openBrowser, openChanges, openInspectorTab,
   } = useWorkspaceActions({
+    onTurnFailure,
+    onDeliveryFailure: info => recover({ type: 'RECORD_DELIVERY_FAILURE', ...info }),
     bridge, initialized, projects, sessions: chatSessions, activeProject,
     workspace, settingsState, layout, provider, pluginSkills,
     permissionMode: effectivePermissionMode,
@@ -713,6 +731,25 @@ export default function App() {
     },
     clearSessionAttention, reportError,
   })
+  const reloadControl = useMemo(() => (
+    <IconButton size="small" label="Reload MCP & runtime config" disabled={busy || submitting || !bridge} onClick={() => void reloadRuntime()}>
+      <ArrowsClockwise size={15} />
+    </IconButton>
+  ), [bridge, busy, submitting, reloadRuntime])
+  const retryDisabled = busy || submitting || workspace.loadingSession || Boolean(activeOwner) || !activeProject
+  const retryTurn = useStableCallback(() => {
+    if (!failure || workspace.workspaceRef.current.generation !== workspace.workspaceGeneration) return
+    if (retryDisabled) {
+      recover({ type: 'CANCEL_RETRY' })
+      return
+    }
+    recover({ type: 'RETRY_EXECUTED' })
+    const request = failure.kind === 'not-delivered'
+      ? sendPrompt(failure.prompt!, failure.images)
+      : sendPrompt('Continue from where you left off.')
+    void request.catch(reportError)
+  })
+  useRetryTimer(failure?.retryAtMs ?? null, retryTurn)
   const selectSpecialist = useStableCallback((id: string) => setSelectedSpecialist({ sessionKey: terminalSessionKey, id }))
   const showSpecialist = useStableCallback((id: string, source: 'overview' | 'transcript' | 'sidebar') => {
     selectSpecialist(id)
@@ -1533,7 +1570,7 @@ export default function App() {
           <main className={`${fullWidth ? 'browser-focus-pane' : 'conversation-pane'} ${stylex.props(workbenchStyles.conversationPane, [responsiveStyles.conversationPane, responsiveLayoutStyles.conversationPane], fullWidth && focusStyles.pane).className ?? ""}`}>
             <div {...stylex.props(fullWidth ? focusStyles.hidden : focusStyles.contents)}>
             <Suspense fallback={<LoadingPanel label="conversation" />}>
-              <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession} />
+              <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession}>{reloadControl}</TranscriptHeader>
               <SessionHistoryTransition sessionKey={historyKey} instant={panelInstant}>
                 {/* The outgoing transcript keeps its own task state during its exit. */}
                 <TaskWorkflowContext.Provider value={taskWorkflow.context}>
@@ -1553,6 +1590,7 @@ export default function App() {
               {dockedQuestion ? <Suspense fallback={<LoadingPanel label="request" />}><ExtensionUiModal presentation="inline" request={dockedQuestion.request} deadline={dockedQuestion.deadline} onRespond={(response) => void extension.respondToExtensionUi(response, dockedQuestion.runtimeId)} platform={platform} /></Suspense> : null}
               {handoffSessionId ? <HandoffCards key={handoffSessionId} sessionId={handoffSessionId} /> : null}
               <ExtensionWidgetStrip statuses={extension.extensionStatuses} widgets={extension.extensionWidgets} />
+              <TurnRecoveryBar failure={failure} quotaResetAtMs={quotaResetAtMs} dispatch={recover} onRetry={retryTurn} disabled={retryDisabled} />
               <Composer floating={fullWidth} projectPath={activeProject?.primaryFolder} promptShortcuts={settingsState.settings.promptShortcuts} voiceOpen={voiceOrbOpen} onToggleVoice={bridge ? handleToggleVoice : undefined} typeahead={composerTypeahead} vscodeWindow={editorBridge.matchingWindow} editorSelection={editorSelection} onOpenVsCodeFile={handleOpenVsCodeFile} activeSession={activeSession} onOpenSessionInHarness={bridge && !fullWidth ? handleOpenSessionInHarness : undefined} promptPrediction={predictionsEnabled && prediction && prediction.runtimeId === workspace.runtime?.runtimeId ? prediction.text : undefined} onDismissPrediction={dismissPrediction} handoffSessionId={handoffSessionId} runtimeId={workspace.runtime?.runtimeId} permissionMode={effectivePermissionMode} onChangePermissionMode={handleChangePermissionMode} onCreateSide={taskWorkflow.createSideWithQuestion} onReviewFinish={taskWorkflow.reviewFinish} insertDraft={editorDraft ?? seededSessionDraft ?? referenceDraft ?? taskWorkflow.insertDraft} onDraftInserted={handleDraftInserted} key={workspace.workspaceGeneration} draftKey={workspace.activeSessionId ? `${activeProject?.id ?? 'no-project'}:${workspace.activeSessionId}` : `${activeProject?.id ?? 'no-project'}:new`} busy={busy} admitting={submitting || isSubmissionAdmitting(agentTurn)} loading={workspace.loadingSession} disabled={!activeProject || Boolean(activeOwner)} messageEnterAction={settingsState.settings.messageEnterAction} voice={bridge?.voice} transcriptionProvider={settingsState.settings.voiceTranscriptionProvider} model={provider.model} effort={provider.effort} modelsByProvider={provider.modelsByProvider} providers={provider.catalog?.providers ?? EMPTY_PROVIDERS} reasoningLevels={provider.reasoningLevels} fast={provider.fast} fastSupported={provider.selectedModel?.fastModeSupported ?? false} fastAvailable={workspace.runtime?.fastModeAvailable !== false} agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]} harness={activeHarness} imageInputSupported={Boolean(provider.selectedModel?.input.includes('image'))} skills={pluginSkills.skills} sessions={mentionableSessions} resumeSessions={resumeSessions} sessionProjects={sessionProjects} fileRoot={activeCwd} runtimeCommands={composerCommands.runtimeCommands} onCommand={composerCommands.runCommand} annotations={browserAnnotations.annotations} designPins={designWorkspace.pins} designWorkspacePath={designWorkspace.activeWorkspace?.path} designSendSignal={designWorkspace.sendSignal} onRemoveDesignPin={designWorkspace.removePin} onClearDesignPins={clearDesignPins} onFocusDesignPin={focusDesignPin} focusSignal={browserAnnotations.focusSignal} onRevealBrowserReference={revealBrowserReference} extensionTabs={extensionTabs} browserExtension={agentBrowser.extension} terminalSelection={terminalSelection} queuedMessages={queuedMessages} onDeleteQueuedMessage={removeQueuedMessage} onEditQueuedMessage={removeQueuedMessage} sendSignal={browserAnnotations.sendSignal} onModelChange={provider.changeModel} onEffortChange={provider.changeEffort} onFastChange={provider.changeFast} contextUsage={workspace.runtime?.contextUsage} sessionUsage={workspace.runtime?.sessionUsage} executingModel={workspace.runtime?.executingModel} checkoutCatalog={checkoutCatalog} checkoutLabel={git.branch ?? activeProject?.gitBranch} checkoutsLoading={checkoutsLoading} onExecuteCheckout={bridge && activeProject && !activeProject.inferred && checkoutCatalog ? executeCheckout : undefined} onSend={sendPrompt} onStop={stopRuntime} onRemoveAnnotation={browserAnnotations.remove} onClearAnnotations={browserAnnotations.clear} onClearTerminalSelection={clearTerminalSelection} />
             </div>
           </main>
