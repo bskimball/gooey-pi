@@ -93,6 +93,10 @@ describe('SettingsService.update', () => {
       composerAutocomplete: true,
       editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: 'custom', claude: 'claude/haiku' },
     })
+    for (const retired of ['antigravity/gemini-4-hydrogen', 'gemini-4-hydrogen']) {
+      writeFileSync(path, JSON.stringify({ version: 4, settings: { editorAutocompleteModels: { codex: 'codex/gpt-6.1-terra', antigravity: retired, claude: 'claude/haiku' } } }))
+      expect(new JsonStateStore(path).getSettings().editorAutocompleteModels.antigravity).toBe('antigravity/gemini-helium')
+    }
   })
 
   it('rejects invalid autocomplete patches', async () => {

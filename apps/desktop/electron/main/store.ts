@@ -340,6 +340,10 @@ const decodeCompletionModel = Schema.decodeUnknownOption(Schema.Trim.check(
   Schema.isMinLength(1), Schema.isMaxLength(256), Schema.makeFilter(value => !value.includes('\0')),
 ))
 
+const RETIRED_DEFAULT_EDITOR_AUTOCOMPLETE_MODELS: Readonly<Partial<Record<keyof AppSettings['editorAutocompleteModels'], ReadonlySet<string>>>> = {
+  antigravity: new Set(['antigravity/gemini-4-hydrogen', 'gemini-4-hydrogen']),
+}
+
 const decodeInspectorTab = Schema.decodeUnknownOption(Schema.Literals(INSPECTOR_TABS))
 const decodeDockPolicy = Schema.decodeUnknownOption(Schema.Literals(['keep', 'reset']))
 
@@ -354,7 +358,9 @@ function parseSettings(value: unknown): AppSettings {
   if (isRecord(value.editorAutocompleteModels)) {
     for (const provider of ['codex', 'antigravity', 'claude'] as const) {
       const model = decodeCompletionModel(value.editorAutocompleteModels[provider])
-      if (model._tag === 'Some') editorAutocompleteModels[provider] = model.value
+      if (model._tag === 'Some' && !RETIRED_DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[provider]?.has(model.value.toLowerCase())) {
+        editorAutocompleteModels[provider] = model.value
+      }
     }
   }
   const parseRuntimePath = (path: unknown, fallback: string): string => (typeof path === 'string' && path.length <= 4_096 && (!path || isAbsolute(path)) ? path : fallback)
