@@ -93,6 +93,7 @@ interface SidebarAttentionGroupsProps {
   activeSessionId?: string
   activeView: WorkspaceView
   onOpenSession(session: SessionRecord, projectId?: string): void
+  onPeekSession?(session: SessionRecord): void
 }
 
 /** Cross-project groups shown above the project tree. Empty groups render nothing. */
@@ -107,7 +108,7 @@ export function SidebarAttentionGroups({ attention, running, ...shared }: Sideba
 }
 
 /** Keep exiting rows inert until their fade and height collapse complete. */
-function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasDraft, projectId, projectName, selected, attention, live, specialists, onOpenSession }: {
+function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasDraft, projectId, projectName, selected, attention, live, specialists, onOpenSession, onPeekSession }: {
   skipMotion: boolean
   index: number
   scope: string
@@ -121,6 +122,7 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasD
   live?: SessionLive
   specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[]
   onOpenSession(session: SessionRecord, projectId?: string): void
+  onPeekSession?(session: SessionRecord): void
 }) {
   const isPresent = useIsPresent()
   const phase = activityLabel(session, live, specialists)
@@ -132,7 +134,16 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasD
         title={session.title}
         aria-current={selected ? 'page' : undefined}
         className={[`sidebar-attention__row ${selected ? 'is-selected' : ''}`, stylex.props(sidebarStyles.sidebarAttentionRow, (selected) && sidebarStyles.sidebarAttentionRowIsSelected).className].filter(Boolean).join(' ')}
-        onClick={() => { if (isPresent) onOpenSession(session, projectId) }}
+        onClick={(event) => {
+          if (!isPresent) return
+          if (event.altKey && onPeekSession) onPeekSession(session)
+          else onOpenSession(session, projectId)
+        }}
+        onAuxClick={(event) => {
+          if (!isPresent || event.button !== 1 || !onPeekSession) return
+          event.preventDefault()
+          onPeekSession(session)
+        }}
       >
         {selected ? <SidebarSelectionMark scope={scope} instant={instant} /> : null}
         <span {...stylex.props(dotStyles.text)}>
@@ -156,7 +167,7 @@ type AttentionGroupProps = Omit<SidebarAttentionGroupsProps, 'attention' | 'runn
   skipMotion: boolean
 }
 
-function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, instant = false, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession }: AttentionGroupProps) {
+function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, instant = false, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession, onPeekSession }: AttentionGroupProps) {
   const scope = useId()
   const [collapsed, setCollapsed] = useState(false)
   const isPresent = useIsPresent()
@@ -194,6 +205,7 @@ function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, i
                 live={liveBySession?.[session.filePath]}
                 specialists={specialistRosters?.[session.filePath]}
                 onOpenSession={onOpenSession}
+                onPeekSession={onPeekSession}
               />
             )
           })}

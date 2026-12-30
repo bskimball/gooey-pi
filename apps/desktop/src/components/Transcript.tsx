@@ -30,9 +30,21 @@ import { TurnMinimap } from './transcript/TurnMinimap'
 import { WorkspaceImageContext } from './WorkspaceImage'
 import { BrowserReferenceContext } from './transcript/BrowserReferenceCards'
 import type { BrowserReference } from '@/lib/browser-annotations'
+import { BlurText } from './react-bits/BlurText'
+import { GradualBlur } from './react-bits/GradualBlur'
 
 const styles = stylex.create({
   hidden: { display: 'none' },
+  topBlurAnchor: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 5,
+    height: 0,
+    marginTop: { default: -36, '@media (max-width: 720px)': -20 },
+    marginBottom: { default: 36, '@media (max-width: 720px)': 20 },
+    pointerEvents: 'none',
+    overflow: 'visible',
+  },
   threadUserTurn: {
     marginTop: 28,
     paddingTop: 18,
@@ -141,11 +153,16 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
       hidden && styles.hidden, responsiveStyles.transcript, responsiveLayoutStyles.transcript,
     ).className].filter(Boolean).join(' ')} aria-busy={loading} onScroll={updatePinnedState}>
       <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} role="status" aria-live="polite">{announcement}</div>
+      {!loading && !hidden && messages.length > 0 ? (
+        <div {...stylex.props(styles.topBlurAnchor)} aria-hidden="true">
+          <GradualBlur position="top" height={24} strength={0.85} divCount={5} opacity={0.9} />
+        </div>
+      ) : null}
       <div className={`transcript__inner ${stylex.props(workbenchStyles.transcriptInner, transcriptStyles.transcriptInner, responsiveStyles.transcriptInner).className ?? ""}`}>
         {loading ? <div className={`transcript-loading ${stylex.props(transcriptStyles.transcriptLoading).className ?? ""}`}><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={16} /> Loading session…</div> : null}
         {!loading && messages.length === 0 ? <div className={`session-welcome ${stylex.props(transcriptStyles.sessionWelcome).className ?? ""}`}>
           <PiWelcomeMark src={apexCrest} size={121} />
-          <h1>What should we work on?</h1>
+          <BlurText as="h1" text="What should we work on?" delay={35} stepDuration={0.22} blur={6} distance={8} />
           <p>{HARNESS_SHORT_NAMES[harness]} can inspect this project, edit files, run tools, and keep working across sessions.</p>
           <div className={`prompt-suggestions ${stylex.props(transcriptStyles.promptSuggestions).className ?? ""}`}>
             <button type="button" disabled={suggestionsDisabled} onClick={() => onSuggestion('Summarize this project')}>Summarize this project</button>

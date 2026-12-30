@@ -10,6 +10,16 @@ import { HARNESS_SHORT_NAMES } from '@/lib/harness'
 import { DesktopPet, type DesktopPetProps } from './DesktopPet'
 import type { PetActivity } from './PetAvatar'
 import { voiceOrbMachine, type OrbState } from './voiceOrbMachine'
+import { SignalOrb } from './react-bits/SignalOrb'
+
+const signalStates = {
+  connecting: 'thinking',
+  thinking: 'thinking',
+  listening: 'listening',
+  'user-speaking': 'listening',
+  'agent-speaking': 'speaking',
+  error: 'error',
+} as const
 
 interface VoiceOrbProps {
   voice: ApexApi['voice']
@@ -255,7 +265,9 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
       </DesktopPet> : <aside className={[`voice-orb voice-orb--${orbState} ${muted ? 'is-muted' : ''}`, stylex.props(voiceStyles.voiceOrb, voiceOrbMarker).className].filter(Boolean).join(' ')} style={{ '--orb-x': `${position.x}px`, '--orb-y': `${position.y}px` } as CSSProperties} aria-label="Realtime voice session">
         <div className={`voice-orb__drag ${stylex.props(voiceStyles.voiceOrbDrag).className ?? ""}`} onPointerDown={beginDrag} onPointerMove={drag} onPointerUp={endDrag} onPointerCancel={endDrag}>
           <div className={`voice-orb__halo ${stylex.props(voiceStyles.voiceOrbHalo, orbState === 'user-speaking' && orbStyles.userHalo, orbState === 'agent-speaking' && orbStyles.agentHalo).className ?? ""}`} aria-hidden="true" />
-          <div className={`voice-orb__core ${stylex.props(voiceStyles.voiceOrbCore, orbState === 'user-speaking' && orbStyles.userCore, orbState === 'thinking' && orbStyles.thinkingCore, orbState === 'agent-speaking' && orbStyles.agentCore, orbState === 'error' && orbStyles.errorCore, muted && orbStyles.mutedCore).className ?? ""}`} aria-hidden="true"><i {...stylex.props(orbStyles.wave)} /><i {...stylex.props(orbStyles.wave, orbStyles.waveSecond)} /><i {...stylex.props(orbStyles.wave, orbStyles.waveThird)} /></div>
+          <div className={`voice-orb__core ${stylex.props(voiceStyles.voiceOrbCore, orbState === 'user-speaking' && orbStyles.userCore, orbState === 'thinking' && orbStyles.thinkingCore, orbState === 'agent-speaking' && orbStyles.agentCore, orbState === 'error' && orbStyles.errorCore, muted && orbStyles.mutedCore).className ?? ""}`} aria-hidden="true">
+            <SignalOrb state={muted ? 'muted' : signalStates[orbState]} size={92} />
+          </div>
           <span className={`voice-orb__status ${stylex.props(voiceStyles.voiceOrbStatus).className ?? ""}`}>{status}</span>
           <div className={`voice-orb__controls ${stylex.props(voiceStyles.voiceOrbControls).className ?? ""}`}>
             <button type="button" {...stylex.props(orbStyles.controlButton)} aria-label={muted ? 'Unmute realtime voice' : 'Mute realtime voice'} onClick={toggleMute}>{muted ? <MicrophoneSlash size={15} /> : <Microphone size={15} />}</button>

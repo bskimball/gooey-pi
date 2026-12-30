@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Composer } from '@/components/Composer'
+import { ChatParticleBackdrop } from '@/components/react-bits'
 import { useInstantMotion } from '@/components/ContentMotion'
 import { HandoffCards } from '@/components/handoffs/HandoffHub'
 import { Transcript } from '@/components/Transcript'
@@ -221,6 +222,7 @@ export function ActivityCoordinator({
       <main
         className={`conversation-pane activity-coordinator__conversation ${stylex.props(workbenchStyles.conversationPane, activityStyles.activityCoordinatorConversation, [responsiveStyles.conversationPane, responsiveLayoutStyles.conversationPane], embedded && spaceStyles.pane).className ?? ''}`}
       >
+        <ChatParticleBackdrop active={Boolean(history && history.messages.length > 0)} />
         {!bridge ? (
           <div role="status" className={`activity-coordinator__empty ${stylex.props(chiefStyles.empty, chiefStyles.enter).className ?? ''}`}>
             <span {...stylex.props(chiefStyles.emptyIcon)}>

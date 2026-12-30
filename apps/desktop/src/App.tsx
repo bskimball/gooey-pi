@@ -31,6 +31,7 @@ import { SessionControls } from '@/components/SessionControls'
 import type { ProjectScriptKind, ProjectScriptTarget } from '@/components/ProjectRunControl'
 import { BrowserFocusBar, RestoreComposer, focusStyles, useBrowserFocus } from '@/components/BrowserFocus'
 import { Composer } from '@/components/Composer'
+import { ChatParticleBackdrop } from '@/components/react-bits'
 import { ExtensionWidgetStrip } from '@/components/ExtensionWidgetStrip'
 import { TranscriptHeader } from '@/components/TranscriptHeader'
 import { SessionHistoryTransition } from '@/components/SessionHistoryTransition'
@@ -41,7 +42,7 @@ import { ResizeHandle } from '@/components/ResizeHandle'
 import { ActivityWorkspace } from '@/components/ActivityWorkspace'
 import { HandoffCards, HandoffHub } from '@/components/handoffs/HandoffHub'
 import type { HandoffApi, HandoffEndpoint, HandoffOpenAlertPayload, NativePermissionMode, SkillStateInput } from '@/types/api'
-import { AppToast } from '@/components/AppToast'
+import { AppToast, ToastDuration } from '@/components/AppToast'
 import { useAppShortcuts, usePreviousSession } from '@/hooks/useAppShortcuts'
 import { useSessionHistory } from '@/hooks/sessionHistoryMachine'
 import { RuntimeOwnerNotice, useRuntimeOwners } from '@/components/RuntimeOwnerNotice'
@@ -224,7 +225,7 @@ export default function App() {
   const [focusPetVoiceControl, setFocusPetVoiceControl] = useState(false)
   const [restorePetVoiceFocus, setRestorePetVoiceFocus] = useState(false)
   const [submittingGeneration, setSubmittingGeneration] = useState<number | null>(null)
-  const { toast, setToast } = useToast()
+  const { toast, setToast } = useToast({ autoDismiss: false })
   const queuedFlushRef = useRef(false)
   const gitRequestRef = useRef(0)
   const checkoutRequestRef = useRef(0)
@@ -383,7 +384,7 @@ export default function App() {
     projectId: activeProject?.id, settings: settingsState.settings, persistSettings: settingsState.persistSettings,
     setToast, initialized: settingsState.initialized,
   })
-  const [peekSessionId, setPeekSessionId] = useState<string | null>(null)
+  const [peekSessionPath, setPeekSessionPath] = useState<string | null>(null)
   const revealDock = useStableCallback(() => {
     setView('session')
     layout.setSidebarDrawerOpen(false)
@@ -1275,7 +1276,7 @@ export default function App() {
   })
   const sidebarActions = useSidebarActions({
     onPeekSession: session => {
-      setPeekSessionId(session.id)
+      setPeekSessionPath(session.filePath)
       setView('session')
       handleUserInspectorTabChange('peek')
     },
@@ -1414,7 +1415,11 @@ export default function App() {
     if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     setReferenceDraft({ id: --referenceDraftId.current, session })
   })
-  const peekSession = sessions.find(session => session.id === peekSessionId) ?? null
+  const peekSession =
+    (peekSessionPath
+      ? sidebarSessions.find((session) => session.filePath === peekSessionPath)
+        ?? sessions.find((session) => session.filePath === peekSessionPath)
+      : null) ?? null
   const peekStatus = peekSession ? liveBySession[peekSession.filePath]?.phase : undefined
   const peekHistory = useQuery({
     queryKey: ['session-peek', peekSession?.filePath, peekSession?.updatedAt, peekStatus],
@@ -1436,9 +1441,10 @@ export default function App() {
   )
   const peek = useMemo(() => rightDock.allOpenTabs.includes('peek') ? {
     session: peekSession, liveStatus: peekStatus, messages: peekHistory.data ?? EMPTY_MESSAGES, loading: peekHistory.isLoading,
+    sessions: sidebarSessions, activeSessionId: workspace.activeSessionId, onSelectSession: (session: SessionRecord) => setPeekSessionPath(session.filePath),
     onSwapToMain: selectSession, onMentionSession: canMentionPeekSession ? mentionSession : undefined, onQuoteToMain: quoteToMain,
     onClose: () => handleUserCloseInspectorTab('peek'),
-  } : undefined, [rightDock.allOpenTabs, peekSession, peekStatus, peekHistory.data, peekHistory.isLoading, selectSession, canMentionPeekSession, mentionSession, quoteToMain, handleUserCloseInspectorTab])
+  } : undefined, [rightDock.allOpenTabs, peekSession, peekStatus, peekHistory.data, peekHistory.isLoading, sidebarSessions, workspace.activeSessionId, selectSession, canMentionPeekSession, mentionSession, quoteToMain, handleUserCloseInspectorTab])
   const [seededSessionDraft, setSeededSessionDraft] = useState<{ id: number; text: string }>()
   const handleStartSessionFromExcerpt = useStableCallback((excerpt: { source: string; text: string; path?: string; range?: string }) => {
     const trimmed = excerpt.text.trim()
@@ -1568,6 +1574,7 @@ export default function App() {
           {view === 'session' ? <>
           {!fullWidth && <TaskWorkflowNotice workflow={taskWorkflow} />}
           <main className={`${fullWidth ? 'browser-focus-pane' : 'conversation-pane'} ${stylex.props(workbenchStyles.conversationPane, [responsiveStyles.conversationPane, responsiveLayoutStyles.conversationPane], fullWidth && focusStyles.pane).className ?? ""}`}>
+            {!fullWidth ? <ChatParticleBackdrop active={workspace.messages.length > 0} /> : null}
             <div {...stylex.props(fullWidth ? focusStyles.hidden : focusStyles.contents)}>
             <Suspense fallback={<LoadingPanel label="conversation" />}>
               <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession}>{reloadControl}</TranscriptHeader>
@@ -1658,7 +1665,7 @@ export default function App() {
       /></Suspense>
     ) : null}</AnimatePresence>
     <AnimatePresence initial={false}>
-      {toast ? <AppToast key={toast.id} message={toast.message} action={toast.action} onDismiss={() => setToast(null)} /> : null}
+      {toast ? <ToastDuration key={toast.id} value={toast.durationMs}><AppToast message={toast.message} action={toast.action} onDismiss={() => setToast(null)} /></ToastDuration> : null}
     </AnimatePresence>
     {bridge ? <InspectorWindowContext value={browserWindowContext}><AgentBrowserLayer tabs={agentBrowser.tabs} visibleTabId={agentTabVisible ? activeAgentTabId : null} interactive={browserDetached || toolVisible('browser')} rect={agentTabVisible ? agentSlotRect : null} pointerEvent={agentBrowser.pointerEvent} onAttach={agentBrowser.attach} /></InspectorWindowContext> : null}
     <Suspense fallback={taskWorkflow.dialog ? <LoadingPanel label="task review" /> : null}><TaskWorkflowDialogs workflow={taskWorkflow} /></Suspense>

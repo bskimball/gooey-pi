@@ -20,7 +20,7 @@ export interface ToastEntry extends ToastNotice {
 
 export type ToastInput = string | ToastNotice | null
 
-export function useToast() {
+export function useToast({ autoDismiss = true } = {}) {
   const [toast, setToastEntry] = useState<ToastEntry | null>(null)
   const nextIdRef = useRef(0)
 
@@ -35,11 +35,11 @@ export function useToast() {
   }, [])
 
   useEffect(() => {
-    if (!toast) return
+    if (!autoDismiss || !toast) return
     const duration = toast.durationMs ?? (toast.action ? TOAST_ACTION_DURATION_MS : TOAST_DURATION_MS)
     const timer = window.setTimeout(() => setToastEntry(null), duration)
     return () => window.clearTimeout(timer)
-  }, [toast])
+  }, [autoDismiss, toast])
 
   return { toast, setToast }
 }

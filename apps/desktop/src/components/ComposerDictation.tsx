@@ -1,8 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion, useIsPresent, type Transition } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { AnimatePresence, motion, type Transition } from 'motion/react'
 import type { DictationState, useDictation } from '@/hooks/useDictation'
-import { arrivalMotionProps } from './ContentMotion'
+import { VoicePill } from './react-bits/VoicePill'
 import { CircleNotch, Microphone, Square } from './icons'
 import { styles } from './composer.stylex'
 
@@ -18,40 +17,10 @@ interface LevelProps {
   instant: boolean
 }
 
-function LevelBars({ observeLevel, instant }: LevelProps) {
-  const present = useIsPresent()
-  const [levels, setLevels] = useState(() => Array<number>(12).fill(0))
-  useEffect(() => {
-    if (!present) return
-    return observeLevel?.((level) => setLevels((history) => [...history.slice(1), level]))
-  }, [observeLevel, present])
-
-  // Reduced motion keeps the bars stationary and shows current volume by fill.
-  const current = levels[levels.length - 1]!
-  return levels.map((level, index) => (
-    <span
-      key={index}
-      {...stylex.props(styles.level, instant && styles.stationaryLevel)}
-      style={instant
-        ? { opacity: current * levels.length > index ? 1 : 0.3 }
-        : { transform: `scaleY(${0.16 + 0.84 * level})` }}
-    />
-  ))
-}
-
 export function DictationLevels({ observeLevel, instant }: LevelProps) {
   return (
     <AnimatePresence initial={false} mode="popLayout">
-      {observeLevel && (
-        <motion.span
-          aria-hidden="true"
-          {...stylex.props(styles.levels)}
-          {...arrivalMotionProps(instant, true)}
-          exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
-        >
-          <LevelBars observeLevel={observeLevel} instant={instant} />
-        </motion.span>
-      )}
+      {observeLevel && <VoicePill observeLevel={observeLevel} instant={instant} />}
     </AnimatePresence>
   )
 }

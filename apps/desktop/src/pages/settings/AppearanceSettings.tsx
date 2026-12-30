@@ -8,7 +8,9 @@ import { Slider } from '@astryxdesign/core/Slider'
 import { Check, Laptop, Moon, Sun } from '@/components/icons'
 import { SelectControl } from '@/components/ui'
 import { useRef, type KeyboardEvent } from 'react'
-import { updateInkBloom, useInkBloom } from '@/lib/ink-bloom'
+import { isChatBackdropStyle, updateInkBloom, useInkBloom } from '@/lib/ink-bloom'
+import { AnimatePresence, motion } from 'motion/react'
+import { collapseMotionProps, useInstantMotion } from '@/components/ContentMotion'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import type { InterfaceFontScale, LocalePreference, ThemeMode } from '@/types/api'
 import type { SettingsSectionProps } from './contracts'
@@ -48,6 +50,7 @@ function nextScaleIndex(key: string, current: number, count: number): number | n
 export function AppearanceSettings({ settings, onUpdate }: SettingsSectionProps) {
   const { t } = useI18n()
   const inkBloom = useInkBloom()
+  const instant = useInstantMotion()
   const keyDrivenRef = useRef(false)
   const selectedScale = Math.max(0, fontScales.findIndex((option) => option.value === settings.interfaceFontScale))
   const onScaleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -105,6 +108,23 @@ export function AppearanceSettings({ settings, onUpdate }: SettingsSectionProps)
             {(['sidebar', 'workspace', 'inspector'] as const).map((area) => (
               <SettingsToggle key={area} label={t(`appearance.inkBloom.${area}`)} checked={inkBloom[area]} onChange={(enabled) => updateInkBloom({ [area]: enabled })} />
             ))}
+            <AnimatePresence initial={false}>
+              {inkBloom.workspace && (
+                <motion.div {...collapseMotionProps(instant)}>
+                  <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ''}`}>
+                    <strong>{t('appearance.backdrop.label')}</strong>
+                    <SelectControl compact xstyle={settingsStyles.select} label={t('appearance.backdrop.aria')} value={inkBloom.backdropStyle}
+                      onChange={({ target: { value } }) => {
+                        if (isChatBackdropStyle(value)) updateInkBloom({ backdropStyle: value })
+                      }}>
+                      <option value="particle-rays">{t('appearance.backdrop.particleRays')}</option>
+                      <option value="soft-aurora">{t('appearance.backdrop.softAurora')}</option>
+                      <option value="ink-only">{t('appearance.backdrop.inkOnly')}</option>
+                    </SelectControl>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </>
         )}
       </section>

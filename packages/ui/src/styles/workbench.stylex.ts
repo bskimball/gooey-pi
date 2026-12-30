@@ -431,6 +431,7 @@ export const styles = stylex.create({
   },
   "conversationPane": {
     "position": "relative",
+    "isolation": "isolate",
     "display": "flex",
     "flexDirection": "column",
     "minWidth": "360px",

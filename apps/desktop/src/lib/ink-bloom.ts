@@ -1,7 +1,12 @@
 import { useSyncExternalStore } from 'react'
+import * as Schema from 'effect/Schema'
 
 const storageKey = 'apex.ink-bloom'
-const defaults = { enabled: true, intensity: 80, sidebar: true, workspace: true, inspector: true }
+const decodePreferences = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
+const backdropSchema = Schema.Literals(['particle-rays', 'soft-aurora', 'ink-only'])
+export type ChatBackdropStyle = typeof backdropSchema.Type
+export const isChatBackdropStyle = Schema.is(backdropSchema)
+const defaults = { enabled: true, intensity: 80, sidebar: true, workspace: true, inspector: true, backdropStyle: 'particle-rays' as ChatBackdropStyle }
 type InkBloom = typeof defaults
 const areas = ['sidebar', 'workspace', 'inspector'] as const
 const listeners = new Set<() => void>()
@@ -32,15 +37,14 @@ export function restoreInkBloom() {
     const saved = localStorage.getItem(storageKey)
     if (saved === 'off') next.enabled = false
     else if (saved) {
-      const data: unknown = JSON.parse(saved)
-      if (data && typeof data === 'object') {
-        for (const key of ['enabled', ...areas] as const) {
-          const value: unknown = Reflect.get(data, key)
-          if (typeof value === 'boolean') next[key] = value
-        }
-        if ('intensity' in data && typeof data.intensity === 'number' && Number.isFinite(data.intensity)) {
-          next.intensity = Math.max(0, Math.min(100, data.intensity))
-        }
+      const data = decodePreferences(saved)
+      if (isChatBackdropStyle(data.backdropStyle)) next.backdropStyle = data.backdropStyle
+      for (const key of ['enabled', ...areas] as const) {
+        const value = data[key]
+        if (typeof value === 'boolean') next[key] = value
+      }
+      if (typeof data.intensity === 'number' && Number.isFinite(data.intensity)) {
+        next.intensity = Math.max(0, Math.min(100, data.intensity))
       }
     }
   } catch {

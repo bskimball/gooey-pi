@@ -6,7 +6,7 @@ import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
-  Archive, At, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, FolderPlus,
+  Archive, At, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, Eye, FolderPlus,
   FunnelSimple, Lightning, MagnifyingGlass, NotePencil, PushPin, Robot, SidebarLeft, Trash, X,
 } from './icons'
 import { type ReactNode, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -35,6 +35,17 @@ const sidebarLayoutStyles = stylex.create({
   searchField: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   searchControl: { paddingInline: 0, backgroundColor: 'transparent', borderWidth: 0, boxShadow: 'none' },
   windowsOverlayTitlebar: { columnGap: 2 },
+  sessionRowPeek: {
+    position: 'absolute',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    display: 'inline-flex',
+    color: 'var(--text-tertiary)',
+    opacity: 0,
+    pointerEvents: 'none',
+    transition: 'opacity 120ms ease-out',
+    right: '57px',
+  },
   projectToggle: {
     display: 'flex', alignItems: 'center', gap: 7, width: '100%', minHeight: 32,
     paddingInline: 8, borderRadius: 'var(--radius-sm)', borderWidth: 0,
@@ -426,6 +437,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
             activeSessionId={activeSessionId}
             activeView={activeView}
             onOpenSession={openSession}
+            onPeekSession={onPeekSession}
           />
         )}
         <div className={`sidebar__section-heading ${stylex.props(sidebarStyles.sidebarSectionHeading).className ?? ""}`}>
@@ -560,6 +572,23 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}><SessionDraftBadge visible={hasDraft} instant={skipEnter} />{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
                                         <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
                                       </button>
+                                      {onPeekSession ? (
+                                        <span className={`session-row__action session-row__action--peek ${stylex.props(sidebarLayoutStyles.sessionRowPeek).className ?? ''}`}>
+                                          <IconButton
+                                            size="small"
+                                            className="session-row__peek"
+                                            xstyle={[sidebarStyles.rowIconButton]}
+                                            label={`Peek ${session.title} in Right Dock`}
+                                            title="Open in Session Peek tab (Alt+Click)"
+                                            onClick={() => {
+                                              setSessionMenu(null)
+                                              onPeekSession(session)
+                                            }}
+                                          >
+                                            <Eye size={13} />
+                                          </IconButton>
+                                        </span>
+                                      ) : null}
                                       <span className={`session-row__action session-row__action--archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.sessionRowArchive).className ?? ''}`}>
                                         <IconButton size="small"
                                           className={`session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''}`}
@@ -584,9 +613,9 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                       <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu key="session-menu" kind="session" label="Session options" instant={skipEnter}>
                                         {hasDraft && <ApexButton variant="quiet" compact icon={<Trash size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
                                           onClick={() => { setSessionMenu(null); discardComposerDraft(draftScope) }}>Discard draft</ApexButton>}
-                                        <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
-                                        {onPeekSession && <ApexButton variant="quiet" compact xstyle={sidebarLayoutStyles.menuActionButton}
+                                        {onPeekSession && <ApexButton variant="quiet" compact icon={<Eye size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
                                           onClick={() => { setSessionMenu(null); onPeekSession(session) }}>Peek in Right Dock</ApexButton>}
+                                        <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
                                         {onMentionSession && activeView === 'session' && activeSessionId !== session.id && !session.archived && session.depth === 0 ? (
                                           <ApexButton variant="quiet" compact icon={<At size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
                                             onClick={() => { setSessionMenu(null); onMentionSession(session) }}>

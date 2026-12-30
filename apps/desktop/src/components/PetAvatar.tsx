@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as petContext } from 'apex-ui/styles/pets-context.stylex'
 import { styles as petsStyles } from 'apex-ui/styles/pets.stylex'
 import { useEffect, useState, type CSSProperties } from 'react'
+import { SignalOrb, type SignalOrbProps } from '@/components/react-bits/SignalOrb'
 import type { PetDefinition, ApexApi } from '@/types/api'
 
 export type PetActivity = 'idle' | 'running-left' | 'running-right' | 'speaking' | 'working' | 'waiting' | 'jumping' | 'failed'
@@ -53,9 +54,28 @@ function SpritesheetPet({ dataUrl, activity, size, reduceMotion }: { dataUrl: st
   )
 }
 
+const orbOverlayStyles = stylex.create({
+  signal: {
+    position: 'absolute',
+    inset: 0,
+    width: '100%',
+    height: '100%',
+    pointerEvents: 'none',
+  },
+})
+
+function signalStateForPetActivity(activity: PetActivity): NonNullable<SignalOrbProps['state']> {
+  if (activity === 'speaking') return 'speaking'
+  if (activity === 'working') return 'thinking'
+  if (activity === 'waiting') return 'listening'
+  if (activity === 'failed') return 'error'
+  return 'idle'
+}
+
 function OrbPet({ activity, size, reduceMotion }: { activity: PetActivity; size: number; reduceMotion: boolean }) {
   return (
     <span className={[`pet-orb pet-orb--${activity}${reduceMotion ? ' is-reduced-motion' : ''}`, stylex.props(petsStyles.petOrb, ((activity === "speaking")) && petsStyles.petOrbSpeaking, ((activity === "working")) && petsStyles.petOrbWorking, ((activity === "running-left")) && petsStyles.petOrbRunningLeft, ((activity === "running-right")) && petsStyles.petOrbRunningRight, ((activity === "jumping")) && petsStyles.petOrbJumping, ((activity === "failed")) && petsStyles.petOrbFailed, reduceMotion && petContext.orbReduced).className].filter(Boolean).join(' ')} style={{ width: size, height: size }} aria-hidden="true">
+      <SignalOrb state={signalStateForPetActivity(activity)} size={size} reducedMotion={reduceMotion} xstyle={orbOverlayStyles.signal} />
       <i {...stylex.props(petContext.orbStripe)} /><i {...stylex.props(petContext.orbStripe, petContext.orbStripeSecond)} /><i {...stylex.props(petContext.orbStripe, petContext.orbStripeThird)} />
     </span>
   )

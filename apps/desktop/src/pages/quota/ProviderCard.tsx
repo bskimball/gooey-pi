@@ -2,6 +2,7 @@ import { Badge } from '@astryxdesign/core/Badge'
 import * as stylex from '@stylexjs/stylex'
 import { motion } from 'motion/react'
 import type { ReactNode } from 'react'
+import { SpotlightCard } from '@/components/react-bits'
 import type { ProviderQuotaCard, QuotaWindow } from '@/types/api'
 import { s } from '../quota.stylex'
 import { clamp, compact, countdown, delta, money, paceColor, paceLabel, pct } from './format'
@@ -56,7 +57,7 @@ export function ProviderCard({ card, now, instant, children }: { card: ProviderQ
   const auth = card.probeState === 'auth_expired'
   const stale = card.probeState === 'cached' || auth
   return (
-    <article {...stylex.props(s.card)} aria-label={card.name}>
+    <SpotlightCard as="article" xstyle={s.card} aria-label={card.name} intensity={0.12} borderGlow={0.48} spotlightSize={260}>
       <header>
         <div {...stylex.props(s.header)}>
           <h3 {...stylex.props(s.cardTitle)}>{card.name}</h3>
@@ -150,6 +151,6 @@ export function ProviderCard({ card, now, instant, children }: { card: ProviderQ
           </div>
         </>
       )}
-    </article>
+    </SpotlightCard>
   )
 }

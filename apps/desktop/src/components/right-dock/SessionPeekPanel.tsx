@@ -1,14 +1,84 @@
 import { Badge, type BadgeVariant } from '@astryxdesign/core/Badge'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { styles } from 'apex-ui/styles/right-dock.stylex'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { formatRelative } from '@/lib/data'
 import type { GitStatus, SessionRecord, SessionStatus, TranscriptMessage } from '@/types/api'
 import { TaskWorkflowContext } from '@/lib/task-context'
-import { ArrowsLeftRight, At, CircleNotch, Eye, X } from '../icons'
+import { ArrowsLeftRight, At, CircleNotch, Eye, MagnifyingGlass, X } from '../icons'
 import { Transcript } from '../Transcript'
 import { ApexButton, EmptyState, IconButton } from '../ui'
+
+const pickerStyles = stylex.create({
+  emptyWrap: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 12,
+    padding: 16,
+    height: '100%',
+    minHeight: 0,
+    overflowY: 'auto',
+  },
+  emptyHeader: {
+    flexShrink: 0,
+  },
+  pickerSection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
+    minHeight: 0,
+    flex: '1 1 auto',
+  },
+  pickerHeading: {
+    fontSize: 'var(--fs-micro)',
+    fontWeight: 600,
+    letterSpacing: '0.04em',
+    textTransform: 'uppercase',
+    color: 'var(--text-tertiary)',
+    margin: 0,
+  },
+  list: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    margin: 0,
+    padding: 0,
+    listStyle: 'none',
+  },
+  item: {
+    width: '100%',
+    justifyContent: 'space-between',
+    height: 'auto',
+    minHeight: 38,
+    paddingBlock: 6,
+    paddingInline: 10,
+    textAlign: 'left',
+  },
+  itemText: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    minWidth: 0,
+    flex: '1 1 auto',
+    gap: 2,
+  },
+  itemTitle: {
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: 'var(--fs-ui)',
+    fontWeight: 550,
+    color: 'var(--text)',
+  },
+  itemMeta: {
+    fontSize: 'var(--fs-micro)',
+    color: 'var(--text-tertiary)',
+  },
+})
 
 const EMPTY_GIT_STATUS: GitStatus = {
   isRepo: false,
@@ -22,6 +92,9 @@ export interface SessionPeekPanelProps {
   messages: TranscriptMessage[]
   loading: boolean
   liveStatus?: string
+  sessions?: readonly SessionRecord[]
+  activeSessionId?: string
+  onSelectSession?(session: SessionRecord): void
   onSwapToMain(session: SessionRecord): void
   onMentionSession?(session: SessionRecord): void
   onQuoteToMain?(text: string, session: SessionRecord): void
@@ -68,6 +141,9 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
   messages,
   loading,
   liveStatus,
+  sessions,
+  activeSessionId,
+  onSelectSession,
   onSwapToMain,
   onMentionSession,
   onQuoteToMain,
@@ -75,6 +151,16 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
 }: SessionPeekPanelProps) {
   const bodyRef = useRef<HTMLDivElement>(null)
   const [selectedQuote, setSelectedQuote] = useState('')
+  const [query, setQuery] = useState('')
+
+  const pickableSessions = useMemo(() => {
+    if (!sessions?.length) return []
+    const needle = query.trim().toLowerCase()
+    return sessions
+      .filter((candidate) => !candidate.archived && candidate.depth === 0)
+      .filter((candidate) => !needle || candidate.title.toLowerCase().includes(needle) || candidate.projectPath.toLowerCase().includes(needle))
+      .slice(0, 20)
+  }, [query, sessions])
 
   useEffect(() => {
     setSelectedQuote('')
@@ -106,11 +192,54 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
   }, [onQuoteToMain])
 
   if (!session) {
+    const hasPicker = Boolean(onSelectSession && sessions && sessions.some((candidate) => !candidate.archived && candidate.depth === 0))
     return (
       <div {...stylex.props(styles.peekRoot)} data-session-peek="empty">
-        <EmptyState icon={<Eye size={22} />} title="Session Peek">
-          Alt-click any session in the sidebar or click a @session chip to peek here.
-        </EmptyState>
+        <div {...stylex.props(pickerStyles.emptyWrap)}>
+          <div {...stylex.props(pickerStyles.emptyHeader)}>
+            <EmptyState icon={<Eye size={22} />} title="Session Peek">
+              Pick a session below, click the eye icon, or Alt-click any session in the sidebar to peek here.
+            </EmptyState>
+          </div>
+          {hasPicker && onSelectSession ? (
+            <section {...stylex.props(pickerStyles.pickerSection)} aria-label="Pick a session to peek">
+              <h3 {...stylex.props(pickerStyles.pickerHeading)}>Open a session</h3>
+              {(sessions?.length ?? 0) > 6 ? (
+                <TextInput
+                  size="sm"
+                  label="Filter sessions"
+                  isLabelHidden
+                  placeholder="Filter sessions…"
+                  startIcon={<MagnifyingGlass size={13} />}
+                  value={query}
+                  onChange={setQuery}
+                />
+              ) : null}
+              <ul {...stylex.props(pickerStyles.list)}>
+                {pickableSessions.map((candidate) => (
+                  <li key={candidate.filePath}>
+                    <ApexButton
+                      variant="quiet"
+                      xstyle={pickerStyles.item}
+                      onClick={() => onSelectSession(candidate)}
+                    >
+                      <span {...stylex.props(pickerStyles.itemText)}>
+                        <span {...stylex.props(pickerStyles.itemTitle)}>
+                          {candidate.title}
+                          {candidate.id === activeSessionId ? ' (Current)' : ''}
+                        </span>
+                        <span {...stylex.props(pickerStyles.itemMeta)}>
+                          {candidate.projectPath.split(/[\\/]/).pop()} · {formatRelative(candidate.updatedAt)}
+                        </span>
+                      </span>
+                      <Badge label={formatStatusLabel(candidate.status)} variant={badgeVariantForStatus(candidate.status)} />
+                    </ApexButton>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </div>
       </div>
     )
   }

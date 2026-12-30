@@ -6,6 +6,7 @@ import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { styles as pages } from 'apex-ui/styles/pages.stylex'
 import { useInstantMotion } from '@/components/ContentMotion'
+import { CountUp } from '@/components/react-bits/CountUp'
 import { ArrowsClockwise, Gauge, ShieldCheck } from '@/components/icons'
 import { ApexButton, EmptyState, Segmented, SelectControl } from '@/components/ui'
 import { createCatalogQueryClient } from '@/hooks/useSidebarCatalog'
@@ -24,7 +25,7 @@ const modes: { value: Metric; label: string }[] = [
   { value: 'activity', label: '7-day local activity' },
 ]
 
-function Summary({ overview, now }: { overview: QuotaOverview; now: number }) {
+function Summary({ overview, now, instant }: { overview: QuotaOverview; now: number; instant: boolean }) {
   const official = overview.providers.filter((p) => p.trackingMode === 'official_quota')
   const next = official
     .flatMap((p) => [p.weeklyWindow, p.shortWindow, ...p.extraWindows].flatMap((w) => (w?.resetAtMs != null && w.resetAtMs > now ? [{ at: w.resetAtMs, provider: p.name, window: w.label }] : [])))
@@ -41,7 +42,11 @@ function Summary({ overview, now }: { overview: QuotaOverview; now: number }) {
       detail: 'Across official quotas',
     },
     { label: 'Next automatic reset', value: next ? countdown(next.at, now) : 'Unknown', detail: next ? `${next.provider} · ${next.window}` : 'No upcoming reset reported' },
-    { label: '7-day local activity', value: `${compact.format(overview.totals7d.totalTokens)} tokens`, detail: `${overview.totals7d.messages.toLocaleString()} messages` },
+    {
+      label: '7-day local activity',
+      value: <CountUp value={overview.totals7d.totalTokens} format={(n) => `${compact.format(Math.round(n))} tokens`} instant={instant} />,
+      detail: <CountUp value={overview.totals7d.messages} format={(n) => `${Math.round(n).toLocaleString()} messages`} instant={instant} />,
+    },
     { label: 'Providers tracked', value: `${official.length} official · ${overview.providers.length - official.length} local`, detail: `${overview.totals7d.activeProviders} active this week` },
   ]
   return (
@@ -126,7 +131,7 @@ export function QuotaPage({ quota, onOpenExternal }: { quota: ApexApi['quota'] |
           </EmptyState>
         ) : (
           <>
-            <Summary overview={overview} now={now} />
+            <Summary overview={overview} now={now} instant={instant} />
             <section {...stylex.props(s.section)} aria-labelledby="weekly-chart">
               <div {...stylex.props(s.header)}>
                 <h2 id="weekly-chart" {...stylex.props(s.h2)}>
