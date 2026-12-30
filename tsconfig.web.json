@@ -31,6 +31,7 @@
     "apps/desktop/src/**/*.ts",
     "apps/desktop/src/**/*.tsx",
     "packages/ui/src/**/*.ts",
-    "packages/ui/src/**/*.tsx"
+    "packages/ui/src/**/*.tsx",
+    "packages/studio/src/**/*.ts"
   ]
 }

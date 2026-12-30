@@ -21,7 +21,9 @@
     "electron.vite.config.ts",
     "apps/desktop/electron/**/*.ts",
     "apps/desktop/src/types/**/*.ts",
-    "packages/core/src/**/*.ts"
+    "packages/core/src/**/*.ts",
+    "packages/studio/src/core/**/*.ts",
+    "packages/studio/src/machines/**/*.ts"
   ],
   "exclude": [
     "apps/desktop/src/types/nodejs.d.ts"

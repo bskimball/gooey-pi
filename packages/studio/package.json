@@ -1,0 +1,17 @@
+{
+  "name": "apex-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core/index.ts",
+    "./core/*": "./src/core/*.ts",
+    "./machines": "./src/machines/index.ts",
+    "./render": "./src/render/index.ts"
+  },
+  "dependencies": {
+    "apex-core": "*"
+  }
+}
