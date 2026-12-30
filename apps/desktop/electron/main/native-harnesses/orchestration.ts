@@ -65,6 +65,7 @@ ${engine === 'antigravity-acp' ? 'Blocking waits cap at 150s. For multi-minute s
 Drive tasks to resolution and recover stalled subagents. Verify UI/editor fixes via live browser or dev:inspect. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
 apex_design_list: .apex/designs/<slug>/ offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, static first-paint, no external URLs/fetch/storage) + local assets. Read design-tab skill; verify diagnostics + PNG export; note Preview mode (R). apex_design_open, apex_design_status, apex_design_clear_pins, apex_design_export, apex_design_close.
+Inline chat: \`\`\`mermaid, \`\`\`apex-ui (cards), \`\`\`html.
 ${nativeComputerUse ? '' : 'Browser/Preview: apex_browser_*. '}VS Code: apex_editor_*. apex_terminal_read. apex_desktop_ui_get, apex_desktop_ui_set.`
 }
 

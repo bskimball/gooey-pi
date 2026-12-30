@@ -107,6 +107,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
     engine === 'codex-app-server' ? 'never spawn_agent' : 'never invoke_subagent/define_subagent/start_subagent',
     'apex_orchestrator_capabilities', 'live keys',
     'Drive tasks to resolution', 'recover stalled subagents', 'live browser or dev:inspect', 'Design tab artboards for UI redesign options',
+    'Inline chat: ```mermaid, ```apex-ui (cards), ```html.',
     `Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`,
     '- orchestrate:',
     '- oracle:',

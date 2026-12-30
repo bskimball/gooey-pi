@@ -107,15 +107,57 @@ describe('MarkdownText inline MermaidFence', () => {
     expect(svg?.textContent).toContain('Wave 1')
     expect(svg?.textContent).toContain('Oracle PASS')
 
-    const findButton = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
+    const findButton = (label: string, scope: ParentNode = container) => [...scope.querySelectorAll('button')].find((b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label)
 
-    // Toggle Enlarge -> Fit
+    // Open Enlarge lightbox and exercise real SVG zoom controls
     const enlargeBtn = findButton('Enlarge')
     expect(enlargeBtn).toBeDefined()
     act(() => {
       enlargeBtn!.click()
     })
-    expect(findButton('Fit')?.getAttribute('aria-pressed')).toBe('true')
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const lightboxSvg = dialog!.querySelector('.mermaid-lightbox svg[role="img"]') as SVGSVGElement | null
+    expect(lightboxSvg).not.toBeNull()
+    expect(lightboxSvg?.style.width).toBe('100%')
+
+    // Zoom in -> 125% (unconstrained pixel width > 0)
+    act(() => {
+      findButton('Zoom in', dialog!)!.click()
+    })
+    expect(dialog!.textContent).toContain('125%')
+    const zoomedSvg = dialog!.querySelector('.mermaid-lightbox svg[role="img"]') as SVGSVGElement | null
+    expect(zoomedSvg?.style.maxWidth).toBe('none')
+    const width125 = Number.parseFloat(zoomedSvg?.style.width ?? '0')
+    expect(width125).toBeGreaterThan(0)
+
+    // 100% -> natural intrinsic width (< 125% width)
+    act(() => {
+      findButton('100%', dialog!)!.click()
+    })
+    expect(dialog!.textContent).toContain('100%')
+    const width100 = Number.parseFloat((dialog!.querySelector('.mermaid-lightbox svg[role="img"]') as SVGSVGElement).style.width)
+    expect(width100).toBeLessThan(width125)
+
+    // Zoom out -> 75% (< 100% width)
+    act(() => {
+      findButton('Zoom out', dialog!)!.click()
+    })
+    expect(dialog!.textContent).toContain('75%')
+    const width75 = Number.parseFloat((dialog!.querySelector('.mermaid-lightbox svg[role="img"]') as SVGSVGElement).style.width)
+    expect(width75).toBeLessThan(width100)
+
+    // Fit restores 100% container fit
+    act(() => {
+      findButton('Fit', dialog!)!.click()
+    })
+    expect((dialog!.querySelector('.mermaid-lightbox svg[role="img"]') as SVGSVGElement).style.width).toBe('100%')
+
+    // Close lightbox
+    act(() => {
+      findButton('Close expanded image', dialog!)!.click()
+    })
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 
     // Toggle Source -> Diagram
     act(() => {
