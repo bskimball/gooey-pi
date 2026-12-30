@@ -175,7 +175,7 @@ describe('React Bits chat & composer surfaces', () => {
   })
 
   describe('surface integrations', () => {
-    it('renders BlurText on empty Transcript and GradualBlur only when messages exist', () => {
+    it('renders BlurText on empty Transcript without placing a GradualBlur overlay over messages', () => {
       const git = { isRepo: false, files: [] }
       const noop = () => undefined
 
@@ -195,10 +195,7 @@ describe('React Bits chat & composer surfaces', () => {
         />,
       )
       const filledDoc = new DOMParser().parseFromString(filledHtml, 'text/html')
-      const blur = filledDoc.querySelector('[data-gradual-blur="true"]')
-      expect(blur).not.toBeNull()
-      expect(blur?.getAttribute('aria-hidden')).toBe('true')
-      expect(blur?.getAttribute('data-position')).toBe('top')
+      expect(filledDoc.querySelector('[data-gradual-blur="true"]')).toBeNull()
     })
 
     it('renders ComposerBusyIndicator with BorderGlow halo when active and respects instant', () => {
