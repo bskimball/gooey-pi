@@ -1,9 +1,14 @@
+import { decodeDefaultRightDockLayoutId, decodeRightDockLayout, decodeSavedRightDockLayouts } from 'apex-core/right-dock-layout'
+import * as Schema from 'effect/Schema'
 import { session } from 'electron'
 import { requirePromptShortcuts } from 'apex-core/prompt-shortcuts'
 import { isAbsolute } from 'node:path'
-import { BROWSER_PARTITION, HARNESS_IDS, INTERFACE_FONT_SCALES, PROJECT_SORT_MODES, type AppSettings, type ProjectSortMode } from '../../src/types/api'
+import { BROWSER_PARTITION, INSPECTOR_TABS, HARNESS_IDS, INTERFACE_FONT_SCALES, PROJECT_SORT_MODES, type AppSettings, type ProjectSortMode } from '../../src/types/api'
 import type { JsonStateStore } from './store'
 import { isModelKey, isRecord, rejectUnknownKeys, requireBoolean, requireInteger, requireSelfHostedVoiceUrl, requireString, requireWebUrl } from 'apex-core/validation'
+
+const decodeInspectorTab = Schema.decodeUnknownOption(Schema.Literals(INSPECTOR_TABS))
+const decodeDockPolicy = Schema.decodeUnknownSync(Schema.Literals(['keep', 'reset']))
 
 export class SettingsService {
   constructor(
@@ -20,7 +25,7 @@ export class SettingsService {
     // One validator per AppSettings field, compiler-enforced: adding a field
     // without a validator (or vice versa) is a type error, so a patch can
     // never be silently rejected or silently dropped.
-    const validators: { [K in keyof AppSettings]: (value: unknown, current: AppSettings) => AppSettings[K] } = {
+    const validators: { [K in keyof Required<AppSettings>]: (value: unknown, current: AppSettings) => AppSettings[K] } = {
       theme: (value) => {
         if (value !== 'system' && value !== 'light' && value !== 'dark') throw new TypeError('Invalid theme')
         return value
@@ -56,9 +61,26 @@ export class SettingsService {
       browserEnabled: (value) => requireBoolean(value, 'browserEnabled'),
       computerUseEnabled: (value) => requireBoolean(value, 'computerUseEnabled'),
       defaultInspectorTab: (value) => {
-        if (value !== 'summary' && value !== 'specialists' && value !== 'changes' && value !== 'browser' && value !== 'design' && value !== 'files') throw new TypeError('Invalid inspector tab')
-        return value
+        const tab = decodeInspectorTab(value)
+        if (tab._tag === 'None') throw new TypeError('Invalid inspector tab')
+        return tab.value
       },
+      rightDockLayout: (value) => {
+        const layout = decodeRightDockLayout(value)
+        if (!layout) throw new TypeError('Invalid right dock layout')
+        return layout
+      },
+      savedRightDockLayouts: (value) => {
+        const layouts = decodeSavedRightDockLayouts(value)
+        if (!layouts) throw new TypeError('Invalid saved right dock layouts')
+        return layouts
+      },
+      defaultRightDockLayoutId: (value) => {
+        const id = decodeDefaultRightDockLayoutId(value)
+        if (id._tag === 'None') throw new TypeError('Invalid default right dock layout ID')
+        return id.value
+      },
+      rightDockNewSessionPolicy: (value) => decodeDockPolicy(value),
       promptShortcuts: requirePromptShortcuts,
       messageEnterAction: (value) => {
         if (value !== 'queue' && value !== 'steer') throw new TypeError('Invalid message Enter action')

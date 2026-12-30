@@ -136,7 +136,6 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
       let nextInspectorDetached = current.inspectorDetached
       if (command.inspectorTab !== undefined) {
         const targetDetached = current.isInspectorTabDetached?.(command.inspectorTab) ?? false
-        current.setInspectorTab(command.inspectorTab)
         if (!targetDetached) {
           nextInspectorDetached = false
           nextInspectorTab = command.inspectorTab
@@ -151,6 +150,9 @@ export function useAgentDesktopUi(options: UseAgentDesktopUiOptions) {
         nextInspectorOpen = command.inspectorOpen
         current.setInspectorOpen(command.inspectorOpen)
       }
+
+      // Opening an empty dock can seed Overview. Apply the requested selection last.
+      if (command.inspectorTab !== undefined) current.setInspectorTab(command.inspectorTab)
 
       if (command.inspectorExpanded !== undefined) {
         nextInspectorExpanded = command.inspectorExpanded

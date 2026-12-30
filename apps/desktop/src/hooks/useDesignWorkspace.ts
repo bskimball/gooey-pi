@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useMachine } from '@xstate/react'
 import { designWorkspaceMachine } from './designWorkspaceMachine'
 import { MAX_DESIGN_PINS } from 'apex-core/design'
@@ -91,6 +91,7 @@ export interface UseDesignWorkspaceOptions {
   bridge: ApexApi | null
   cwd?: string
   sessionFile?: string
+  sessionKey?: string
   isOpen: boolean
   onOpenDesignTab(): void
   onCloseDesignTab(): void
@@ -132,18 +133,23 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const callbacksRef = useRef({ onOpenDesignTab, onCloseDesignTab, onToast, onBoardDraft: options.onBoardDraft })
   callbacksRef.current = { onOpenDesignTab, onCloseDesignTab, onToast, onBoardDraft: options.onBoardDraft }
 
-  // Reset workspace state when switching project cwd; reset selection/pins when switching sessions
-  const lastCwdRef = useRef<string | undefined>(cwd)
-  const lastSessionRef = useRef<string | undefined>(sessionFile)
-  useEffect(() => {
-    const cwdChanged = lastCwdRef.current !== cwd
-    const sessionChanged = lastSessionRef.current !== sessionFile
-    if (!cwdChanged && !sessionChanged) return
-    lastCwdRef.current = cwd
-    lastSessionRef.current = sessionFile
-    if (cwdChanged) scopeGenRef.current += 1
+  const sessionKey = options.sessionKey ?? sessionFile ?? ''
+  const drafts = useRef(new Map<string, DesignPin[]>())
+  const previousScope = useRef({ cwd, sessionKey })
+  useLayoutEffect(() => {
+    const cwdChanged = previousScope.current.cwd !== cwd
+    const previous = previousScope.current.sessionKey
+    if (!cwdChanged && previous === sessionKey) return
+    if (cwdChanged) {
+      scopeGenRef.current += 1
+      drafts.current.clear()
+    } else if (current().pins.length) drafts.current.set(previous, current().pins)
+    previousScope.current = { cwd, sessionKey }
     send({ type: 'RESET', sessionOnly: !cwdChanged })
-  }, [cwd, sessionFile, send])
+    const restored = drafts.current.get(sessionKey)
+    drafts.current.delete(sessionKey)
+    if (restored) send({ type: 'SET_PINS', pins: restored })
+  }, [cwd, sessionKey, current, send])
 
   const isCurrentWorkspace = useCallback(
     (slug: string, gen: number, requestCwd: string | undefined) =>

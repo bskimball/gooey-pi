@@ -1,3 +1,4 @@
+import type { RightDockLayout, RightDockNewSessionPolicy, SavedRightDockLayout } from '../right-dock-layout'
 import type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
 export type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
 import type {
@@ -825,6 +826,10 @@ export interface PromptShortcut {
 }
 
 export interface AppSettings {
+  rightDockLayout?: RightDockLayout
+  savedRightDockLayouts?: SavedRightDockLayout[]
+  defaultRightDockLayoutId?: string | null
+  rightDockNewSessionPolicy?: RightDockNewSessionPolicy
   theme: ThemeMode
   locale: LocalePreference
   /** Bounded interface text scale; 110 is the designed default. */

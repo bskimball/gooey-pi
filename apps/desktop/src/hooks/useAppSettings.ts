@@ -176,6 +176,7 @@ export function useAppSettings({ bridge, reportError }: UseAppSettingsOptions) {
     closeDetachedInspectorTab,
     dockInspectorTab,
     dockAllInspectorTabs,
+    persistSettings,
     updateSettings,
     updatePromptShortcuts,
     reconcileExternalSettings,

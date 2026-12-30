@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../apps/desktop/src/App'
 import { useBrowserAnnotations, type BrowserAnnotationsApi } from '../../apps/desktop/src/hooks/useBrowserAnnotations'
+import type { RightDockWorkspaceProps } from '../../apps/desktop/src/components/right-dock/RightDockWorkspace'
 import type { InspectorProps } from '../../apps/desktop/src/components/Inspector'
 import { initialInspectorTabs, reduceInspectorTabs } from '../../apps/desktop/src/hooks/inspectorTabsMachine'
 import { RunConfigSection } from '../../apps/desktop/src/components/inspector/RunConfigSection'
@@ -15,17 +16,17 @@ import type { EffectiveRunConfig, RuntimeInfo, TranscriptMessage } from '../../a
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const observed = vi.hoisted(() => ({ inspectorProps: [] as InspectorProps[], changesPanelRenders: 0 }))
+const observed = vi.hoisted(() => ({ inspectorProps: [] as RightDockWorkspaceProps[], changesPanelRenders: 0 }))
 
 // Wraps the memoized Inspector, so every App render is observed even when the
 // memo (correctly) skips the inspector subtree.
-vi.mock('../../apps/desktop/src/components/Inspector', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../apps/desktop/src/components/Inspector')>()
+vi.mock('../../apps/desktop/src/components/right-dock/RightDockWorkspace', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../apps/desktop/src/components/right-dock/RightDockWorkspace')>()
   return {
     ...actual,
-    Inspector(props: InspectorProps) {
+    RightDockWorkspace(props: RightDockWorkspaceProps) {
       observed.inspectorProps.push(props)
-      return <actual.Inspector {...props} />
+      return <actual.RightDockWorkspace {...props} />
     },
   }
 })
@@ -48,10 +49,11 @@ let root: Root
 
 beforeEach(() => {
   observed.inspectorProps = []
+  window.localStorage.clear()
   observed.changesPanelRenders = 0
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
-    value: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    value: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn() }),
   })
   Object.defineProperty(globalThis, 'ResizeObserver', {
     configurable: true,
@@ -73,25 +75,24 @@ const toggleSidebar = async () => act(async () => { window.dispatchEvent(new Key
 
 const renderApp = async () => {
   // Resolve the lazy inspector chunk up front so its Suspense boundary settles on mount.
-  await import('../../apps/desktop/src/components/Inspector')
+  await import('../../apps/desktop/src/components/right-dock/RightDockWorkspace')
   await act(async () => { root.render(<App />) })
   await act(async () => {})
   // The inspector starts closed; open it the way a user would.
   await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Toggle inspector"]')?.click() })
 }
 
-const addButton = () => container.querySelector<HTMLButtonElement>('.inspector__tabs button[aria-label="Add inspector tab"]')
-const tabLabels = () => [...container.querySelectorAll('.inspector__tabs [role="tab"]')].map((tab) => tab.getAttribute('aria-label'))
-const activeTab = () => container.querySelector<HTMLButtonElement>('.inspector__tabs [role="tab"][aria-selected="true"]')
-const closeButton = (label: string) => container.querySelector<HTMLButtonElement>(`.inspector__tabs button[aria-label="Close ${label} tab"]`)
+const addButton = () => container.querySelector<HTMLButtonElement>('[data-dock-pane-header] button[aria-label="Add tool tab"]')
+const tabLabels = () => [...container.querySelectorAll('.inspector__tabs [role="tab"], [data-dock-pane-header] [role="tab"]')].map((tab) => tab.getAttribute('aria-label'))
+const activeTab = () => container.querySelector<HTMLButtonElement>('[data-dock-pane-header] [role="tab"][aria-selected="true"]')
+const closeButton = (label: string) => container.querySelector<HTMLButtonElement>(` :is(.inspector__tabs, [data-dock-pane-header]) button[aria-label="Close ${label} tab"]`)
 
 async function openPicker() {
   const button = addButton()
   expect(button).not.toBeNull()
   await act(async () => button?.click())
   expect(button?.getAttribute('aria-expanded')).toBe('true')
-  const menu = document.getElementById(button?.getAttribute('aria-controls') ?? '')
-  return [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+  return [...document.querySelectorAll<HTMLElement>('[data-add-tab-row] > button:first-child')]
 }
 
 async function addTab(label: string) {
@@ -103,7 +104,7 @@ async function addTab(label: string) {
 
 const openChangesTab = async () => {
   await addTab('Changes')
-  expect(container.querySelector('#inspector-panel-changes')).not.toBeNull()
+  expect(container.querySelector('#right-dock-panel-changes')).not.toBeNull()
 }
 
 describe('Phase 2 coordination', () => {
@@ -142,7 +143,7 @@ describe('Phase 2 coordination', () => {
 })
 
 describe('dynamic inspector tabs', () => {
-  const optionalTabs = ['Changes', 'Agents', 'Files', 'Editor', 'Browser', 'Design', 'Widgets']
+  const optionalTabs = ['Agents', 'Changes', 'Files', 'Editor', 'Browser', 'Design', 'Widgets', 'Terminal', 'Session Peek']
 
   it('pins Overview, lists only unopened views, and activates the selected view', async () => {
     await renderApp()
@@ -151,9 +152,9 @@ describe('dynamic inspector tabs', () => {
     expect(addButton()?.querySelector('svg')).not.toBeNull()
     const items = await openPicker()
     expect(items.map((item) => item.textContent?.replace(/\d+$/, ''))).toEqual(optionalTabs)
-    await act(async () => items[0].click())
+    await act(async () => items[1].click())
     expect(tabLabels()).toEqual(['Overview', 'Changes'])
-    expect(activeTab()?.id).toBe('inspector-tab-changes')
+    expect(activeTab()?.id).toBe('right-dock-tab-dock-main-changes')
     expect(closeButton('Changes')?.closest('[role="tab"]')).toBeNull()
     expect(await openPicker()).toHaveLength(optionalTabs.length - 1)
   })
@@ -165,14 +166,14 @@ describe('dynamic inspector tabs', () => {
     await addTab('Agents')
     await act(async () => closeButton('Changes')?.click())
     expect(tabLabels()).toEqual(['Overview', 'Files', 'Agents'])
-    expect(activeTab()?.id).toBe('inspector-tab-specialists')
+    expect(activeTab()?.id).toBe('right-dock-tab-dock-main-specialists')
     await act(async () => closeButton('Agents')?.click())
     expect(tabLabels()).toEqual(['Overview', 'Files'])
-    expect(activeTab()?.id).toBe('inspector-tab-files')
+    expect(activeTab()?.id).toBe('right-dock-tab-dock-main-files')
     expect(document.activeElement).toBe(activeTab())
     await act(async () => { activeTab()?.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true })) })
     expect(tabLabels()).toEqual(['Overview'])
-    expect(activeTab()?.id).toBe('inspector-tab-summary')
+    expect(activeTab()?.id).toBe('right-dock-tab-dock-main-summary')
   })
 
   it('moves focus and selection through open tabs in insertion order, including wrapping', async () => {
@@ -204,12 +205,66 @@ describe('dynamic inspector tabs', () => {
     await renderApp()
     await openChangesTab()
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '4', metaKey: true })) })
-    expect(activeTab()?.id).toBe('inspector-tab-files')
+    expect(activeTab()?.id).toBe('right-dock-tab-dock-main-files')
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true })) })
     expect(tabLabels()).toEqual([])
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
     expect(tabLabels()).toEqual(['Overview', 'Changes', 'Files'])
-    expect(activeTab()?.id).toBe('inspector-tab-files')
+    expect(activeTab()?.id).toBe('right-dock-tab-dock-main-files')
+  })
+
+  it('preserves Preview across browser focus, Z-tabs and a new session in the same folder', async () => {
+    await renderApp()
+    await addTab('Browser')
+    const browser = container.querySelector('[data-right-dock-host="browser"] .browser-panel')
+    expect(browser).not.toBeNull()
+    await act(async () => browser!.querySelector<HTMLButtonElement>('[aria-label="Full width"]')!.click())
+    expect(container.querySelector('[aria-label="Exit full width"]')).not.toBeNull()
+    expect(container.querySelector('.browser-panel')).toBe(browser)
+    await act(async () => browser!.querySelector<HTMLButtonElement>('[aria-label="Exit full width"]')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-dock-tab="summary"]')!.click())
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true })) })
+    expect(container.querySelector('.browser-panel')).toBe(browser)
+    expect(tabLabels()).toEqual(['Overview', 'Browser'])
+  })
+
+  it('keeps the same terminal pane across toggles, Settings and a new session', async () => {
+    await renderApp()
+    const key = async (key: string) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: key !== 'Escape' }))
+    })
+    await import('../../apps/desktop/src/components/TerminalDrawer')
+    await key('j')
+    const terminal = container.querySelector('[data-right-dock-host="terminal"]')
+    expect(terminal?.getAttribute('data-right-dock-host-visible')).toBe('true')
+    expect(container.querySelectorAll('[data-dock-row]')).toHaveLength(2)
+    const drawer = terminal?.querySelector('[aria-label="Integrated terminal"]')
+    expect(drawer).toBeInstanceOf(HTMLElement)
+    expect(terminal?.querySelector('[aria-label="Resize terminal"]')).toBeNull()
+    await key('j')
+    expect(terminal?.getAttribute('data-right-dock-host-visible')).toBe('false')
+    await key('j')
+    await key(',')
+    expect(container.querySelector('[data-right-dock-host="terminal"]')).toBe(terminal)
+    expect(terminal?.getAttribute('data-right-dock-host-visible')).toBe('false')
+    await key('Escape')
+    await key('n')
+    expect(terminal?.querySelector('[aria-label="Integrated terminal"]')).toBe(drawer)
+    expect(container.querySelector('[data-right-dock-host="terminal"]')).toBe(terminal)
+    expect(terminal?.getAttribute('data-right-dock-host-visible')).toBe('true')
+    expect(container.querySelectorAll('[data-dock-row]')).toHaveLength(2)
+  })
+
+  it('splits by shortcut, collapses the last tool and reopens on a shortcut selection', async () => {
+    await renderApp()
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '|', shiftKey: true, ctrlKey: true })) })
+    expect(container.querySelectorAll('[data-dock-row]')).toHaveLength(2)
+    await act(async () => closeButton('Overview')!.click())
+    await act(async () => closeButton('Agents')!.click())
+    expect(container.querySelector('[aria-label="Toggle inspector"]')?.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '4', ctrlKey: true })) })
+    expect(activeTab()?.getAttribute('aria-label')).toBe('Files')
+    expect(container.querySelector('[aria-label="Toggle inspector"]')?.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('supports standalone Inspector selection changes and closes without controlled open tabs', async () => {
@@ -279,10 +334,10 @@ describe('dynamic inspector tabs', () => {
       const items = await openPicker()
       await act(async () => {
         document.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-        items[0].click()
+        items[1].click()
       })
       const changesTab = activeTab()
-      expect(changesTab?.id).toBe('inspector-tab-changes')
+      expect(changesTab?.id).toBe('right-dock-tab-dock-main-changes')
       expect(lastFocusArg(changesTab)).toEqual({ preventScroll: true, focusVisible: false })
 
       focusSpy.mockClear()
@@ -291,7 +346,7 @@ describe('dynamic inspector tabs', () => {
         changesTab?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
       })
       const overviewTab = activeTab()
-      expect(overviewTab?.id).toBe('inspector-tab-summary')
+      expect(overviewTab?.id).toBe('right-dock-tab-dock-main-summary')
       expect(lastFocusArg(overviewTab)).toBeUndefined()
 
       focusSpy.mockClear()
@@ -335,7 +390,7 @@ describe('inspector re-render containment', () => {
     const last = props[props.length - 1]
     expect(last).not.toBe(first)
     // Off the summary tab nothing reads the transcript, so it never reaches the memo boundary.
-    expect(last.openTabs).toBe(first.openTabs)
+    expect(last.dock.dockedTabs).toBe(first.dock.dockedTabs)
     expect(last.onCloseTab).toBe(first.onCloseTab)
     expect(last.onTabChange).toBe(first.onTabChange)
     expect(last.messages).toHaveLength(0)

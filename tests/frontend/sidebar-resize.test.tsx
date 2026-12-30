@@ -127,7 +127,7 @@ describe('sidebar resizing', () => {
     act(() => root.render(<Probe browser={false} />))
     expect(layout.inspectorWidth).toBe(510)
     act(() => layout.setInspectorWidth())
-    expect(layout.inspectorWidth).toBe(400)
+    expect(layout.inspectorWidth).toBe(Math.round((1440 - 50 - SIDEBAR_DEFAULT - 1) / 3))
     expect(window.localStorage.getItem('prime-work.inspector-width')).toBeNull()
     expect(window.localStorage.getItem('prime-work.browser-width')).toBe('465')
   })

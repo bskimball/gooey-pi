@@ -98,6 +98,7 @@ export interface SidebarProps {
   onOpenSpecialist?(session: SessionRecord, specialistId: string): void
   onSelectProject(project: ProjectRecord): void
   onSelectSession(session: SessionRecord): void
+  onPeekSession?(session: SessionRecord): void
   onMentionSession?(session: SessionRecord): void
   onNewSession(project?: ProjectRecord): void
   onAddProject(): void
@@ -210,7 +211,7 @@ const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
 const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
-function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', sessionControls, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onMentionSession, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
+function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', sessionControls, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onPeekSession, onMentionSession, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
   const { t } = useI18n()
   const selectionScope = useId()
   const isPresent = useIsPresent()
@@ -553,7 +554,8 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                     </form>
                                   ) : (
                                     <>
-                                      <button type="button" data-sidebar-item="session" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={() => openSession(session, project.id)} onContextMenu={(event) => { event.preventDefault(); setSessionMenu(session.id) }}>
+                                      <button type="button" data-sidebar-item="session" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={(event) => event.altKey && onPeekSession ? onPeekSession(session) : openSession(session, project.id)}
+                                        onAuxClick={(event) => { if (event.button === 1 && onPeekSession) { event.preventDefault(); onPeekSession(session) } }} onContextMenu={(event) => { event.preventDefault(); setSessionMenu(session.id) }}>
                                         <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[effectiveStatus]}: </span>
                                         <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}><SessionDraftBadge visible={hasDraft} instant={skipEnter} />{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
                                         <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
@@ -583,6 +585,8 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         {hasDraft && <ApexButton variant="quiet" compact icon={<Trash size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
                                           onClick={() => { setSessionMenu(null); discardComposerDraft(draftScope) }}>Discard draft</ApexButton>}
                                         <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
+                                        {onPeekSession && <ApexButton variant="quiet" compact xstyle={sidebarLayoutStyles.menuActionButton}
+                                          onClick={() => { setSessionMenu(null); onPeekSession(session) }}>Peek in Right Dock</ApexButton>}
                                         {onMentionSession && activeView === 'session' && activeSessionId !== session.id && !session.archived && session.depth === 0 ? (
                                           <ApexButton variant="quiet" compact icon={<At size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
                                             onClick={() => { setSessionMenu(null); onMentionSession(session) }}>
@@ -658,6 +662,7 @@ export function areSidebarPropsEqual(previous: SidebarProps, next: SidebarProps)
     && previous.onOpenSpecialist === next.onOpenSpecialist
     && previous.onSelectProject === next.onSelectProject
     && previous.onSelectSession === next.onSelectSession
+    && previous.onPeekSession === next.onPeekSession
     && previous.onMentionSession === next.onMentionSession
     && previous.onNewSession === next.onNewSession
     && previous.onAddProject === next.onAddProject

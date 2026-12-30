@@ -109,10 +109,10 @@ const sidebarProps = (onNewSession: () => void): SidebarProps => ({
 
 describe('App streaming isolation', () => {
   it('loads the selected workspace once and skips shell renders for text and thinking frames', async () => {
-    const { Inspector } = await import('../../apps/desktop/src/components/Inspector')
+    const { RightDockWorkspace } = await import('../../apps/desktop/src/components/right-dock/RightDockWorkspace')
     const { TaskWorkflowDialogs } = await import('../../apps/desktop/src/components/TaskWorkflowDialogs')
     await import('../../apps/desktop/src/components/Transcript')
-    const components = { AppRail, TitleToolbar, TranscriptHeader, SessionControls, Sidebar, Composer, Inspector, AgentBrowserLayer, TaskWorkflowDialogs }
+    const components = { AppRail, TitleToolbar, TranscriptHeader, SessionControls, Sidebar, Composer, RightDockWorkspace, AgentBrowserLayer, TaskWorkflowDialogs }
     const renders = Object.entries(components).map(([name, component]) => ({
       name, spy: vi.spyOn(component as unknown as { type: () => unknown }, 'type'),
     }))
@@ -196,7 +196,7 @@ describe('App streaming isolation', () => {
       expect(workspace.mock.calls.length).toBeGreaterThanOrEqual(before + 2)
       expect(renders.filter(({ spy }) => spy.mock.calls.length).map(({ name }) => name)).toEqual([])
 
-      const inspector = renders.find(({ name }) => name === 'Inspector')!.spy
+      const inspector = renders.find(({ name }) => name === 'RightDockWorkspace')!.spy
       await act(async () => setMessages(messages => applyApexEvent(messages, { type: 'tool_execution_start', toolCallId: 't', toolName: 'Read' })))
       expect(inspector).toHaveBeenCalled()
       inspector.mockClear()

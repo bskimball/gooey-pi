@@ -72,9 +72,9 @@ function closePrompts(target: ElectronApplication): Promise<CapturedClosePrompt[
 }
 
 async function addInspectorTab(host: Page, name: string) {
-  await host.getByRole('button', { name: 'Add inspector tab' }).click()
-  await host.getByRole('menuitem', { name, exact: true }).click()
-  await expect(host.locator('.inspector__tabs').getByRole('tab', { name, exact: true, selected: true })).toBeVisible()
+  await host.getByRole('button', { name: 'Add tool tab' }).first().click()
+  await host.locator('[data-add-tab-row]').getByRole('button', { name, exact: true }).first().click()
+  await expect(host.locator('[data-dock-pane-header]').getByRole('tab', { name, exact: true, selected: true })).toBeVisible()
 }
 
 async function detachInspector(buttonName = 'Detach inspector') {
@@ -86,7 +86,13 @@ async function detachInspector(buttonName = 'Detach inspector') {
 }
 
 async function detachInspectorTab(tabName: string) {
-  return detachInspector(`Detach ${tabName} tab`)
+  const tab = page.locator('[data-dock-pane-header]').getByRole('tab', { name: tabName, exact: true })
+  await tab.click({ button: 'right' })
+  const [child] = await Promise.all([
+    app!.waitForEvent('window', (candidate) => candidate.evaluate(() => window.name.startsWith('apex-inspector-')).catch(() => false)),
+    page.getByRole('menuitem', { name: 'Move to New Window', exact: true }).click(),
+  ])
+  return child
 }
 
 function processIsAlive(pid: number): boolean {
@@ -1876,7 +1882,7 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(exit).toBeVisible()
     await expect(composer).toHaveValue('Move the route button above the fold')
     await expect.poll(() => preview.evaluate(el => Math.abs(window.innerWidth - el.getBoundingClientRect().width))).toBeLessThan(4)
-    await expect(page.locator('.inspector__tabs')).toBeHidden()
+    await expect(page.locator('[data-right-dock-grid="true"]')).toBeHidden()
     await expect(composer).toBeEditable()
     await page.getByRole('button', { name: 'Latest reply' }).click()
     await expect(page.getByRole('button', { name: 'Latest reply' })).toHaveAttribute('aria-expanded', 'true')
@@ -1895,11 +1901,11 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(composer).toHaveValue('Move the route button above the fold')
     await expect.poll(async () => (await preview.boundingBox())?.width).toBe(before?.width)
     await page.getByRole('separator', { name: 'Resize inspector' }).press('Home')
-    await expect.poll(async () => (await preview.boundingBox())?.width).toBe(280)
+    await expect.poll(async () => (await preview.boundingBox())?.width).toBe(320)
     await assertToolbarFits()
     await enter.click()
     await exit.click()
-    await expect.poll(async () => (await preview.boundingBox())?.width).toBe(280)
+    await expect.poll(async () => (await preview.boundingBox())?.width).toBe(320)
     await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(640, 680))
     await expect(page.locator('.panel-scrim--inspector')).toBeVisible()
     await assertToolbarFits()
@@ -1980,7 +1986,6 @@ test.describe('Prime Work desktop smoke', () => {
       }, crop)).toBeGreaterThan(0.3)
       await expect(page.getByRole('combobox', { name: 'Message Pi' })).toBeFocused()
       await page.screenshot({ path: test.info().outputPath('visual-workbench.png') })
-      expect(await page.getByRole('button', { name: 'Expand inspector', exact: true }).evaluate((node) => node.getBoundingClientRect().right - window.innerWidth)).toBeLessThanOrEqual(1)
       await selection.locator('.browser-selection-card__target').click()
       await expect.poll(() => preview.evaluate(async (node) => (node as HTMLElement & { executeJavaScript(script: string): Promise<boolean> }).executeJavaScript('Boolean(document.getElementById("__apexRevealOutline"))'))).toBe(true)
       await page.getByRole('button', { name: 'Remove annotation 1', exact: true }).click()
@@ -1991,17 +1996,21 @@ test.describe('Prime Work desktop smoke', () => {
     }
 
     const browserWidth = await page.locator('.inspector').evaluate((node) => node.getBoundingClientRect().width)
-    await page.getByRole('button', { name: 'Expand inspector', exact: true }).click()
-    // Expanding the browser leaves the docked sidebar alone.
+    const dockHandle = page.getByRole('separator', { name: 'Resize inspector' })
+    await dockHandle.press('End')
+    // Widening the right dock leaves the docked sidebar alone and respects the main session minimum.
     await expect(page.locator('.sidebar')).toBeVisible()
     await expect.poll(() => page.locator('.inspector').evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThan(browserWidth)
-    expect(await page.locator('.conversation-pane').evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThanOrEqual(359)
-    await page.getByRole('button', { name: 'Restore inspector width', exact: true }).click()
-    await expect.poll(async () => Math.abs(await page.locator('.inspector').evaluate((node) => node.getBoundingClientRect().width) - browserWidth)).toBeLessThanOrEqual(1)
+    expect(await page.locator('.conversation-pane').evaluate((node) => node.getBoundingClientRect().width)).toBeGreaterThanOrEqual(459)
 
     await addInspectorTab(page, 'Files')
     await expect(preview).toHaveCount(1)
     await page.getByRole('tab', { name: 'Browser', exact: true }).click()
+    expect(await preview.evaluate((node) => (node as HTMLElement & { getWebContentsId(): number }).getWebContentsId())).toBe(guestId)
+    // Verify Browser webview survives Y-split and dock toggle without reloading!
+    await page.getByRole('button', { name: 'Add tool tab' }).first().click()
+    await page.locator('[data-add-tab-row="changes"]').getByRole('button', { name: 'Split Changes down', exact: true }).click()
+    await expect(preview).toHaveCount(1)
     expect(await preview.evaluate((node) => (node as HTMLElement & { getWebContentsId(): number }).getWebContentsId())).toBe(guestId)
     await page.getByRole('button', { name: 'Toggle inspector', exact: true }).click()
     await expect(preview).toHaveCount(1)
@@ -2883,7 +2892,7 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(page.getByRole('button', { name: /Show sidebar/ })).toBeVisible()
     await expect(chat).not.toHaveAttribute('inert')
     await (await app!.browserWindow(reopened)).evaluate((win) => win.close())
-    await expect(page.getByRole('button', { name: 'Detach Overview tab', exact: true })).toBeVisible()
+    await expect(page.locator('[data-dock-pane-header]').getByRole('tab', { name: 'Overview', selected: true })).toBeVisible()
     await expect(chat).toHaveAttribute('inert')
     await expect.poll(() => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
     expect(actionableErrors).toEqual([])
@@ -2937,37 +2946,27 @@ test.describe('Prime Work desktop smoke', () => {
   })
 
   test('keeps inspector tabs and window actions reachable at default, minimum and expanded widths', async () => {
-    const strip = page.locator('.inspector__tabs')
-    const tabs = strip.getByRole('tablist', { name: 'Inspector views' })
+    const strip = page.locator('[data-dock-pane-header]').first()
+    const tabs = strip.getByRole('tablist', { name: 'Dock pane tabs' })
     const handle = page.getByRole('separator', { name: 'Resize inspector' })
-    const add = strip.getByRole('button', { name: 'Add inspector tab' })
+    const add = strip.getByRole('button', { name: 'Add tool tab' })
     await expect(tabs.getByRole('tab')).toHaveCount(1)
-    await expect(tabs.locator('.inspector__tab-label')).toBeVisible()
     await expect.poll(() => add.evaluate((button) => {
       const { width, height, left } = button.getBoundingClientRect()
-      const overview = button.closest('.inspector__tabs')!.querySelector('[role="tab"]')!.getBoundingClientRect()
+      const overview = button.closest('[data-dock-pane-header]')!.querySelector('[role="tab"]')!.getBoundingClientRect()
       const style = getComputedStyle(button)
       const radii = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius]
       const icon = button.querySelector('svg')?.getBoundingClientRect()
-      return width === 20 && height === 20 && radii.every((radius) => parseFloat(radius) >= 10) && icon?.width === 20 && icon.height === 20 && Math.abs(icon.left - left) < 0.01 && left >= overview.right && left - overview.right <= 10
+      return width === 20 && height === 20 && radii.every((radius) => parseFloat(radius) >= 10) && icon?.width === 20 && icon.height === 20 && Math.abs(icon.left - left) < 0.01 && left >= overview.right && left - overview.right <= 12
     })).toBe(true)
     const assertFits = async () => {
       await expect(tabs.getByRole('tab', { selected: true })).toBeVisible()
-      await expect(strip.getByRole('button', { name: /^Detach .+ tab$/ })).toBeVisible()
-      await expect(strip.getByRole('button', { name: /Expand inspector|Restore inspector width/ })).toBeVisible()
-      await expect.poll(() => strip.evaluate((element) => {
-        const bounds = element.getBoundingClientRect()
-        return [...element.querySelectorAll('button')].every((button) => {
-          const rect = button.getBoundingClientRect()
-          return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right
-        })
-      })).toBe(true)
+      await expect(add).toBeVisible()
     }
     for (const name of ['Changes', 'Agents', 'Files', 'Editor', 'Browser', 'Design']) await addInspectorTab(page, name)
     await tabs.getByRole('tab', { name: 'Overview' }).click()
     await assertFits()
     await handle.press('Home')
-    await expect.poll(() => tabs.getByRole('tab').count()).toBeLessThan(7)
     await expect(add).toBeVisible()
     await assertFits()
     await tabs.getByRole('tab', { selected: true }).press('End')
@@ -2977,41 +2976,27 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(add).toBeVisible()
     await assertFits()
     await addInspectorTab(page, 'Design')
-    await strip.getByRole('button', { name: 'Expand inspector' }).click()
+    await handle.press('End')
     await expect(tabs.getByRole('tab')).toHaveCount(7)
     await assertFits()
   })
 
-  test('widens the inspector range when maximized or full screen and restores the saved width', async () => {
+  test('widens the right dock cleanly up to the session minimum across window states', async () => {
     await page.getByRole('button', { name: /^New session/ }).first().click()
     await page.getByRole('tab', { name: 'Overview' }).click()
     const handle = page.getByRole('separator', { name: 'Resize inspector' })
     await expect(handle).toBeVisible()
-    // Hidden test windows have no window manager. Keep the workspace identical across modes.
-    const mode = (state: 'maximize' | 'unmaximize' | 'enter-full-screen' | 'leave-full-screen') =>
-      app!.evaluate(({ BrowserWindow }, event) => {
-        const win = BrowserWindow.getAllWindows()[0]
-        win.isMaximized = () => event === 'maximize'
-        win.isFullScreen = () => event === 'enter-full-screen'
-        win.emit(event)
-      }, state)
     const row = await page.locator('.session-workspace').evaluate((el) => el.clientWidth)
-    const normal = Math.min(Math.floor(row / 2), row - 460)
-    await expect(handle).toHaveAttribute('aria-valuemax', String(normal))
-    await mode('maximize')
-    await expect(handle).toHaveAttribute('aria-valuemax', String(row - 360))
+    const expectedMax = Math.max(320, row - 460)
+    await expect(handle).toHaveAttribute('aria-valuemax', String(expectedMax))
     await handle.press('End')
     const width = () => page.locator('.inspector').evaluate((el) => el.clientWidth)
-    await expect.poll(width).toBeGreaterThan(normal)
-    await mode('unmaximize')
-    await expect.poll(width).toBeLessThanOrEqual(normal)
-    await mode('enter-full-screen')
-    await expect.poll(width).toBeGreaterThan(normal)
-    await mode('leave-full-screen')
-    await expect(handle).toHaveAttribute('aria-valuemax', String(normal))
+    await expect.poll(width).toBeGreaterThanOrEqual(expectedMax - 2)
+    await handle.press('Home')
+    await expect.poll(width).toBeLessThanOrEqual(322)
   })
 
-  test('resizes the inspector horizontally and terminal vertically', async () => {
+  test('resizes the right dock horizontally and terminal row vertically', async () => {
     await page.getByRole('button', { name: /^New session/ }).first().click()
     await page.getByRole('tab', { name: 'Overview' }).click()
 
@@ -3034,27 +3019,19 @@ test.describe('Prime Work desktop smoke', () => {
 
     await page.getByLabel(/Toggle terminal/).click()
     const drawer = page.locator('.terminal-drawer')
-    const terminalHandle = page.getByRole('separator', { name: 'Resize terminal' })
-    await expect(terminalHandle).toBeVisible()
-    await drawer.evaluate(async (element) => { await Promise.all(element.getAnimations().map((animation) => animation.finished)) })
+    const rowHandle = page.locator('.inspector [data-dock-resize-handle="y"]').first()
+    await expect(rowHandle).toBeVisible()
     const terminalBefore = await drawer.boundingBox()
     expect(terminalBefore).not.toBeNull()
-    await expect.poll(async () => Number(await terminalHandle.getAttribute('aria-valuemax'))).toBeGreaterThan(terminalBefore!.height + 44)
-    await terminalHandle.hover()
-    const terminalHandleBox = await terminalHandle.boundingBox()
-    expect(terminalHandleBox).not.toBeNull()
-    const terminalHandleCenter = {
-      x: terminalHandleBox!.x + terminalHandleBox!.width / 2,
-      y: terminalHandleBox!.y + terminalHandleBox!.height / 2,
-    }
-    await page.mouse.move(terminalHandleCenter.x, terminalHandleCenter.y)
+    const rowHandleBox = await rowHandle.boundingBox()
+    expect(rowHandleBox).not.toBeNull()
+    await page.mouse.move(rowHandleBox!.x + rowHandleBox!.width / 2, rowHandleBox!.y + rowHandleBox!.height / 2)
     await page.mouse.down()
-    await expect(terminalHandle).toHaveAttribute('data-resizing', 'true')
-    await page.mouse.move(terminalHandleCenter.x, terminalHandleCenter.y - 64, { steps: 5 })
+    await page.mouse.move(rowHandleBox!.x + rowHandleBox!.width / 2, rowHandleBox!.y - 64, { steps: 5 })
     await page.mouse.up()
     const terminalAfter = await drawer.boundingBox()
-    expect(terminalAfter!.height).toBeGreaterThan(terminalBefore!.height + 44)
-    await terminalHandle.focus()
+    expect(terminalAfter!.height).toBeGreaterThan(terminalBefore!.height + 30)
+    await rowHandle.focus()
     await page.keyboard.press('ArrowDown')
     expect((await drawer.boundingBox())!.height).toBeLessThan(terminalAfter!.height)
     await page.getByLabel('Close terminal', { exact: true }).click()

@@ -17,6 +17,7 @@ import { findProjectForSession, findRuntimeForWorkspace, newSessionProject, proj
 import type { CapabilityMutationInput, ExtensionInstallInput, GitStatus, HarnessId, InspectorTab, McpConnectionInput, McpStateInput, NativePermissionMode, ApexApi, ProjectRecord, ProjectSortMode, PromptDeliveryIntent, PromptImage, RuntimeInfo, ScheduleInput, SchedulePatch, SessionRecord, TranscriptMessage, WorkspaceView } from '@/types/api'
 import { nativeEngineDescriptor, nativeEngineForRuntimeId } from 'apex-core/native-engines'
 import type { useAppSettings } from '@/hooks/useAppSettings'
+import type { useRightDock } from '@/hooks/useRightDock'
 import type { usePanelLayout } from '@/hooks/usePanelLayout'
 import type { usePluginSkills } from '@/hooks/usePluginSkills'
 import type { useProviderCatalog } from '@/hooks/useProviderCatalog'
@@ -51,6 +52,7 @@ export interface WorkspaceActionsDeps {
   refreshSchedules(): Promise<void>
   onProjectRemoved?(projectId: string): void
   onSwitchHarnessForSession?(harness: SessionRecord['harness'], session: SessionRecord): void
+  rightDock?: Pick<ReturnType<typeof useRightDock>, 'handleNewSession' | 'selectTab'>
   resetBrowserView(): void
   focusDetachedInspectorTab?(tab: InspectorTab): boolean
   clearSessionAttention(session: SessionRecord): void
@@ -98,13 +100,6 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     const { layout } = getDeps()
     if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     persistPanel({ inspectorOpen: !layout.inspectorVisible })
-  }
-  const toggleTerminal = async () => {
-    const { settingsState, activeProject, reportError } = getDeps()
-    if (!settingsState.terminalOpen && activeProject?.inferred) {
-      try { await grantProject(activeProject) } catch (error) { reportError(error); return }
-    }
-    persistPanel({ terminalOpen: !settingsState.terminalOpen })
   }
   const acknowledgeSession = (session = getDeps().workspace?.workspaceRef?.current?.session) => {
     const { sessions, setSessions, clearSessionAttention } = getDeps()
@@ -181,6 +176,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     const project = newSessionProject(requestedProject, workspace.workspaceRef.current.project, activeProject)
     if (!project) return
     if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
+    getDeps().rightDock?.handleNewSession()
     clearComposerDraft(`${project.id}:new`)
     const generation = workspace.activateWorkspace(project)
     if (!bridge) workspace.setMessages([])
@@ -870,7 +866,9 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     const { layout, settingsState, focusDetachedInspectorTab } = getDeps()
     if (focusDetachedInspectorTab?.(tab)) return
     if (layout.sidebarOverlay || layout.compactLayout) layout.setSidebarDrawerOpen(false)
-    settingsState.selectInspectorTab(tab)
+    const { rightDock } = getDeps()
+    if (rightDock) rightDock.selectTab(tab)
+    else settingsState.selectInspectorTab(tab)
     if (!settingsState.inspectorOpen) persistPanel({ inspectorOpen: true })
   }
   const openBrowser = () => {
@@ -880,7 +878,7 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
   const openChanges = () => openInspectorTab('changes')
 
   return {
-    grantProject, persistPanel, toggleSidebar, toggleInspector, toggleTerminal,
+    grantProject, persistPanel, toggleSidebar, toggleInspector,
     selectProject, selectSession, openSessionInHarness, newSession, navigate, renameSession, setSessionArchived,
     addProject, removeProject, togglePinProject, setProjectSortMode, sendPrompt, stopRuntime, installSkill, installExtension, setMcpSupport, connectMcp, setMcpEnabled, mutateCapability,
     createSchedule, updateSchedule, mutateSchedule, openScheduledSession,

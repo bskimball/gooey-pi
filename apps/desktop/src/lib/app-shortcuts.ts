@@ -9,7 +9,7 @@ export interface AppShortcutEvent {
 }
 
 export type InspectorShortcutAction = 'inspector-changes' | 'inspector-summary' | 'inspector-specialists' | 'inspector-files' | 'inspector-browser' | 'inspector-design'
-export type AppShortcutAction = 'open-palette' | 'new-session' | 'open-browser' | 'toggle-sidebar' | 'toggle-terminal' | 'open-settings' | 'close-palette' | 'back-to-session' | 'previous-session' | InspectorShortcutAction
+export type AppShortcutAction = 'split-right' | 'split-down' | 'open-palette' | 'new-session' | 'open-browser' | 'toggle-sidebar' | 'toggle-terminal' | 'open-settings' | 'close-palette' | 'back-to-session' | 'previous-session' | InspectorShortcutAction
 
 /** Primary+1…6 selects an inspector tab, in the inspector's tab order. */
 export const INSPECTOR_SHORTCUTS: readonly InspectorShortcutAction[] = ['inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser', 'inspector-design']
@@ -37,6 +37,7 @@ export function appShortcutForKey(event: AppShortcutEvent, overlayOpen: boolean,
   }
   if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'Tab') return 'previous-session'
   if (command && !event.shiftKey && /^[1-6]$/.test(event.key)) return INSPECTOR_SHORTCUTS[Number(event.key) - 1]
+  if (command && !event.altKey && (key === '\\' || (event.shiftKey && key === '|'))) return event.shiftKey ? 'split-down' : 'split-right'
   if (command && key === 'k') return 'open-palette'
   if (command && key === 'n') return 'new-session'
   if (command && key === 'b' && event.shiftKey) return 'open-browser'

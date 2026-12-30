@@ -4,6 +4,7 @@ import type { SidebarProps } from '@/components/Sidebar'
 type SidebarActions = Pick<SidebarProps,
   | 'onSelectProject'
   | 'onSelectSession'
+  | 'onPeekSession'
   | 'onNewSession'
   | 'onAddProject'
   | 'onRemoveProject'
@@ -28,6 +29,7 @@ export function createSidebarActionProxy(initialActions: SidebarActions): Sideba
   return {
     callbacks: {
       onSelectProject: (project) => current.onSelectProject(project),
+      onPeekSession: (session) => current.onPeekSession?.(session),
       onSelectSession: (session) => current.onSelectSession(session),
       onNewSession: (project) => current.onNewSession(project),
       onAddProject: () => current.onAddProject(),

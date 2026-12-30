@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  RIGHT_DOCK_DEFAULT_MULTI_RATIO, RIGHT_DOCK_DEFAULT_SINGLE_RATIO, RIGHT_DOCK_MAIN_SESSION_MIN_PX,
+  RIGHT_DOCK_MIN_COLUMN_PX, RIGHT_DOCK_MULTI_COL_MIN_PX,
+} from 'apex-core/right-dock-layout'
 import type { ApexApi, InspectorTab, WorkspaceView } from '@/types/api'
 
 export const INSPECTOR_MIN = 280
@@ -10,7 +14,8 @@ export const TERMINAL_DEFAULT = 310
 export const WORKSPACE_ROW_MIN = 220
 const RAIL_WIDTH = 50
 const SIDEBAR_DIVIDER = 1
-const CHAT_MIN = 460
+const CHAT_MIN = RIGHT_DOCK_MAIN_SESSION_MIN_PX
+const SINGLE_MIN = Math.max(320, RIGHT_DOCK_MIN_COLUMN_PX)
 const DOCK_MIN = CHAT_MIN + 360
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
@@ -52,12 +57,13 @@ interface UsePanelLayoutOptions {
   sidebarOpen: boolean
   inspectorOpen: boolean
   inspectorDetached?: boolean
+  rightDockMultiColumn?: boolean
   inspectorTab?: InspectorTab
   terminalOpen: boolean
   view: WorkspaceView
 }
 
-export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspectorOpen, inspectorDetached = false, inspectorTab, terminalOpen, view }: UsePanelLayoutOptions) {
+export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspectorOpen, inspectorDetached = false, rightDockMultiColumn, inspectorTab, terminalOpen, view }: UsePanelLayoutOptions) {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => onWindowMaximizedChange?.(setMaximized), [onWindowMaximizedChange])
   const [viewport, setViewport] = useState(() => window.innerWidth)
@@ -69,7 +75,8 @@ export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspector
   const sessionWorkspaceRef = useRef<HTMLDivElement>(null)
   const [rowWidth, setRowWidth] = useState(0)
   const [sidebarPreference, setSidebarWidth] = usePreferredWidth('prime-work.sidebar-width')
-  const dock = usePreferredWidth('prime-work.inspector-width')
+  const multiColWidth = usePreferredWidth('apex.right-dock.multiColWidth')
+  const singleColWidth = usePreferredWidth('prime-work.inspector-width')
   const browser = usePreferredWidth('prime-work.browser-width')
   const drawer = usePreferredWidth('prime-work.inspector-drawer-width')
 
@@ -116,10 +123,21 @@ export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspector
     return () => observer.disconnect()
   }, [inspectorOpen, terminalOpen, view, sidebarVisible, sidebarOverlay])
 
-  const browserSelected = view === 'session' && inspectorTab === 'browser'
-  const [preferred, saveWidth] = compactLayout ? drawer : browserSelected ? browser : dock
+  const browserSelected = view === 'session' && rightDockMultiColumn === undefined && inspectorTab === 'browser'
+  const sessionDock = view === 'session' && !compactLayout
+  const multi = sessionDock && rightDockMultiColumn === true
+  const [preferred, saveWidth] = compactLayout ? drawer : multi ? multiColWidth : browserSelected ? browser : singleColWidth
   const room = compactLayout ? space : rowWidth || space - (sidebarVisible && !sidebarOverlay ? sidebarWidth + SIDEBAR_DIVIDER : 0)
-  const bounds = inspectorBounds(room, compactLayout, browserSelected, maximized)
+  const canFitTwoColumns = room >= CHAT_MIN + RIGHT_DOCK_MULTI_COL_MIN_PX
+  const rightDockMaxWidth = Math.max(SINGLE_MIN, room - CHAT_MIN)
+  const min = sessionDock ? multi && canFitTwoColumns ? RIGHT_DOCK_MULTI_COL_MIN_PX : SINGLE_MIN : INSPECTOR_MIN
+  const initial = multi
+    ? Math.max(RIGHT_DOCK_MULTI_COL_MIN_PX, Math.round(room * RIGHT_DOCK_DEFAULT_MULTI_RATIO))
+    : clamp(Math.round(room * RIGHT_DOCK_DEFAULT_SINGLE_RATIO), SINGLE_MIN, 640)
+  const bounds = sessionDock
+    ? { initial: Math.min(initial, rightDockMaxWidth), max: rightDockMaxWidth, expanded: rightDockMaxWidth }
+    : inspectorBounds(room, compactLayout, browserSelected, maximized)
+  useLayoutEffect(() => { setInspectorExpanded(false) }, [multi])
   const setInspectorWidth = useCallback((width?: number) => {
     setInspectorExpanded(false)
     saveWidth(width)
@@ -132,9 +150,10 @@ export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspector
   return {
     compactLayout, inspectorDetached, sidebarOverlay, sidebarVisible, setSidebarDrawerOpen, needsSidebarOverlay,
     sidebarWidth, setSidebarWidth, sidebarMax, inspectorVisible,
-    inspectorWidth: inspectorExpanded ? bounds.expanded : clamp(preferred ?? bounds.initial, INSPECTOR_MIN, bounds.max),
+    canFitTwoColumns, rightDockMaxWidth,
+    inspectorWidth: inspectorExpanded ? bounds.expanded : clamp(preferred ?? bounds.initial, min, bounds.max),
     setInspectorWidth,
-    inspectorDefaultWidth: bounds.initial,
+    inspectorMin: min, inspectorDefaultWidth: bounds.initial,
     inspectorExpanded, setInspectorExpanded, toggleInspectorExpanded,
     terminalHeight, setTerminalHeight, inspectorMax: bounds.max, terminalMax,
     workspaceRowRef, sessionWorkspaceRef,

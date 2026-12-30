@@ -3,6 +3,7 @@ import { isNativeSessionFile } from './native-harnesses/session-store'
 import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
+  INSPECTOR_TABS,
   type AppSettings,
   type AutomationScheduleRecord,
   DEFAULT_MESSAGE_ENTER_ACTION,
@@ -19,6 +20,7 @@ import {
   type SpaceRecord,
   type SessionWatchRecord,
 } from '../../src/types/api'
+import { decodeDefaultRightDockLayoutId, decodeRightDockLayout, decodeSavedRightDockLayouts } from 'apex-core/right-dock-layout'
 import * as Schema from 'effect/Schema'
 import { readPromptShortcuts } from 'apex-core/prompt-shortcuts'
 import { normalizeScheduleRunHistory } from './schedules/retention'
@@ -203,6 +205,9 @@ export function defaultSettings(): AppSettings {
     launchAtLogin: false,
     terminalOpen: false,
     defaultInspectorTab: 'summary',
+    savedRightDockLayouts: [],
+    defaultRightDockLayoutId: null,
+    rightDockNewSessionPolicy: 'keep',
     browserHome: 'https://www.google.com/',
     browserAskForDownloads: true,
     terminalShell: defaultShell,
@@ -335,9 +340,16 @@ const decodeCompletionModel = Schema.decodeUnknownOption(Schema.Trim.check(
   Schema.isMinLength(1), Schema.isMaxLength(256), Schema.makeFilter(value => !value.includes('\0')),
 ))
 
+const decodeInspectorTab = Schema.decodeUnknownOption(Schema.Literals(INSPECTOR_TABS))
+const decodeDockPolicy = Schema.decodeUnknownOption(Schema.Literals(['keep', 'reset']))
+
 function parseSettings(value: unknown): AppSettings {
   const defaults = defaultSettings()
   if (!isRecord(value)) return defaults
+  const inspector = decodeInspectorTab(value.defaultInspectorTab)
+  const dock = decodeRightDockLayout(value.rightDockLayout)
+  const defaultId = decodeDefaultRightDockLayoutId(value.defaultRightDockLayoutId)
+  const policy = decodeDockPolicy(value.rightDockNewSessionPolicy)
   const editorAutocompleteModels = defaults.editorAutocompleteModels
   if (isRecord(value.editorAutocompleteModels)) {
     for (const provider of ['codex', 'antigravity', 'claude'] as const) {
@@ -377,15 +389,11 @@ function parseSettings(value: unknown): AppSettings {
     keepRunningInBackground: typeof value.keepRunningInBackground === 'boolean' ? value.keepRunningInBackground : defaults.keepRunningInBackground,
     launchAtLogin: typeof value.launchAtLogin === 'boolean' ? value.launchAtLogin : defaults.launchAtLogin,
     terminalOpen: typeof value.terminalOpen === 'boolean' ? value.terminalOpen : defaults.terminalOpen,
-    defaultInspectorTab:
-      value.defaultInspectorTab === 'specialists' ||
-      value.defaultInspectorTab === 'changes' ||
-      value.defaultInspectorTab === 'browser' ||
-      value.defaultInspectorTab === 'design' ||
-      value.defaultInspectorTab === 'files' ||
-      value.defaultInspectorTab === 'summary'
-        ? value.defaultInspectorTab
-        : defaults.defaultInspectorTab,
+    defaultInspectorTab: inspector._tag === 'Some' ? inspector.value : defaults.defaultInspectorTab,
+    ...(dock ? { rightDockLayout: dock } : {}),
+    savedRightDockLayouts: decodeSavedRightDockLayouts(value.savedRightDockLayouts) ?? [],
+    defaultRightDockLayoutId: defaultId._tag === 'Some' ? defaultId.value : null,
+    rightDockNewSessionPolicy: policy._tag === 'Some' ? policy.value : 'keep',
     browserHome: typeof value.browserHome === 'string' ? value.browserHome : defaults.browserHome,
     browserAskForDownloads: typeof value.browserAskForDownloads === 'boolean' ? value.browserAskForDownloads : defaults.browserAskForDownloads,
     terminalShell: typeof value.terminalShell === 'string' ? value.terminalShell : defaults.terminalShell,

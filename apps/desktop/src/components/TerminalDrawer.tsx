@@ -22,7 +22,7 @@ import type { BackgroundJob, TerminalPromptContext } from '@/types/api'
 import { IconButton } from './ui'
 import { ResizeHandle } from './ResizeHandle'
 
-interface TerminalDrawerProps {
+export interface TerminalPaneProps {
   visible?: boolean
   instant?: boolean
   cwd?: string
@@ -35,11 +35,6 @@ interface TerminalDrawerProps {
   jobOutput?: BackgroundJobOutput
   onStopJob?(key: string): void
   onDismissJob?(key: string): void
-  height: number
-  minHeight: number
-  maxHeight: number
-  defaultHeight: number
-  onHeightChange(height: number): void
   onClose(): void
   onError?(message: string): void
   onOpenLink?(url: string, external: boolean): void
@@ -47,6 +42,19 @@ interface TerminalDrawerProps {
   onReady?(): void
   onSelectionChange?(selection?: TerminalPromptContext): void
 }
+
+interface DrawerSizing {
+  height: number
+  minHeight: number
+  maxHeight: number
+  defaultHeight: number
+  onHeightChange(height: number): void
+}
+
+type TerminalDrawerProps = TerminalPaneProps & (
+  | ({ presentation?: 'drawer' } & DrawerSizing)
+  | ({ presentation: 'pane' } & Partial<DrawerSizing>)
+)
 
 export type TerminalCommandOutcome = { exitCode: number } | { error: string } | { cancelled: true }
 
@@ -207,7 +215,10 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(function 
     terminal.loadAddon(webLinks)
     terminal.open(container)
     // Let the app toggle the drawer instead of sending Ctrl+J as a newline to the shell.
-    terminal.attachCustomKeyEventHandler((event) => event.isComposing || appShortcutForKey(event, false) !== 'toggle-terminal')
+    terminal.attachCustomKeyEventHandler((event) => {
+      const action = appShortcutForKey(event, false)
+      return event.isComposing || (action !== 'toggle-terminal' && action !== 'split-right' && action !== 'split-down')
+    })
     applyTerminalStyles(terminal)
     terminalRef.current = terminal
     fitRef.current = fit
@@ -310,7 +321,11 @@ function createTab(number: number, shell?: string, command?: string, label?: str
     label,
   }
 }
-export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerProps>(function TerminalDrawer({ visible = true, instant: instantProp = false, cwd, sessionPath, shell, initialCommand, startEmpty = false, jobs = [], jobOutput, onStopJob, onDismissJob, height, minHeight, maxHeight, defaultHeight, onHeightChange, onClose, onError, onInitialCommandConsumed, onOpenLink, onReady, onSelectionChange }, ref) {
+const paneStyles = stylex.create({
+  fill: { flexGrow: 1, flexBasis: 0, height: '100%', minWidth: 0, width: '100%' },
+})
+
+export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerProps>(function TerminalDrawer({ presentation = 'drawer', visible = true, instant: instantProp = false, cwd, sessionPath, shell, initialCommand, startEmpty = false, jobs = [], jobOutput, onStopJob, onDismissJob, height = 0, minHeight = 0, maxHeight = 0, defaultHeight = 0, onHeightChange = () => {}, onClose, onError, onInitialCommandConsumed, onOpenLink, onReady, onSelectionChange }, ref) {
   const drawerInstanceId = useId()
   const instant = Boolean(useReducedMotion()) || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
   const firstTabRef = useRef<TerminalTab | null | undefined>(undefined)
@@ -438,8 +453,8 @@ export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerPro
   }
 
   return (
-    <motion.section className={[`terminal-drawer ${maximized ? 'is-maximized' : ''}`, stylex.props(terminalStyles.terminalDrawer, (maximized) && terminalStyles.terminalDrawerIsMaximized, [responsiveStyles.terminalDrawer, (maximized ? responsiveLayoutStyles.terminalDrawerMaximized : responsiveLayoutStyles.terminalDrawer)], (!visible && !closing) && terminalContext.hidden).className].filter(Boolean).join(' ')} aria-label="Integrated terminal" hidden={!visible && !closing} inert={!visible || undefined} initial={instantDrawer ? false : { opacity: 0, y: 8 }} animate={visible ? { opacity: 1, y: 0 } : { opacity: 0, y: 8 }} transition={instantDrawer ? { duration: 0 } : { duration: visible ? 0.18 : 0.13, ease: [0.32, 0.72, 0, 1] }} onAnimationComplete={() => { if (!visible) setClosing(false); else viewRefs.current.get(activeTabIdRef.current)?.fit() }}>
-      {!maximized ? <ResizeHandle orientation="horizontal" label="Resize terminal" value={height} min={minHeight} max={maxHeight} defaultValue={defaultHeight} onChange={onHeightChange} /> : null}
+    <motion.section className={[`terminal-drawer ${maximized ? 'is-maximized' : ''}`, stylex.props(terminalStyles.terminalDrawer, presentation === 'pane' && paneStyles.fill, (maximized) && terminalStyles.terminalDrawerIsMaximized, presentation === 'drawer' && [responsiveStyles.terminalDrawer, (maximized ? responsiveLayoutStyles.terminalDrawerMaximized : responsiveLayoutStyles.terminalDrawer)], (!visible && !closing) && terminalContext.hidden).className].filter(Boolean).join(' ')} aria-label="Integrated terminal" hidden={!visible && !closing} inert={!visible || undefined} initial={instantDrawer ? false : { opacity: 0, y: 8 }} animate={visible ? { opacity: 1, y: 0 } : { opacity: 0, y: 8 }} transition={instantDrawer ? { duration: 0 } : { duration: visible ? 0.18 : 0.13, ease: [0.32, 0.72, 0, 1] }} onAnimationComplete={() => { if (!visible) setClosing(false); else viewRefs.current.get(activeTabIdRef.current)?.fit() }}>
+      {presentation === 'drawer' && !maximized ? <ResizeHandle orientation="horizontal" label="Resize terminal" value={height} min={minHeight} max={maxHeight} defaultValue={defaultHeight} onChange={onHeightChange} /> : null}
       <div className={`terminal-toolbar ${stylex.props(terminalStyles.terminalToolbar).className ?? ""}`}>
         <div className={`terminal-tabs ${stylex.props(terminalStyles.terminalTabs).className ?? ""}`} role="tablist" aria-label="Terminal tabs">
           {(() => {
@@ -504,7 +519,7 @@ export const TerminalDrawer = forwardRef<TerminalDrawerHandle, TerminalDrawerPro
           <span className={`terminal-cwd ${stylex.props(terminalStyles.terminalCwd, responsiveStyles.terminalCwd).className ?? ""}`} title={cwd}>{cwd?.split('/').at(-1) ?? 'No project'}</span>
           {activeJob?.status === 'running' ? <IconButton xstyle={terminalStyles.terminalHeaderButton} label={activeJob.stopping ? `Stopping ${activeJob.id}` : `Stop ${activeJob.id}`} disabled={activeJob.stopping || !activeJob.connected} onClick={() => onStopJob?.(activeJob.key)}><Square size={16}/></IconButton> : null}
           <IconButton xstyle={terminalStyles.terminalHeaderButton} label="Clear terminal" onClick={() => viewRefs.current.get(activeTabId)?.clear()}><Trash size={16}/></IconButton>
-          <IconButton xstyle={terminalStyles.terminalHeaderButton} label={maximized ? 'Restore terminal' : 'Maximize terminal'} onClick={() => setMaximized((value) => !value)}>{maximized ? <ArrowsInSimple size={16}/> : <ArrowsOutSimple size={16}/>}</IconButton>
+          {presentation === 'drawer' && <IconButton xstyle={terminalStyles.terminalHeaderButton} label={maximized ? 'Restore terminal' : 'Maximize terminal'} onClick={() => setMaximized((value) => !value)}>{maximized ? <ArrowsInSimple size={16}/> : <ArrowsOutSimple size={16}/>}</IconButton>}
           <IconButton xstyle={terminalStyles.terminalHeaderButton} label="Close terminal" onClick={onClose}><X size={16}/></IconButton>
         </div>
       </div>

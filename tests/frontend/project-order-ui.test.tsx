@@ -166,6 +166,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   Object.defineProperty(window, 'apex', { configurable: true, value: undefined })
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -187,6 +188,47 @@ async function press(element: Element): Promise<void> {
 }
 
 describe('cross-project references in App', () => {
+  it('peeks by Alt-click, middle-click and menu without changing the main session or composer', async () => {
+    // Keep both panels docked so the selected row stays observable.
+    vi.stubGlobal('innerWidth', 1440)
+    const main: SessionRecord = {
+      id: 'main', harness: 'pi', filePath: '/sessions/main.jsonl', projectPath: projects[0].path,
+      title: 'Main', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', status: 'idle', depth: 0,
+    }
+    const other = { ...main, id: 'other', filePath: '/sessions/other.jsonl', title: 'Other' }
+    vi.mocked(bridge.sessions.list).mockResolvedValue([main, other])
+    vi.mocked(bridge.sessions.read).mockImplementation(async path => [{
+      id: path, role: 'user', timestamp: Date.now(), parts: [{ type: 'text', text: path === other.filePath ? 'Other message' : 'Main message' }],
+    }])
+    await act(async () => root.render(<App />))
+    await press(await waitFor(() => container.querySelector('[aria-label="Expand Zeta"]')))
+    await press(await waitFor(() => container.querySelector('.session-row[title="Main"]')))
+    const composer = await waitFor(() => container.querySelector('.composer textarea'))
+    const row = await waitFor(() => container.querySelector('.session-row[title="Other"]'))
+    for (const event of [new MouseEvent('click', { altKey: true, bubbles: true }), new MouseEvent('auxclick', { button: 1, bubbles: true })]) {
+      await act(async () => { row.dispatchEvent(event) })
+      await waitFor(() => container.querySelector('[data-session-peek="other"]')?.textContent?.includes('Other message'))
+      expect(container.querySelector('.session-row[title="Main"][aria-current="page"]')).not.toBeNull()
+      expect(container.querySelector('.composer textarea')).toBe(composer)
+      await press(container.querySelector('[aria-label="Close session peek"]')!)
+    }
+    await press(container.querySelector('[aria-label="Session options for Other"]')!)
+    await press(await waitFor(() => [...container.querySelectorAll('[aria-label="Session options"] button')]
+      .find(button => button.textContent?.includes('Peek in Right Dock'))))
+    await press(await waitFor(() => container.querySelector('[aria-label="Mention session"]')))
+    expect((composer as HTMLTextAreaElement).value).toContain('@Other')
+    const message = await waitFor(() => [...container.querySelectorAll('[data-session-peek="other"] *')].find(node => node.textContent === 'Other message'))
+    const range = document.createRange()
+    range.selectNodeContents(message)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    await act(async () => { message.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+    await press(await waitFor(() => container.querySelector('[aria-label="Quote to main"]')))
+    expect((composer as HTMLTextAreaElement).value).toContain('> Other message')
+    await press(container.querySelector('[aria-label="Swap to main"]')!)
+    await waitFor(() => container.querySelector('.session-row[title="Other"][aria-current="page"]'))
+  })
+
   it('keeps /resume local, inserts from the sidebar without navigating, and opens a remote transcript pill', async () => {
     const active: SessionRecord = {
       id: 'active', harness: 'pi', filePath: '/sessions/active.jsonl', projectPath: projects[0].path,

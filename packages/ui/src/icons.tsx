@@ -9,6 +9,7 @@ import { ArrowLineDown as PhArrowLineDown } from '@phosphor-icons/react/dist/csr
 import { ArrowRight as PhArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight'
 import { ArrowsClockwise as PhArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise'
 import { ArrowsInSimple as PhArrowsInSimple } from '@phosphor-icons/react/dist/csr/ArrowsInSimple'
+import { ArrowsLeftRight as PhArrowsLeftRight } from '@phosphor-icons/react/dist/csr/ArrowsLeftRight'
 import { ArrowsOutSimple as PhArrowsOutSimple } from '@phosphor-icons/react/dist/csr/ArrowsOutSimple'
 import { ArrowSquareOut as PhArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut'
 import { ArrowUp as PhArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp'
@@ -35,16 +36,20 @@ import { CircleNotch as PhCircleNotch } from '@phosphor-icons/react/dist/csr/Cir
 import { Clock as PhClock } from '@phosphor-icons/react/dist/csr/Clock'
 import { ClockCounterClockwise as PhClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise'
 import { Code as PhCode } from '@phosphor-icons/react/dist/csr/Code'
+import { Columns as PhColumns } from '@phosphor-icons/react/dist/csr/Columns'
 import { Command as PhCommand } from '@phosphor-icons/react/dist/csr/Command'
 import { Copy as PhCopy } from '@phosphor-icons/react/dist/csr/Copy'
 import { Crosshair as PhCrosshair } from '@phosphor-icons/react/dist/csr/Crosshair'
 import { Cube as PhCube } from '@phosphor-icons/react/dist/csr/Cube'
 import { DotsThree as PhDotsThree } from '@phosphor-icons/react/dist/csr/DotsThree'
+import { Equals as PhEquals } from '@phosphor-icons/react/dist/csr/Equals'
+import { Eye as PhEye } from '@phosphor-icons/react/dist/csr/Eye'
 import { File as PhFile } from '@phosphor-icons/react/dist/csr/File'
 import { FileCode as PhFileCode } from '@phosphor-icons/react/dist/csr/FileCode'
 import { FileJs as PhFileJs } from '@phosphor-icons/react/dist/csr/FileJs'
 import { FilePlus as PhFilePlus } from '@phosphor-icons/react/dist/csr/FilePlus'
 import { FileText as PhFileText } from '@phosphor-icons/react/dist/csr/FileText'
+import { FloppyDisk as PhFloppyDisk } from '@phosphor-icons/react/dist/csr/FloppyDisk'
 import { Folder as PhFolder } from '@phosphor-icons/react/dist/csr/Folder'
 import { FolderOpen as PhFolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen'
 import { FolderPlus as PhFolderPlus } from '@phosphor-icons/react/dist/csr/FolderPlus'
@@ -64,6 +69,7 @@ import { Kanban as PhKanban } from '@phosphor-icons/react/dist/csr/Kanban'
 import { Key as PhKey } from '@phosphor-icons/react/dist/csr/Key'
 import { Keyboard as PhKeyboard } from '@phosphor-icons/react/dist/csr/Keyboard'
 import { Laptop as PhLaptop } from '@phosphor-icons/react/dist/csr/Laptop'
+import { Layout as PhLayout } from '@phosphor-icons/react/dist/csr/Layout'
 import { Lightning as PhLightning } from '@phosphor-icons/react/dist/csr/Lightning'
 import { LockKey as PhLockKey } from '@phosphor-icons/react/dist/csr/LockKey'
 import { MagicWand as PhMagicWand } from '@phosphor-icons/react/dist/csr/MagicWand'
@@ -88,6 +94,7 @@ import { Question as PhQuestion } from '@phosphor-icons/react/dist/csr/Question'
 import { Record as PhRecord } from '@phosphor-icons/react/dist/csr/Record'
 import { Repeat as PhRepeat } from '@phosphor-icons/react/dist/csr/Repeat'
 import { Robot as PhRobot } from '@phosphor-icons/react/dist/csr/Robot'
+import { Rows as PhRows } from '@phosphor-icons/react/dist/csr/Rows'
 import { ShieldCheck as PhShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck'
 import { ShieldWarning as PhShieldWarning } from '@phosphor-icons/react/dist/csr/ShieldWarning'
 import { SidebarSimple as PhSidebarSimple } from '@phosphor-icons/react/dist/csr/SidebarSimple'
@@ -95,6 +102,7 @@ import { SlidersHorizontal as PhSlidersHorizontal } from '@phosphor-icons/react/
 import { Sparkle as PhSparkle } from '@phosphor-icons/react/dist/csr/Sparkle'
 import { Square as PhSquare } from '@phosphor-icons/react/dist/csr/Square'
 import { Stack as PhStack } from '@phosphor-icons/react/dist/csr/Stack'
+import { Star as PhStar } from '@phosphor-icons/react/dist/csr/Star'
 import { Sun as PhSun } from '@phosphor-icons/react/dist/csr/Sun'
 import { Terminal as PhTerminal } from '@phosphor-icons/react/dist/csr/Terminal'
 import { TerminalWindow as PhTerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow'
@@ -148,6 +156,7 @@ export const ArrowLineDown = /*#__PURE__*/ createPhosphorIcon(PhArrowLineDown, '
 export const ArrowRight = /*#__PURE__*/ createPhosphorIcon(PhArrowRight, 'arrow-right')
 export const ArrowsClockwise = /*#__PURE__*/ createPhosphorIcon(PhArrowsClockwise, 'arrows-clockwise')
 export const ArrowsInSimple = /*#__PURE__*/ createPhosphorIcon(PhArrowsInSimple, 'arrows-in-simple')
+export const ArrowsLeftRight = /*#__PURE__*/ createPhosphorIcon(PhArrowsLeftRight, 'arrows-left-right')
 export const ArrowsOutSimple = /*#__PURE__*/ createPhosphorIcon(PhArrowsOutSimple, 'arrows-out-simple')
 export const ArrowSquareOut = /*#__PURE__*/ createPhosphorIcon(PhArrowSquareOut, 'arrow-square-out')
 export const ArrowUp = /*#__PURE__*/ createPhosphorIcon(PhArrowUp, 'arrow-up')
@@ -174,16 +183,20 @@ export const CircleNotch = /*#__PURE__*/ createPhosphorIcon(PhCircleNotch, 'circ
 export const Clock = /*#__PURE__*/ createPhosphorIcon(PhClock, 'clock')
 export const ClockCounterClockwise = /*#__PURE__*/ createPhosphorIcon(PhClockCounterClockwise, 'clock-counter-clockwise')
 export const Code = /*#__PURE__*/ createPhosphorIcon(PhCode, 'code')
+export const Columns = /*#__PURE__*/ createPhosphorIcon(PhColumns, 'columns')
 export const Command = /*#__PURE__*/ createPhosphorIcon(PhCommand, 'command')
 export const Copy = /*#__PURE__*/ createPhosphorIcon(PhCopy, 'copy')
 export const Crosshair = /*#__PURE__*/ createPhosphorIcon(PhCrosshair, 'crosshair')
 export const Cube = /*#__PURE__*/ createPhosphorIcon(PhCube, 'cube')
 export const DotsThree = /*#__PURE__*/ createPhosphorIcon(PhDotsThree, 'dots-three')
+export const Equals = /*#__PURE__*/ createPhosphorIcon(PhEquals, 'equals')
+export const Eye = /*#__PURE__*/ createPhosphorIcon(PhEye, 'eye')
 export const File = /*#__PURE__*/ createPhosphorIcon(PhFile, 'file')
 export const FileCode = /*#__PURE__*/ createPhosphorIcon(PhFileCode, 'file-code')
 export const FileJs = /*#__PURE__*/ createPhosphorIcon(PhFileJs, 'file-js')
 export const FilePlus = /*#__PURE__*/ createPhosphorIcon(PhFilePlus, 'file-plus')
 export const FileText = /*#__PURE__*/ createPhosphorIcon(PhFileText, 'file-text')
+export const FloppyDisk = /*#__PURE__*/ createPhosphorIcon(PhFloppyDisk, 'floppy-disk')
 export const Folder = /*#__PURE__*/ createPhosphorIcon(PhFolder, 'folder')
 export const FolderOpen = /*#__PURE__*/ createPhosphorIcon(PhFolderOpen, 'folder-open')
 export const FolderPlus = /*#__PURE__*/ createPhosphorIcon(PhFolderPlus, 'folder-plus')
@@ -203,6 +216,7 @@ export const Kanban = /*#__PURE__*/ createPhosphorIcon(PhKanban, 'kanban')
 export const Key = /*#__PURE__*/ createPhosphorIcon(PhKey, 'key')
 export const Keyboard = /*#__PURE__*/ createPhosphorIcon(PhKeyboard, 'keyboard')
 export const Laptop = /*#__PURE__*/ createPhosphorIcon(PhLaptop, 'laptop')
+export const Layout = /*#__PURE__*/ createPhosphorIcon(PhLayout, 'layout')
 export const Lightning = /*#__PURE__*/ createPhosphorIcon(PhLightning, 'lightning')
 export const LockKey = /*#__PURE__*/ createPhosphorIcon(PhLockKey, 'lock-key')
 export const MagicWand = /*#__PURE__*/ createPhosphorIcon(PhMagicWand, 'magic-wand')
@@ -227,6 +241,7 @@ export const Question = /*#__PURE__*/ createPhosphorIcon(PhQuestion, 'question')
 export const Record = /*#__PURE__*/ createPhosphorIcon(PhRecord, 'record')
 export const Repeat = /*#__PURE__*/ createPhosphorIcon(PhRepeat, 'repeat')
 export const Robot = /*#__PURE__*/ createPhosphorIcon(PhRobot, 'robot')
+export const Rows = /*#__PURE__*/ createPhosphorIcon(PhRows, 'rows')
 export const ShieldCheck = /*#__PURE__*/ createPhosphorIcon(PhShieldCheck, 'shield-check')
 export const ShieldWarning = /*#__PURE__*/ createPhosphorIcon(PhShieldWarning, 'shield-warning')
 export const SidebarLeft = /*#__PURE__*/ createPhosphorIcon(PhSidebarSimple, 'sidebar-left')
@@ -235,6 +250,7 @@ export const SlidersHorizontal = /*#__PURE__*/ createPhosphorIcon(PhSlidersHoriz
 export const Sparkle = /*#__PURE__*/ createPhosphorIcon(PhSparkle, 'sparkle')
 export const Square = /*#__PURE__*/ createPhosphorIcon(PhSquare, 'square')
 export const Stack = /*#__PURE__*/ createPhosphorIcon(PhStack, 'stack')
+export const Star = /*#__PURE__*/ createPhosphorIcon(PhStar, 'star')
 export const Sun = /*#__PURE__*/ createPhosphorIcon(PhSun, 'sun')
 export const Terminal = /*#__PURE__*/ createPhosphorIcon(PhTerminal, 'terminal')
 export const TerminalWindow = /*#__PURE__*/ createPhosphorIcon(PhTerminalWindow, 'terminal-window')

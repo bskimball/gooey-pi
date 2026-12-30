@@ -70,6 +70,7 @@ export interface CommandPaletteProps {
   onPreviousSession(): void
   onBackToSession?(): void
   onToggleSidebar(): void
+  onDockCommand?(action: 'split-right' | 'split-down' | 'equalize' | 'reset'): void
   onToggleTerminal(): void
   onOpenBrowser(): void
   onOpenInspectorTab(tab: InspectorTab): void
@@ -120,7 +121,7 @@ function ensurePaletteDialogMethods(dialog: HTMLDialogElement | null): void {
 }
 
 /** Command palette over commands, sessions, projects, and the active project's files. */
-export function CommandPalette({ open, platform = 'darwin', harness, projects, sessions, activeProject, activeSessionId, liveBySession = NO_LIVE, onClose, onNavigate, onNewSession, onPreviousSession, onBackToSession, onToggleSidebar, onToggleTerminal, onOpenBrowser, onOpenInspectorTab, onSelectSession, onSelectProject, onOpenFile }: CommandPaletteProps) {
+export function CommandPalette({ open, platform = 'darwin', harness, projects, sessions, activeProject, activeSessionId, liveBySession = NO_LIVE, onClose, onNavigate, onNewSession, onPreviousSession, onBackToSession, onToggleSidebar, onDockCommand, onToggleTerminal, onOpenBrowser, onOpenInspectorTab, onSelectSession, onSelectProject, onOpenFile }: CommandPaletteProps) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -149,6 +150,12 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
       { key: 'files', label: 'Show files', detail: 'Browse project files', shortcut: key(['Primary', '4']), icon: <File size={14} />, run: () => onOpenInspectorTab('files') },
       { key: 'browser', label: 'Toggle browser', detail: 'Open the in-app browser', shortcut: key(['Primary', 'Shift', 'B']), icon: <BrowserGlobe size={14} />, run: onOpenBrowser },
       { key: 'design', label: 'Show design', detail: 'Open the multi-frame Design canvas', shortcut: key(['Primary', 'Shift', 'U']), icon: <Palette size={14} />, run: () => onOpenInspectorTab('design') },
+      ...(onDockCommand ? [
+        { key: 'split-right', label: 'Split right', detail: 'Add a right dock column', shortcut: key(['Primary', '\\']), icon: <Stack size={14} />, run: () => onDockCommand('split-right') },
+        { key: 'split-down', label: 'Split down', detail: 'Add a right dock row', shortcut: key(['Primary', 'Shift', '\\']), icon: <Stack size={14} />, run: () => onDockCommand('split-down') },
+        { key: 'equalize', label: 'Equalize panes', detail: 'Balance right dock pane sizes', icon: <Stack size={14} />, run: () => onDockCommand('equalize') },
+        { key: 'reset', label: 'Reset right dock layout', detail: 'Restore the default layout', icon: <Stack size={14} />, run: () => onDockCommand('reset') },
+      ] : []),
       { key: 'terminal', label: 'Toggle terminal', detail: 'Open a project shell', shortcut: key(['Primary', 'J']), icon: <Terminal size={14} />, run: onToggleTerminal },
       { key: 'sidebar', label: 'Toggle sidebar', detail: 'Show or hide project navigation', shortcut: key(['Primary', 'B']), icon: <SidebarLeft size={14} />, run: onToggleSidebar },
       { key: 'settings', label: 'Open Settings', detail: 'Configure Apex', shortcut: key(['Primary', ',']), icon: <Gear size={14} />, run: () => onNavigate('settings') },
@@ -199,7 +206,7 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
         run: () => onOpenFile(`${fileRoot}${separator}${entry.path.split('/').join(separator)}`),
       })) : []
     return [...back, ...matchedSessions, ...matchedProjects, ...matchedCommands, ...matchedFiles]
-  }, [activeProject, activeSessionId, fileRoot, files, harness, liveBySession, onBackToSession, onNavigate, onNewSession, onOpenBrowser, onOpenFile, onOpenInspectorTab, onPreviousSession, onSelectProject, onSelectSession, onToggleSidebar, onToggleTerminal, platform, projects, sessions, t, terms])
+  }, [activeProject, activeSessionId, fileRoot, files, harness, liveBySession, onBackToSession, onNavigate, onNewSession, onOpenBrowser, onOpenFile, onOpenInspectorTab, onPreviousSession, onSelectProject, onSelectSession, onToggleSidebar, onDockCommand, onToggleTerminal, platform, projects, sessions, t, terms])
 
   useEffect(() => { if (open) { setQuery(''); setActive(0); requestAnimationFrame(() => inputRef.current?.focus()) } }, [open])
   useEffect(() => setActive(0), [query])

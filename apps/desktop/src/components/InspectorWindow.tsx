@@ -9,10 +9,11 @@ import {
   initialDetachedTabWindows,
   reduceDetachedTabWindows,
   type DetachedTabSlot,
+  type DetachedTabId,
   type DetachedTabWindowEvent,
 } from './detachedTabWindowMachine'
 import { ArrowSquareOut, SidebarRight } from './icons'
-import { inspectorTabs } from './inspector/tabs'
+import { RIGHT_DOCK_TABS } from './right-dock/rightDockTabs'
 import { IconButton, ModalContainerContext } from './ui'
 
 const detachedTabStyles = stylex.create({
@@ -40,8 +41,8 @@ const detachedTabStyles = stylex.create({
   },
 })
 
-function tabLabel(tab: InspectorTab): string {
-  return inspectorTabs.find((entry) => entry.id === tab)?.label ?? tab
+function tabLabel(tab: DetachedTabId): string {
+  return RIGHT_DOCK_TABS[tab].label
 }
 
 function mirrorAppearance(popup: Window) {
@@ -120,21 +121,25 @@ export function useInspectorWindow(app: ApexApi['app'] | undefined, title: strin
   return useMemo(() => ({ popup, toggle: app?.prepareInspectorWindow ? toggle : undefined }), [app, popup, toggle])
 }
 
-export type DetachedTabPopups = Partial<Record<InspectorTab, Window>>
+export type DetachedTabPopups = Partial<Record<DetachedTabId, Window>>
 
-export interface UseDetachedInspectorTabsOptions {
+export interface UseDetachedInspectorTabsOptions<Tab extends DetachedTabId = DetachedTabId> {
   app: ApexApi['app'] | undefined
   sessionTitle: string | null
-  openTabs: readonly InspectorTab[]
-  detachedTabs: readonly InspectorTab[]
-  onDetachTab(tab: InspectorTab): void
-  onDockTab(tab: InspectorTab, activate: boolean, openSidebar: boolean): void
+  openTabs: readonly Tab[]
+  detachedTabs: readonly Tab[]
+  onDetachTab(tab: Tab): void
+  onDockTab(tab: Tab, activate: boolean, openSidebar: boolean): void
   onDockAll(): void
-  onCloseDetachedTab(tab: InspectorTab): void
+  onCloseDetachedTab(tab: Tab): void
   reportError(error: unknown): void
 }
 
-export function useDetachedInspectorTabs({
+export function useDetachedInspectorTabs(options: UseDetachedInspectorTabsOptions<InspectorTab>) {
+  return useDetachedRightDockTabs(options)
+}
+
+export function useDetachedRightDockTabs({
   app,
   sessionTitle,
   openTabs,
@@ -169,7 +174,7 @@ export function useDetachedInspectorTabs({
     return next
   }, [])
 
-  const finalizeClosedWindow = useCallback((tab: InspectorTab, child: Window, synchronous: boolean) => {
+  const finalizeClosedWindow = useCallback((tab: DetachedTabId, child: Window, synchronous: boolean) => {
     const slot = stateRef.current.context.slots[tab]
     if (slot?.status !== 'open' || slot.window !== child) return
     cleanupsRef.current.get(child)?.()
@@ -192,7 +197,7 @@ export function useDetachedInspectorTabs({
 
   // Invalidate pending detach requests if their tab was closed before IPC resolved.
   useLayoutEffect(() => {
-    for (const [tab, slot] of Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][]) {
+    for (const [tab, slot] of Object.entries(stateRef.current.context.slots) as [DetachedTabId, DetachedTabSlot | undefined][]) {
       if (slot?.status === 'preparing' && !openTabs.includes(tab)) {
         dispatch({ type: 'INVALIDATE_TAB', tab })
       }
@@ -201,7 +206,7 @@ export function useDetachedInspectorTabs({
 
   useLayoutEffect(() => {
     activeRef.current = sessionTitle !== null
-    const entries = Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][]
+    const entries = Object.entries(stateRef.current.context.slots) as [DetachedTabId, DetachedTabSlot | undefined][]
     if (!sessionTitle) {
       dispatch({ type: 'SESSION_DEACTIVATED' })
       inLifecycleRef.current = true
@@ -228,7 +233,7 @@ export function useDetachedInspectorTabs({
 
   useEffect(() => () => {
     activeRef.current = false
-    const entries = Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][]
+    const entries = Object.entries(stateRef.current.context.slots) as [DetachedTabId, DetachedTabSlot | undefined][]
     stateRef.current = reduceDetachedTabWindows(stateRef.current, { type: 'SESSION_DEACTIVATED' })
     inLifecycleRef.current = true
     try {
@@ -240,7 +245,7 @@ export function useDetachedInspectorTabs({
     }
   }, [])
 
-  const detachTab = useCallback(async (tab: InspectorTab) => {
+  const detachTab = useCallback(async (tab: DetachedTabId) => {
     const existing = stateRef.current.context.slots[tab]
     if (existing?.status === 'open') {
       if (!existing.window.closed) {
@@ -301,7 +306,7 @@ export function useDetachedInspectorTabs({
     }
   }, [app, dispatch, finalizeClosedWindow, handleDetach, handleError])
 
-  const dockTab = useCallback((tab: InspectorTab) => {
+  const dockTab = useCallback((tab: DetachedTabId) => {
     const slot = stateRef.current.context.slots[tab]
     if (slot?.status === 'preparing') {
       dispatch({ type: 'INVALIDATE_TAB', tab })
@@ -313,7 +318,7 @@ export function useDetachedInspectorTabs({
     else slot.window.close()
   }, [dispatch, finalizeClosedWindow])
 
-  const closeTab = useCallback((tab: InspectorTab) => {
+  const closeTab = useCallback((tab: DetachedTabId) => {
     const slot = stateRef.current.context.slots[tab]
     if (slot?.status === 'preparing') {
       dispatch({ type: 'INVALIDATE_TAB', tab })
@@ -326,8 +331,8 @@ export function useDetachedInspectorTabs({
   }, [dispatch, finalizeClosedWindow])
 
   const dockAll = useCallback(() => {
-    const openEntries = (Object.entries(stateRef.current.context.slots) as [InspectorTab, DetachedTabSlot | undefined][])
-      .filter((entry): entry is [InspectorTab, Extract<DetachedTabSlot, { status: 'open' }>] => entry[1]?.status === 'open')
+    const openEntries = (Object.entries(stateRef.current.context.slots) as [DetachedTabId, DetachedTabSlot | undefined][])
+      .filter((entry): entry is [DetachedTabId, Extract<DetachedTabSlot, { status: 'open' }>] => entry[1]?.status === 'open')
     const hasDockedTabs = openTabsRef.current.some((tab) => !detachedTabsRef.current.includes(tab))
     const openTabSet = new Set(openEntries.map(([tab]) => tab))
     const orderedDetached = detachedTabsRef.current.filter((tab) => openTabSet.has(tab))
@@ -345,7 +350,7 @@ export function useDetachedInspectorTabs({
     }
   }, [dispatch, finalizeClosedWindow, handleDockAll])
 
-  const focusTab = useCallback((tab: InspectorTab) => {
+  const focusTab = useCallback((tab: DetachedTabId) => {
     const slot = stateRef.current.context.slots[tab]
     if (slot?.status !== 'open') return false
     if (slot.window.closed) {
@@ -402,7 +407,7 @@ export function InspectorWindowMount({ children }: { children: ReactNode }) {
 }
 
 interface InspectorTabWindowProps {
-  tab: InspectorTab
+  tab: DetachedTabId
   label: string
   icon: ReactNode
   count?: number

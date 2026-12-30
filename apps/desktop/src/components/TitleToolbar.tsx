@@ -70,13 +70,14 @@ interface TitleToolbarProps extends ProjectToolsProps {
   productName?: string
   /** Subtle session status shown beside project controls. */
   sessionActions?: ReactNode
+  layoutControls?: ReactNode
   inspectorOpen?: boolean
   inspectorDetached?: boolean
   onToggleInspector?(): void
   onBackToSession?(): void
 }
 
-export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
+export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, layoutControls, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
   const branch = gitBranch ?? project?.gitBranch
@@ -121,6 +122,7 @@ export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project
         {view === 'session' ? sessionActions : null}
         {sessionControls}
         {view === 'session' && <ProjectTools {...tools} project={project} platform={platform} />}
+        {layoutControls}
         {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}
       </div>}
     </header>
