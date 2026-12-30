@@ -9,7 +9,7 @@ export interface AppShortcutEvent {
 }
 
 export type InspectorShortcutAction = 'inspector-changes' | 'inspector-summary' | 'inspector-specialists' | 'inspector-files' | 'inspector-browser' | 'inspector-design'
-export type AppShortcutAction = 'split-right' | 'split-down' | 'open-palette' | 'new-session' | 'open-browser' | 'toggle-sidebar' | 'toggle-terminal' | 'open-settings' | 'close-palette' | 'back-to-session' | 'previous-session' | InspectorShortcutAction
+export type AppShortcutAction = 'split-right' | 'split-down' | 'navigate-back' | 'navigate-forward' | 'open-palette' | 'new-session' | 'open-browser' | 'toggle-sidebar' | 'toggle-terminal' | 'open-settings' | 'close-palette' | 'back-to-session' | 'previous-session' | InspectorShortcutAction
 
 /** Primary+1…6 selects an inspector tab, in the inspector's tab order. */
 export const INSPECTOR_SHORTCUTS: readonly InspectorShortcutAction[] = ['inspector-changes', 'inspector-summary', 'inspector-specialists', 'inspector-files', 'inspector-browser', 'inspector-design']
@@ -27,13 +27,21 @@ export function isOverlayOpen(root: Pick<Document, 'querySelector'> = document):
  * so native editing keys (paste, copy, undo) keep working inside it. Escape
  * continues to be owned by the active overlay.
  */
-export function appShortcutForKey(event: AppShortcutEvent, overlayOpen: boolean, view: WorkspaceView = 'session'): AppShortcutAction | null {
+export function appShortcutForKey(event: AppShortcutEvent, overlayOpen: boolean, view: WorkspaceView = 'session', platform: NodeJS.Platform = 'darwin'): AppShortcutAction | null {
   if (overlayOpen) return null
   const command = event.metaKey || event.ctrlKey
   const key = event.key.toLowerCase()
   if (view === 'settings' && command && key === 'w') return 'back-to-session'
   if (event.key === 'Escape' && !command && !event.shiftKey && !event.altKey) {
     return view === 'session' ? 'close-palette' : 'back-to-session'
+  }
+  if (platform === 'darwin' && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    if (event.key === '[') return 'navigate-back'
+    if (event.key === ']') return 'navigate-forward'
+  }
+  if (platform !== 'darwin' && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    if (event.key === 'ArrowLeft') return 'navigate-back'
+    if (event.key === 'ArrowRight') return 'navigate-forward'
   }
   if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'Tab') return 'previous-session'
   if (command && !event.shiftKey && /^[1-6]$/.test(event.key)) return INSPECTOR_SHORTCUTS[Number(event.key) - 1]
@@ -52,13 +60,13 @@ export function appShortcutForKey(event: AppShortcutEvent, overlayOpen: boolean,
  * Builds the window keydown handler: preventDefault only for combinations the app
  * owns and is about to act on, never for keys that belong to the focused element.
  */
-export function createAppKeydownHandler(actions: Record<AppShortcutAction, () => void>, root: Pick<Document, 'querySelector'> = document, view: WorkspaceView = 'session'): (event: KeyboardEvent) => void {
+export function createAppKeydownHandler(actions: Record<AppShortcutAction, () => void>, root: Pick<Document, 'querySelector'> = document, view: WorkspaceView = 'session', platform: NodeJS.Platform = 'darwin'): (event: KeyboardEvent) => void {
   return (event: KeyboardEvent) => {
     // Capture-phase modal handlers can close an overlay synchronously. Respect
     // their cancellation even if the overlay has unmounted before this window
     // listener runs, so the same Escape cannot also leave the current page.
     if (event.defaultPrevented || event.isComposing) return
-    const action = appShortcutForKey(event, isOverlayOpen(root), view)
+    const action = appShortcutForKey(event, isOverlayOpen(root), view, platform)
     if (action === 'back-to-session' && event.key === 'Escape') {
       // Let editors and popups dismiss their own state without leaving the page.
       if (event.repeat || root.querySelector('dialog[open], [aria-haspopup][aria-expanded="true"]')) return

@@ -33,6 +33,7 @@ export type RightDockEvent =
   /** targetIndex is the insertion position after removing the moving tab from its source. */
   | { type: 'MOVE_TAB'; tab: RightDockTabId; targetPaneId: string; targetIndex?: number }
   | SplitEvent
+  | { type: 'SPLIT_DOCK_EDGE'; edge: 'left' | 'right'; moveTab: RightDockTabId; ratio?: number }
   | { type: 'OPEN_AGENTS_FOR_SUBAGENT'; source: 'overview' | 'transcript' | 'sidebar'; canSplitY: boolean }
   | { type: 'PROMOTE_EPHEMERAL_PANE' | 'CLOSE_PANE' | 'FOCUS_PANE' | 'TOGGLE_MAXIMIZE_PANE'; paneId: string }
   | { type: 'COLLAPSE_EPHEMERAL_AGENTS' | 'OPEN_TERMINAL_DOCK' | 'EQUALIZE_ALL' }
@@ -134,6 +135,36 @@ function split(ctx: DockContext, event: SplitEvent) {
   focus(layout, newPane)
 }
 
+function splitDockEdge(
+  ctx: DockContext,
+  event: { edge: 'left' | 'right'; moveTab: RightDockTabId; ratio?: number },
+) {
+  const { layout, detachedTabs } = ctx
+  if (layout.columns.length >= MAX_DOCK_COLUMNS || detachedTabs.includes(event.moveTab)) return
+  if (listRightDockTabs(layout).length <= 1) return
+  const source = findRightDockPaneForTab(layout, event.moveTab)
+  if (!source) return
+  remove(source, event.moveTab)
+  const remaining = normalizeRightDockLayout(layout, true)
+  if (remaining.columns.length === 0 || remaining.columns.length >= MAX_DOCK_COLUMNS) return
+  Object.assign(layout, remaining)
+
+  let seq = ctx.nextPaneSeq++
+  while (findRightDockPane(layout, `dock-${seq}`) || layout.columns.some(c => c.id === `col-${seq}`)) {
+    seq = ctx.nextPaneSeq++
+  }
+  const newPane: RightDockPane = { id: `dock-${seq}`, tabs: [event.moveTab], activeTab: event.moveTab }
+  const ratio = event.ratio ?? 45
+  const size = Math.max(MIN_COLUMN_PERCENT, Math.min(100 - MIN_COLUMN_PERCENT, ratio > 0 && ratio < 1 ? ratio * 100 : ratio))
+  layout.columns[0]!.size = 100 - size
+  layout.columns.splice(event.edge === 'left' ? 0 : 1, 0, {
+    id: `col-${seq}`,
+    size,
+    rows: [{ size: 100, pane: newPane }],
+  })
+  focus(layout, newPane)
+}
+
 function openContextual(ctx: DockContext, tab: 'specialists' | 'terminal', belowOverview: boolean) {
   const { layout, detachedTabs } = ctx
   if (detachedTabs.includes(tab)) return
@@ -183,6 +214,8 @@ function edit(ctx: DockContext, event: RightDockEvent) {
       return
     case 'SPLIT_PANE':
       return split(ctx, event)
+    case 'SPLIT_DOCK_EDGE':
+      return splitDockEdge(ctx, event)
     case 'OPEN_AGENTS_FOR_SUBAGENT':
       return openContextual(ctx, 'specialists', event.source === 'overview' && event.canSplitY)
     case 'OPEN_TERMINAL_DOCK':

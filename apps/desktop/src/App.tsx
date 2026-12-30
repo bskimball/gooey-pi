@@ -43,6 +43,7 @@ import { HandoffCards, HandoffHub } from '@/components/handoffs/HandoffHub'
 import type { HandoffApi, HandoffEndpoint, HandoffOpenAlertPayload, NativePermissionMode, SkillStateInput } from '@/types/api'
 import { AppToast } from '@/components/AppToast'
 import { useAppShortcuts, usePreviousSession } from '@/hooks/useAppShortcuts'
+import { useSessionHistory } from '@/hooks/sessionHistoryMachine'
 import { RuntimeOwnerNotice, useRuntimeOwners } from '@/components/RuntimeOwnerNotice'
 import { detectRendererPlatform } from '@/lib/platform-shortcuts'
 import { readClearedAttention, sessionCompanionNotificationSignature } from '@/app/session-attention'
@@ -1251,6 +1252,12 @@ export default function App() {
   })
 
   const selectPreviousSession = usePreviousSession(workspace.activeSessionId, chatSessions, (session) => void selectSession(session), () => setToast('There is no previous session to return to yet.'))
+  const sessionHistory = useSessionHistory({
+    activeSessionId: workspace.activeSessionId,
+    sessions: chatSessions,
+    onSelectSession: (session) => { void selectSession(session) },
+    onMissing: (direction) => setToast(direction === 'back' ? 'No earlier session in history.' : 'No newer session in history.'),
+  })
   const [editorRequest, setEditorRequest] = useState<EditorRequest | null>(null)
   const editorRequestId = useRef(0)
   const handleOpenFileInEditor = useStableCallback((target: EditorTarget) => {
@@ -1328,6 +1335,7 @@ export default function App() {
   /> : null, [view, fullWidth, rightDock, layout.canFitTwoColumns, canSplitX, canSplitY, dockCommand, changeDockLayout])
   useAppShortcuts({
     'split-right': () => dockCommand('split-right'), 'split-down': () => dockCommand('split-down'),
+    'navigate-back': sessionHistory.onGoBack, 'navigate-forward': sessionHistory.onGoForward,
     'open-palette': () => setPaletteOpen(true),
     'new-session': () => newSession(),
     'open-browser': () => openBrowser(),
@@ -1338,7 +1346,7 @@ export default function App() {
     'back-to-session': backToSession,
     'previous-session': selectPreviousSession,
     'inspector-changes': () => showInspectorTab('changes'), 'inspector-summary': () => showInspectorTab('summary'), 'inspector-specialists': showAgentsOrNextLive, 'inspector-files': () => showInspectorTab('files'), 'inspector-browser': () => openBrowser(), 'inspector-design': () => showInspectorTab('design'),
-  }, view)
+  }, view, platform)
 
   const externalSessionRunning = Boolean(activeSession?.status === 'running' && workspace.runtime?.sessionFile !== activeSession.filePath)
   const queuedMessages = useMemo<QueuedPrompt[]>(
@@ -1512,7 +1520,7 @@ export default function App() {
     </AnimatePresence>
     </div>
     <div className={`workbench ${stylex.props(workbenchStyles.workbench).className ?? ""}`} inert={layout.sidebarOverlay && sidebarVisible ? true : undefined}>
-      <TitleToolbar layoutControls={layoutControls} browserFocused={fullWidth} instant={panelInstant} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} sessionControls={sidebarVisible ? null : sessionControls}
+      <TitleToolbar layoutControls={layoutControls} navigationHistory={sessionHistory} browserFocused={fullWidth} instant={panelInstant} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} sessionControls={sidebarVisible ? null : sessionControls}
         activeHarness={activeHarness} vscodeLinked={Boolean(editorBridge.matchingWindow)} activeProjectScriptKind={activeProjectScriptKind(activeProjectScriptRun, activeProject?.id)}
         onRunProjectScript={runToolbarScript} onStopProjectScript={stopProjectScript} terminalOpen={terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined}
         onBackToSession={backToSession} sessionActions={sessionActions} project={view === 'session' ? activeProject : undefined} sessionTitle={activeSession?.title} gitBranch={git.branch} view={view} productName={HARNESS_PRODUCT_NAMES[activeHarness]} inspectorOpen={inspectorVisible} inspectorDetached={inspectorDetached} onToggleInspector={activityDetached ? activityWindow.toggle : allSessionTabsDetached ? handleUserDockAllInspectorTabs : handleUserToggleInspector} platform={platform} />
@@ -1599,7 +1607,7 @@ export default function App() {
         <pre {...stylex.props(hookStyles.commands)}>{review.commands.join('\n')}</pre>
       </Modal>}
     </AnimatePresence>
-    {paletteOpen ? <Suspense fallback={null}><CommandPalette open onDockCommand={dockCommand} liveBySession={liveBySession} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onNewSession={newSession} onPreviousSession={selectPreviousSession} onBackToSession={view === 'session' ? undefined : backToSession} onToggleSidebar={handleUserToggleSidebar} onToggleTerminal={handleUserToggleTerminal} onOpenBrowser={openBrowser} onOpenInspectorTab={showInspectorTab} harness={activeHarness} projects={projects} sessions={sidebarSessions} activeProject={activeProject} activeSessionId={workspace.activeSessionId} onSelectSession={(session) => void selectSession(session)} onSelectProject={selectProject} onOpenFile={bridge ? openPathInVsCode : undefined} platform={platform} /></Suspense> : null}
+    {paletteOpen ? <Suspense fallback={null}><CommandPalette open onDockCommand={dockCommand} liveBySession={liveBySession} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onNewSession={newSession} onPreviousSession={selectPreviousSession} onNavigateBack={sessionHistory.canGoBack ? sessionHistory.onGoBack : undefined} onNavigateForward={sessionHistory.canGoForward ? sessionHistory.onGoForward : undefined} onBackToSession={view === 'session' ? undefined : backToSession} onToggleSidebar={handleUserToggleSidebar} onToggleTerminal={handleUserToggleTerminal} onOpenBrowser={openBrowser} onOpenInspectorTab={showInspectorTab} harness={activeHarness} projects={projects} sessions={sidebarSessions} activeProject={activeProject} activeSessionId={workspace.activeSessionId} onSelectSession={(session) => void selectSession(session)} onSelectProject={selectProject} onOpenFile={bridge ? openPathInVsCode : undefined} platform={platform} /></Suspense> : null}
     <AnimatePresence initial={false}>{extension.extensionUi && !dockedQuestion ? <Suspense key={`${extension.extensionUi.runtimeId}:${extension.extensionUi.request.id}`} fallback={<LoadingPanel label="request" />}><ExtensionUiModal request={extension.extensionUi.request} deadline={extension.extensionUi.deadline} onRespond={(response) => void extension.respondToExtensionUi(response)} platform={platform} /></Suspense> : null}</AnimatePresence>
     <AnimatePresence initial={false}>{meta && !detectedHarnesses.length && !noHarnessPromptDismissed ? (
       <Suspense key="no-harness-prompt" fallback={null}><NoHarnessPrompt

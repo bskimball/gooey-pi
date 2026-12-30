@@ -18,12 +18,22 @@ const DROP_ZONE_LABELS: Readonly<Record<RightDockDropZone, string>> = {
   bottom: 'Split Down',
 }
 
+const DOCK_EDGE_LABELS: Readonly<Record<'left' | 'right', string>> = {
+  left: 'Dock Left',
+  right: 'Dock Right',
+}
+
 const DROP_ZONE_STYLES = {
   center: styles.dropPreviewCenter,
   left: styles.dropPreviewLeft,
   right: styles.dropPreviewRight,
   top: styles.dropPreviewTop,
   bottom: styles.dropPreviewBottom,
+} as const
+
+const DOCK_EDGE_STYLES = {
+  left: styles.dropPreviewDockLeft,
+  right: styles.dropPreviewDockRight,
 } as const
 
 function DropZoneIcon({ zone, disabled }: { zone: RightDockDropZone; disabled: boolean }) {
@@ -39,6 +49,7 @@ function DropZoneIcon({ zone, disabled }: { zone: RightDockDropZone; disabled: b
 
 export interface RightDockDropOverlayProps {
   zone: RightDockDropZone | null
+  variant?: 'pane' | 'dock-edge'
   disabled?: boolean
   disabledReason?: string
   label?: string
@@ -47,6 +58,7 @@ export interface RightDockDropOverlayProps {
 
 export function RightDockDropOverlay({
   zone,
+  variant = 'pane',
   disabled = false,
   disabledReason,
   label,
@@ -54,18 +66,22 @@ export function RightDockDropOverlay({
 }: RightDockDropOverlayProps) {
   const reducedMotion = useInstantMotion()
   const instant = instantProp || reducedMotion
+  const isDockEdge = variant === 'dock-edge' && (zone === 'left' || zone === 'right')
+  const previewStyle = isDockEdge ? DOCK_EDGE_STYLES[zone] : zone ? DROP_ZONE_STYLES[zone] : null
+  const defaultLabel = isDockEdge ? DOCK_EDGE_LABELS[zone] : zone ? DROP_ZONE_LABELS[zone] : ''
 
   return (
     <div {...stylex.props(styles.dropOverlay)} aria-hidden="true">
       <AnimatePresence initial={false}>
-        {zone ? (
+        {zone && previewStyle ? (
           <motion.div
-            key={`${zone}-${disabled ? 'disabled' : 'enabled'}`}
+            key={`${variant}-${zone}-${disabled ? 'disabled' : 'enabled'}`}
             data-drop-zone={zone}
+            data-drop-variant={variant}
             data-drop-disabled={disabled ? 'true' : undefined}
             {...stylex.props(
               styles.dropPreview,
-              DROP_ZONE_STYLES[zone],
+              previewStyle,
               disabled && styles.dropPreviewDisabled,
             )}
             initial={instant ? false : { opacity: 0, scale: 0.97 }}
@@ -80,7 +96,7 @@ export function RightDockDropOverlay({
               )}
             >
               <DropZoneIcon zone={zone} disabled={disabled} />
-              <span>{disabled ? (disabledReason ?? 'Split unavailable') : (label ?? DROP_ZONE_LABELS[zone])}</span>
+              <span>{disabled ? (disabledReason ?? 'Split unavailable') : (label ?? defaultLabel)}</span>
             </span>
           </motion.div>
         ) : null}

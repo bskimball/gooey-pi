@@ -529,6 +529,8 @@ export const styles = stylex.create({
   dropPreviewCenter: { top: '6px', right: '6px', bottom: '6px', left: '6px' },
   dropPreviewLeft: { top: '6px', right: '50%', bottom: '6px', left: '6px' },
   dropPreviewRight: { top: '6px', right: '6px', bottom: '6px', left: '50%' },
+  dropPreviewDockLeft: { top: '6px', right: '62%', bottom: '6px', left: '6px' },
+  dropPreviewDockRight: { top: '6px', right: '6px', bottom: '6px', left: '62%' },
   dropPreviewTop: { top: '6px', right: '6px', bottom: '50%', left: '6px' },
   dropPreviewBottom: { top: '50%', right: '6px', bottom: '6px', left: '6px' },
   dropPreviewLabel: {

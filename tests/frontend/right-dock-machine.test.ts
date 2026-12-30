@@ -179,6 +179,20 @@ describe('right dock machine', () => {
     expect(run(terminal, { type: 'DETACH_TAB', tab: 'terminal' }, terminal).layout).toEqual(keep.defaultLayout)
     expect(run(agents, { type: 'DETACH_TAB', tab: 'specialists' }, agents).layout).toEqual(keep.defaultLayout)
   })
+
+  it('splits a tab to the outer dock edge into a full-height column even from a single-tab Y-split row', () => {
+    const docked = run(terminal, { type: 'SPLIT_DOCK_EDGE', edge: 'right', moveTab: 'terminal', ratio: 40 })
+    expect(docked.layout.columns).toHaveLength(2)
+    expect(docked.layout.columns[0]!.rows.map(r => r.pane.tabs)).toEqual([['summary']])
+    expect(docked.layout.columns[1]!.rows.map(r => r.pane.tabs)).toEqual([['terminal']])
+    expect(docked.layout.columns[1]!.size).toBe(40)
+    expect(getFocusedRightDockTab(docked.layout)).toBe('terminal')
+
+    // Docking left places the new full-height column at index 0.
+    const dockedLeft = run(terminal, { type: 'SPLIT_DOCK_EDGE', edge: 'left', moveTab: 'terminal' })
+    expect(dockedLeft.layout.columns[0]!.rows[0]!.pane.tabs).toEqual(['terminal'])
+    expect(dockedLeft.layout.columns[1]!.rows[0]!.pane.tabs).toEqual(['summary'])
+  })
 })
 
 describe('dock hooks', () => {

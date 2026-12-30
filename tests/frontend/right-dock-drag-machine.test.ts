@@ -355,4 +355,76 @@ describe('computeRightDockDropTarget', () => {
       indicatorX: 968,
     })
   })
+
+  it('activates full-dock outer edge drop zones across multi-pane docks and respects narrow/column limits', () => {
+    const dockRect = { left: 960, top: 40, width: 480, height: 860 }
+    const topPane = makePane({
+      paneId: 'dock-top',
+      columnRowCount: 2,
+      tabBarRect: { left: 960, top: 40, width: 480, height: 34 },
+      bodyRect: { left: 960, top: 74, width: 480, height: 396 },
+    })
+    const bottomPane = makePane({
+      paneId: 'dock-bottom',
+      columnRowCount: 2,
+      tabBarRect: { left: 960, top: 470, width: 480, height: 34 },
+      bodyRect: { left: 960, top: 504, width: 480, height: 396 },
+    })
+
+    // Dragging bottom row's sole tab to the far right dock edge snaps to a full-height right column.
+    expect(
+      computeRightDockDropTarget({
+        pointer: { x: 1428, y: 650 },
+        panes: [topPane, bottomPane],
+        dockRect,
+        totalDockedTabCount: 2,
+        columnCount: 1,
+        canFitTwoColumns: true,
+        draggedTab: 'terminal',
+        sourcePaneId: 'dock-bottom',
+        sourcePaneTabCount: 1,
+        canDetachWindow: true,
+        viewport: VIEWPORT,
+      }),
+    ).toEqual({ kind: 'dock-edge', edge: 'right' })
+
+    // Far left edge triggers 'left' dock-edge.
+    expect(
+      computeRightDockDropTarget({
+        pointer: { x: 970, y: 240 },
+        panes: [topPane, bottomPane],
+        dockRect,
+        totalDockedTabCount: 2,
+        columnCount: 1,
+        canFitTwoColumns: true,
+        draggedTab: 'terminal',
+        sourcePaneId: 'dock-bottom',
+        sourcePaneTabCount: 1,
+        canDetachWindow: true,
+        viewport: VIEWPORT,
+      }),
+    ).toEqual({ kind: 'dock-edge', edge: 'left' })
+
+    // When narrow, dock-edge reports the narrow-window disabled reason.
+    expect(
+      computeRightDockDropTarget({
+        pointer: { x: 1428, y: 650 },
+        panes: [topPane, bottomPane],
+        dockRect,
+        totalDockedTabCount: 2,
+        columnCount: 1,
+        canFitTwoColumns: false,
+        draggedTab: 'terminal',
+        sourcePaneId: 'dock-bottom',
+        sourcePaneTabCount: 1,
+        canDetachWindow: true,
+        viewport: VIEWPORT,
+      }),
+    ).toEqual({
+      kind: 'dock-edge',
+      edge: 'right',
+      disabled: true,
+      disabledReason: SPLIT_X_NARROW_REASON,
+    })
+  })
 })

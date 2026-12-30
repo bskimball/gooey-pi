@@ -107,6 +107,8 @@ export function useRightDock({ projectId, settings, persistSettings, setToast, i
       send({ type: 'MOVE_TAB', tab, targetPaneId, targetIndex }),
     splitPane: (paneId: string, direction: 'horizontal' | 'vertical', options: SplitPaneOptions = {}) =>
       send({ type: 'SPLIT_PANE', paneId, direction, ...options }),
+    splitDockEdge: (edge: 'left' | 'right', moveTab: RightDockTabId, ratio?: number) =>
+      send({ type: 'SPLIT_DOCK_EDGE', edge, moveTab, ratio }),
     openAgentsForSubagent: (source: 'overview' | 'transcript' | 'sidebar', canSplitY: boolean) =>
       send({ type: 'OPEN_AGENTS_FOR_SUBAGENT', source, canSplitY }),
     collapseEphemeralAgents: () => send({ type: 'COLLAPSE_EPHEMERAL_AGENTS' }),

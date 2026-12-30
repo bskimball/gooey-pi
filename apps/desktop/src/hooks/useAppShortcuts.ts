@@ -4,8 +4,8 @@ import type { SessionRecord, WorkspaceView } from '@/types/api'
 import { useStableCallback } from './useStableCallback'
 
 /** Routes the app-owned keyboard shortcuts to the latest render's actions. */
-export function useAppShortcuts(actions: Record<AppShortcutAction, () => void>, view: WorkspaceView): void {
-  const onKeyDown = useStableCallback(createAppKeydownHandler(actions, document, view))
+export function useAppShortcuts(actions: Record<AppShortcutAction, () => void>, view: WorkspaceView, platform: NodeJS.Platform = 'darwin'): void {
+  const onKeyDown = useStableCallback(createAppKeydownHandler(actions, document, view, platform))
   useEffect(() => {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

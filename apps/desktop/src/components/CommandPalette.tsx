@@ -4,7 +4,7 @@ import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { Dialog } from '@astryxdesign/core/Dialog'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
-import { ArrowLeft, Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Palette, Robot, SidebarLeft, Terminal } from './icons'
+import { ArrowLeft, ArrowRight, Stack, CalendarDots, ChatCircleText, ClockCounterClockwise, File, Folder, Gauge, Gear, GitDiff, Info, MagnifyingGlass, NotePencil, Package, Palette, Robot, SidebarLeft, Terminal } from './icons'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HarnessId, InspectorTab, ProjectRecord, SessionRecord, WorkspaceView } from '@/types/api'
@@ -68,6 +68,8 @@ export interface CommandPaletteProps {
   onNavigate(view: WorkspaceView): void
   onNewSession(): void
   onPreviousSession(): void
+  onNavigateBack?(): void
+  onNavigateForward?(): void
   onBackToSession?(): void
   onToggleSidebar(): void
   onDockCommand?(action: 'split-right' | 'split-down' | 'equalize' | 'reset'): void
@@ -121,7 +123,7 @@ function ensurePaletteDialogMethods(dialog: HTMLDialogElement | null): void {
 }
 
 /** Command palette over commands, sessions, projects, and the active project's files. */
-export function CommandPalette({ open, platform = 'darwin', harness, projects, sessions, activeProject, activeSessionId, liveBySession = NO_LIVE, onClose, onNavigate, onNewSession, onPreviousSession, onBackToSession, onToggleSidebar, onDockCommand, onToggleTerminal, onOpenBrowser, onOpenInspectorTab, onSelectSession, onSelectProject, onOpenFile }: CommandPaletteProps) {
+export function CommandPalette({ open, platform = 'darwin', harness, projects, sessions, activeProject, activeSessionId, liveBySession = NO_LIVE, onClose, onNavigate, onNewSession, onPreviousSession, onNavigateBack, onNavigateForward, onBackToSession, onToggleSidebar, onDockCommand, onToggleTerminal, onOpenBrowser, onOpenInspectorTab, onSelectSession, onSelectProject, onOpenFile }: CommandPaletteProps) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -139,6 +141,8 @@ export function CommandPalette({ open, platform = 'darwin', harness, projects, s
     const commands = [
       { key: 'new', label: 'New session', detail: 'Start fresh in the current project', shortcut: key(['Primary', 'N']), icon: <NotePencil size={14} />, run: onNewSession },
       { key: 'previous', label: 'Previous session', detail: 'Return to the session you had open before', shortcut: key(['Control', 'Tab']), icon: <ClockCounterClockwise size={14} />, run: onPreviousSession },
+      ...(onNavigateBack ? [{ key: 'nav-back', label: 'Navigate back', detail: 'Go to the previous session in history', shortcut: key(platform === 'darwin' ? ['Primary', '['] : ['Alt', 'ArrowLeft']), icon: <ArrowLeft size={14} />, run: onNavigateBack }] : []),
+      ...(onNavigateForward ? [{ key: 'nav-forward', label: 'Navigate forward', detail: 'Go to the next session in history', shortcut: key(platform === 'darwin' ? ['Primary', ']'] : ['Alt', 'ArrowRight']), icon: <ArrowRight size={14} />, run: onNavigateForward }] : []),
       { key: 'projects', label: 'Open Projects', detail: 'Browse local workspaces', icon: <Folder size={14} />, run: () => onNavigate('projects') },
       { key: 'activity', label: 'Open Activity', detail: 'Coordinate work with Chief of Staff', icon: <Stack size={14} />, run: () => onNavigate('activity') },
       ...(harness !== 'native' ? [{ key: 'scheduled', label: 'Open Scheduled', detail: 'Manage recurring work', icon: <CalendarDots size={14} />, run: () => onNavigate('scheduled') }] : []),

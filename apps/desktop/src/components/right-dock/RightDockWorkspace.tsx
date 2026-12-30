@@ -362,6 +362,10 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
             onLayoutAction()
             dock.splitPane(id, axis === 'x' ? 'horizontal' : 'vertical', options)
           }}
+          onSplitDockEdge={(edge, moveTab) => {
+            onLayoutAction()
+            dock.splitDockEdge(edge, moveTab)
+          }}
           onResizeColumns={(sizes) => {
             onLayoutAction()
             dock.resizeColumns(sizes)

@@ -11,6 +11,7 @@ import type { RightDockDropZone } from './rightDockTabs'
 
 export const DETACH_EDGE_MARGIN = 4
 export const DRAG_THRESHOLD_PX = 6
+export const DOCK_EDGE_BAND_PX = 24
 
 export const SPLIT_X_NARROW_REASON = 'Needs a wider window or collapsed sidebar'
 export const SPLIT_X_MAX_REASON = 'Max 2 columns'
@@ -31,6 +32,12 @@ export interface Point {
 export type RightDockDropTarget =
   | { kind: 'detach-window' }
   | { kind: 'tabbar'; paneId: string; insertIndex: number; indicatorX: number }
+  | {
+      kind: 'dock-edge'
+      edge: 'left' | 'right'
+      disabled?: boolean
+      disabledReason?: string
+    }
   | {
       kind: 'pane'
       paneId: string
@@ -53,6 +60,8 @@ export interface RightDockPaneGeometry {
 export interface RightDockDropInput {
   pointer: Point
   panes: readonly RightDockPaneGeometry[]
+  dockRect?: Rect
+  totalDockedTabCount?: number
   columnCount: number
   canFitTwoColumns: boolean
   draggedTab: RightDockTabId
@@ -149,6 +158,8 @@ export function computeRightDockDropTarget(input: RightDockDropInput): RightDock
   const {
     pointer,
     panes,
+    dockRect,
+    totalDockedTabCount,
     columnCount,
     canFitTwoColumns,
     draggedTab,
@@ -165,11 +176,37 @@ export function computeRightDockDropTarget(input: RightDockDropInput): RightDock
   }
 
   for (const pane of panes) {
-    const { paneId, columnRowCount, bodyRect, tabBarRect } = pane
-    if (tabBarRect && contains(tabBarRect, pointer)) {
-      return tabBarTarget(pane, tabBarRect, pointer.x, draggedTab)
+    if (pane.tabBarRect && contains(pane.tabBarRect, pointer)) {
+      return tabBarTarget(pane, pane.tabBarRect, pointer.x, draggedTab)
     }
+  }
 
+  // Pine-style outer dock edge band: when the right dock already has multiple panes,
+  // hovering near the far left or right edge snaps the dragged tab into a full-height column.
+  if (
+    dockRect &&
+    panes.length > 1 &&
+    (totalDockedTabCount ?? 2) > 1 &&
+    contains(dockRect, pointer) &&
+    dockRect.width > 0
+  ) {
+    const band = Math.min(DOCK_EDGE_BAND_PX, dockRect.width / 6)
+    const distLeft = pointer.x - dockRect.left
+    const distRight = dockRect.left + dockRect.width - pointer.x
+    if (distLeft < band || distRight < band) {
+      const edge: 'left' | 'right' = distLeft <= distRight ? 'left' : 'right'
+      if (!canFitTwoColumns) {
+        return { kind: 'dock-edge', edge, disabled: true, disabledReason: SPLIT_X_NARROW_REASON }
+      }
+      if (columnCount >= MAX_DOCK_COLUMNS) {
+        return { kind: 'dock-edge', edge, disabled: true, disabledReason: SPLIT_X_MAX_REASON }
+      }
+      return { kind: 'dock-edge', edge }
+    }
+  }
+
+  for (const pane of panes) {
+    const { paneId, columnRowCount, bodyRect } = pane
     if (!contains(bodyRect, pointer)) continue
 
     const u = (pointer.x - bodyRect.left) / bodyRect.width

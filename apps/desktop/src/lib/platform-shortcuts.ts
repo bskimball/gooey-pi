@@ -1,7 +1,8 @@
-export type ShortcutKey = 'Primary' | '\\' | 'Control' | 'Shift' | 'Enter' | 'Tab' | 'ArrowLeft' | 'ArrowRight' | 'B' | 'J' | 'K' | 'N' | 'Q' | 'U' | ',' | '1' | '2' | '3' | '4' | '5' | '6'
+export type ShortcutKey = 'Primary' | 'Alt' | '\\' | '[' | ']' | 'Control' | 'Shift' | 'Enter' | 'Tab' | 'ArrowLeft' | 'ArrowRight' | 'B' | 'J' | 'K' | 'N' | 'Q' | 'U' | ',' | '1' | '2' | '3' | '4' | '5' | '6'
 
 const MAC_KEY_LABELS: Partial<Record<ShortcutKey, string>> = {
   Primary: '⌘',
+  Alt: '⌥',
   Control: '⌃',
   Shift: '⇧',
   Tab: '⇥',
@@ -12,6 +13,7 @@ const MAC_KEY_LABELS: Partial<Record<ShortcutKey, string>> = {
 
 const STANDARD_KEY_LABELS: Partial<Record<ShortcutKey, string>> = {
   Primary: 'Ctrl',
+  Alt: 'Alt',
   Control: 'Ctrl',
   ArrowLeft: '←',
   ArrowRight: '→',

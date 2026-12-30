@@ -8,6 +8,7 @@ import {
   foldRightDockColumns,
   isRightDockTabId,
   listRightDockPanes,
+  listRightDockTabs,
   type RightDockColumn,
   type RightDockLayout as RightDockLayoutState,
   type RightDockPane,
@@ -75,6 +76,7 @@ export interface RightDockLayoutProps {
     axis: RightDockSplitAxis,
     options?: { position?: 'before' | 'after'; tab?: RightDockTabId; moveTab?: RightDockTabId },
   ): void
+  onSplitDockEdge?(edge: 'left' | 'right', moveTab: RightDockTabId): void
   onResizeColumns(sizes: [number, number]): void
   onResizeRows(columnId: string, sizes: [number, number]): void
   onEqualizePanes(): void
@@ -119,6 +121,7 @@ function dropHintForTarget(target: RightDockDropTarget | null): string | null {
   if (target.kind === 'detach-window') return 'Detach to Window'
   if (target.kind === 'tabbar') return 'Insert in Tab Bar'
   if (target.disabled) return target.disabledReason ?? 'Split unavailable'
+  if (target.kind === 'dock-edge') return target.edge === 'left' ? 'Dock Left' : 'Dock Right'
   switch (target.zone) {
     case 'center':
       return 'Move Here'
@@ -150,6 +153,7 @@ export const RightDockLayout = memo(function RightDockLayout({
   onAddTab,
   onMoveTab,
   onSplitPane,
+  onSplitDockEdge,
   onResizeColumns,
   onResizeRows,
   onEqualizePanes,
@@ -308,9 +312,12 @@ export const RightDockLayout = memo(function RightDockLayout({
       })
 
       const sourcePane = findRightDockPane(layout, sourcePaneId)
+      const dockRect = gridRef.current ? toRect(gridRef.current.getBoundingClientRect()) : undefined
       return computeRightDockDropTarget({
         pointer: { x: clientX, y: clientY },
         panes: paneGeometries,
+        dockRect,
+        totalDockedTabCount: listRightDockTabs(layout).length,
         columnCount: layout.columns.length,
         canFitTwoColumns,
         draggedTab,
@@ -373,6 +380,21 @@ export const RightDockLayout = memo(function RightDockLayout({
         onDetachTab?.(draggedTab)
         return
       }
+      if (target.kind === 'dock-edge') {
+        if (target.disabled) return
+        if (onSplitDockEdge) {
+          onSplitDockEdge(target.edge, draggedTab)
+        } else {
+          const fallbackPaneId = displayLayout.columns[0]?.rows[0]?.pane.id
+          if (fallbackPaneId) {
+            onSplitPane(fallbackPaneId, 'x', {
+              position: target.edge === 'left' ? 'before' : 'after',
+              moveTab: draggedTab,
+            })
+          }
+        }
+        return
+      }
       const foldedPane = isFolded ? findRightDockPane(displayLayout, target.paneId) : undefined
       if (target.kind === 'tabbar') {
         const slot = foldedPane
@@ -433,7 +455,7 @@ export const RightDockLayout = memo(function RightDockLayout({
       window.removeEventListener('blur', cancelDrag)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [computeDropTarget, dispatchDrag, displayLayout, isDragActive, isFolded, layout, onDetachTab, onMoveTab, onSplitPane, resolveActualPaneId])
+  }, [computeDropTarget, dispatchDrag, displayLayout, isDragActive, isFolded, layout, onDetachTab, onMoveTab, onSplitDockEdge, onSplitPane, resolveActualPaneId])
 
   const handleTabPointerDown = useCallback(
     (tab: RightDockTabId, paneId: string, event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -695,7 +717,23 @@ export const RightDockLayout = memo(function RightDockLayout({
       </div>
 
       {/* Drop-zone overlays sit strictly above flat tool hosts so webviews cannot cover previews */}
-      {dropTarget?.kind === 'pane' && bodyRects[dropTarget.paneId] ? (
+      {dropTarget?.kind === 'dock-edge' ? (
+        <div {...stylex.props(styles.overlaysLayer)} aria-hidden="true">
+          <div
+            {...stylex.props(styles.overlayPaneBox)}
+            data-dock-drop-edge={dropTarget.edge}
+            style={{ top: 0, left: 0, width: '100%', height: '100%' }}
+          >
+            <RightDockDropOverlay
+              zone={dropTarget.edge}
+              variant="dock-edge"
+              disabled={dropTarget.disabled}
+              disabledReason={dropTarget.disabledReason}
+              instant={instant}
+            />
+          </div>
+        </div>
+      ) : dropTarget?.kind === 'pane' && bodyRects[dropTarget.paneId] ? (
         <div {...stylex.props(styles.overlaysLayer)} aria-hidden="true">
           <div
             {...stylex.props(styles.overlayPaneBox)}
@@ -724,7 +762,7 @@ export const RightDockLayout = memo(function RightDockLayout({
           const list = dropHeader?.querySelector<HTMLElement>('[role="tablist"]')
           if (list && !event.ctrlKey) list.scrollLeft += event.deltaX || event.deltaY
         }}
-        disabled={dropTarget?.kind === 'pane' && dropTarget.disabled}
+        disabled={(dropTarget?.kind === 'pane' || dropTarget?.kind === 'dock-edge') && dropTarget.disabled}
         dropHint={dropHintForTarget(dropTarget)}
         isDetach={dropTarget?.kind === 'detach-window'}
         instant={instant}
