@@ -90,7 +90,7 @@ it('lists orchestration first, exposes live models and rejects scope overrides',
 it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role routing from default instructions and indexes bundled skills for %s', async engine => {
   const skillsRoot = join(cwd, 'apps', 'desktop', 'assets', 'skills')
   const bundledSkills = await resolveEnabledNativeBundledSkills(skillsRoot)
-  expect(bundledSkills.map((skill) => skill.name)).toEqual(['orchestrate', 'oracle', 'show-me', 'design-tab'])
+  expect(bundledSkills.map((skill) => skill.name)).toEqual(['orchestrate', 'oracle', 'show-me', 'design-tab', 'harness-doctor'])
 
   const parent = buildNativeOrchestrationInstructions(engine, { platform: 'win32', bundledSkills })
   if (engine === 'antigravity-acp') {
@@ -113,6 +113,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
     '- oracle:',
     '- show-me:',
     '- design-tab:',
+    '- harness-doctor:',
   ]) expect(parent).toContain(phrase)
   expect(parent).not.toContain('Same model, shared: prefer')
   for (const removed of [
@@ -126,6 +127,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   expect(subagent).toContain('- design-tab:')
   expect(subagent).not.toContain('- orchestrate:')
   expect(subagent).not.toContain('- show-me:')
+  expect(subagent).not.toContain('- harness-doctor:')
 
   // Role routing, Oracle review rubric, and show-me visual guide live in the bundled SKILL.md files.
   const orchestrateDoc = readFileSync(join(skillsRoot, 'orchestrate', 'SKILL.md'), 'utf8')
@@ -161,6 +163,7 @@ it('resolves bundled native skills through SkillPreferencesStore and forwards en
     { id: 'skill:bundled:oracle', name: 'oracle', location: 'bundled', kind: 'skill' },
     { id: 'skill:bundled:show-me', name: 'show-me', location: 'bundled', kind: 'skill' },
     { id: 'skill:bundled:design-tab', name: 'design-tab', location: 'bundled', kind: 'skill' },
+    { id: 'skill:bundled:harness-doctor', name: 'harness-doctor', location: 'bundled', kind: 'skill' },
   ])
 
   const tempDir = mkdtempSync(join(tmpdir(), 'apex-bundled-skills-'))
@@ -169,7 +172,7 @@ it('resolves bundled native skills through SkillPreferencesStore and forwards en
   await prefs.setEnabled({ skillId: 'skill:bundled:orchestrate', scope: 'user', enabled: false })
 
   const enabled = await resolveEnabledNativeBundledSkills(skillsRoot, prefs, cwd)
-  expect(enabled.map((skill) => skill.name)).toEqual(['oracle', 'show-me', 'design-tab'])
+  expect(enabled.map((skill) => skill.name)).toEqual(['oracle', 'show-me', 'design-tab', 'harness-doctor'])
 
   const parent = { runtimeId: 'codex:p', sessionId: 'p', cwd, isStreaming: false }
   const startThread = vi.fn(async (_opts: ThreadOptions) => parent)

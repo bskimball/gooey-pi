@@ -13,6 +13,7 @@ import type {
 	CoordinatorAttachment,
 	CoordinatorHistory,
 	HandoffOpenAlertPayload,
+	LiveHarnessStatus,
 	QuotaOverview,
 	ScheduleChangeEvent,
 	SessionChangeEvent,
@@ -155,6 +156,19 @@ const api: ApexApi = {
 		downloadAndInstall: () => invoke("updates:download-and-install"),
 		onChanged: (callback) =>
 			subscribe<AppUpdateState>("updates:changed", callback),
+	},
+	liveHarness: {
+		getStatus: () => invoke("live-harness:get-status"),
+		checkChanges: () => invoke("live-harness:check-changes"),
+		applyUi: () => invoke("live-harness:apply-ui"),
+		rebuildAndRestart: (options) =>
+			options === undefined
+				? invoke("live-harness:rebuild-and-restart")
+				: invoke("live-harness:rebuild-and-restart", options),
+		reloadSkills: () => invoke("live-harness:reload-skills"),
+		dismissRollback: () => invoke("live-harness:dismiss-rollback"),
+		onStatusChanged: (callback) =>
+			subscribe<LiveHarnessStatus>("live-harness:status", callback),
 	},
 	projects: {
 		list: (harness) => invoke("projects:list", harness),

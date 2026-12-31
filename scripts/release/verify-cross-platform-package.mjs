@@ -43,15 +43,16 @@ export function packagedExecutablePath(unpackedDirectory, target) {
   return path
 }
 
-export function expectedArtifactExtensions(target) {
+export function expectedArtifactExtensions(target, nsisOnly = false) {
+  if (target === 'win' && nsisOnly) return ['.exe']
   return target === 'linux' ? ['.AppImage', '.deb', '.rpm', '.pacman'] : ['.exe', '.zip', '.appx']
 }
 
-function assertExpectedArtifacts(outputDirectory, target) {
+function assertExpectedArtifacts(outputDirectory, target, nsisOnly) {
   const files = readdirSync(outputDirectory, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
-  for (const extension of expectedArtifactExtensions(target)) {
+  for (const extension of expectedArtifactExtensions(target, nsisOnly)) {
     const matches = files.filter((name) => name.endsWith(extension))
     if (matches.length !== 1) throw new Error(`Expected exactly one ${extension} artifact, found ${matches.length}`)
   }
@@ -142,10 +143,11 @@ export function assertUnpackedNativeLayout(directory, target, architecture) {
   }
 }
 
-export function verifyPackage(target, architecture, { unpackedOnly = false, mode = 'qa' } = {}) {
+export function verifyPackage(target, architecture, { unpackedOnly = false, nsisOnly = false, mode = 'qa' } = {}) {
+  if (nsisOnly && (target !== 'win' || mode !== 'qa' || unpackedOnly)) throw new Error('--nsis-only requires Windows QA installer verification')
   const outputDirectory = resolve('release', target, architecture)
   if (!existsSync(outputDirectory)) throw new Error(`Release directory does not exist: ${outputDirectory}`)
-  const artifacts = unpackedOnly ? [] : assertExpectedArtifacts(outputDirectory, target)
+  const artifacts = unpackedOnly ? [] : assertExpectedArtifacts(outputDirectory, target, nsisOnly)
   const app = findUnpackedDirectory(outputDirectory, target)
   const resources = join(app, 'resources')
   const asar = join(resources, 'app.asar')
@@ -179,6 +181,7 @@ if (invokedDirectly) {
   try {
     verifyPackage(requireOption(platform, 'platform', ['linux', 'win']), requireOption(arch, 'arch', ['arm64', 'x64']), {
       unpackedOnly,
+      nsisOnly: process.argv.includes('--nsis-only'),
       mode: requireOption(mode, 'mode', ['public', 'qa']),
     })
   } catch (error) {

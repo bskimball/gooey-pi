@@ -122,6 +122,7 @@ import {
 	getAutoUpdater,
 	UpdateService,
 } from "./updates";
+import { LiveHarnessService } from "./live-harness/service";
 import { VoiceService, voiceSecretStorageStatus } from "./voice";
 import { isAllowedRendererAudioPermission } from "./voice-permissions";
 import { installInteractivePreviews, isAllowedRendererFrameUrl, prepareProjectPreviewSession, projectPreviewOrigin } from "./interactive-previews";
@@ -161,6 +162,8 @@ let sessionWatches: SessionWatchService | null = null;
 let terminals: TerminalService | null = null;
 let downloads: BrowserDownloadGuard | null = null;
 let updateService: UpdateService | null = null;
+let liveHarnessService: LiveHarnessService | null = null;
+let plannedExitCode: number | null = null;
 let quotaService: QuotaMonitorService | null = null;
 let store: JsonStateStore | null = null;
 let automation: AutomationService | null = null;
@@ -522,11 +525,17 @@ function requestShutdown(
 	shutdown.send({ type: "CONFIRM" });
 	void confirmAppClose(window, prompt)
 		.then((approved) => {
-			if (!approved) return;
+			if (!approved) {
+				plannedExitCode = null;
+				liveHarnessService?.clearPendingResumeSession();
+				return;
+			}
 			shutdown.send({ type: "APPROVE" });
 			app.quit();
 		})
 		.catch((error: unknown) => {
+			plannedExitCode = null;
+			liveHarnessService?.clearPendingResumeSession();
 			console.error(
 				`Apex close confirmation failed: ${boundedErrorMessage(error)}`,
 			);
@@ -1381,6 +1390,45 @@ async function bootstrap(): Promise<void> {
 		},
 	});
 	widgetsBridge = localWidgetsBridge;
+	const livePreviewClone = !app.isPackaged && process.env.APEX_DEV_PREVIEW_CLONE === "1";
+	const liveCheckoutRoot = !app.isPackaged && !livePreviewClone
+		? (process.env.APEX_LIVE_CHECKOUT_ROOT?.trim() || resolve(app.getAppPath()))
+		: undefined;
+	const liveSupervised = !app.isPackaged && !livePreviewClone && process.env.APEX_LIVE_SUPERVISOR === "1";
+	const resumeArg = !app.isPackaged && !livePreviewClone
+		? process.argv.find((arg) => arg.startsWith("--resume-session="))?.slice("--resume-session=".length).trim()
+		: undefined;
+	const resumeSessionId = resumeArg && resumeArg.length <= 512 && !resumeArg.includes("\0") ? resumeArg : undefined;
+	const liveHarness = new LiveHarnessService({
+		isPackaged: app.isPackaged,
+		checkoutRoot: liveCheckoutRoot,
+		supervised: liveSupervised,
+		isPreviewClone: livePreviewClone,
+		buildId: !app.isPackaged && !livePreviewClone ? process.env.APEX_LIVE_BUILD_ID?.trim() || undefined : undefined,
+		resumeSessionId,
+		stateFilePath: !app.isPackaged && !livePreviewClone ? process.env.APEX_LIVE_STATE_FILE?.trim() || undefined : undefined,
+		logPath: !app.isPackaged && !livePreviewClone ? process.env.APEX_LIVE_LOG_FILE?.trim() || undefined : undefined,
+		skillsRoots: [bundledSkillsRoot, join(homedir(), ".pi", "agent", "skills")],
+		reloadRenderers: async () => {
+			for (const win of BrowserWindow.getAllWindows()) {
+				if (win.isDestroyed()) continue;
+				const contents = win.webContents;
+				if (!contents.isDestroyed() && isTrustedRendererUrl(contents.getURL(), trustedRendererUrl)) {
+					// Clean up renderer-owned PTYs before reload so replacement windows never leak terminal slots.
+					await terminals?.killOwner(contents.id).catch(() => undefined);
+					contents.reloadIgnoringCache();
+				}
+			}
+		},
+		onSkillsReloaded: () => listNativeBundledSkillRecords(bundledSkillsRoot).length,
+		requestSupervisorRestart: () => {
+			if (!liveSupervised) return;
+			const parsedCode = Number.parseInt(process.env.APEX_LIVE_RESTART_CODE ?? "75", 10);
+			plannedExitCode = Number.isInteger(parsedCode) && parsedCode > 0 && parsedCode < 126 ? parsedCode : 75;
+			app.quit();
+		},
+	});
+	liveHarnessService = liveHarness;
 	const nativeHarnessesInstance = new NativeHarnessManager({
 		editorAutocomplete: { getSettings: () => stateStore.getSettings() },
 		codexBackgroundCompaction: () => stateStore.getSettings().codexBackgroundCompaction,
@@ -1406,6 +1454,7 @@ async function bootstrap(): Promise<void> {
 				list: (cwd) => localWidgetsStore.listWidgets(cwd),
 				call: (scope, params) => localWidgetsBridge.execute(scope, params),
 			},
+			liveHarness: !app.isPackaged ? liveHarness : undefined,
 			desktopUi: {
 				get: (sessionFile) => uiBridge.execute({ sessionFile }, "get"),
 				set: (sessionFile, params) => uiBridge.execute({ sessionFile }, "set", params),
@@ -1626,8 +1675,9 @@ async function bootstrap(): Promise<void> {
 		discoveryReady,
 		extensionReady,
 		localEditorBridge.start(),
+		liveHarness.start(),
 	]).then(async () => {
-		if (isShutdownStarted(shutdown)) return;
+		if (isShutdownStarted(shutdown) || livePreviewClone) return;
 		// Missed schedules and session watches can start agents without renderer IPC.
 		await schedules.start();
 		if (!isShutdownStarted(shutdown)) watches.start();
@@ -1666,6 +1716,7 @@ async function bootstrap(): Promise<void> {
 			catalog: piCatalog,
 			settings,
 			updates,
+			liveHarness,
 			quota,
 			cuaDriver,
 			schedules,
@@ -1909,11 +1960,18 @@ else
 		})
 		.catch((error: unknown) => {
 			const failureDialog = startupFailureDialog(error);
-			if (failureDialog)
-				dialog.showErrorBox(failureDialog.title, failureDialog.detail);
-			if (!isShutdownStarted(shutdown))
+			if (!isShutdownStarted(shutdown)) {
+				const isSupervised = !app.isPackaged && process.env.APEX_DEV_PREVIEW_CLONE !== "1" && process.env.APEX_LIVE_SUPERVISOR === "1";
+				if (failureDialog && !isSupervised)
+					dialog.showErrorBox(failureDialog.title, failureDialog.detail);
 				console.error(`Apex failed to start: ${boundedErrorMessage(error)}`);
-			app.quit();
+				const parsedFailCode = Number.parseInt(process.env.APEX_LIVE_STARTUP_FAILURE_CODE ?? "76", 10);
+				const startupFailureCode = isSupervised && Number.isInteger(parsedFailCode) && parsedFailCode > 0 && parsedFailCode < 126 ? parsedFailCode : 1;
+				plannedExitCode = startupFailureCode;
+				process.exitCode = startupFailureCode;
+				shutdown.send({ type: "APPROVE" });
+				app.quit();
+			}
 		});
 
 app.on("window-all-closed", () => {
@@ -1947,6 +2005,8 @@ app.on("before-quit", (event) => {
 	const ipcShutdown = registration?.dispose();
 	backgroundMode?.dispose();
 	updateService?.dispose();
+	liveHarnessService?.dispose();
+	liveHarnessService = null;
 	quotaService?.dispose();
 	agentEvents?.dispose();
 	piAgents?.beginShutdown();
@@ -1985,5 +2045,13 @@ app.on("before-quit", (event) => {
 				);
 			}
 		})
-		.finally(() => app.quit());
+		.finally(() => {
+			if (plannedExitCode !== null) {
+				const code = plannedExitCode;
+				plannedExitCode = null;
+				app.exit(code);
+				return;
+			}
+			app.quit();
+		});
 });

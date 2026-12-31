@@ -6,6 +6,7 @@ import { assertSupportedToolchain, runCommand, validateReleaseCredentials, valid
 const args = new Set(process.argv.slice(2))
 const isPublic = args.has('--public')
 const isQa = args.has('--qa')
+const fast = args.has('--fast')
 const dryRun = args.has('--dry-run')
 // CI release jobs pass --skip-verify because the CI workflow has already run
 // the identical typecheck/lint/test suite on the same commit; the release job
@@ -22,6 +23,10 @@ if (isPublic === isQa) {
 }
 if (!platform || !(platform in platformHosts)) {
   console.error('Choose a supported platform: --platform mac, linux, or win')
+  process.exit(2)
+}
+if (fast && (!isQa || platform !== 'win')) {
+  console.error('--fast requires --qa --platform win')
   process.exit(2)
 }
 // An explicit --arch is authoritative; only its absence falls back to the
@@ -51,10 +56,11 @@ try {
 
   const builderArgs = [`--${platform}`, `--${arch}`, '--publish', 'never', `--config.directories.output=release/${platform}/${arch}`]
   if (isPublic && platform === 'win') builderArgs.push('--config.forceCodeSigning=true')
+  if (fast) builderArgs.push('--config.win.target=nsis')
   const builderEnv = isQa ? { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' } : process.env
   if (isQa && platform === 'mac') builderArgs.push('--config.mac.identity=null', '--config.mac.notarize=false')
   run('electron-builder', builderArgs, builderEnv)
-  if (platform === 'win' && !dryRun) {
+  if (platform === 'win' && !fast && !dryRun) {
     const outputDirectory = resolve('release', platform, arch)
     const appx = readdirSync(outputDirectory).find((name) => name.endsWith('.appx'))
     if (!appx) throw new Error('Windows AppX/MSIX package was not produced')
@@ -67,7 +73,9 @@ try {
       withoutReleaseCredentials(process.env, ['RELEASE_SIGNING_TEAM_ID']),
     )
   } else {
-    run('node', ['scripts/release/verify-cross-platform-package.mjs', '--platform', platform, '--arch', arch, '--mode', isPublic ? 'public' : 'qa'], withoutReleaseCredentials(process.env))
+    const verifyArgs = ['scripts/release/verify-cross-platform-package.mjs', '--platform', platform, '--arch', arch, '--mode', isPublic ? 'public' : 'qa']
+    if (fast) verifyArgs.push('--nsis-only')
+    run('node', verifyArgs, withoutReleaseCredentials(process.env))
   }
   if (dryRun) console.log('\nDRY RUN — nothing executed.')
   else console.log(`\n${isPublic ? 'Distribution' : 'Local QA'} ${platform}/${arch} package pipeline passed.`)

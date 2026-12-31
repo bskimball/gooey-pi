@@ -61,6 +61,7 @@ import { SpecialistRegistry, type SpecialistPush } from "./specialists";
 import type { SettingsService } from "./settings-schedules";
 import type { TerminalService } from "./terminal";
 import type { UpdateService } from "./updates";
+import type { LiveHarnessService } from "./live-harness/service";
 import {
 	requireExistingPath,
 	requireRecord,
@@ -139,6 +140,7 @@ interface Services {
 	catalog: ModelCatalogProvider;
 	settings: SettingsService;
 	updates: UpdateService;
+	liveHarness?: LiveHarnessService;
 	quota: QuotaMonitorService;
 	cuaDriver: CuaDriverService;
 	schedules: AutomationService;
@@ -154,6 +156,15 @@ const PermissionModeSchema = S.Literals(["full", "supervised"]);
 const McpHubScopeSchema = S.Literals(["global", "project"]);
 const trimmedNonEmpty = (max: number) =>
 	S.String.check(S.isMaxLength(max), S.makeFilter((value) => Boolean(value.trim()) && !value.includes("\0")));
+
+const decodeRebuildRestartOptions = S.decodeUnknownSync(
+	S.UndefinedOr(
+		S.Struct({
+			resumeSessionId: S.optional(trimmedNonEmpty(512)),
+		}),
+	),
+	{ onExcessProperty: "error" },
+);
 
 const decodeProjectId = S.decodeUnknownSync(trimmedNonEmpty(256).check(S.isPattern(/^[A-Za-z0-9_.:@-]+$/)));
 const decodeFolderPath = S.decodeUnknownSync(trimmedNonEmpty(4096));
@@ -558,6 +569,42 @@ export function registerIpc(
 	handle("updates:check", () => services.updates.check());
 	handle("updates:download-and-install", () =>
 		services.updates.downloadAndInstall(),
+	);
+	const disabledLiveHarnessStatus = () => ({
+		enabled: false,
+		supervised: false,
+		isPreviewClone: false,
+		changeKind: "clean" as const,
+		changedFiles: [] as string[],
+		phase: "idle" as const,
+	});
+	handle("live-harness:get-status", () => {
+		if (!services.liveHarness) return disabledLiveHarnessStatus();
+		const status = services.liveHarness.getStatus();
+		if (status.resumeSessionId) services.liveHarness.consumeResumeSession();
+		return status;
+	});
+	handle("live-harness:check-changes", () =>
+		services.liveHarness ? services.liveHarness.checkChanges() : disabledLiveHarnessStatus(),
+	);
+	handle("live-harness:apply-ui", () =>
+		services.liveHarness
+			? services.liveHarness.applyUi()
+			: { ok: false, action: "none" as const, changedFiles: [], message: "Live harness controls are unavailable." },
+	);
+	handle("live-harness:rebuild-and-restart", (_event, options) => {
+		const decoded = decodeRebuildRestartOptions(options);
+		return services.liveHarness
+			? services.liveHarness.rebuildAndRestart(decoded)
+			: { ok: false, action: "none" as const, changedFiles: [], message: "Live harness controls are unavailable." };
+	});
+	handle("live-harness:reload-skills", () =>
+		services.liveHarness
+			? services.liveHarness.reloadSkills()
+			: { ok: false, reloadedAt: "", skillCount: 0, message: "Live harness controls are unavailable." },
+	);
+	handle("live-harness:dismiss-rollback", () =>
+		services.liveHarness ? services.liveHarness.dismissRollback() : disabledLiveHarnessStatus(),
 	);
 
 	const nativeProjects = async () => {
@@ -1579,6 +1626,8 @@ export function registerIpc(
 		}
 	};
 	const unsubscribeEditor = services.editorBridge?.onStateChanged((state) => forwardRendererEvent("editor-bridge:state", state));
+	services.liveHarness?.setEventSink((status) => forwardRendererEvent("live-harness:status", status));
+	const unsubscribeLiveHarness = services.liveHarness ? () => services.liveHarness?.setEventSink(null) : undefined;
 	const unsubscribeWatches = services.watches?.onChanged((rows) => forwardRendererEvent("coordinator:watches:changed", rows));
 	const unsubscribeAlerts = services.watches?.onAlert((alert) => forwardRendererEvent("coordinator:alert", alert));
 	const unsubscribeHandoffs = services.handoffs?.onChanged(() => {
@@ -1692,6 +1741,7 @@ export function registerIpc(
 			unsubscribeNativeRoster?.();
 			unsubscribeSessionChanges();
 			unsubscribeEditor?.();
+			unsubscribeLiveHarness?.();
 			unsubscribeWatches?.();
 			unsubscribeAlerts?.();
 			unsubscribeHandoffs?.();

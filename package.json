@@ -1,6 +1,6 @@
 {
 	"name": "gooeypi",
-	"version": "1.2.67",
+	"version": "1.2.68",
 	"private": true,
 	"workspaces": [
 		"apps/*",
@@ -18,6 +18,8 @@
 	"type": "module",
 	"scripts": {
 		"dev": "node scripts/build-browser-agent.mjs && electron-vite dev",
+		"dev:preview": "node scripts/dev-preview.mjs",
+		"apex:live": "node scripts/apex-live.mjs",
 		"dev:inspect": "node scripts/build-browser-agent.mjs && electron-vite dev --remoteDebuggingPort 9222",
 		"build": "node scripts/run-parallel.mjs",
 		"build:apps": "npm run build",
@@ -51,6 +53,7 @@
 		"package:linux:local-qa": "node scripts/release/package.mjs --qa --platform linux",
 		"package:win": "node scripts/release/package.mjs --public --platform win",
 		"package:win:local-qa": "node scripts/release/package.mjs --qa --platform win",
+		"package:win:fast": "node scripts/release/package.mjs --qa --fast --skip-verify --platform win",
 		"release:preflight": "node scripts/release/preflight.mjs",
 		"release:preflight:toolchain": "node scripts/release/preflight.mjs --toolchain-only",
 		"toolchain:bootstrap": "node scripts/release/bootstrap-npm.mjs",

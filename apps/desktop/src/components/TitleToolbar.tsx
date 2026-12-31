@@ -73,6 +73,7 @@ interface TitleToolbarProps extends ProjectToolsProps {
   productName?: string
   /** Subtle session status shown beside project controls. */
   sessionActions?: ReactNode
+  liveHarnessSlot?: ReactNode
   layoutControls?: ReactNode
   navigationHistory?: SessionHistoryControls
   inspectorOpen?: boolean
@@ -81,7 +82,7 @@ interface TitleToolbarProps extends ProjectToolsProps {
   onBackToSession?(): void
 }
 
-export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, layoutControls, navigationHistory, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
+export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, liveHarnessSlot, layoutControls, navigationHistory, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, onToggleSidebar, sessionControls, ...tools }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
   const branch = gitBranch ?? project?.gitBranch
@@ -204,6 +205,7 @@ export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project
         {branch && view === 'session' ? <Badge icon={<GitBranch size={12} />} label={branch} className="branch-pill" xstyle={[workbenchStyles.branchPill, styles.branchBadge, responsiveStyles.branchPill]} /> : null}
       </div>
       {!browserFocused && <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
+        {liveHarnessSlot}
         {view === 'session' ? sessionActions : null}
         {sessionControls}
         {view === 'session' && <ProjectTools {...tools} project={project} platform={platform} />}

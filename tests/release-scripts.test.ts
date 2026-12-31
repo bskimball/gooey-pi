@@ -62,6 +62,7 @@ import {
   expectedAuthenticodeSigner,
   expectedNativeFiles,
   nativeRuntimeDirectory,
+  verifyPackage as verifyCrossPlatformPackage,
 } from '../scripts/release/verify-cross-platform-package.mjs'
 
 // js-yaml ships no type declarations, so it is required rather than imported.
@@ -176,6 +177,29 @@ function createPinnedNpmArtifactFixture(contents = Buffer.from('verified npm arc
 }
 
 describe('release preflight', () => {
+  test.runIf(process.platform === 'win32')('fast Windows QA builds only NSIS and still verifies the package', () => {
+    const invocation = resolveCommandInvocation('npm', ['run', 'package:win:fast', '--', '--dry-run'])
+    const result = spawnSync(invocation.file, invocation.args, { encoding: 'utf8' })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('> npm run build:bundle')
+    expect(result.stdout).toMatch(/> electron-builder --win .*--config\.win\.target=nsis/)
+    expect(result.stdout).toMatch(/verify-cross-platform-package\.mjs --platform win .*--mode qa --nsis-only/)
+  })
+
+  test.each(['package:win', 'package:linux:local-qa'])('rejects --fast for %s', (script) => {
+    const invocation = resolveCommandInvocation('npm', ['run', script, '--', '--fast', '--dry-run'])
+    const result = spawnSync(invocation.file, invocation.args, { encoding: 'utf8' })
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('--fast requires --qa --platform win')
+  })
+
+  test('NSIS-only narrows only Windows QA installer requirements', () => {
+    expect(expectedArtifactExtensions('win', true)).toEqual(['.exe'])
+    expect(expectedArtifactExtensions('linux', true)).toEqual(expectedArtifactExtensions('linux'))
+    expect(() => verifyCrossPlatformPackage('win', 'x64', { mode: 'public', nsisOnly: true })).toThrow('--nsis-only')
+    expect(() => verifyCrossPlatformPackage('win', 'x64', { unpackedOnly: true, nsisOnly: true })).toThrow('--nsis-only')
+  })
+
   test('package.mjs --dry-run says nothing executed instead of claiming success', () => {
     const platform = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux'
     const result = spawnSync(process.execPath, ['scripts/release/package.mjs', '--qa', '--platform', platform, '--dry-run'], { encoding: 'utf8' })
@@ -1672,6 +1696,7 @@ describe('vendored supply-chain pins', () => {
       ['node_modules/apex-browser-extension', { resolved: 'packages/browser-extension', link: true }],
       ['node_modules/apex-core', { resolved: 'packages/core', link: true }],
       ['node_modules/apex-desktop', { resolved: 'apps/desktop', link: true }],
+      ['node_modules/apex-studio', { resolved: 'packages/studio', link: true }],
       ['node_modules/apex-ui', { resolved: 'packages/ui', link: true }],
       ['node_modules/apex-vscode', { resolved: 'packages/vscode', link: true }],
       ['node_modules/apex-vscode-theme', { resolved: 'packages/vscode-theme', link: true }],

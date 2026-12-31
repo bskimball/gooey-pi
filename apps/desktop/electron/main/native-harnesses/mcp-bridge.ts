@@ -69,6 +69,12 @@ export interface NativeMcpServices {
     get(sessionFile?: string): Promise<unknown>
     set(sessionFile: string | undefined, params: Record<string, unknown>): Promise<unknown>
   }
+  liveHarness?: {
+    isTenantAuthorizedForSelfApply(cwd: string): boolean
+    checkChanges(): Promise<unknown>
+    applyAuto(options?: { allowRestart?: boolean; resumeSessionId?: string }): Promise<unknown>
+    reloadSkills(): Promise<unknown>
+  }
 }
 
 export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
@@ -151,6 +157,7 @@ const layoutArgs = Schema.Struct({
   inspectorOpen: flag, inspectorExpanded: flag, sidebarOpen: flag, terminalOpen: flag,
   settingsSection: Schema.optional(Schema.Literals(DESKTOP_SETTINGS_SECTIONS)), reason: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
 }).check(Schema.makeFilter(args => Object.keys(args).some(key => key !== 'reason')))
+const selfApplyArgs = Schema.Struct({ allowRestart: flag })
 const diffArgs = Schema.Struct({
   path: Schema.NonEmptyString.check(
     Schema.isMaxLength(4096),
@@ -259,7 +266,7 @@ function collaborationTools(call: Collaborate) {
   ]
 }
 
-function desktopTools({ git, editor, browser, design, widgets, terminals, desktopUi, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
+function desktopTools({ git, editor, browser, design, widgets, terminals, desktopUi, liveHarness, orchestrator, threadHistory, mcpHub, codexComputerUse }: NativeMcpServices, scope: TenantScope, pendingThread = false) {
   const { cwd } = scope
   const child = scope.isChild || scope.isSubagent
   const tools = []
@@ -410,6 +417,26 @@ function desktopTools({ git, editor, browser, design, widgets, terminals, deskto
     tools.push(tool('apex_desktop_ui_get', 'Read the Apex layout and tabs.', noArgs, () => desktopUi.get(sessionKey()), READ_ONLY))
     if (!child) tools.push(tool('apex_desktop_ui_set', 'Adjust the Apex layout. Supply at least one layout field.', layoutArgs,
       args => desktopUi.set(sessionKey(), args), SAFE_ACTION))
+  }
+  if (!child && liveHarness && liveHarness.isTenantAuthorizedForSelfApply(cwd)) {
+    const assertAuthorized = () => {
+      if (!liveHarness.isTenantAuthorizedForSelfApply(cwd)) {
+        throw new NativeToolError('Self-apply is no longer authorized for this workspace.')
+      }
+    }
+    tools.push(tool('apex_self_status', 'Check local Apex checkout changes (clean, assets, ui, or main) and live supervisor state.', noArgs, () => {
+      assertAuthorized()
+      return liveHarness.checkChanges()
+    }, READ_ONLY))
+    tools.push(tool('apex_self_reload_skills', 'Hot-reload bundled and local Apex skills without restarting the app.', noArgs, () => {
+      assertAuthorized()
+      return liveHarness.reloadSkills()
+    }, SAFE_ACTION))
+    tools.push(tool('apex_self_apply', 'Apply local Apex checkout changes: reloads skills for asset edits, rebuilds and reloads the UI with zero downtime for renderer edits, or runs typecheck + supervised restart when allowRestart is true.', selfApplyArgs,
+      args => {
+        assertAuthorized()
+        return liveHarness.applyAuto({ allowRestart: args.allowRestart === true, resumeSessionId: isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined })
+      }, SAFE_ACTION))
   }
   return tools
 }

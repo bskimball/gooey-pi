@@ -27,6 +27,7 @@ import { EXCERPT_LIMIT, TaskWorkflowContext } from '@/lib/task-context'
 import { TaskWorkflowFinished, TaskWorkflowNotice } from '@/components/TaskWorkflowChrome'
 import { AppRail } from '@/components/AppRail'
 import { TitleToolbar } from '@/components/TitleToolbar'
+import { LiveHarnessChip } from '@/components/LiveHarnessChip'
 import { SessionControls } from '@/components/SessionControls'
 import type { ProjectScriptKind, ProjectScriptTarget } from '@/components/ProjectRunControl'
 import { BrowserFocusBar, RestoreComposer, focusStyles, useBrowserFocus } from '@/components/BrowserFocus'
@@ -83,6 +84,7 @@ import { useActivityControls } from '@/hooks/useActivityControls'
 import { useSessionLive } from '@/hooks/useSessionLive'
 import { SIDEBAR_DEFAULT, SIDEBAR_MIN, usePanelLayout } from '@/hooks/usePanelLayout'
 import { usePluginSkills } from '@/hooks/usePluginSkills'
+import { useLiveHarness } from '@/hooks/useLiveHarness'
 import { useProviderCatalog } from '@/hooks/useProviderCatalog'
 import { useSidebarActions } from '@/hooks/useSidebarActions'
 import { useCoordinatorAlerts } from '@/hooks/useCoordinatorAlerts'
@@ -657,6 +659,24 @@ export default function App() {
   const agentTabVisible = view === 'session' && (browserDetached || (visibleTabs.includes('browser') && (inspectorVisible || inspectorPresent))) && agentSlotRect !== null && !agentPreviewSelected && activeAgentTabId !== null
   const pluginScope = activeProject?.primaryFolder && !activeProject.inferred ? activeProject.primaryFolder : undefined
   const pluginSkills = usePluginSkills({ bridge, ready: catalogReady, harness: activeHarness, scope: pluginScope, generation: workspace.workspaceGeneration, initialSkills: bridge ? [] : SAMPLE_SKILLS, reportError })
+  const liveHarness = useLiveHarness({
+    bridge: bridge?.liveHarness ?? null,
+    resumeSessionId: activeSession?.filePath,
+    onSkillsReloaded: () => { void pluginSkills.refresh() },
+    onNotify: ({ title, detail }) => setToast(detail ? `${title}: ${detail}` : title),
+  })
+  const liveHarnessSlot = liveHarness.status && (liveHarness.status.enabled || liveHarness.status.isPreviewClone) ? (
+    <LiveHarnessChip
+      status={liveHarness.status}
+      busy={liveHarness.busy}
+      onCheckChanges={liveHarness.checkChanges}
+      onApplyUi={liveHarness.applyUi}
+      onRebuildAndRestart={liveHarness.rebuildAndRestart}
+      onReloadSkills={liveHarness.reloadSkills}
+      onDismissRollback={liveHarness.dismissRollback}
+      onRevealPath={bridge ? revealInFileManager : undefined}
+    />
+  ) : null
   useEffect(() => () => { demoTimerRef.current.forEach(window.clearTimeout) }, [])
 
   const refreshSchedules = useCallback(async () => {
@@ -1122,6 +1142,20 @@ export default function App() {
     if (target) void selectSession(target)
     else handleOpenSessionReference(sessionId, 'pi')
   })
+  const pendingLiveResumeRef = useRef<string | null>(null)
+  const resumedLiveSessionRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (liveHarness.status?.resumeSessionId && !pendingLiveResumeRef.current) {
+      pendingLiveResumeRef.current = liveHarness.status.resumeSessionId
+    }
+    const targetId = pendingLiveResumeRef.current
+    if (!targetId || resumedLiveSessionRef.current === targetId || !sidebarSessions.length) return
+    const target = sidebarSessions.find((candidate) => !candidate.archived && (candidate.filePath === targetId || candidate.id === targetId))
+    if (!target) return
+    resumedLiveSessionRef.current = targetId
+    pendingLiveResumeRef.current = null
+    void selectSession(target)
+  }, [liveHarness.status?.resumeSessionId, selectSession, sidebarSessions])
   const coordinatorAlerts = useCoordinatorAlerts({
     bridge,
     view,
@@ -1566,7 +1600,7 @@ export default function App() {
       <TitleToolbar layoutControls={layoutControls} navigationHistory={sessionHistory} browserFocused={fullWidth} instant={panelInstant} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} sessionControls={sidebarVisible ? null : sessionControls}
         activeHarness={activeHarness} vscodeLinked={Boolean(editorBridge.matchingWindow)} activeProjectScriptKind={activeProjectScriptKind(activeProjectScriptRun, activeProject?.id)}
         onRunProjectScript={runToolbarScript} onStopProjectScript={stopProjectScript} terminalOpen={terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined}
-        onBackToSession={backToSession} sessionActions={sessionActions} project={view === 'session' ? activeProject : undefined} sessionTitle={activeSession?.title} gitBranch={git.branch} view={view} productName={HARNESS_PRODUCT_NAMES[activeHarness]} inspectorOpen={inspectorVisible} inspectorDetached={inspectorDetached} onToggleInspector={activityDetached ? activityWindow.toggle : allSessionTabsDetached ? handleUserDockAllInspectorTabs : handleUserToggleInspector} platform={platform} />
+        onBackToSession={backToSession} sessionActions={sessionActions} liveHarnessSlot={liveHarnessSlot} project={view === 'session' ? activeProject : undefined} sessionTitle={activeSession?.title} gitBranch={git.branch} view={view} productName={HARNESS_PRODUCT_NAMES[activeHarness]} inspectorOpen={inspectorVisible} inspectorDetached={inspectorDetached} onToggleInspector={activityDetached ? activityWindow.toggle : allSessionTabsDetached ? handleUserDockAllInspectorTabs : handleUserToggleInspector} platform={platform} />
       <WorkspaceTransition><div className={`workbench__content ${stylex.props(workbenchStyles.workbenchContent).className ?? ""}`}>
       {/* Keep the terminal host mounted across pages. Unmounting a terminal ends its shell. */}
       {view === 'session' || terminalSessions.length > 0 ? <div ref={view === 'session' ? layout.workspaceRowRef : null} hidden={view !== 'session'} className={`session-workspace ${stylex.props(workbenchStyles.sessionWorkspace, fullWidth && focusStyles.workspace, view !== 'session' && workbenchStyles.hiddenWorkspace).className ?? ""}`} style={{ '--inspector-width': fullWidth ? '100vw' : `${layout.inspectorWidth}px` } as CSSProperties}>

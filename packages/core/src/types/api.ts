@@ -1,4 +1,17 @@
 import type { RightDockLayout, RightDockNewSessionPolicy, SavedRightDockLayout } from '../right-dock-layout'
+import type {
+  LiveHarnessApplyResult,
+  LiveHarnessReloadSkillsResult,
+  LiveHarnessStatus,
+} from '../live-harness'
+export type {
+  LiveHarnessApplyResult,
+  LiveHarnessChangeKind,
+  LiveHarnessPhase,
+  LiveHarnessReloadSkillsResult,
+  LiveHarnessRollbackNotice,
+  LiveHarnessStatus,
+} from '../live-harness'
 import type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
 export type { BrowserSourceHint, BrowserSourceResult } from '../browser/source'
 import type {
@@ -1627,6 +1640,15 @@ export interface ApexApi {
     check(): Promise<AppUpdateState>
     downloadAndInstall(): Promise<boolean>
     onChanged(callback: (state: AppUpdateState) => void): () => void
+  }
+  liveHarness?: {
+    getStatus(): Promise<LiveHarnessStatus>
+    checkChanges(): Promise<LiveHarnessStatus>
+    applyUi(): Promise<LiveHarnessApplyResult>
+    rebuildAndRestart(options?: { resumeSessionId?: string }): Promise<LiveHarnessApplyResult>
+    reloadSkills(): Promise<LiveHarnessReloadSkillsResult>
+    dismissRollback(): Promise<LiveHarnessStatus>
+    onStatusChanged(callback: (status: LiveHarnessStatus) => void): () => void
   }
   projects: {
     list(harness?: HarnessId): Promise<ProjectRecord[]>
