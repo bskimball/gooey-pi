@@ -4,6 +4,7 @@ import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/Dropdo
 import * as stylex from '@stylexjs/stylex'
 import { useActorRef, useSelector } from '@xstate/react'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
+import { styles as railStyles } from 'apex-ui/styles/rail.stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type Ref } from 'react'
 import {
@@ -12,7 +13,6 @@ import {
   type LiveHarnessChangeKind,
   type LiveHarnessPhase,
   type LiveHarnessReloadSkillsResult,
-  type LiveHarnessRollbackNotice,
   type LiveHarnessStatus,
 } from '@/hooks/useLiveHarness'
 import { collapseMotionProps, useInstantMotion } from './ContentMotion'
@@ -28,120 +28,33 @@ import {
   Warning,
   X,
 } from './icons'
+import { styles } from './liveHarnessChip.stylex'
+import {
+  busyLabelForPhase,
+  changeCategoryLabel,
+  checkoutLabel,
+  extractFeedback,
+  formatError,
+  railTooltipText,
+  rollbackReasonLabel,
+  shortGitHead,
+} from './liveHarnessChipHelpers'
 import {
   isLiveHarnessChipActing,
   isLiveHarnessMenuOpen,
   isLiveHarnessRollbackDetailsOpen,
   liveHarnessChipMachine,
   type LiveHarnessChipAction,
-  type LiveHarnessFeedbackTone,
 } from './liveHarnessChipMachine'
+import { WarmTooltip } from './react-bits/WarmTooltip'
+import { IconButton } from './ui'
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const
 const EASE_EXIT = [0.2, 0, 0, 1] as const
 
-const spinKeyframes = stylex.keyframes({
-  from: { transform: 'rotate(0deg)' },
-  to: { transform: 'rotate(360deg)' },
-})
-
-const styles = stylex.create({
-  root: { display: 'inline-flex', alignItems: 'center', flexShrink: 0 },
-  previewBadge: {
-    height: 24, paddingInline: 8, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)',
-    borderRadius: 999, color: 'var(--text-secondary)', backgroundColor: 'var(--surface-subtle)',
-    fontSize: 'var(--fs-micro)', fontWeight: 500, lineHeight: 1,
-  },
-  pill: {
-    height: 24, display: 'inline-flex', alignItems: 'center', flexShrink: 0, overflow: 'hidden',
-    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)', borderRadius: 999,
-    backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)',
-    transitionProperty: 'background-color, border-color, color',
-    transitionDuration: { default: '160ms', '@media (prefers-reduced-motion: reduce)': '0ms' },
-    transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
-  },
-  pillAction: { borderColor: 'var(--border-apex)', backgroundColor: 'var(--apex-soft)', color: 'var(--apex)' },
-  pillWarning: { borderColor: 'var(--border-warning)', backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' },
-  pillError: { borderColor: 'var(--border-danger)', backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' },
-  pillButton: {
-    height: 22, minHeight: 0, minWidth: 0, paddingBlock: 0, paddingInline: 8, gap: 5,
-    borderWidth: 0, borderRadius: 0, color: 'inherit', backgroundImage: 'none', boxShadow: 'none',
-    fontSize: 'var(--fs-micro)', fontWeight: 550, lineHeight: 1, whiteSpace: 'nowrap',
-    backgroundColor: {
-      default: 'transparent',
-      '@media (hover: hover) and (pointer: fine)': { default: null, ':hover': 'color-mix(in srgb, currentColor 9%, transparent)' },
-    },
-  },
-  pillButtonSingle: { paddingInlineStart: 8, paddingInlineEnd: 7, borderRadius: 999 },
-  pillButtonPrimary: { paddingInlineStart: 8, paddingInlineEnd: 7 },
-  pillButtonMenu: { width: 22, minWidth: 22, paddingInline: 0 },
-  splitDivider: { width: 1, height: 12, flexShrink: 0, backgroundColor: 'color-mix(in srgb, currentColor 22%, transparent)' },
-  pillLabelRow: { display: 'inline-flex', alignItems: 'center', gap: 5 },
-  statusDot: { width: 6, height: 6, borderRadius: 999, flexShrink: 0, backgroundColor: 'var(--apex)' },
-  statusDotSupervised: { backgroundColor: 'var(--success)' },
-  statusDotError: { backgroundColor: 'var(--danger)' },
-  shortSha: { fontFamily: 'var(--font-family-code)', fontSize: 10, color: 'var(--text-tertiary)', fontWeight: 500, letterSpacing: '0.01em' },
-  changeCount: { fontVariantNumeric: 'tabular-nums', fontSize: 10, fontWeight: 600, opacity: 0.8 },
-  spinner: {
-    display: 'inline-flex', animationName: spinKeyframes, animationTimingFunction: 'linear', animationIterationCount: 'infinite',
-    animationDuration: { default: '720ms', '@media (prefers-reduced-motion: reduce)': '0ms' },
-  },
-  header: {
-    display: 'flex', flexDirection: 'column', gap: 8, paddingBlock: 10, paddingInline: 12,
-    borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--border-subtle)',
-  },
-  headerTop: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  headerTitleGroup: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 },
-  headerTitle: { fontSize: 'var(--fs-meta)', fontWeight: 600, color: 'var(--text)', whiteSpace: 'nowrap' },
-  headerMeta: {
-    fontFamily: 'var(--font-family-code)', fontSize: 'var(--fs-micro)', color: 'var(--text-tertiary)',
-    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-  },
-  headerSummary: { fontSize: 'var(--fs-micro)', color: 'var(--text-secondary)', lineHeight: 1.4 },
-  filePreviewList: { display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4, paddingInlineStart: 0, marginBlockEnd: 0, listStyleType: 'none' },
-  filePreviewItem: {
-    fontFamily: 'var(--font-family-code)', fontSize: 10.5, color: 'var(--text-tertiary)',
-    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-  },
-  rollbackBox: {
-    display: 'flex', flexDirection: 'column', gap: 6, paddingBlock: 8, paddingInline: 9,
-    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border-warning)',
-    borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--warning-soft)', color: 'var(--warning)',
-  },
-  rollbackHeader: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--fs-micro)', fontWeight: 600, lineHeight: 1.3 },
-  rollbackMeta: { fontSize: 'var(--fs-micro)', color: 'var(--text-secondary)', lineHeight: 1.35 },
-  rollbackDetail: {
-    marginBlock: 0, paddingBlock: 6, paddingInline: 7, borderRadius: 'var(--radius-xs)',
-    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border-warning)',
-    backgroundColor: 'var(--surface-raised)', color: 'var(--text)', fontFamily: 'var(--font-family-code)',
-    fontSize: 10.5, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 120, overflowY: 'auto',
-  },
-  rollbackActions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
-  inlineButton: {
-    height: 22, minHeight: 0, paddingBlock: 0, paddingInline: 7,
-    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border-warning)', borderRadius: 'var(--radius-xs)',
-    backgroundColor: 'var(--surface-raised)', color: 'var(--text)', fontSize: 'var(--fs-micro)', fontWeight: 550,
-  },
-  inlineError: {
-    paddingBlock: 6, paddingInline: 8, borderRadius: 'var(--radius-xs)',
-    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border-danger)',
-    backgroundColor: 'var(--danger-soft)', color: 'var(--danger)',
-    fontSize: 'var(--fs-micro)', lineHeight: 1.35, wordBreak: 'break-word',
-  },
-  feedbackRow: {
-    display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6,
-    paddingBlock: 6, paddingInline: 8, borderRadius: 'var(--radius-xs)',
-    borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--border)',
-    backgroundColor: 'var(--surface-subtle)', color: 'var(--text-secondary)', fontSize: 'var(--fs-micro)', lineHeight: 1.35,
-  },
-  feedbackSuccess: { borderColor: 'color-mix(in srgb, var(--success) 38%, var(--border))', backgroundColor: 'var(--success-soft)', color: 'var(--success)' },
-  feedbackWarning: { borderColor: 'var(--border-warning)', backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' },
-  feedbackError: { borderColor: 'var(--border-danger)', backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' },
-  feedbackDismiss: { width: 18, height: 18, minHeight: 0, minWidth: 18, paddingBlock: 0, paddingInline: 0, color: 'inherit' },
-})
-
 export interface LiveHarnessChipProps {
   status: LiveHarnessStatus | null | undefined
+  variant?: 'toolbar' | 'rail'
   busy?: boolean
   onCheckChanges?: () => Promise<LiveHarnessStatus | null | void> | void
   onApplyUi?: () => Promise<LiveHarnessApplyResult | null | void> | void
@@ -184,60 +97,6 @@ function ChipButton({ title, isDisabled, ref, ...props }: ChipButtonProps) {
   return <AstryxButton {...props} ref={attachRef} isDisabled={isDisabled} />
 }
 
-function shortGitHead(head: string | undefined): string | null {
-  const trimmed = head?.trim()
-  return trimmed ? trimmed.slice(0, 7) : null
-}
-
-function checkoutLabel(root: string | undefined): string | null {
-  if (!root) return null
-  const normalized = root.replace(/[\\/]+$/, '')
-  const parts = normalized.split(/[\\/]/)
-  return parts[parts.length - 1] || normalized
-}
-
-function busyLabelForPhase(phase: LiveHarnessPhase, activeAction: LiveHarnessChipAction | null): string {
-  if (phase === 'applyingUi' || activeAction === 'applyUi') return 'Reloading UI…'
-  if (phase === 'reloadingSkills' || activeAction === 'reloadSkills') return 'Reloading skills…'
-  if (phase === 'rebuildingRestart' || activeAction === 'rebuildAndRestart') return 'Restarting…'
-  if (phase === 'checking' || activeAction === 'checkChanges') return 'Checking…'
-  return 'Working…'
-}
-
-function rollbackReasonLabel(notice: LiveHarnessRollbackNotice): string {
-  const base = notice.reason === 'build-failed' ? 'Build failed' : 'Early crash'
-  return notice.exitCode !== undefined ? `${base} (exit ${notice.exitCode})` : base
-}
-
-function changeCategoryLabel(kind: LiveHarnessChangeKind): string {
-  if (kind === 'ui') return 'renderer UI'
-  if (kind === 'assets') return 'skills & assets'
-  if (kind === 'main') return 'main process'
-  return 'clean'
-}
-
-function formatError(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message
-  if (typeof error === 'string' && error.trim()) return error
-  return 'Action failed.'
-}
-
-function extractFeedback(
-  result: unknown,
-): { tone: LiveHarnessFeedbackTone; message: string; detail?: string } | undefined {
-  if (!result || typeof result !== 'object') return undefined
-  const record = result as { ok?: boolean; action?: string; message?: string; detail?: string }
-  if (typeof record.ok !== 'boolean' || !record.message) return undefined
-  const tone: LiveHarnessFeedbackTone = !record.ok
-    ? 'error'
-    : record.action === 'restart-required'
-      ? 'warning'
-      : record.action === 'none'
-        ? 'info'
-        : 'success'
-  return { tone, message: record.message, detail: record.detail }
-}
-
 function labelMotionProps(instant: boolean) {
   return {
     initial: instant ? (false as const) : { opacity: 0, scale: 0.95 },
@@ -249,6 +108,7 @@ function labelMotionProps(instant: boolean) {
 
 export const LiveHarnessChip = memo(function LiveHarnessChip({
   status,
+  variant = 'toolbar',
   busy = false,
   onCheckChanges,
   onApplyUi,
@@ -367,6 +227,23 @@ export const LiveHarnessChip = memo(function LiveHarnessChip({
   if (!status || (!enabled && !isPreviewClone)) return null
 
   if (isPreviewClone && !enabled) {
+    if (variant === 'rail') {
+      const previewTooltip = 'Preview clone · Isolated profile'
+      return (
+        <WarmTooltip content={previewTooltip} placement="right">
+          <span
+            role="img"
+            tabIndex={0}
+            aria-label={previewTooltip}
+            title={previewTooltip}
+            {...stylex.props(baseStyles.noDrag, styles.railPreviewIcon)}
+          >
+            <GitFork size={18} aria-hidden="true" />
+          </span>
+        </WarmTooltip>
+      )
+    }
+
     return (
       <span
         {...stylex.props(baseStyles.noDrag, styles.root)}
@@ -563,13 +440,111 @@ export const LiveHarnessChip = memo(function LiveHarnessChip({
   )
   const sharedMenuProps = {
     presentation: 'popover' as const,
-    placement: 'below' as const,
+    placement: variant === 'rail' ? ('end' as const) : ('below' as const),
     alignment: 'end' as const,
     menuWidth: 284,
+    menuMaxHeight: variant === 'rail' ? 440 : undefined,
     isMenuOpen: menuOpen,
     onOpenChange: (open: boolean) => actorRef.send({ type: 'SET_MENU_OPEN', open }),
     header: menuHeader,
     items: menuItems,
+  }
+
+  if (variant === 'rail') {
+    const railTooltip = railTooltipText({
+      supervised,
+      isPreviewClone,
+      sha,
+      phase,
+      changeKind,
+      changedCount,
+      hasRollback,
+      isBusy,
+      busyText,
+    })
+
+    const railToneStyle =
+      phase === 'error'
+        ? styles.railButtonError
+        : hasRollback || changeKind === 'main'
+          ? styles.railButtonWarning
+          : isActionable
+            ? styles.railButtonAction
+            : menuOpen
+              ? styles.railButtonOpen
+              : undefined
+
+    const railBadgeToneStyle =
+      phase === 'error'
+        ? styles.railBadgeError
+        : hasRollback || changeKind === 'main'
+          ? styles.railBadgeWarning
+          : isActionable
+            ? undefined
+            : supervised
+              ? styles.railBadgeSupervised
+              : undefined
+
+    const railIcon = isBusy ? (
+      <span {...stylex.props(styles.spinner)} aria-hidden="true">
+        <CircleNotch size={18} />
+      </span>
+    ) : hasRollback || phase === 'error' ? (
+      <Warning size={18} aria-hidden="true" />
+    ) : changeKind === 'assets' ? (
+      <Sparkle size={18} aria-hidden="true" />
+    ) : changeKind === 'ui' ? (
+      <ArrowsClockwise size={18} aria-hidden="true" />
+    ) : changeKind === 'main' ? (
+      <ArrowClockwise size={18} aria-hidden="true" />
+    ) : (
+      <GitFork size={18} aria-hidden="true" />
+    )
+
+    const showCountBadge = changedCount > 0 && !isBusy
+
+    return (
+      <div {...stylex.props(baseStyles.noDrag, styles.root)}>
+        <DropdownMenu
+          {...sharedMenuProps}
+          renderTrigger={(triggerProps) => (
+            <WarmTooltip content={railTooltip} placement="right">
+              <IconButton
+                {...triggerProps}
+                label={railTooltip}
+                title={railTooltip}
+                aria-busy={isBusy || undefined}
+                className={menuOpen ? 'is-active' : ''}
+                xstyle={[railStyles.button, railToneStyle]}
+              >
+                <AnimatePresence mode="popLayout" initial={false}>
+                  <motion.span
+                    key={transitionKey}
+                    {...stylex.props(styles.railIconWrap)}
+                    {...labelMotionProps(instant)}
+                  >
+                    {railIcon}
+                  </motion.span>
+                </AnimatePresence>
+                {showCountBadge ? (
+                  <span
+                    {...stylex.props(styles.railBadgeCount, railBadgeToneStyle)}
+                    aria-hidden="true"
+                  >
+                    {changedCount > 9 ? '9+' : changedCount}
+                  </span>
+                ) : (
+                  <span
+                    {...stylex.props(styles.railBadgeDot, railBadgeToneStyle)}
+                    aria-hidden="true"
+                  />
+                )}
+              </IconButton>
+            </WarmTooltip>
+          )}
+        />
+      </div>
+    )
   }
 
   return (

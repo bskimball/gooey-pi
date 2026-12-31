@@ -13,6 +13,7 @@ const styles = stylex.create({
     width: '100%', maxWidth: 'var(--transcript-measure)', marginInline: 'auto', display: 'flex', alignItems: 'center',
     gap: 12, paddingInline: { default: 28, '@media (max-width: 720px)': 24 }, paddingBlock: 4, minHeight: 36,
   },
+  actions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 },
   currentTurn: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden' },
 })
 
@@ -26,7 +27,7 @@ export const TranscriptHeader = memo(function TranscriptHeader({ scrollRef, acti
     <div {...stylex.props(styles.header)}>
       <div {...stylex.props(styles.inner)}>
         <div {...stylex.props(styles.currentTurn)}>{!loading && <TurnNavigator scrollRef={scrollRef} active={active} inline />}</div>
-        {children}
+        <div {...stylex.props(styles.actions)}>{children}</div>
       </div>
     </div>
   )

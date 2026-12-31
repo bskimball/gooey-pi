@@ -1385,6 +1385,44 @@ describe('harness settings surfaces', () => {
     expect(onUpdate).not.toHaveBeenCalled()
   })
 
+  it('reloads MCP and runtime config from Harness settings', async () => {
+    const onUpdate = vi.fn()
+    const onRefreshHarnesses = vi.fn(async () => undefined)
+    const onReloadRuntime = vi.fn(async () => undefined)
+    const settings: AppSettings = { ...DEFAULT_SETTINGS, activeHarness: 'pi' }
+    await act(async () => {
+      root.render(
+        <AgentSettings
+          settings={settings}
+          meta={allDetectedMeta}
+          onUpdate={onUpdate}
+          onRefreshHarnesses={onRefreshHarnesses}
+          onReloadRuntime={onReloadRuntime}
+        />,
+      )
+    })
+    expect(container.textContent).toContain('Reload MCP & runtime config')
+    const reloadButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('Reload config'))!
+    expect(reloadButton.disabled).toBe(false)
+    await click(reloadButton)
+    expect(onReloadRuntime).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      root.render(
+        <AgentSettings
+          settings={settings}
+          meta={allDetectedMeta}
+          onUpdate={onUpdate}
+          onRefreshHarnesses={onRefreshHarnesses}
+          onReloadRuntime={onReloadRuntime}
+          reloadRuntimeDisabled
+        />,
+      )
+    })
+    const disabledReloadButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('Reload config'))!
+    expect(disabledReloadButton.disabled).toBe(true)
+  })
+
   it('renders a harness discovery problem in its runtime card', async () => {
     const onUpdate = vi.fn()
     const onRefreshHarnesses = vi.fn(async () => undefined)

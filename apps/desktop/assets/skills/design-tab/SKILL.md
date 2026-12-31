@@ -6,6 +6,12 @@ license: MIT
 
 Follow this checklist whenever creating, updating, or verifying artboards in the Apex Design tab (`.apex/designs/<slug>/`).
 
+## Choosing a design surface
+
+- For the running Apex UI, use **+ → Capture Apex window** or `apex_design_capture` with the user's consent. It includes the full window and visible panels. Select or annotate a control on the snapshot to identify its original selector, label, and bounds. Edit the app source to change the actual UI. The snapshot is static.
+- In **Annotate** (`C`), click an image to pin a point or drag a box around a region. Vision models receive numbered PNGs for images and unchanged snapshots. All models receive frame coordinates and notes.
+- For freehand drawing, use **+ → New Whiteboard**. The board saves to a `.board.json` file and supports Pen, Box, Arrow, Text, and Eraser. **Send to chat** adds a PNG path and sketch summary to the draft. Agents can edit the board with `apex_design_draw`. Importing an image creates a separate frame. Freehand strokes stay on the whiteboard.
+
 ## 1. Workspace & Paths
 - Write all HTML artboards and relative assets (`./styles.css`, `./app.js`, `./logo.svg`) inside `.apex/designs/<slug>/`.
 - Pass **workspace-relative filenames** to `apex_design_open` and `apex_design_export` (for example `file: "01-option.html"` or `files: ["01-option.html", "02-option.html"]`), never `.apex/designs/<slug>/01-option.html`.

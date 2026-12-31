@@ -4,7 +4,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  BUILT_IN_RIGHT_DOCK_PRESETS, createDefaultRightDockLayout, foldRightDockColumns, listRightDockPanes, listRightDockTabs,
+  BUILT_IN_RIGHT_DOCK_PRESETS, createDefaultRightDockLayout, foldRightDockColumns, listRightDockPanes,
+  listRightDockTabs, makeSpecialistDockTabId,
 } from 'apex-core/right-dock-layout'
 import { resolveRightDockTabInsertion } from '../../apps/desktop/src/components/right-dock/rightDockDragMachine'
 import {
@@ -193,6 +194,79 @@ describe('right dock machine', () => {
     expect(dockedLeft.layout.columns[0]!.rows[0]!.pane.tabs).toEqual(['terminal'])
     expect(dockedLeft.layout.columns[1]!.rows[0]!.pane.tabs).toEqual(['summary'])
   })
+
+  it('breaks out sub-agents into individual 2x2 split tabs, re-docks to hub, and clears on session switch', () => {
+    const t1 = makeSpecialistDockTabId('sec')
+    const t2 = makeSpecialistDockTabId('ui')
+    const t3 = makeSpecialistDockTabId('tests')
+    const t4 = makeSpecialistDockTabId('schema')
+
+    // 1st break-out splits right into column 2 beside Agents
+    const s1 = run(
+      { type: 'SELECT_TAB', tab: 'specialists' },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'sec', canSplitX: true },
+    )
+    expect(s1.layout.columns).toHaveLength(2)
+    expect(s1.layout.columns[0]!.rows[0]!.pane.tabs).toEqual(['summary', 'specialists'])
+    expect(s1.layout.columns[1]!.rows[0]!.pane.tabs).toEqual([t1])
+    expect(getFocusedRightDockTab(s1.layout)).toBe(t1)
+
+    // 2nd break-out splits column 2 vertically; 3rd completes the 2x2 grid in column 1; 4th tabs into specialist pane
+    const s4 = run(
+      { type: 'SELECT_TAB', tab: 'specialists' },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'sec', canSplitX: true },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'ui', canSplitX: true },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'tests', canSplitX: true },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'schema', canSplitX: true },
+    )
+    expect(s4.layout.columns.map((c) => c.rows.length)).toEqual([2, 2])
+    expect(listRightDockPanes(s4.layout).map((p) => p.tabs)).toEqual([
+      ['summary', 'specialists'],
+      [t3, t4],
+      [t1],
+      [t2],
+    ])
+    expect(getFocusedRightDockTab(s4.layout)).toBe(t4)
+
+    // Re-breaking out an existing tab focuses it without duplicating
+    const refocused = run(
+      { type: 'APPLY_LAYOUT', layout: s4.layout },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'ui', canSplitX: true },
+    )
+    expect(getFocusedRightDockTab(refocused.layout)).toBe(t2)
+    expect(listRightDockTabs(refocused.layout).filter((tab) => tab === t2)).toHaveLength(1)
+
+    // Narrow windows without 2-column fit split vertically instead of failing
+    const narrow = run(
+      { type: 'SELECT_TAB', tab: 'specialists' },
+      { type: 'BREAK_OUT_SPECIALIST', specialistId: 'sec', canSplitX: false },
+    )
+    expect(narrow.layout.columns).toHaveLength(1)
+    expect(narrow.layout.columns[0]!.rows.map((r) => r.pane.tabs)).toEqual([['summary', 'specialists'], [t1]])
+
+    // Detaching and re-docking a broken-out specialist tab works cleanly
+    const detached = run(
+      { type: 'APPLY_LAYOUT', layout: s1.layout },
+      { type: 'DETACH_TAB', tab: t1 },
+    )
+    expect(detached.detachedTabs).toEqual([t1])
+    expect(listRightDockTabs(detached.layout)).toEqual(['summary', 'specialists'])
+
+    const redocked = run(
+      { type: 'APPLY_LAYOUT', layout: s1.layout },
+      { type: 'REDOCK_SPECIALIST_TO_HUB', specialistId: 'sec' },
+    )
+    expect(listRightDockTabs(redocked.layout)).toEqual(['summary', 'specialists'])
+    expect(getFocusedRightDockTab(redocked.layout)).toBe('specialists')
+
+    // Session switch clears all broken-out specialist tabs while keeping static panes
+    const afterSwitch = run(
+      { type: 'APPLY_LAYOUT', layout: s4.layout },
+      keep,
+    )
+    expect(listRightDockTabs(afterSwitch.layout)).toEqual(['summary', 'specialists'])
+    expect(afterSwitch.layout.columns).toHaveLength(1)
+  })
 })
 
 describe('dock hooks', () => {
@@ -254,8 +328,11 @@ describe('dock hooks', () => {
     hook.render()
     expect(hook.current.layout).toEqual(entry.layout)
     act(() => hook.current.selectTab('browser'))
+    act(() => hook.current.breakOutSpecialist('worker-1', { canSplitX: true }))
     act(() => vi.advanceTimersByTime(500))
-    expect(localStorage.getItem('apex.right-dock.v1.b')).toContain('browser')
+    const storedB = localStorage.getItem('apex.right-dock.v1.b')
+    expect(storedB).toContain('browser')
+    expect(storedB).not.toContain('specialist:')
     projectId = 'a'
     hook.render()
     expect(hook.current.panes).toEqual([])
@@ -287,8 +364,9 @@ describe('dock hooks', () => {
   })
 
   it('restores unsent design pins by session key only within the same workspace', async () => {
-    const workspace = { slug: 'work', frames: [], name: 'Work', path: '/project/work' }
+    const workspace = { slug: 'work', frames: [{ kind: 'html', file: 'index.html' }], name: 'Work', path: '/project/work' }
     const bridge = { design: {
+      readBundle: vi.fn().mockResolvedValue({ html: '<p>Draft</p>', assets: {} }),
       watchWorkspace: vi.fn().mockResolvedValue({}), reportState: vi.fn().mockResolvedValue(undefined),
       readWorkspace: vi.fn().mockResolvedValue(workspace), onEvent: () => () => {},
       listWorkspaces: vi.fn().mockResolvedValue({ root: '/project', scope: 'project', workspaces: [workspace] }),

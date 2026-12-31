@@ -7,6 +7,7 @@ import {
   findRightDockPaneForTab,
   foldRightDockColumns,
   isRightDockTabId,
+  isSpecialistDockTabId,
   listRightDockPanes,
   listRightDockTabs,
   type RightDockColumn,
@@ -40,7 +41,7 @@ import {
   type RightDockDropTarget,
   type RightDockPaneGeometry,
 } from './rightDockDragMachine'
-import type { RightDockSplitAxis } from './rightDockTabs'
+import type { RightDockSpecialistTabInfo, RightDockSplitAxis } from './rightDockTabs'
 
 const EMPTY_DETACHED_TABS: readonly RightDockTabId[] = []
 const EMPTY_COUNTS: Partial<Record<RightDockTabId, number>> = {}
@@ -58,6 +59,7 @@ export interface RightDockLayoutProps {
   mountedTabs: ReadonlySet<RightDockTabId>
   detachedTabs?: readonly RightDockTabId[]
   counts?: Partial<Record<RightDockTabId, number>>
+  specialistTabs?: ReadonlyMap<RightDockTabId, RightDockSpecialistTabInfo>
   browserActive?: boolean
   browserFocus?: BrowserFocusControls
   /** False when the window is too narrow for 2 side-by-side columns; folds col 2 into col 1 without mutating persisted layout. */
@@ -85,6 +87,7 @@ export interface RightDockLayoutProps {
   onClosePane(paneId: string): void
   onPromoteEphemeralPane?(paneId: string): void
   onDetachTab?(tab: RightDockTabId): void
+  onRedockSpecialistToHub?(specialistId: string): void
 }
 
 function toRect(domRect: DOMRect): Rect {
@@ -141,6 +144,7 @@ export const RightDockLayout = memo(function RightDockLayout({
   mountedTabs,
   detachedTabs = EMPTY_DETACHED_TABS,
   counts = EMPTY_COUNTS,
+  specialistTabs,
   browserActive = false,
   browserFocus,
   canFitTwoColumns = true,
@@ -162,6 +166,7 @@ export const RightDockLayout = memo(function RightDockLayout({
   onClosePane,
   onPromoteEphemeralPane,
   onDetachTab,
+  onRedockSpecialistToHub,
 }: RightDockLayoutProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
@@ -206,12 +211,15 @@ export const RightDockLayout = memo(function RightDockLayout({
   const detachedSet = useMemo(() => new Set(detachedTabs), [detachedTabs])
   const browserFocusActive = Boolean(browserFocus?.active) && !detachedSet.has('browser')
 
-  // Fixed canonical order from RIGHT_DOCK_TAB_IDS guarantees React NEVER reorders
-  // already-mounted tool hosts via insertBefore() or appendChild() across layout changes.
-  const tabsToRender = useMemo(
-    () => RIGHT_DOCK_TAB_IDS.filter((tab) => mountedTabs.has(tab) && !detachedSet.has(tab)),
-    [mountedTabs, detachedSet],
-  )
+  // Fixed canonical order from RIGHT_DOCK_TAB_IDS followed by sorted dynamic specialist tabs
+  // guarantees React NEVER reorders already-mounted tool hosts across layout changes.
+  const tabsToRender = useMemo(() => {
+    const staticTabs = RIGHT_DOCK_TAB_IDS.filter((tab) => mountedTabs.has(tab) && !detachedSet.has(tab))
+    const dynamicTabs = [...mountedTabs]
+      .filter((tab) => isSpecialistDockTabId(tab) && !detachedSet.has(tab))
+      .sort()
+    return [...staticTabs, ...dynamicTabs]
+  }, [mountedTabs, detachedSet])
 
   const activeTabToPane = useMemo(() => {
     const map = new Map<RightDockTabId, RightDockPane>()
@@ -525,6 +533,7 @@ export const RightDockLayout = memo(function RightDockLayout({
           detachedTabs={detachedTabs}
           openInOtherPanes={openInOtherPanes}
           counts={counts}
+          specialistTabs={specialistTabs}
           browserActive={browserActive}
           draggingTab={draggedTab}
           tabDropIndicatorX={tabDropIndicatorX}
@@ -540,6 +549,7 @@ export const RightDockLayout = memo(function RightDockLayout({
           onSplitWithTab={(axis, tab) => onSplitPane(pane.id, axis, { position: 'after', tab })}
           onSplitPane={(axis) => onSplitPane(pane.id, axis, { position: 'after' })}
           onDetachTab={onDetachTab}
+          onRedockSpecialistToHub={onRedockSpecialistToHub}
           onToggleMaximize={() => onToggleMaximizePane(resolveActualPaneId(pane.activeTab, pane.id))}
           onEqualizePanes={onEqualizePanes}
           onClosePane={() => onClosePane(resolveActualPaneId(pane.activeTab, pane.id))}
@@ -753,6 +763,7 @@ export const RightDockLayout = memo(function RightDockLayout({
       <RightDockDragGhost
         active={isDragging}
         tab={draggedTab}
+        specialistTabs={specialistTabs}
         x={dragState.context.pointer?.x ?? 0}
         y={dragState.context.pointer?.y ?? 0}
         grabOffsetX={dragState.context.grabOffsetX}

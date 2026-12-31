@@ -24,6 +24,7 @@ import {
 } from 'react'
 import { useInstantMotion } from '../ContentMotion'
 import {
+  ArrowCounterClockwise,
   ArrowSquareOut,
   ArrowsInSimple,
   ArrowsOutSimple,
@@ -43,11 +44,60 @@ import {
 import {
   RIGHT_DOCK_TAB_LIST,
   getRightDockTabMeta,
+  getSpecialistIdFromDockTab,
+  type RightDockSpecialistTabInfo,
   type RightDockSplitAxis,
 } from './rightDockTabs'
+import { specialistStatusLabel } from '@/lib/specialist-status'
 
 const TAB_TRANSITION = { duration: 0.15, ease: [0.23, 1, 0.32, 1] as const }
 const TAB_EXIT_TRANSITION = { duration: 0.1, ease: [0.2, 0, 0, 1] as const }
+
+const statusPulse = stylex.keyframes({
+  '50%': { opacity: 0.45 },
+})
+
+const specialistTabStyles = stylex.create({
+  dot: {
+    width: 7,
+    height: 7,
+    borderRadius: '50%',
+    flexShrink: 0,
+    backgroundColor: 'var(--text-tertiary)',
+  },
+  dotRunning: {
+    backgroundColor: 'var(--apex)',
+    boxShadow: '0 0 0 2px color-mix(in srgb, var(--apex) 24%, transparent)',
+    animationName: { default: statusPulse, '@media (prefers-reduced-motion: reduce)': 'none' },
+    animationDuration: '1.8s',
+    animationTimingFunction: 'ease-in-out',
+    animationIterationCount: 'infinite',
+  },
+  dotWaiting: {
+    backgroundColor: 'var(--warning)',
+    boxShadow: '0 0 0 2px color-mix(in srgb, var(--warning) 24%, transparent)',
+  },
+  dotDone: {
+    backgroundColor: 'var(--success)',
+  },
+  dotError: {
+    backgroundColor: 'var(--danger)',
+  },
+  sectionHeading: {
+    paddingTop: 6,
+    paddingBottom: 3,
+    paddingInline: 8,
+    marginTop: 4,
+    borderTopWidth: 1,
+    borderTopStyle: 'solid',
+    borderTopColor: 'var(--border-subtle)',
+    fontSize: 'var(--fs-micro)',
+    fontWeight: 600,
+    letterSpacing: '0.04em',
+    textTransform: 'uppercase',
+    color: 'var(--text-tertiary)',
+  },
+})
 
 export interface RightDockTabBarProps {
   pane: RightDockPane
@@ -62,6 +112,7 @@ export interface RightDockTabBarProps {
   detachedTabs?: readonly RightDockTabId[]
   openInOtherPanes?: readonly RightDockTabId[]
   counts?: Partial<Record<RightDockTabId, number>>
+  specialistTabs?: ReadonlyMap<RightDockTabId, RightDockSpecialistTabInfo>
   browserActive?: boolean
   draggingTab?: RightDockTabId | null
   tabDropIndicatorX?: number | null
@@ -74,6 +125,7 @@ export interface RightDockTabBarProps {
   onSplitWithTab(axis: RightDockSplitAxis, tab: RightDockTabId): void
   onSplitPane(axis: RightDockSplitAxis): void
   onDetachTab?(tab: RightDockTabId): void
+  onRedockSpecialistToHub?(specialistId: string): void
   onToggleMaximize?(): void
   onEqualizePanes?(): void
   onClosePane?(): void
@@ -145,6 +197,7 @@ export const RightDockTabBar = memo(function RightDockTabBar({
   detachedTabs = EMPTY_TABS,
   openInOtherPanes = EMPTY_TABS,
   counts,
+  specialistTabs,
   browserActive = false,
   draggingTab = null,
   tabDropIndicatorX = null,
@@ -157,6 +210,7 @@ export const RightDockTabBar = memo(function RightDockTabBar({
   onSplitWithTab,
   onSplitPane,
   onDetachTab,
+  onRedockSpecialistToHub,
   onToggleMaximize,
   onEqualizePanes,
   onClosePane,
@@ -206,6 +260,9 @@ export const RightDockTabBar = memo(function RightDockTabBar({
 
   const splitXDisabledReason = !canFitTwoColumns ? SPLIT_X_NARROW_REASON : SPLIT_X_MAX_REASON
   const availableTabs = RIGHT_DOCK_TAB_LIST.filter((entry) => !pane.tabs.includes(entry.id))
+  const availableSpecialistTabs = specialistTabs
+    ? [...specialistTabs.values()].filter((entry) => !pane.tabs.includes(entry.tabId))
+    : []
   const isMultiPane = visiblePaneCount > 1
   const layoutDependency = `${pane.activeTab}:${pane.tabs.map((id) => `${id}=${counts?.[id] ?? 0}`).join(',')}`
 
@@ -296,7 +353,9 @@ export const RightDockTabBar = memo(function RightDockTabBar({
         >
           <AnimatePresence initial={false} mode="popLayout">
             {pane.tabs.map((tabId, tabIndex) => {
-              const meta = getRightDockTabMeta(tabId)
+              const meta = getRightDockTabMeta(tabId, specialistTabs)
+              const specInfo = specialistTabs?.get(tabId)
+              const specialistId = getSpecialistIdFromDockTab(tabId)
               const selected = tabId === pane.activeTab
               const closable = canCloseTab(tabId)
               // Keep the default Overview header quiet. Middle-click and its menu still close the last tab.
@@ -339,6 +398,17 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                   },
                 })
               }
+              if (specialistId && onRedockSpecialistToHub) {
+                contextItems.push({
+                  id: 'ctx-return-hub',
+                  label: 'Return to Agents',
+                  icon: <ArrowCounterClockwise size={14} aria-hidden="true" />,
+                  onClick: () => {
+                    setContextTab(null)
+                    onRedockSpecialistToHub(specialistId)
+                  },
+                })
+              }
               if (closable || pane.tabs.length > 1) {
                 contextItems.push({ type: 'divider' })
               }
@@ -364,6 +434,12 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                 })
               }
 
+              const titleText = specInfo
+                ? `${specInfo.label}${specInfo.model ? ` · ${specInfo.model}` : ''} · ${specialistStatusLabel[specInfo.status]}${specInfo.mission ? `\n${specInfo.mission}` : ''}`
+                : count
+                  ? `${meta.label} (${count})`
+                  : meta.label
+
               return (
                 <DockTabSlot
                   key={tabId}
@@ -383,11 +459,12 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                     type="button"
                     role="tab"
                     data-dock-tab={tabId}
+                    data-specialist-status={specInfo?.status}
                     aria-label={meta.label}
                     aria-selected={selected}
                     aria-controls={`right-dock-panel-${tabId}`}
                     tabIndex={selected ? 0 : -1}
-                    title={count ? `${meta.label} (${count})` : meta.label}
+                    title={titleText}
                     {...stylex.props(
                       styles.tabButton,
                       showClose && styles.tabButtonClosable,
@@ -401,7 +478,20 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                     onKeyDown={(event) => handleTabKeyDown(event, tabIndex)}
                     onPointerDown={(event) => onTabPointerDown?.(tabId, pane.id, event)}
                   >
-                    <meta.Icon size={14} {...stylex.props(styles.tabIcon)} aria-hidden="true" />
+                    {specInfo ? (
+                      <span
+                        aria-hidden="true"
+                        {...stylex.props(
+                          specialistTabStyles.dot,
+                          specInfo.status === 'running' && specialistTabStyles.dotRunning,
+                          specInfo.status === 'waiting' && specialistTabStyles.dotWaiting,
+                          specInfo.status === 'done' && specialistTabStyles.dotDone,
+                          specInfo.status === 'error' && specialistTabStyles.dotError,
+                        )}
+                      />
+                    ) : (
+                      <meta.Icon size={14} {...stylex.props(styles.tabIcon)} aria-hidden="true" />
+                    )}
                     <span {...stylex.props(styles.tabLabel)}>{meta.label}</span>
                     {tabId === 'browser' && browserActive && !selected ? (
                       <span
@@ -463,7 +553,7 @@ export const RightDockTabBar = memo(function RightDockTabBar({
           </AnimatePresence>
         </div>
 
-        {availableTabs.length > 0 ? (
+        {availableTabs.length > 0 || availableSpecialistTabs.length > 0 ? (
           <Popover
             presentation="popover"
             placement="below"
@@ -560,6 +650,105 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                     </div>
                   )
                 })}
+                {availableSpecialistTabs.length > 0 ? (
+                  <>
+                    <div {...stylex.props(specialistTabStyles.sectionHeading)}>Sub-agents</div>
+                    {availableSpecialistTabs.map((entry) => {
+                      const isDetached = detachedTabs.includes(entry.tabId)
+                      const isOpenElsewhere = openInOtherPanes.includes(entry.tabId)
+                      return (
+                        <div
+                          key={entry.tabId}
+                          data-add-tab-row={entry.tabId}
+                          {...stylex.props(dockAddRowMarker, styles.addPopoverRow)}
+                        >
+                          <ApexButton
+                            variant="quiet"
+                            compact
+                            label={entry.label}
+                            icon={
+                              <span
+                                aria-hidden="true"
+                                {...stylex.props(
+                                  specialistTabStyles.dot,
+                                  entry.status === 'running' && specialistTabStyles.dotRunning,
+                                  entry.status === 'waiting' && specialistTabStyles.dotWaiting,
+                                  entry.status === 'done' && specialistTabStyles.dotDone,
+                                  entry.status === 'error' && specialistTabStyles.dotError,
+                                )}
+                              />
+                            }
+                            xstyle={styles.addPopoverPrimary}
+                            onClick={() => {
+                              setAddPopoverOpen(false)
+                              restoreFocus.current = !isDetached && !isOpenElsewhere
+                              onAddTab(entry.tabId)
+                            }}
+                          >
+                            <span {...stylex.props(styles.addPopoverRowText)}>
+                              <span {...stylex.props(styles.addPopoverLabel)}>{entry.label}</span>
+                              {isDetached ? (
+                                <span {...stylex.props(styles.addPopoverStatus)}>Window</span>
+                              ) : isOpenElsewhere ? (
+                                <span {...stylex.props(styles.addPopoverStatus)}>Open</span>
+                              ) : (
+                                <span {...stylex.props(styles.addPopoverStatus)}>
+                                  {specialistStatusLabel[entry.status]}
+                                </span>
+                              )}
+                            </span>
+                          </ApexButton>
+
+                          <div {...stylex.props(styles.addPopoverActions)}>
+                            <IconButton
+                              label={`Split ${entry.label} right`}
+                              title={canSplitX ? `Split ${entry.label} right` : splitXDisabledReason}
+                              disabled={!canSplitX}
+                              size="small"
+                              xstyle={styles.addPopoverActionBtn}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setAddPopoverOpen(false)
+                                onSplitWithTab('x', entry.tabId)
+                              }}
+                            >
+                              <Columns size={13} />
+                            </IconButton>
+                            <IconButton
+                              label={`Split ${entry.label} down`}
+                              title={canSplitY ? `Split ${entry.label} down` : SPLIT_Y_MAX_REASON}
+                              disabled={!canSplitY}
+                              size="small"
+                              xstyle={styles.addPopoverActionBtn}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setAddPopoverOpen(false)
+                                onSplitWithTab('y', entry.tabId)
+                              }}
+                            >
+                              <Rows size={13} />
+                            </IconButton>
+                            {onDetachTab ? (
+                              <IconButton
+                                label={`Open ${entry.label} in new window`}
+                                title={`Open ${entry.label} in new window`}
+                                size="small"
+                                xstyle={styles.addPopoverActionBtn}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  setAddPopoverOpen(false)
+                                  onDetachTab(entry.tabId)
+                                }}
+                              >
+                                <ArrowSquareOut size={13} />
+                              </IconButton>
+                            ) : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </>
+                ) : null}
               </div>
             }
           >

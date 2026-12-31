@@ -118,6 +118,9 @@ describe('ApexNativeMcpBridge', () => {
     })
     await bridge.start()
     const tenant = bridge.registerTenant({ engine: 'antigravity-acp', cwd: '/one', threadFile: 'native://antigravity/first' })
+    expect(await rpc(tenant, 'tools/list')).toMatchObject({ result: { tools: expect.arrayContaining([
+      expect.objectContaining({ name: 'apex_editor_read', description: expect.stringContaining('requires connected VS Code window; max limit 1000') }),
+    ]) } })
     const editorCall = () => rpc(tenant, 'tools/call', { name: 'apex_editor_context' })
     const browserCall = () => rpc(tenant, 'tools/call', { name: 'apex_browser_evaluate', arguments: { code: '1' } })
     const failure = (text: string) => ({ result: { isError: true, content: [{ type: 'text', text }] } })
@@ -155,6 +158,38 @@ describe('ApexNativeMcpBridge', () => {
       context.mockResolvedValueOnce({ isError: true, __mcpContent: [{ type: 'text', text }] })
       expect(await editorCall()).toMatchObject(fallback)
     }
+  })
+
+  it('exposes one-line design export errors and keeps internal details private', async () => {
+    const call = vi.fn()
+    bridge = new ApexNativeMcpBridge({ design: { listWorkspaces, call } })
+    await bridge.start()
+    const tenant = bridge.registerTenant({ engine: 'antigravity-acp', cwd: '/one' })
+    const run = () => rpc(tenant, 'tools/call', { name: 'apex_design_export', arguments: { format: 'png' } })
+    const timeout = 'Design export timed out after 15s'
+    call.mockRejectedValueOnce(new Error(timeout))
+    expect(await run()).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: timeout }] } })
+    call.mockRejectedValueOnce(new Error(timeout + '\nprivate stack'))
+    expect(await run()).toMatchObject({ result: { isError: true, content: [{ text: 'Apex could not complete this tool call.' }] } })
+  })
+
+  it('always returns a readable error for empty or aborted Antigravity waits', async () => {
+    const wait = vi.fn()
+    bridge = new ApexNativeMcpBridge({ orchestrator: {
+      wait, delegate: vi.fn(), cancel: vi.fn(), status: vi.fn(), capabilities: vi.fn(),
+    } })
+    await bridge.start()
+    const tenant = bridge.registerTenant({ engine: 'antigravity-acp', cwd: '/one', threadFile: 'native://antigravity/first' })
+    const run = () => rpc(tenant, 'tools/call', { name: 'apex_task_wait', arguments: { taskId: 'ntask_x' } })
+    for (const value of [undefined, null, '  ', { __mcpContent: [] }, { isError: true, __mcpContent: [{ type: 'text', text: '' }] }]) {
+      wait.mockResolvedValueOnce(value)
+      expect(await run()).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: expect.stringContaining('apex_task_wait') }] } })
+    }
+    wait.mockRejectedValueOnce(new DOMException('', 'AbortError'))
+    const response = await post(tenant, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'apex_task_wait', arguments: { taskId: 'ntask_x' } },
+    }, 'text/event-stream')
+    expect(await response.text()).toContain('Wait interrupted. Retry apex_task_wait')
   })
 
   it('bounds invalid tool and field hints without exposing argument values', async () => {
@@ -244,6 +279,7 @@ describe('ApexNativeMcpBridge', () => {
     const call = (tenant: Tenant, name: string, args = {}) => rpc(tenant, 'tools/call', { name: `apex_${name}`, arguments: args })
     const layout = { inspectorTab: 'design', inspectorOpen: true, sidebarOpen: false, reason: 'Show artboards' }
     const foreground = [
+      ['design_capture', { workspace: 'site' }],
       ['design_open', { workspace: 'site', files: ['site.html'], preset: 'desktop' }], ['design_clear_pins', { ids: ['pin'] }],
       ['design_close', {}], ['desktop_ui_set', layout],
     ] as const
@@ -286,6 +322,7 @@ describe('ApexNativeMcpBridge', () => {
     for (const [name, args] of [
       ['apex_design_status', {}],
       ['apex_design_open', { workspace: 'site' }],
+      ['apex_design_capture', {}],
       ['apex_design_clear_pins', { ids: ['p1'] }],
       ['apex_design_close', {}],
       ['apex_desktop_ui_get', {}],
@@ -472,6 +509,24 @@ describe('NativeSessionStore', () => {
     await reopened.flush()
     expect(new NativeSessionStore(file).list()).toEqual([newer, acp])
     expect(readdirSync(join(dir, 'store'))).toEqual(['sessions.json'])
+  })
+
+  it('strips tool images and oversized inline images without changing live messages', () => {
+    const thumbnail = { type: 'image' as const, partId: 'thumb', mimeType: 'image/jpeg', data: 'a'.repeat(65_536) }
+    const large = { ...thumbnail, partId: 'large', data: thumbnail.data + 'a' }
+    const empty = { ...thumbnail, partId: 'empty', data: '' }
+    const tool = { type: 'toolResult' as const, text: 'Read', images: [thumbnail, empty, large] }
+    const live = [{ id: 'one', role: 'assistant' as const, parts: [thumbnail, large, tool] }]
+    const compact = compactTranscriptForStorage(live)
+    const stripped = { ...large, data: undefined, dataTruncated: true }
+    expect(compact[0].parts[0]).toBe(thumbnail)
+    expect(compact[0].parts[1]).toStrictEqual(stripped)
+    expect(compact[0].parts[2]).toStrictEqual({
+      ...tool, images: [{ ...thumbnail, data: undefined, dataTruncated: true }, empty, stripped],
+    })
+    expect(tool.images[0].data).toHaveLength(65_536)
+    expect(large.data).toHaveLength(65_537)
+    expect(compactTranscriptForStorage(compact)).toBe(compact)
   })
 
   it('compacts only oversized tool payloads, retaining live objects and timing through async storage', async () => {

@@ -54,6 +54,8 @@ export const WidgetsPanel = memo(function WidgetsPanel({
     const handleMessage = (event: MessageEvent<unknown>) => {
       const frameWindow = iframeRef.current?.contentWindow
       if (!frameWindow || event.source !== frameWindow) return
+      // Sandboxed frames without allow-same-origin have an opaque origin.
+      if (event.origin && event.origin !== 'null') return
 
       const now = Date.now()
       const existing = rateTimestampsByKeyRef.current.get(bucketKey) ?? []
@@ -72,7 +74,7 @@ export const WidgetsPanel = memo(function WidgetsPanel({
       const parsed = decodeWidgetPostMessage(event.data)
       if (!parsed) return
 
-      if (parsed.type === 'apex:widget:feedback') {
+      if (parsed.type !== 'apex:widget:save-state') {
         feedbackRef.current?.(parsed.text)
         return
       }

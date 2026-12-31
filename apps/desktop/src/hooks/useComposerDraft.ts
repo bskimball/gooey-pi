@@ -2,6 +2,10 @@ import { useEffect, useRef, type RefObject } from 'react'
 import type { ApexThinkingLevel } from '@/types/api'
 import { clearComposerDraft, readComposerDraft, saveComposerDraft, subscribeComposerDrafts } from '@/lib/composer-draft'
 
+export function isAdoptedDraft(previous: string | undefined, current: string | undefined): boolean {
+  return Boolean(previous?.endsWith(':new') && current !== previous && current?.startsWith(previous.slice(0, -3)))
+}
+
 interface DraftOptions {
   draftKey?: string
   textareaRef: RefObject<HTMLTextAreaElement | null>
@@ -42,7 +46,7 @@ export function useComposerDraft({ draftKey, textareaRef, value, replace, model,
     // A new session acquires its permanent id without remounting the composer.
     const previous = current.current
     current.current = draftKey
-    if (previous && previous !== draftKey && previous.endsWith(':new') && draftKey?.startsWith(previous.slice(0, -3))) {
+    if (previous && isAdoptedDraft(previous, draftKey)) {
       clearComposerDraft(previous, true)
     }
     if (draftKey) saveComposerDraft(draftKey, { text: value, model, effort, fast }, true)

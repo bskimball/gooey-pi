@@ -32,11 +32,12 @@ import {
 import {
   AcpJsonRpcPeer, JsonRpcClosedError, JsonRpcRemoteError, decodeAcpInitializeResult,
   decodeAcpSessionList, decodeAcpNewSessionResult, decodeAcpPermissionRequest, decodeAcpPromptResult,
-  decodeAcpSessionUpdateParams, decodeAcpSetConfigOptionResult, extractAcpOutputText,
+  decodeAcpSessionUpdateParams, decodeAcpSetConfigOptionResult, extractAcpOutput, extractAcpOutputText,
   findAcpConfigOption, flattenAcpConfigValues, sanitizeAcpDisplayText, semverAtLeast,
   type AcpConfigOption, type AcpNewSessionResult, type AcpPermissionOption,
   type AcpPermissionRequest, type AcpPromptResult, type AcpRequestActivity, type AcpSessionUpdate,
 } from './acp-jsonrpc'
+import type { ToolImage } from './tool-result-content'
 import { createAntigravityDaemonActor, type AntigravityCapabilities, type AntigravityDaemonActor } from './antigravityDaemonMachine'
 
 export const ANTIGRAVITY_PROVIDER_ID = 'antigravity'
@@ -89,6 +90,7 @@ export type AntigravityCommand =
 export interface PermissionDialogResponse { optionId?: string; value?: string; cancelled?: boolean }
 export interface TrackedAcpTool {
   output?: string
+  images?: ToolImage[]
   details?: unknown
   toolCallId: string
   toolName: string
@@ -423,15 +425,15 @@ export function translateAcpSessionUpdate(
         || state.daemonToolIds?.has(toolCallId) === true
         || [args, existing?.args, update.rawInput].some((input) => isRecord(input) && input.IsDaemon === true)
       if (isDaemon) state.daemonToolIds?.add(toolCallId)
-      const reportedText =
-        extractAcpOutputText(update.rawOutput) ||
-        extractAcpOutputText(update.content) ||
-        update.error || existing?.output || ''
+      const raw = extractAcpOutput(update.rawOutput)
+      const display = extractAcpOutput(update.content)
+      const images = display.images ?? raw.images ?? existing?.images
+      const reportedText = raw.text || display.text || update.error || existing?.output || ''
       const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled'
       const outputText = (terminal && reportedText && state.resolveSpilledOutput?.(reportedText)) || reportedText
-      const details = update.rawOutput ?? update.content ?? existing?.details
+      const details = raw.details ?? display.details ?? existing?.details
       const payload = {
-        content: outputText ? [{ type: 'text', text: outputText }] : [],
+        content: [...(outputText ? [{ type: 'text', text: outputText }] : []), ...(images ?? [])],
         ...(details !== undefined ? { details } : {}),
       }
       if (terminal) {
@@ -447,6 +449,7 @@ export function translateAcpSessionUpdate(
         args,
         title: update.title ?? existing?.title,
         output: outputText,
+        images,
         details,
         lastActivityAt: Date.now(),
       })
@@ -1378,7 +1381,7 @@ class AcpDaemon {
           toolName: tool.toolName,
           args: tool.args,
           partialResult: {
-            content: [{ type: 'text', text }],
+            content: [{ type: 'text', text }, ...(tool.images ?? [])],
             ...(tool.details !== undefined ? { details: tool.details } : {}),
           },
         })

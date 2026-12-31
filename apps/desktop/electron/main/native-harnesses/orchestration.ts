@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdtemp, readdir, readFile, realpath, rm, rmdir } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, readFile, readlink, realpath, rm, rmdir, stat, symlink, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { ApexEventEnvelope, ApexModelCatalog, NativeRetryRequest, SpecialistRosterEntry, NativeExternalEngineId as Engine, RuntimeInfo } from 'apex-core/types/api'
+import { CHAT_CARD_GUIDANCE } from '../../../assets/extensions/apex-visual-previews'
+import { workspaceKey } from './session-store'
 import { CustomAcpEngineSchema } from './custom-acp-store'
 import { nativeEngineDescriptor, NATIVE_PROVIDER_IDS, nativeEngineForModelKey, nativeEngineForProvider, reconcileNativeEngines } from 'apex-core/native-engines'
 import * as S from 'effect/Schema'
@@ -64,8 +66,9 @@ First call apex_orchestrator_capabilities once/thread. Use live keys only, no su
 ${engine === 'antigravity-acp' ? 'Blocking waits cap at 150s. For multi-minute sub-agents or parallel work, prefer' : 'Parallel:'} wait: false then apex_task_wait(taskId or taskIds). Never poll via sleep or apex_task_status. Cancel: apex_task_cancel.
 Drive tasks to resolution and recover stalled subagents. Verify UI/editor fixes via live browser or dev:inspect. Use Design tab artboards for UI redesign options.${bundledSkillGuidance ? `\n${bundledSkillGuidance}` : ''}
 Servers: apex_mcp_manage (stdio/Streamable HTTP, global unless project-only). ${mcpDiscovery}
-apex_design_list: .apex/designs/<slug>/ offline HTML (<meta name="apex-artboard" content="WxH" data-label="Label">, :root tokens, static first-paint, no external URLs/fetch/storage) + local assets. Read design-tab skill; verify diagnostics + PNG export; note Preview mode (R). apex_design_open, apex_design_status, apex_design_clear_pins, apex_design_export, apex_design_close.
-Inline chat: \`\`\`mermaid, \`\`\`apex-ui (cards), \`\`\`html.
+Read design-tab for .apex/designs/<slug>/ offline HTML, local assets and board drawing. Verify diagnostics and PNG export. Preview (R). Use apex_design_capture for Apex window snapshots. apex_design_list, apex_design_open, apex_design_status, apex_design_clear_pins, apex_design_export, apex_design_close.
+${CHAT_CARD_GUIDANCE}
+Inline chat: ![alt](relative/path.png) for workspace images/videos (.mp4, .webm). Adjacent media form a carousel. \`\`\`html (interactive, draft via parent.postMessage({ type: 'apex:feedback', text }, '*')), \`\`\`apex-preview JSON {title,url} (verified live loopback dev server).
 ${nativeComputerUse ? '' : 'Browser/Preview: apex_browser_*. '}VS Code: apex_editor_*. apex_terminal_read. apex_desktop_ui_get, apex_desktop_ui_set.`
 }
 
@@ -145,7 +148,12 @@ async function worktreeRepo(path: string) {
   return dirname(common)
 }
 
-export async function pruneOrphanedWorktrees(options: { maxAgeMs?: number; activePaths?: ReadonlySet<string>; isActive?: (path: string) => boolean } = {}) {
+export async function pruneOrphanedWorktrees(options: {
+  maxAgeMs?: number
+  activePaths?: ReadonlySet<string>
+  isActive?: (path: string) => boolean
+  onClaim?: (path: string) => void
+} = {}) {
   const removed: string[] = []
   let skipped = 0
   const age = options.maxAgeMs ?? 24 * 60 * 60 * 1000
@@ -157,24 +165,31 @@ export async function pruneOrphanedWorktrees(options: { maxAgeMs?: number; activ
     if (!treeName.test(name)) continue
     const path = join(root, name)
     try {
-      const eligible = async () => {
-        const stat = await lstat(path)
-        if (!stat.isDirectory() || stat.mtimeMs > cutoff || options.activePaths?.has(path) || options.isActive?.(path)) return false
-        await validateTree(path)
-        return true
-      }
-      if (!await eligible()) { skipped++; continue }
+      const initial = await lstat(path)
+      const active = () => options.activePaths?.has(path) || options.isActive?.(path)
+      if (!initial.isDirectory() || initial.mtimeMs > cutoff || active()) { skipped++; continue }
+      await validateTree(path)
       const repo = await worktreeRepo(path).catch(() => undefined)
+      // Unlinking dependencies and partial Git cleanup can both change mtime.
+      // Check age before claiming the tree, then verify identity before fallback.
+      const current = await lstat(path)
+      if (!current.isDirectory() || current.ino !== initial.ino || current.mtimeMs > cutoff || active()) { skipped++; continue }
+      options.onClaim?.(path)
       if (repo) {
+        await detachDependencies(path)
         try {
           await git(repo, ['worktree', 'remove', '--force', path])
-          removed.push(path)
-          continue
+          if (!await lstatIfPresent(path)) {
+            removed.push(path)
+            continue
+          }
         } catch {
-          // Git may have only partially removed the tree. Recheck before recursive deletion.
+          // Git may have only partially removed the tree.
         }
       }
-      if (!await eligible()) { skipped++; continue }
+      await validateTree(path)
+      if ((await lstat(path)).ino !== initial.ino || active()) { skipped++; continue }
+      await detachDependencies(path)
       await rm(path, { recursive: true, force: true })
       removed.push(path)
       if (repo) await git(repo, ['worktree', 'prune']).catch(() => undefined)
@@ -185,12 +200,42 @@ export async function pruneOrphanedWorktrees(options: { maxAgeMs?: number; activ
   return { removed, skipped }
 }
 
+async function linkDependencies(cwd: string, path: string) {
+  const target = resolve(cwd, 'node_modules')
+  if ((await stat(target)).isDirectory()) {
+    // symlink fails atomically if the checkout already supplies node_modules.
+    await symlink(target, join(path, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
+  }
+}
+
+async function lstatIfPresent(path: string) {
+  try { return await lstat(path) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return undefined
+  }
+}
+
+async function detachDependencies(path: string, cwd?: string) {
+  const link = join(path, 'node_modules')
+  if (!(await lstatIfPresent(link))?.isSymbolicLink()) return false
+  // Normal cleanup preserves replacement links. Orphan pruning detaches any link.
+  if (cwd && workspaceKey(resolve(path, await readlink(link))) !== workspaceKey(resolve(cwd, 'node_modules'))) return false
+  try {
+    await unlink(link)
+  } catch (error) {
+    if (process.platform !== 'win32' || !(await lstat(link)).isSymbolicLink()) throw error
+    await rmdir(link)
+  }
+  return true
+}
+
 async function createWorktree(cwd: string, id: string) {
   const path = await mkdtemp(join(await realpath(tmpdir()), `apex-native-wt-${id}-`))
   try {
     await validateTree(path)
     await git(cwd, ['worktree', 'add', '--detach', path, 'HEAD'])
     await validateTree(path)
+    await linkDependencies(cwd, path).catch(() => undefined)
     return path
   } catch {
     await rmdir(path).catch(() => undefined)
@@ -203,10 +248,15 @@ async function removeWorktree(cwd: string, path: string) {
   await validateTree(path)
   const head = (cwd: string) => git(cwd, ['rev-parse', 'HEAD']).then(({ stdout }) => stdout)
   if (await head(cwd) !== await head(path)) return false
-  if ((await git(path, ['status', '--porcelain', '--ignored', '--untracked-files=normal'])).stdout) return false
-  await validateTree(path)
-  await git(cwd, ['worktree', 'remove', path])
-  return true
+  const detached = await detachDependencies(path, cwd)
+  try {
+    if ((await git(path, ['status', '--porcelain', '--ignored', '--untracked-files=normal'])).stdout) return false
+    await validateTree(path)
+    await git(cwd, ['worktree', 'remove', path])
+    return true
+  } finally {
+    if (detached) await validateTree(path).then(() => linkDependencies(cwd, path)).catch(() => undefined)
+  }
 }
 
 const lifecycle = createMachine({
@@ -319,13 +369,31 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
   private disposed = false
   private readonly tasks = new Map<string, ChildTask>()
   private readonly trees = new Map<string, string>()
+  // A run (through stopChild and cleanup) and each concurrent message hold separate entries.
+  private readonly busy = new Set<{ task: ChildTask }>()
+  private readonly pruning = new Set<string>()
 
   constructor(private readonly deps: Dependencies) {}
 
   capabilities() { return this.deps.getCapabilities() }
 
-  pruneOrphanedWorktrees(maxAgeMs?: number) {
-    return pruneOrphanedWorktrees({ maxAgeMs, isActive: (path) => this.trees.has(path) })
+  async pruneOrphanedWorktrees(maxAgeMs?: number) {
+    const claimed = new Set<string>()
+    try {
+      const result = await pruneOrphanedWorktrees({
+        maxAgeMs,
+        isActive: path => (this.pruning.has(path) && !claimed.has(path)) ||
+          [...this.busy].some(({ task }) => workspaceKey(task.cwd) === workspaceKey(path)),
+        onClaim: path => {
+          this.pruning.add(path)
+          claimed.add(path)
+        },
+      })
+      for (const path of result.removed) this.trees.delete(path)
+      return result
+    } finally {
+      for (const path of claimed) this.pruning.delete(path)
+    }
   }
 
   private lookup(id: string, parent?: Parent) {
@@ -449,6 +517,8 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     const { parent } = task
     this.completed.delete(task.taskId)
     this.tasks.set(task.taskId, task)
+    const operation = { task }
+    this.busy.add(operation)
     task.startup = this.launch(task, followUp)
     task.stopping = task.done.then(async () => {
       if (task.parentThreadFile) this.deps.onTaskChange?.(task.parentThreadFile)
@@ -461,11 +531,13 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       await task.startup?.catch(() => undefined)
       if (task.childRuntimeId) await this.deps.stopChild(task.childRuntimeId)
       const unused = !task.childRuntimeId && !task.childThreadFile
-      if ((unused || task.actor.getSnapshot().matches('cancelled')) && task.cwd !== parent.cwd && this.trees.has(task.cwd)) {
+      const state = task.actor.getSnapshot()
+      if ((unused || state.matches('cancelled') || state.matches('completed')) && task.cwd !== parent.cwd && this.trees.has(task.cwd)) {
         const removed = await (this.deps.removeWorktree ?? removeWorktree)(parent.cwd, task.cwd).catch(() => false)
         if (removed !== false) this.trees.delete(task.cwd)
       }
     }).catch(() => process.emitWarning('Could not stop a native child runtime.'))
+      .finally(() => this.busy.delete(operation))
     try {
       await Promise.race([task.startup, task.done])
     } catch (error) {
@@ -561,6 +633,9 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     const task = this.tasks.get(taskId)
     if (!task || this.disposed || (scope?.parentThreadFile !== undefined && scope.parentThreadFile !== task.parentThreadFile) ||
       (scope?.childThreadFile !== undefined && scope.childThreadFile !== task.childThreadFile)) return { ok: false, status: 'not_found', error: 'Unknown delegated task.' }
+    if (this.pruning.has(task.cwd)) return { ok: false, status: 'failed', error: 'Isolated worktree is being removed.' }
+    const operation = { task }
+    this.busy.add(operation)
     try {
       if (task.running) {
         await task.startup
@@ -593,6 +668,8 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
       return { ok: true, status: 'sent' }
     } catch (error) {
       return { ok: false, status: 'failed', error: error instanceof Error ? error.message : 'Could not message child.' }
+    } finally {
+      this.busy.delete(operation)
     }
   }
 
@@ -604,8 +681,12 @@ export class NativeDelegationRegistry implements NativeMcpOrchestrator {
     if (tasks.every((task) => task.running)) {
       await boundedWait(tasks.map((task) => task.done), seconds, signal)
     }
-    return { settled: tasks.filter((task) => !task.running).map((task) => task.snapshot()),
-      stillRunning: tasks.filter((task) => task.running).map((task) => task.taskId) }
+    const stillRunning = tasks.filter((task) => task.running).map((task) => task.taskId)
+    return {
+      settled: tasks.filter((task) => !task.running).map((task) => task.snapshot()),
+      stillRunning,
+      ...(stillRunning.length ? { hint: 'Call apex_task_wait again with taskIds set to stillRunning. Do not restart these tasks.' } : {}),
+    }
   }
 
   async cancel(taskId: string, parent?: Parent) {

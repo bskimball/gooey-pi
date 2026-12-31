@@ -6,7 +6,7 @@ import type { HarnessId, WorkspaceView } from '@/types/api'
 import { useHandoffAttentionCount } from './handoffs/HandoffHub'
 import { useI18n } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
-import { Chats, Folders, Pulse, CalendarDots, Package, Gauge, Gear } from './icons'
+import { Chats, Folders, Pulse, CalendarDots, Package, Gauge, Gear, SidebarLeft } from './icons'
 import { WarmTooltip, WarmTooltipGroup } from './react-bits/WarmTooltip'
 import { IconButton, PiMark } from './ui'
 
@@ -19,9 +19,12 @@ interface AppRailProps {
   activityAlertUrgent?: boolean
   onNavigate(view: WorkspaceView): void
   platform?: NodeJS.Platform
+  sidebarOpen?: boolean
+  onToggleSidebar?(): void
+  liveHarnessSlot?: ReactNode
 }
 
-export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, onNavigate, platform = 'darwin' }: AppRailProps) {
+export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, onNavigate, platform = 'darwin', sidebarOpen = false, onToggleSidebar, liveHarnessSlot }: AppRailProps) {
   const { t } = useI18n()
   const handoffAttentionCount = useHandoffAttentionCount()
   const totalActivityCount = activityAlertCount + handoffAttentionCount
@@ -83,6 +86,20 @@ export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activ
           {destination('quota', t('nav.quota'), <Gauge size={20} />)}
         </div>
         <div className={`app-rail__bottom no-drag ${stylex.props(baseStyles.noDrag, railStyles.group, railStyles.bottom).className ?? ''}`}>
+          {liveHarnessSlot}
+          {onToggleSidebar ? (
+            <WarmTooltip content={`${sidebarOpen ? 'Hide' : 'Show'} sidebar (${shortcutLabel(platform, ['Primary', 'B'])})`} placement="right">
+              <IconButton
+                label={`${sidebarOpen ? 'Hide' : 'Show'} sidebar (${shortcutLabel(platform, ['Primary', 'B'])})`}
+                aria-pressed={sidebarOpen}
+                xstyle={[railStyles.button, sidebarOpen && railStyles.current]}
+                className={sidebarOpen ? 'is-active' : ''}
+                onClick={onToggleSidebar}
+              >
+                <SidebarLeft size={18} />
+              </IconButton>
+            </WarmTooltip>
+          ) : null}
           {destination('settings', `${t('nav.settings')} (${shortcutLabel(platform, ['Primary', ','])})`, <Gear size={18} />)}
         </div>
       </nav>

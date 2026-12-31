@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AppRail } from '../../apps/desktop/src/components/AppRail'
 import { LiveHarnessChip } from '../../apps/desktop/src/components/LiveHarnessChip'
 import {
   initialLiveHarnessChipState,
@@ -400,6 +401,340 @@ describe('LiveHarnessChip', () => {
       revealItem!.click()
     })
     expect(onRevealPath).toHaveBeenCalledWith('/tmp/apex-supervisor.log')
+  })
+})
+
+describe('LiveHarnessChip (variant="rail")', () => {
+  it('renders nothing when disabled and not a preview clone', async () => {
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({ enabled: false, supervised: false, isPreviewClone: false })}
+        />,
+      ),
+    )
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('renders a quiet preview clone indicator with tooltip text when isPreviewClone is true and enabled is false', async () => {
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({ enabled: false, supervised: false, isPreviewClone: true })}
+        />,
+      ),
+    )
+    expect(container.querySelector('button')).toBeNull()
+    const indicator = container.querySelector<HTMLElement>('[role="img"]')
+    expect(indicator).not.toBeNull()
+    expect(indicator?.getAttribute('aria-label')).toBe('Preview clone · Isolated profile')
+    expect(indicator?.getAttribute('title')).toBe('Preview clone · Isolated profile')
+  })
+
+  it('renders a clean supervised rail button with live status tooltip and opens the action menu', async () => {
+    const onCheckChanges = vi.fn().mockResolvedValue(undefined)
+    const onRevealPath = vi.fn().mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'clean',
+            supervised: true,
+            gitHead: '33f45cfe1234',
+            logPath: '/tmp/apex-supervisor.log',
+          })}
+          onCheckChanges={onCheckChanges}
+          onRevealPath={onRevealPath}
+        />,
+      ),
+    )
+
+    const trigger = findButton((item) => item.getAttribute('aria-label') === 'Live harness · 33f45cf · Up to date')
+    expect(trigger).toBeDefined()
+    expect(trigger?.getAttribute('title')).toBe('Live harness · 33f45cf · Up to date')
+
+    await act(async () => {
+      trigger!.click()
+    })
+
+    expect(document.body.textContent).toContain('Live harness')
+    expect(document.body.textContent).toContain('33f45cf')
+    expect(document.body.textContent).toContain('Up to date · apex-desktop')
+
+    const checkItem = findMenuItem('Check for changes')
+    const revealItem = findMenuItem('Reveal supervisor log')
+    expect(checkItem).toBeDefined()
+    expect(revealItem).toBeDefined()
+
+    await act(async () => {
+      checkItem!.click()
+    })
+    expect(onCheckChanges).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      revealItem!.click()
+    })
+    expect(onRevealPath).toHaveBeenCalledWith('/tmp/apex-supervisor.log')
+  })
+
+  it('renders local checkout tooltip when clean and unsupervised', async () => {
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'clean',
+            supervised: false,
+            gitHead: undefined,
+          })}
+        />,
+      ),
+    )
+
+    const trigger = findButton((item) => item.getAttribute('aria-label') === 'Local checkout · Up to date')
+    expect(trigger).toBeDefined()
+  })
+
+  it('shows count badge and triggers Reload UI from the rail menu when UI changes are pending', async () => {
+    const onApplyUi = vi.fn().mockResolvedValue({ ok: true, action: 'reloaded-ui', message: 'UI reloaded' })
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'ui',
+            changedFiles: ['apps/desktop/src/App.tsx', 'apps/desktop/src/components/AppRail.tsx'],
+          })}
+          onApplyUi={onApplyUi}
+        />,
+      ),
+    )
+
+    const trigger = findButton((item) => item.getAttribute('aria-label') === 'Live harness · 2 UI changes ready')
+    expect(trigger).toBeDefined()
+    expect(trigger?.textContent).toContain('2')
+
+    await act(async () => {
+      trigger!.click()
+    })
+
+    expect(document.body.textContent).toContain('2 changed files (renderer UI)')
+    const reloadUiItem = findMenuItem('Reload UI')
+    expect(reloadUiItem).toBeDefined()
+
+    await act(async () => {
+      reloadUiItem!.click()
+    })
+    expect(onApplyUi).toHaveBeenCalledTimes(1)
+  })
+
+  it('triggers Reload skills & extensions from the rail menu when asset changes are pending', async () => {
+    const onReloadSkills = vi.fn().mockResolvedValue({ ok: true, message: 'Reloaded skills' })
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'assets',
+            changedFiles: ['apps/desktop/assets/skills/ship-apex/SKILL.md'],
+          })}
+          onReloadSkills={onReloadSkills}
+        />,
+      ),
+    )
+
+    const trigger = findButton((item) => item.getAttribute('aria-label') === 'Live harness · 1 skill change ready')
+    expect(trigger).toBeDefined()
+    expect(trigger?.textContent).toContain('1')
+
+    await act(async () => {
+      trigger!.click()
+    })
+
+    const reloadSkillsItem = findMenuItem('Reload skills & extensions')
+    expect(reloadSkillsItem).toBeDefined()
+    await act(async () => {
+      reloadSkillsItem!.click()
+    })
+    expect(onReloadSkills).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles pending main-process changes in supervised and unsupervised rail states', async () => {
+    const onRebuildAndRestart = vi.fn().mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'main',
+            supervised: true,
+            changedFiles: ['apps/desktop/electron/main/index.ts'],
+          })}
+          onRebuildAndRestart={onRebuildAndRestart}
+        />,
+      ),
+    )
+
+    const supervisedTrigger = findButton(
+      (item) => item.getAttribute('aria-label') === 'Live harness · 1 main-process change · Restart ready',
+    )
+    expect(supervisedTrigger).toBeDefined()
+
+    await act(async () => {
+      supervisedTrigger!.click()
+    })
+
+    const rebuildItem = findMenuItem('Rebuild & Restart')
+    expect(rebuildItem).toBeDefined()
+    await act(async () => {
+      rebuildItem!.click()
+    })
+    expect(onRebuildAndRestart).toHaveBeenCalledTimes(1)
+
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'main',
+            supervised: false,
+            changedFiles: ['apps/desktop/electron/main/index.ts', 'apps/desktop/electron/main/ipc.ts'],
+          })}
+          onRebuildAndRestart={onRebuildAndRestart}
+        />,
+      ),
+    )
+
+    const unsupervisedTrigger = findButton(
+      (item) => item.getAttribute('aria-label') === 'Local checkout · 2 main-process changes · Restart needed',
+    )
+    expect(unsupervisedTrigger).toBeDefined()
+
+    await act(async () => {
+      unsupervisedTrigger!.click()
+    })
+    const disabledRebuild = findMenuItem('Rebuild & Restart (supervisor required)')
+    expect(disabledRebuild?.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('surfaces rollback warning in rail mode and allows viewing details and dismissing it', async () => {
+    const onDismissRollback = vi.fn().mockResolvedValue(undefined)
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'clean',
+            rollbackNotice: {
+              rolledBack: true,
+              reason: 'build-failed',
+              at: '2026-12-30T21:10:00Z',
+              exitCode: 2,
+              detail: 'TypeScript error TS2304',
+            },
+          })}
+          onDismissRollback={onDismissRollback}
+        />,
+      ),
+    )
+
+    const trigger = findButton((item) => item.getAttribute('aria-label') === 'Live harness · a1b2c3d · Rolled back')
+    expect(trigger).toBeDefined()
+
+    await act(async () => {
+      trigger!.click()
+    })
+
+    expect(document.body.textContent).toContain('Build failed (exit 2)')
+    const detailsButton = findButton((item) => item.textContent?.trim() === 'View details', document.body)
+    expect(detailsButton).toBeDefined()
+
+    await act(async () => {
+      detailsButton!.click()
+    })
+    expect(document.body.textContent).toContain('TypeScript error TS2304')
+
+    const dismissButton = findButton(
+      (item) => item.textContent?.trim() === 'Dismiss rollback notice',
+      document.body,
+    )
+    expect(dismissButton).toBeDefined()
+
+    await act(async () => {
+      dismissButton!.click()
+    })
+    expect(onDismissRollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks the rail button aria-busy while applying changes and reflects error state', async () => {
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'ui',
+            phase: 'applyingUi',
+            changedFiles: ['apps/desktop/src/App.tsx'],
+          })}
+        />,
+      ),
+    )
+
+    const busyTrigger = findButton((item) => item.getAttribute('aria-label') === 'Live harness · Reloading UI…')
+    expect(busyTrigger).toBeDefined()
+    expect(busyTrigger?.getAttribute('aria-busy')).toBe('true')
+    expect(busyTrigger?.textContent).not.toContain('1')
+
+    await act(async () =>
+      root.render(
+        <LiveHarnessChip
+          variant="rail"
+          status={makeStatus({
+            changeKind: 'clean',
+            phase: 'error',
+            lastError: 'Build timed out',
+          })}
+        />,
+      ),
+    )
+
+    const errorTrigger = findButton((item) => item.getAttribute('aria-label') === 'Live harness · a1b2c3d · Error')
+    expect(errorTrigger).toBeDefined()
+    await act(async () => {
+      errorTrigger!.click()
+    })
+    expect(document.body.textContent).toContain('Build timed out')
+  })
+
+  it('renders inside AppRail bottom group directly above the Settings gear button', async () => {
+    await act(async () =>
+      root.render(
+        <AppRail
+          view="session"
+          platform="win32"
+          onNavigate={vi.fn()}
+          liveHarnessSlot={
+            <LiveHarnessChip
+              variant="rail"
+              status={makeStatus({
+                changeKind: 'ui',
+                changedFiles: ['apps/desktop/src/components/AppRail.tsx'],
+              })}
+            />
+          }
+        />,
+      ),
+    )
+
+    const bottomGroup = container.querySelector('.app-rail__bottom')
+    expect(bottomGroup).not.toBeNull()
+    const bottomButtons = Array.from(bottomGroup!.querySelectorAll<HTMLButtonElement>('button'))
+    expect(bottomButtons).toHaveLength(2)
+    expect(bottomButtons[0]?.getAttribute('aria-label')).toBe('Live harness · 1 UI change ready')
+    expect(bottomButtons[1]?.getAttribute('aria-label')).toContain('Settings')
   })
 })
 

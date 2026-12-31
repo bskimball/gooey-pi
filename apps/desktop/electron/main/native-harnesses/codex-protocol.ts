@@ -1,4 +1,5 @@
 import * as S from 'effect/Schema'
+import { toolResultContent, withoutToolImages } from './tool-result-content'
 import { APEX_THINKING_LEVELS, type ApexEventEnvelope, type ApexModelCatalog, type ApexModelDescriptor, type ApexThinkingLevel } from 'apex-core/types/api'
 
 const id = S.NonEmptyString
@@ -153,7 +154,20 @@ function result(text: string) {
   return { content: [{ type: 'text', text }] }
 }
 
-const mcpContent = S.decodeUnknownOption(S.Struct({ content: S.Array(S.Struct({ text: S.optional(S.String) })), isError: S.optional(S.Boolean) }))
+const contentEnvelope = S.decodeUnknownOption(S.Struct({
+  content: S.optional(S.Array(S.Unknown)),
+  contentItems: S.optional(S.Array(S.Unknown)),
+  isError: S.optional(S.Unknown),
+}))
+const isDynamicText = S.is(S.Struct({ type: S.Literal('inputText'), text: S.String }))
+const isDynamicImage = S.is(S.Struct({ type: S.Literal('inputImage'), imageUrl: S.String }))
+
+function codexBlock(block: unknown) {
+  if (isDynamicText(block)) return { type: 'text', text: block.text }
+  if (!isDynamicImage(block)) return block
+  const match = /^data:([^;,]+);base64,/i.exec(block.imageUrl)
+  return match ? { type: 'image', mimeType: match[1], data: block.imageUrl.slice(match[0].length) } : undefined
+}
 
 function toolEvent(item: typeof tool.Type, started: boolean, previous: string) {
   let toolName: string = item.type
@@ -175,20 +189,23 @@ function toolEvent(item: typeof tool.Type, started: boolean, previous: string) {
     case 'collabAgentToolCall':
       toolName = item.server ? `${item.server}/${item.tool}` : item.tool
       args = item.arguments ?? { prompt: item.prompt }
-      text = item.error?.message ?? JSON.stringify(item.result ?? item.contentItems ?? item.agentsStates) ?? text
-      if (item.type === 'mcpToolCall' && !item.error) {
-        const decoded = mcpContent(item.result)
-        if (decoded._tag === 'Some') {
-          text = decoded.value.content.map(block => block.text).filter(Boolean).join('\n') || text
-          isError ||= decoded.value.isError === true
-        }
-      }
+      isError ||= !!item.error || item.success === false
       if (item.type === 'collabAgentToolCall') {
         const metadata = { receiverThreadIds: item.receiverThreadIds, model: item.model, reasoningEffort: item.reasoningEffort }
         args = { prompt: item.prompt, ...metadata }
-        text = JSON.stringify({ ...metadata, agentsStates: item.agentsStates, error: item.error?.message })
+        text = JSON.stringify({ ...metadata, agentsStates: withoutToolImages(item.agentsStates), error: item.error?.message })
+      } else if (!started) {
+        const output = item.result ?? item.contentItems ?? item.agentsStates
+        const decoded = contentEnvelope(output)
+        const envelope = decoded._tag === 'Some' ? decoded.value : undefined
+        const blocks = Array.isArray(output) ? output : envelope?.content ?? envelope?.contentItems
+        if (blocks && !item.error) {
+          isError ||= envelope?.isError === true
+          const content = toolResultContent(blocks.map(codexBlock))
+          return { type: 'tool_execution_end', toolCallId: item.id, toolName, isError, result: { content } }
+        }
+        text = item.error?.message ?? JSON.stringify(withoutToolImages(output)) ?? text
       }
-      isError ||= !!item.error || item.success === false
       break
     default:
       args = { query: item.query, path: item.path, prompt: item.revisedPrompt }

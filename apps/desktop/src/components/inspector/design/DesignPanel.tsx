@@ -125,7 +125,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   const mutateActiveHtml = useCallback(
     (file: string, mutator: (html: string) => string) => {
       const bundle = bundles[file]
-      if (!bundle) return
+      if (!bundle || bundle.snapshotFile) return
       const next = mutator(bundle.html)
       if (next !== bundle.html) void applyHtmlEdit(file, next, true)
     },
@@ -217,8 +217,8 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
       html: sel.html,
       styles: sel.styles,
       note: note.trim(),
-      x: Math.round(sel.rect ? sel.rect.x + sel.rect.width : 20),
-      y: Math.round(sel.rect ? sel.rect.y : 20),
+      x: Math.round(sel.rect ? sel.rect.x + sel.rect.width / 2 : 20),
+      y: Math.round(sel.rect ? sel.rect.y + sel.rect.height / 2 : 20),
       rect: sel.rect,
     })
     send({ type: 'OPEN', tab: 'pins' })
@@ -355,6 +355,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
       {design.activeWorkspace ? (
         <div {...stylex.props(designStyles.workspaceBody)}>
           <DesignCanvas
+            key={design.activeWorkspace.path}
             ref={canvasRef}
             workspace={design.activeWorkspace}
             activeFile={design.activeFile}
@@ -378,8 +379,9 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             onCommitText={(file, nodeId, text) => mutateActiveHtml(file, (h) => patchNodeText(h, nodeId, text))}
             onCommitResize={(file, nodeId, width, height) => mutateActiveHtml(file, (h) => patchNodeStyles(h, nodeId, { width, height }))}
             onAddPin={(pin) => {
-              design.addPin(pin)
-              send({ type: 'OPEN', tab: 'pins' })
+              const added = design.addPin(pin)
+              if (added) send({ type: 'OPEN', tab: 'pins' })
+              return added
             }}
             onClickPin={handleClickPin}
             onRequestSend={design.requestSend}
@@ -402,6 +404,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
               send={send}
               activeFile={design.activeFile}
               html={activeBundle?.html}
+              snapshot={Boolean(activeBundle?.snapshotFile)}
               selection={selection}
               pins={design.pins}
               onLiveText={onLiveText}
@@ -451,7 +454,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
             </div>
           }
         >
-          Create a workspace or import HTML and images to start designing.
+          Draw on a whiteboard, or annotate HTML and images with pins for your agent.
         </EmptyState>
       )}
     </div>

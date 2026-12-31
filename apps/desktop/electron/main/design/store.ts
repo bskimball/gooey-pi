@@ -684,6 +684,25 @@ export class DesignStoreService {
     return true
   }
 
+  saveAppCapture(cwd: string | undefined, slug: string, bytes: Buffer, html: (png: string) => string) {
+    if (bytes.length > MAX_IMPORT_FILE_BYTES) throw new Error('Apex snapshot exceeds 25 MB.')
+    const stem = 'apex-snapshot-' + randomUUID()
+    const png = stem + '.png'
+    const file = stem + '.html'
+    const content = html(png)
+    if (Buffer.byteLength(content) > MAX_HTML_BYTES) throw new Error('Too many elements in the Apex window.')
+    const workspace = this.readWorkspace(cwd, slug) ?? this.createWorkspace(cwd, { slug, name: slug, blank: false })
+    const target = join(workspace.path, png)
+    safeWriteBytes(workspace.path, target, bytes)
+    try {
+      return this.addFrame(cwd, slug, { file, html: content + `<!-- apex-snapshot ${png} ${revisionOf(content)} -->` })
+    } catch (error) {
+      rmSync(join(workspace.path, file), { force: true })
+      rmSync(target, { force: true })
+      throw error
+    }
+  }
+
   addFrame(
     cwd: string | undefined,
     slug: string,
@@ -999,7 +1018,9 @@ export class DesignStoreService {
       }
     }
 
-    return { file: clean, html, assets, mtimeMs, revision }
+    const marker = /<!-- apex-snapshot (apex-snapshot-[a-f0-9-]{36}\.png) ([a-f0-9]{64}) -->$/.exec(html)
+    const snapshotFile = marker && assets[marker[1]] && revisionOf(html.slice(0, marker.index)) === marker[2] ? marker[1] : undefined
+    return { file: clean, html, assets, mtimeMs, revision, ...(snapshotFile && { snapshotFile }) }
   }
 
   readImageAsset(cwd: string | undefined, slug: string, file: string): DesignAssetPayload {

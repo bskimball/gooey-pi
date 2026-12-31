@@ -13,6 +13,7 @@ import { withLoopbackNoProxy } from './child-environment'
 import { windowsComputerUseOverrides } from './codex-windows-computer-use'
 import { createCodexDaemon } from './codexDaemonMachine'
 import { startPromptPrediction } from './prompt-prediction'
+import { decodeToolResult, transcriptToolContent } from './tool-result-content'
 import type { NativeComputerUse } from '../mcp-hub/service'
 import {
   codexFailure,
@@ -187,7 +188,6 @@ const isText = S.is(S.Struct({ type: S.Literal('text'), text: S.String }))
 const isAgent = S.is(S.Struct({ type: S.Literal('agentMessage'), text: S.String }))
 const isReasoning = S.is(S.Struct({ type: S.Literal('reasoning'), summary: S.optional(S.Array(S.String)), content: S.optional(S.Array(S.String)) }))
 const isIdentified = S.is(S.Struct({ id: S.NonEmptyString }))
-const decodeToolResult = S.decodeUnknownSync(S.Struct({ content: S.Array(S.Struct({ text: S.String })) }))
 
 function historyMessage(threadId: string, item: unknown, index: number): TranscriptMessage[] {
   const id = isIdentified(item) ? item.id : `${threadId}:${index}`
@@ -208,7 +208,7 @@ function historyMessage(threadId: string, item: unknown, index: number): Transcr
   const name = start.toolName
   return [
     { id, role: 'assistant', parts: [{ type: 'toolCall', id, name, args: start.args }] },
-    { id: `${id}:result`, role: 'tool', parts: [{ type: 'toolResult', toolCallId: id, name, text: result.content.map((part) => part.text).join('\n'), isError: end.isError === true }] },
+    { id: `${id}:result`, role: 'tool', parts: [{ type: 'toolResult', toolCallId: id, name, ...transcriptToolContent(result.content), isError: end.isError === true }] },
   ]
 }
 

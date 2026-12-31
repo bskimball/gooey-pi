@@ -1,6 +1,8 @@
 import type { Readable, Writable } from 'node:stream'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { isRecord } from 'apex-core/validation'
+import { toolResultContent, withoutToolImages } from './tool-result-content'
 
 /** Maximum newline-delimited JSON-RPC frame size (16 MiB). */
 export const MAX_ACP_FRAME_BYTES = 16 * 1024 * 1024
@@ -41,6 +43,7 @@ export type AcpUsage = Schema.Schema.Type<typeof AcpUsageSchema>
 
 export const AcpContentBlockSchema = Schema.Struct({
   type: Schema.String,
+  content: Schema.optional(Schema.Unknown),
   text: Schema.optional(Schema.String),
   mimeType: Schema.optional(Schema.String),
   data: Schema.optional(Schema.String),
@@ -233,34 +236,43 @@ export function flattenAcpConfigValues(config: AcpConfigOption | undefined): Acp
     .filter((entry) => entry.value.length > 0)
 }
 
+export function extractAcpOutput(output: unknown) {
+  const blocks: unknown[] = []
+  const text = readAcpOutput(output, blocks)
+  const details = withoutToolImages(output)
+  if (!blocks.length) return { text, details }
+  const images = toolResultContent(blocks).filter(block => block.type === 'image')
+  return { text, details, images }
+}
+
 export function extractAcpOutputText(rawOutput: unknown): string {
+  return readAcpOutput(rawOutput, [])
+}
+
+function readAcpOutput(rawOutput: unknown, images: unknown[]): string {
   if (typeof rawOutput === 'string') return rawOutput
   if (Array.isArray(rawOutput)) {
-    const texts = rawOutput.flatMap((block) => {
-      if (!block || typeof block !== 'object') return []
-      const rec = block as Record<string, unknown>
-      if (rec.type === 'text' && typeof rec.text === 'string') return [rec.text]
-      if (rec.type === 'content' && rec.content !== undefined) {
-        const inner = extractAcpOutputText(rec.content)
-        return inner ? [inner] : []
-      }
-      if (typeof rec.text === 'string') return [rec.text]
-      return []
-    })
-    if (texts.length > 0) return texts.join('\n')
-    return ''
+    return rawOutput.map((block) => {
+      if (!isRecord(block)) return ''
+      if (block.type === 'image' || block.content !== undefined) return readAcpOutput(block, images)
+      return typeof block.text === 'string' ? block.text : ''
+    }).filter(Boolean).join('\n')
   }
-  if (rawOutput && typeof rawOutput === 'object') {
-    const rec = rawOutput as Record<string, unknown>
-    if (typeof rec.text === 'string') return rec.text
-    if (rec.content !== undefined) {
-      const inner = extractAcpOutputText(rec.content)
-      if (inner) return inner
+  if (isRecord(rawOutput)) {
+    const rec = rawOutput
+    if (rec.type === 'image') {
+      images.push(rec)
+      return ''
     }
+    const before = images.length
+    const inner = rec.content !== undefined ? readAcpOutput(rec.content, images) : ''
+    if (typeof rec.text === 'string') return rec.text
+    if (inner) return inner
     if (typeof rec.error === 'string') return rec.error
     if (typeof rec.message === 'string') return rec.message
+    if (images.length !== before || rec.type === 'content') return ''
     try {
-      return JSON.stringify(rawOutput)
+      return JSON.stringify(withoutToolImages(rawOutput)) ?? ''
     } catch {
       return String(rawOutput)
     }

@@ -375,8 +375,8 @@ export function extractArtboardMeta(html: string): DesignArtboardMeta {
     const label = node.attrs.find((a) => a.name === 'data-label' || a.name === 'title')?.value.trim() || undefined
     if (m) {
       return {
-        width: Math.min(4096, Math.max(200, Number(m[1]))),
-        height: Math.min(4096, Math.max(200, Number(m[2]))),
+        width: Math.min(8192, Math.max(120, Number(m[1]))),
+        height: Math.min(8192, Math.max(120, Number(m[2]))),
         ...(label ? { label } : {}),
       }
     }

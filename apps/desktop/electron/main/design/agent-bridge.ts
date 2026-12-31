@@ -1,3 +1,5 @@
+import { BrowserWindow, dialog, type WebContents } from 'electron'
+import { captureApp } from './app-capture'
 import * as S from 'effect/Schema'
 import { CapabilityBridge, type CapabilityClaim, type CapabilityScope } from 'apex-core/lib/capability-bridge'
 import {
@@ -29,7 +31,7 @@ interface ClaimBinding {
   sessionFile?: string
 }
 
-const VALID_ACTIONS = new Set(['list', 'open', 'status', 'export', 'draw', 'clear_pins', 'close'])
+const VALID_ACTIONS = new Set(['list', 'open', 'status', 'export', 'capture', 'draw', 'clear_pins', 'close'])
 
 export class DesignBridge extends CapabilityBridge {
   protected readonly rateLimit = 120
@@ -72,7 +74,10 @@ export class DesignBridge extends CapabilityBridge {
     this.bindings.delete(claim.token)
   }
 
-  reportState(sessionFile: string | undefined, state: DesignState): void {
+  private active?: { sessionFile: string; contents: WebContents; url: string }
+
+  reportState(sessionFile: string | undefined, state: DesignState, contents?: WebContents): void {
+    if (contents) this.active = sessionFile ? { sessionFile, contents, url: contents.getURL() } : undefined
     if (!sessionFile) return
     const cleanState: DesignState = {
       open: Boolean(state.open),
@@ -143,6 +148,28 @@ export class DesignBridge extends CapabilityBridge {
         ...(wsInfo ? { workspace: wsInfo } : {}),
         ...(staticDiagnostics && Object.keys(staticDiagnostics).length ? { diagnostics: staticDiagnostics } : {}),
       }
+    }
+
+    if (action === 'capture') {
+      const { workspace } = S.decodeUnknownSync(S.Struct({ workspace: S.optional(S.NonEmptyString) }))(params)
+      const slug = cleanWorkspaceSlug(workspace ?? this.stateFor(sessionFile).workspace ?? 'apex-snapshots')
+      if (!slug) throw new TypeError('Invalid workspace slug')
+      const active = this.active
+      if (!active || !sessionFile || sessionFile !== active.sessionFile) throw new Error('Open the requesting task in Apex first.')
+      const { contents, url } = active
+      const current = () => this.active?.sessionFile === sessionFile && this.active.contents === contents &&
+        !contents.isDestroyed() && contents.getURL() === url && contents.mainFrame.url === url
+      const win = current() && BrowserWindow.fromWebContents(contents)
+      if (!win || !win.isVisible() || win.isMinimized()) throw new Error('Show the Apex window first.')
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', buttons: ['Cancel', 'Capture window'], defaultId: 0, cancelId: 0,
+        message: 'Allow this agent to capture the whole Apex window?',
+        detail: `All visible panels and control labels will be saved in the Design workspace "${slug}" for ${cwd ?? 'your global workspace'} and available to the agent.`,
+      })
+      if (response !== 1 || !current()) throw new Error('Apex capture cancelled.')
+      const result = await captureApp(store, contents, cwd, slug, current)
+      emitEvent({ type: 'open', sessionFile, cwd, workspace: slug, file: result.frame.file })
+      return { text: `Captured the entire Apex window including visible panels in ${slug}/${result.frame.file}`, ...result }
     }
 
     if (action === 'draw') {

@@ -17,6 +17,7 @@ import {
 import { ApexButton, IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
+import { trackFrameDrag } from './trackFrameDrag'
 import { designStyles } from './design.stylex'
 
 export type DesignToolMode = 'select' | 'annotate' | 'preview'
@@ -49,39 +50,6 @@ const HANDLES: Array<{ dir: HandleDir; cursor: string; style: Record<string, str
 
 const breakpoints = DESIGN_PRESETS.filter((p) => ['mobile', 'tablet', 'desktop'].includes(p.id)).reverse()
 const frameHandles = ['e', 's', 'se'] as const
-
-// Capture keeps the gesture on the host even across preview iframes.
-export function trackFrameDrag(e: ReactPointerEvent<HTMLDivElement>, zoom: number, change: (dx: number, dy: number, commit: boolean) => void, cancel: () => void) {
-  if (e.button !== 0) return
-  e.preventDefault()
-  e.stopPropagation()
-  const target = e.currentTarget
-  const win = target.ownerDocument.defaultView ?? window
-  target.setPointerCapture?.(e.pointerId)
-  let dx = 0
-  let dy = 0
-  const move = (event: PointerEvent) => {
-    if (event.pointerId !== e.pointerId) return
-    dx = Math.round((event.clientX - e.clientX) / zoom)
-    dy = Math.round((event.clientY - e.clientY) / zoom)
-    change(dx, dy, false)
-  }
-  const end = (event: PointerEvent | FocusEvent) => {
-    if ('pointerId' in event && event.pointerId !== e.pointerId) return
-    win.removeEventListener('blur', end)
-    win.removeEventListener('pointermove', move)
-    win.removeEventListener('pointerup', end)
-    win.removeEventListener('pointercancel', end)
-    target.removeEventListener('lostpointercapture', end)
-    if (event.type === 'pointerup' && target.isConnected && (dx || dy)) change(dx, dy, true)
-    else cancel()
-  }
-  win.addEventListener('blur', end)
-  win.addEventListener('pointermove', move)
-  win.addEventListener('pointerup', end)
-  win.addEventListener('pointercancel', end)
-  target.addEventListener('lostpointercapture', end)
-}
 
 export interface DesignArtboardFrameProps {
   ref?: Ref<DesignFrameHandle>
@@ -508,6 +476,13 @@ export function DesignArtboardFrame({
     win.addEventListener('pointerup', onUp)
   }
 
+  function targetLabel({ rect, label }: HoverTarget) {
+    const maxWidth = Math.min(frame.width - 8, 300)
+    const left = Math.max(2 - rect.x, Math.min(-2, frame.width - rect.x - maxWidth - 4))
+    const top = rect.y < 24 ? Math.min(rect.height + 3, frame.height - rect.y - 24) : undefined
+    return <span {...stylex.props(designStyles.boxTag, top !== undefined && designStyles.boxTagBelow)} style={{ left, top, maxWidth }}>{label}</span>
+  }
+
   const useProtocol = typeof window !== 'undefined' && typeof window.apex !== 'undefined'
 
   return (
@@ -519,7 +494,7 @@ export function DesignArtboardFrame({
         <span {...stylex.props(designStyles.frameDims)}>
           {frame.width}×{frame.height}
         </span>
-        {isActive && (
+        {isActive && !bundle?.snapshotFile && (
           <div {...stylex.props(designStyles.breakpoints)} role="group" aria-label="Responsive breakpoints">
             {breakpoints.map((p) => (
               <ApexButton
@@ -570,8 +545,8 @@ export function DesignArtboardFrame({
                 </span>
               </Button>
               <div {...stylex.props(designStyles.menuDivider)} />
-              <div {...stylex.props(designStyles.presetTitle)}>Resize preset</div>
-              {DESIGN_PRESETS.filter((p) => p.width && p.height).map((p) => (
+              {!bundle?.snapshotFile && <div {...stylex.props(designStyles.presetTitle)}>Resize preset</div>}
+              {!bundle?.snapshotFile && DESIGN_PRESETS.filter((p) => p.width && p.height).map((p) => (
                 <Button
                   key={p.id}
                   variant="ghost"
@@ -590,7 +565,7 @@ export function DesignArtboardFrame({
                   }}
                 />
               ))}
-              <div {...stylex.props(designStyles.menuDivider)} />
+              {!bundle?.snapshotFile && <div {...stylex.props(designStyles.menuDivider)} />}
               <Button
                 variant="ghost"
                 size="sm"
@@ -686,7 +661,7 @@ export function DesignArtboardFrame({
             portRef.current?.postMessage({ type: 'pick', x: pt.x, y: pt.y, annotate: mode === 'annotate' })
           }}
           onDoubleClick={(e) => {
-            if (mode !== 'select') return
+            if (mode !== 'select' || bundle?.snapshotFile) return
             e.stopPropagation()
             pendingInlineEditRef.current = { file: frame.file, revision: bundle?.revision ?? '' }
             const pt = frameCoords(e)
@@ -705,7 +680,7 @@ export function DesignArtboardFrame({
               height: hovered.rect.height,
             }}
           >
-            <span {...stylex.props(designStyles.boxTag)}>{hovered.label}</span>
+            {targetLabel(hovered)}
           </div>
         ) : null}
 
@@ -720,14 +695,14 @@ export function DesignArtboardFrame({
               height: selectedRect.rect.height,
             }}
           >
-            <span {...stylex.props(designStyles.boxTag)}>{selectedRect.label}</span>
-            {!selectedRect.dynamic
+            {targetLabel(selectedRect)}
+            {!selectedRect.dynamic && !bundle?.snapshotFile
               ? HANDLES.map((h) => <div key={h.dir} {...stylex.props(designStyles.resizeHandle)} style={{ ...h.style, cursor: h.cursor }} onPointerDown={(e) => startElementResize(h.dir, e)} />)
               : null}
           </div>
         ) : null}
 
-        {isActive &&
+        {isActive && !bundle?.snapshotFile &&
           frameHandles.map((dir) => (
             <div
               key={dir}
@@ -738,7 +713,7 @@ export function DesignArtboardFrame({
           ))}
         {/* Native markers keep their exact canvas hit area and translate transform at every zoom. */}
         {pins.map((pin) => {
-          const rect = pin.nodeId ? pinRects[pin.nodeId] : undefined
+          const rect = pin.nodeId && !bundle?.snapshotFile ? pinRects[pin.nodeId] : undefined
           const px = rect ? rect.x + rect.width - 6 : pin.x
           const py = rect ? rect.y + 6 : pin.y
           const num = (pinIndices.get(pin.id) ?? 0) + 1

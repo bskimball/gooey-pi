@@ -1,10 +1,46 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { readWorkspaceImage } from '../../apps/desktop/electron/main/workspace-image'
+import * as workspaceImages from '../../apps/desktop/src/components/WorkspaceImage'
 import { MarkdownText } from '../../apps/desktop/src/components/MarkdownText'
 import apexVisualPreviews, { applyVisualPreviewGuideline, VISUAL_PREVIEW_GUIDELINE } from '../../apps/desktop/assets/extensions/apex-visual-previews'
 
 describe('chat Markdown rendering', () => {
+  it.each([
+    ['C:\\repo\\.apex\\demo.mp4', 'C:/repo/.apex/demo.mp4'],
+    ['C:\\repo\\_dir\\a-b.png', 'C:/repo/_dir/a-b.png'],
+    ['C:\\Users\\me\\project\\image.png', 'C:/Users/me/project/image.png'],
+    ['C:/Users/me/project/image.png', 'C:/Users/me/project/image.png'],
+    ['file:///C:/Users/me/project/image.png', 'file:///C:/Users/me/project/image.png'],
+    ['assets/image.png', 'assets/image.png'],
+  ])('passes %s to the workspace image reader', (path, expected) => {
+    const image = vi.spyOn(workspaceImages, 'WorkspaceImage')
+    try {
+      renderToStaticMarkup(createElement(MarkdownText, { text: '![Detail](' + path + ')' }))
+      expect(image.mock.calls[0][0].src).toBe(expected)
+    } finally {
+      image.mockRestore()
+    }
+  })
+
+  it('keeps Windows image syntax literal in inline code and fenced blocks', () => {
+    const example = '![Demo](C:\\repo\\.apex\\demo.mp4)'
+    const text = ['`' + example + '`', '', '~~~md', example, '~~~'].join('\n')
+    const html = renderToStaticMarkup(createElement(MarkdownText, { text }))
+    expect(html.split(example)).toHaveLength(3)
+  })
+
+  it.each([
+    ['../secret.png', /outside the active workspace/],
+    ['%2e%2e%2fsecret.png', /outside the active workspace/],
+    ['https://example.com/image.png', /Remote or non-file/],
+    ['http://example.com/image.png', /Remote or non-file/],
+  ] as const)('rejects unsafe workspace image paths like %s', async (path, reason) => {
+    const projects = { authorizeCwd: async () => process.cwd() }
+    await expect(readWorkspaceImage(projects, process.cwd(), path)).rejects.toThrow(reason)
+  })
+
   it('groups consecutive image paragraphs and retains text around individual inline images', () => {
     const src = 'data:image/png;base64,iVBORw0KGgo='
     const html = renderToStaticMarkup(createElement(MarkdownText, {
@@ -72,6 +108,7 @@ describe('chat Markdown rendering', () => {
   })
 
   it('appends visual preview instructions without duplication and forwards them to agy-acp', () => {
+    for (const phrase of ['![alt](relative/path.png)', '.mp4', '.webm', 'carousel', '```mermaid', '```apex-ui', '```html', 'apex:feedback', 'apex-preview']) expect(VISUAL_PREVIEW_GUIDELINE).toContain(phrase)
     const event = { systemPromptOptions: { appendSystemPrompt: '  Keep answers short.' } }
     applyVisualPreviewGuideline(event)
     applyVisualPreviewGuideline(event)

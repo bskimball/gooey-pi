@@ -19,7 +19,7 @@ const styles = stylex.create({
 
 const modes = [
   ['select', 'Select', Crosshair, 'Select & edit elements'],
-  ['annotate', 'Annotate', PushPin, 'Pin annotations onto elements for your agent'],
+  ['annotate', 'Annotate', PushPin, 'Click to pin or drag on an image to mark a region. For freehand drawing, use + → New Whiteboard.'],
   ['preview', 'Preview', Play, 'Interact with live HTML/JS inside artboards'],
 ] as const
 

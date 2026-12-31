@@ -30,6 +30,7 @@ import type { AgentBrowserService } from "./browser/agent-service";
 import { resolveBrowserSource } from "./browser/source";
 import { WorkspaceFileWatcher } from "./workspace-watch";
 import { readWorkspaceImage } from "./workspace-image";
+import { resolveWorkspaceMedia, type WorkspaceMediaRegistry } from "./workspace-media";
 import type { CheckoutService } from "./checkouts";
 import type { RewindService } from "./rewind";
 import type { SideConversations } from "./side-conversations";
@@ -133,6 +134,7 @@ interface Services {
 		registry: WidgetProtocolRegistry;
 		bridge?: Pick<WidgetsBridge, "reportState">;
 	};
+	workspaceMedia?: WorkspaceMediaRegistry;
 	mcpHub?: McpHubService;
 	git: GitService;
 	plugins: PluginService;
@@ -237,6 +239,14 @@ const NativeCatalogArgsSchema = S.Struct({
 	engine: NativeEngineIdSchema,
 	cwd: S.optional(S.String.check(S.isMinLength(1), S.isMaxLength(4096))),
 });
+
+const decodeWorkspaceMediaArgs = S.decodeUnknownSync(
+	S.Struct({
+		cwd: trimmedNonEmpty(4096),
+		path: trimmedNonEmpty(4096),
+	}),
+	{ onExcessProperty: "error" },
+);
 
 /** Historical identifiers must never route to Pi services. */
 function requireHarness(value: unknown): HarnessId {
@@ -507,6 +517,13 @@ export function registerIpc(
 	});
 	handle("app:resolve-browser-source", (_event, cwd, hint) => resolveBrowserSource(services.projects, cwd, hint));
 	handle("app:read-workspace-image", (_event, cwd, path) => readWorkspaceImage(services.projects, cwd, path));
+	handle("workspace:resolve-media", (event, cwd, path) => {
+		if (!services.workspaceMedia) throw new Error("Workspace media streaming is unavailable");
+		const parsed = decodeWorkspaceMediaArgs({ cwd, path });
+		return resolveWorkspaceMedia(services.projects, services.workspaceMedia, event.sender, parsed.cwd, parsed.path, {
+			isOwnerAuthorized: () => !closed && canSend(event.sender),
+		});
+	});
 	handle("secrets:check-1password", () => check1Password());
 	handle("secrets:store-ephemeral", (_event, label, value) => storeEphemeral(label, value));
 	handle("secrets:resolve-op-reference", (_event, reference, label) => resolveOpReference(reference, label));
@@ -1724,6 +1741,7 @@ export function registerIpc(
 			authorized.delete(webContentsId);
 			specialists.release(webContentsId);
 			workspaceFileWatcher.release(webContentsId);
+			services.workspaceMedia?.revokeOwner(webContentsId);
 			services.coordinator?.releaseOwner(webContentsId);
 			void services.terminals.killOwner(webContentsId).catch((error) => {
 				console.warn("Failed to stop revoked renderer terminals:", error);
@@ -1734,6 +1752,7 @@ export function registerIpc(
 			closed = true;
 			if (activeIpcRegistration === registration) activeIpcRegistration = null;
 			authorized.clear();
+			services.workspaceMedia?.dispose();
 			services.coordinator?.dispose();
 			unsubscribeExtensionStatus?.();
 			unsubscribeDesignChanges?.();

@@ -8,9 +8,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 import registerHub from '../../apps/desktop/assets/extensions/apex-mcp-hub'
 import { McpHubAgentBridge } from '../../apps/desktop/electron/main/mcp-hub/agent-bridge'
 import { McpHubClientPool } from '../../apps/desktop/electron/main/mcp-hub/client-pool'
-import { McpHubService } from '../../apps/desktop/electron/main/mcp-hub/service'
+import { formatMcpHubServerGuidance, McpHubService } from '../../apps/desktop/electron/main/mcp-hub/service'
 import { McpHubStore, summarizeMcpHubServer } from '../../apps/desktop/electron/main/mcp-hub/store'
 import { ApexNativeMcpBridge } from '../../apps/desktop/electron/main/native-harnesses/mcp-bridge'
+
+it('shows the exact search, describe and call parameter shapes for configured servers', () => {
+  expect(formatMcpHubServerGuidance([])).toBe('')
+  expect(formatMcpHubServerGuidance([{ id: 'demo' }])).toContain(
+    'apex_mcp_search({"query":...,"server":...}) → apex_mcp_describe({"items":[{"server":...,"tool":...}]}) → apex_mcp_call({"calls":[{"server":...,"tool":...,"arguments":{...}}]})',
+  )
+})
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {

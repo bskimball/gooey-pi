@@ -15,4 +15,6 @@ export interface SettingsMetaSectionProps extends SettingsSectionProps {
   activeProjectPath?: string
   onSwitchHarness?(harness: HarnessId): void
   onRefreshHarnesses(): Promise<void>
+  onReloadRuntime?(): Promise<void> | void
+  reloadRuntimeDisabled?: boolean
 }

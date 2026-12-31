@@ -43,6 +43,7 @@ const INVOKE_CASES: Array<[domain: string, method: string, channel: string, args
   ['app', 'openInVsCode', 'app:open-in-vscode', ['/repo/file.ts', 42]],
   ['app', 'resolveBrowserSource', 'app:resolve-browser-source', ['/repo', { kind: 'explicit', path: 'src/Button.tsx', line: 2 }]],
   ['app', 'readWorkspaceImage', 'app:read-workspace-image', ['/repo', 'design.png']],
+  ['workspace', 'resolveMedia', 'workspace:resolve-media', ['/repo', 'demo.mp4']],
   ['app', 'popupMenu', 'app:popup-menu', ['file', 10, 20]],
   ['app', 'setTitleBarTheme', 'app:set-title-bar-theme', ['dark']],
   ['app', 'prepareInspectorWindow', 'app:prepare-inspector-window', []],

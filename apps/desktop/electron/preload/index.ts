@@ -135,6 +135,9 @@ const api: ApexApi = {
 			return webUtils.getPathForFile(file);
 		},
 	},
+	workspace: {
+		resolveMedia: (cwd, path) => invoke("workspace:resolve-media", cwd, path),
+	},
 	handoffs: {
 		destinations: (source) => invoke("handoffs:destinations", source),
 		list: () => invoke("handoffs:list"),
@@ -379,6 +382,7 @@ const api: ApexApi = {
 		createWorkspace: (cwd, input) => invoke("design:create-workspace", cwd, input),
 		renameWorkspace: (cwd, slug, name) => invoke("design:rename-workspace", cwd, slug, name),
 		deleteWorkspace: (cwd, slug) => invoke("design:delete-workspace", cwd, slug),
+		captureApp: (cwd, slug) => invoke("design:capture-app", cwd, slug),
 		addFrame: (cwd, slug, input) => invoke("design:add-frame", cwd, slug, input),
 		updateFrame: (cwd, slug, file, patch) => invoke("design:update-frame", cwd, slug, file, patch),
 		renameFrame: (cwd, slug, file, to) => invoke("design:rename-frame", cwd, slug, file, to),

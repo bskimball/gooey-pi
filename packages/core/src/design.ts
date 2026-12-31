@@ -118,6 +118,8 @@ export interface DesignPin {
   note: string
   x: number
   y: number
+  frameWidth?: number
+  frameHeight?: number
   rect?: DesignRect
   at: number
 }
@@ -162,6 +164,8 @@ export interface DesignBundle {
   file: string
   html: string
   assets: Record<string, DesignAssetPayload>
+  /** Original PNG when the generated capture document is still unchanged. */
+  snapshotFile?: string
   mtimeMs: number
   /** SHA-256 hex revision of the HTML source bytes for optimistic concurrency control. */
   revision: string
@@ -671,10 +675,24 @@ export function formatDesignStatus(
     state.pins.forEach((pin, idx) => {
       const loc = pin.lines ? ` (L${pin.lines.start}-L${pin.lines.end})` : ''
       lines.push(`  ${idx + 1}. [${pin.id}] ${pin.file}${loc} · ${singleLine(pin.selector, 160)}`)
+      if (pin.text) lines.push(`     Text: ${singleLine(pin.text, 300)}`)
+      for (const detail of designPinGeometry(pin)) lines.push(`     ${detail}`)
       lines.push(`     Note: ${singleLine(pin.note, 400)}`)
     })
   }
   return lines.join('\n')
+}
+
+export function designPinGeometry({ x, y, frameWidth: w, frameHeight: h, rect }: DesignPin): string[] {
+  const lines: string[] = []
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    const frame = w && h && w > 0 && h > 0
+      ? ` / ${w}×${h} (${Math.round(x * 100 / w)}% from left, ${Math.round(y * 100 / h)}% from top)`
+      : ''
+    lines.push(`Position: (${x}, ${y})${frame}`)
+  }
+  if (rect) lines.push(`Region: (${rect.x}, ${rect.y}) ${rect.width}×${rect.height} px`)
+  return lines
 }
 
 const PIN_BLOCK_BEGIN = '===== BEGIN DESIGN ANNOTATIONS ====='
@@ -694,7 +712,8 @@ export function serializeDesignPins(pins: readonly DesignPin[], workspacePath?: 
       `Workspace: ${singleLine(pin.workspace, 120)}`,
       `File: ${singleLine(pin.file, 260)}`,
       ...(pin.lines ? [`Source lines: L${pin.lines.start}-L${pin.lines.end}`] : []),
-      `Selector: ${singleLine(pin.selector, 260)}`,
+      `Selector: ${singleLine(pin.selector, 512)}`,
+      ...designPinGeometry(pin),
       ...(pin.text ? [`Text: ${singleLine(pin.text, 300)}`] : []),
       `Note: ${singleLine(pin.note, 2000)}`,
     )

@@ -1,17 +1,20 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as contextStyles } from 'apex-ui/styles/browser-references-context.stylex'
 import { styles as browserReferencesStyles } from 'apex-ui/styles/browser-references.stylex'
-import type { DesignPin } from '@/types/api'
+import { designPinGeometry, type DesignPin } from 'apex-core/design'
+import { pinImage } from './inspector/design/imageAnnotations'
 import { Palette, PushPin, X } from './icons'
 import { ApexButton, IconButton } from './ui'
 
 export function DesignPinTray({
   pins,
+  imageInputSupported,
   onRemove,
   onClear,
   onFocusPin,
 }: {
   pins: DesignPin[]
+  imageInputSupported?: boolean
   onRemove(id: string): void
   onClear(): void
   onFocusPin?(pin: DesignPin): void
@@ -26,6 +29,7 @@ export function DesignPinTray({
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           <Palette size={13} />
           {pins.length} design pin{pins.length === 1 ? '' : 's'}
+          {pins.some(pin => pinImage in pin) && (imageInputSupported ? ' · Includes annotated images' : ' · Text only')}
         </span>
         <ApexButton compact variant="quiet" xstyle={contextStyles.trayHeadingButton} aria-label="Clear design pins" onClick={onClear}>
           Clear
@@ -53,6 +57,7 @@ export function DesignPinTray({
               {pin.file}{pin.lines ? ` · L${pin.lines.start}` : ''}
             </small>
             <p {...stylex.props(contextStyles.cardDetailText)} style={{ margin: 0 }}>{pin.note}</p>
+            {designPinGeometry(pin).map((line) => <small key={line} {...stylex.props(contextStyles.referenceSmall)} title={line}>{line}</small>)}
             <code {...stylex.props(contextStyles.cardDetailText)}>{pin.selector}</code>
           </article>
         ))}

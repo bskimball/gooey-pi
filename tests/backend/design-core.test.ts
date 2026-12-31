@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   appendDesignPinsToPrompt,
+  serializeDesignPins,
   blankDesignHtml,
   cleanDesignFile,
   cleanWorkspaceSlug,
@@ -160,6 +161,20 @@ describe('core design HTML engine', () => {
     expect(standalone).not.toContain('alert(1)')
     expect(standalone).toContain('src="data:image/png;base64,')
     expect(standalone).toContain('url("data:image/png;base64,')
+  })
+
+  it('retains exact image coordinates, percentages, regions and zero coordinates for legacy pins', () => {
+    const pin: DesignPin = {
+      id: 'pin', workspace: 'app', file: 'app.jpg', tag: 'img', selector: 'img', note: 'Change this', at: 1,
+      x: 842, y: 24, frameWidth: 1200, frameHeight: 645, rect: { x: 800, y: 4, width: 84, height: 40 },
+    }
+    for (const text of [serializeDesignPins([pin]), formatDesignStatus({ open: true, updatedAt: 1, pins: [pin] })]) {
+      expect(text).toContain('Position: (842, 24) / 1200×645 (70% from left, 4% from top)')
+      expect(text).toContain('Region: (800, 4) 84×40 px')
+    }
+    const legacy = serializeDesignPins([{ ...pin, x: 0, y: 0, frameWidth: undefined, rect: undefined }])
+    expect(legacy).toContain('Position: (0, 0)\n')
+    expect(legacy).not.toContain('Region:')
   })
 
   it('formats status and composer pin prompt payloads cleanly', () => {

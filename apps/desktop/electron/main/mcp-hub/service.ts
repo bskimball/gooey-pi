@@ -47,7 +47,7 @@ export function formatMcpHubServerGuidance(servers?: readonly McpHubPromptServer
     return desc ? `${id} (${desc})` : id
   })
   const extra = list.length > MAX_PROMPT_SERVERS ? `; +${list.length - MAX_PROMPT_SERVERS} more via apex_mcp_list_servers` : ''
-  return `Configured MCP Hub servers: ${shown.join('; ')}${extra}. Prefer native tools for computer use and quick web search; use these MCP Hub servers when relevant via apex_mcp_search (filter by server) → apex_mcp_describe → apex_mcp_call.`
+  return `Configured MCP Hub servers: ${shown.join('; ')}${extra}. Prefer native tools for computer use and quick web search. Use these MCP Hub servers when relevant via apex_mcp_search({"query":...,"server":...}) → apex_mcp_describe({"items":[{"server":...,"tool":...}]}) → apex_mcp_call({"calls":[{"server":...,"tool":...,"arguments":{...}}]}).`
 }
 
 export type NativeComputerUse = 'available' | 'unavailable' | 'denied' | 'unknown'

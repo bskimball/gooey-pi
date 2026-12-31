@@ -315,6 +315,15 @@ export interface PromptImage {
   data: string
 }
 
+export type WorkspaceVideoMimeType = 'video/mp4' | 'video/webm' | 'video/quicktime'
+
+export interface WorkspaceMediaAsset {
+  type: 'video'
+  url: string
+  mimeType: WorkspaceVideoMimeType
+  size: number
+}
+
 export interface BrowserAnnotationRect {
   x: number
   y: number
@@ -1635,6 +1644,9 @@ export interface ApexApi {
     onOpenSettings(callback: () => void): () => void
     /** Absolute path of a dropped or picked file; empty for clipboard data that never existed on disk. */ pathForFile(file: File): string
   }
+  workspace?: {
+    resolveMedia(cwd: string, path: string): Promise<WorkspaceMediaAsset>
+  }
   updates: {
     getState(): Promise<AppUpdateState>
     check(): Promise<AppUpdateState>
@@ -1797,6 +1809,7 @@ export interface ApexApi {
     createWorkspace(cwd: string | undefined, input: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }): Promise<DesignWorkspaceInfo>
     renameWorkspace(cwd: string | undefined, slug: string, name: string): Promise<DesignWorkspaceInfo>
     deleteWorkspace(cwd: string | undefined, slug: string): Promise<boolean>
+    captureApp(cwd: string | undefined, slug: string): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
     addFrame(cwd: string | undefined, slug: string, input: { kind?: 'whiteboard' | 'html'; file?: string; label?: string; preset?: DesignPreset; html?: string }): Promise<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>
     updateFrame(cwd: string | undefined, slug: string, file: string, patch: Partial<Pick<DesignFrameLayout, 'x' | 'y' | 'width' | 'height' | 'label' | 'preset'>>): Promise<DesignWorkspaceInfo>
     renameFrame(cwd: string | undefined, slug: string, file: string, to: string): Promise<{ workspace: DesignWorkspaceInfo; file: string }>

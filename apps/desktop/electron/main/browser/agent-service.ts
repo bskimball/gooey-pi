@@ -463,7 +463,9 @@ export class AgentBrowserService {
 				tab.webContentsId === null
 					? undefined
 					: this.options.getGuest(tab.webContentsId);
-			const alive = guest !== undefined && !guest.isDestroyed();
+			const history = guest && !guest.isDestroyed()
+				? guest.navigationHistory ?? guest
+				: undefined;
 			return {
 				backend: tab.backend ?? "webview",
 				pairedByUser: tab.pairedByUser,
@@ -478,8 +480,8 @@ export class AgentBrowserService {
 						!!this.options.extensionBridge?.isConnected()
 					: lifecycle.context.webContentsId !== null,
 				active: this.activeBySession.get(tab.sessionKey) === tab.tabId,
-				canGoBack: alive && guest.canGoBack(),
-				canGoForward: alive && guest.canGoForward(),
+				canGoBack: history?.canGoBack?.() ?? false,
+				canGoForward: history?.canGoForward?.() ?? false,
 				...(tab.picking ? { picking: true } : {}),
 				...(tab.selection ? { selection: tab.selection } : {}),
 			};
@@ -504,10 +506,11 @@ export class AgentBrowserService {
 				? undefined
 				: this.options.getGuest(tab.webContentsId);
 		if (!guest || guest.isDestroyed()) return false;
+		const history = guest.navigationHistory ?? guest;
 		if (action === "back") {
-			if (guest.canGoBack()) guest.goBack();
+			if (history.canGoBack?.()) history.goBack();
 		} else if (action === "forward") {
-			if (guest.canGoForward()) guest.goForward();
+			if (history.canGoForward?.()) history.goForward();
 		} else if (action === "reload") guest.reload();
 		else if (action === "url") {
 			const url = requireString(urlValue, "url", {
@@ -884,14 +887,15 @@ export class AgentBrowserService {
 					max: 16,
 					trim: true,
 				});
+				const history = guest.navigationHistory ?? guest;
 				if (action === "back") {
-					if (!guest.canGoBack())
+					if (!history.canGoBack?.())
 						throw new Error("There is no page to go back to");
-					guest.goBack();
+					history.goBack();
 				} else if (action === "forward") {
-					if (!guest.canGoForward())
+					if (!history.canGoForward?.())
 						throw new Error("There is no page to go forward to");
-					guest.goForward();
+					history.goForward();
 				} else if (action === "reload") guest.reload();
 				else throw new TypeError("action must be back, forward, or reload");
 				await this.waitForLoad(guest);
@@ -900,11 +904,43 @@ export class AgentBrowserService {
 		});
 	}
 
+	private async captureScreenshot(guest: WebContents, tab: TabState, sessionKey: string, generation: number): Promise<NativeImage> {
+		const checkAccess = () => {
+			if (guest.isDestroyed()) throw new Error(ACTION_REVOKED_MESSAGE);
+			this.assertActionAuthority(tab, sessionKey, generation);
+		};
+		checkAccess();
+		if (tab.backend === "extension")
+			return guardGuestCall(guest, guest.capturePage(), this.actionTimeoutMs);
+		try {
+			const image = await guardGuestCall(
+				guest,
+				guest.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+				this.actionTimeoutMs,
+			);
+			const size = image.getSize();
+			if (size.width && size.height) return image;
+		} catch (error) {
+			// A cancelled action must not retry against a different document.
+			if (error instanceof Error && error.message.startsWith("The page ")) throw error;
+		}
+		checkAccess();
+		// Unpainted webviews may need Electron to make the page visible for capture.
+		try {
+			return await guardGuestCall(guest, guest.capturePage(), this.actionTimeoutMs);
+		} catch (error) {
+			if (error instanceof Error && /^(The browser tab |That browser tab |The page |Browser extension |Screenshot decoder )/.test(error.message))
+				throw error;
+			throw new Error("The browser tab could not be captured while hidden; open the Browser pane or retry.", { cause: error });
+		}
+	}
+
 	async screenshot(
 		sessionKey: string,
 		params: Record<string, unknown>,
 	): Promise<Record<string, unknown>> {
 		return this.withTab(sessionKey, params, async (tab, guest) => {
+			const generation = tab.generation;
 			const info = await this.pageInfo(guest);
 			// Show the agent its own pointer in the capture so it can calibrate.
 			const markerTimeoutMs = Math.min(this.actionTimeoutMs, 2_000);
@@ -916,15 +952,11 @@ export class AgentBrowserService {
 					),
 					markerTimeoutMs,
 				).catch(() => undefined);
-			let image: Electron.NativeImage;
+			let image: NativeImage;
 			try {
-				image = await guardGuestCall(
-					guest,
-					guest.capturePage(undefined, { stayHidden: true, stayAwake: true }),
-					this.actionTimeoutMs,
-				);
+				image = await this.captureScreenshot(guest, tab, sessionKey, generation);
 			} finally {
-				if (tab.pointer)
+				if (tab.pointer && !guest.isDestroyed())
 					void guardGuestCall(
 						guest,
 						guest.executeJavaScript(removeCursorMarkerScript()),

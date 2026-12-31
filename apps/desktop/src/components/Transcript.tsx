@@ -142,7 +142,7 @@ export const Transcript = memo(function Transcript({ messages, trackedSpecialist
       hidden && styles.hidden, responsiveStyles.transcript, responsiveLayoutStyles.transcript,
     ).className].filter(Boolean).join(' ')} aria-busy={loading} onScroll={updatePinnedState}>
       <div className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`} role="status" aria-live="polite">{announcement}</div>
-      <div className={`transcript__inner ${stylex.props(workbenchStyles.transcriptInner, transcriptStyles.transcriptInner, responsiveStyles.transcriptInner).className ?? ""}`}>
+      <div className={`transcript__inner ${stylex.props(workbenchStyles.transcriptInner, transcriptStyles.transcriptInner, !loading && messages.length === 0 && transcriptStyles.transcriptInnerEmpty, responsiveStyles.transcriptInner).className ?? ""}`}>
         {loading ? <div className={`transcript-loading ${stylex.props(transcriptStyles.transcriptLoading).className ?? ""}`}><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={16} /> Loading session…</div> : null}
         {!loading && messages.length === 0 ? <div className={`session-welcome ${stylex.props(transcriptStyles.sessionWelcome).className ?? ""}`}>
           <PiWelcomeMark src={apexCrest} size={121} />

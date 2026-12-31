@@ -61,7 +61,9 @@ function MarkdownLink({ href, children, ...props }: ComponentProps<'a'>) {
 const markdownUrlTransform: UrlTransform = (url, key, node) => {
   if (/^file:/i.test(url)) return url
   if (node.tagName === 'img' && key === 'src') {
-    if (/^[a-z]:[\\/]/i.test(url) || /^data:image\/(png|jpeg|gif|webp);base64,/i.test(url)) return url
+    // remark encodes Windows separators before the URL transform runs.
+    if (/^[a-z]:(?:[\\/]|%5c)/i.test(url)) return url.replace(/%5c|\\/gi, '/')
+    if (/^data:image\/(png|jpeg|gif|webp);base64,/i.test(url)) return url
   }
   return defaultUrlTransform(url)
 }
@@ -165,6 +167,18 @@ function createMarkdownEdges(isFirst: boolean, isLast: boolean) {
 
 function createMarkdownProcessor(first: boolean, last: boolean) {
   return unified()
+    .data('fromMarkdownExtensions', [{
+      exit: {
+        resourceDestinationString(token) {
+          const decoded = this.resume()
+          const node = this.stack.at(-1)
+          if (node?.type !== 'image' && node?.type !== 'link') return
+          // Read the original token before Markdown escapes consume separators like "\.".
+          const raw = this.sliceSerialize(token)
+          node.url = node.type === 'image' && /^[a-z]:\\/i.test(raw) ? raw.replaceAll('\\', '/') : decoded
+        },
+      },
+    }])
     .use(remarkParse)
     .use(remarkGfm)
     // Keep raw nodes through gallery grouping as react-markdown does, then drop them before JSX.

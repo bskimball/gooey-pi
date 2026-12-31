@@ -222,7 +222,7 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
             </AnimatePresence>
           </span>
           <span style={{ position: 'relative', display: 'grid', minWidth: 0, overflow: 'hidden' }}>
-            <AnimatePresence mode="popLayout" initial={false}>
+            <AnimatePresence mode="wait" initial={false}>
               <motion.span
                 key={activeStep ? 'tool' : 'summary'}
                 className={`work-group__label ${stylex.props(transcriptStyles.workGroupLabel).className ?? ''}`}
@@ -261,14 +261,14 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
       </motion.div> : null}
     </AnimatePresence>
     <ImageParts images={foldedImages} />
-    <AnimatePresence mode="popLayout" initial={false}>
+    <AnimatePresence initial={false}>
       {!open && current !== undefined ? <motion.div
         key={`current-${current}`}
         className="work-group__current"
         style={{ overflow: 'hidden' }}
-        initial={instant ? false : { opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={instant ? undefined : { opacity: 0, transition: { duration: 0.07, ease: [0.2, 0, 0, 1] } }}
+        initial={instant ? false : { height: 0, opacity: 0 }}
+        animate={{ height: 'auto', opacity: 1 }}
+        exit={instant ? undefined : { height: 0, opacity: 0, transition: { duration: 0.11, ease: [0.2, 0, 0, 1] } }}
         transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
       >
         {timeline(parts.slice(current))}

@@ -6,7 +6,8 @@ import { lazy, memo, type ReactNode, type Ref, Suspense, useCallback, useEffect,
 import { AnimatePresence, motion } from 'motion/react'
 import { useActorRef } from '@xstate/react'
 import { pathToFileUrl } from '@/lib/desktop-actions'
-import { reconcileSpecialists } from '@/lib/specialist-status'
+import { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
+import { reconcileSpecialists, shortModelName } from '@/lib/specialist-status'
 import type { useRightDock } from '@/hooks/useRightDock'
 import type { InspectorProps } from '../Inspector'
 import { ResizeHandle } from '../ResizeHandle'
@@ -15,7 +16,13 @@ import type { TerminalDrawerHandle, TerminalPaneProps } from '../TerminalDrawer'
 import { DOCKED_INSPECTOR_WINDOW, InspectorWindowContext, InspectorTabWindow } from '../InspectorWindow'
 import { ApexButton } from '../ui'
 import { RightDockLayout } from './RightDockLayout'
-import { RIGHT_DOCK_TABS, type RightDockTabId } from './rightDockTabs'
+import {
+  getRightDockTabMeta,
+  getSpecialistIdFromDockTab,
+  makeSpecialistDockTabId,
+  type RightDockSpecialistTabInfo,
+  type RightDockTabId,
+} from './rightDockTabs'
 import { SessionPeekPanel, type SessionPeekPanelProps } from './SessionPeekPanel'
 import { editorPanelMachine } from '../inspector/editorPanelMachine'
 import { BrowserPanel } from '../inspector/BrowserPanel'
@@ -23,7 +30,8 @@ import { ChangesPanel } from '../inspector/ChangesPanel'
 import { DesignPanel } from '../inspector/design/DesignPanel'
 import { EditorPanel } from '../inspector/EditorPanel'
 import { FilesPanel, type FilesPanelViewState } from '../inspector/FilesPanel'
-import { SpecialistsPanel } from '../inspector/SpecialistsPanel'
+import { SpecialistSessionView } from '../inspector/SpecialistSessionView'
+import { orderSpecialistTabs, SpecialistsPanel, type SpecialistBreakOutMode } from '../inspector/SpecialistsPanel'
 import { SummaryPanel } from '../inspector/SummaryPanel'
 import { createReadinessSelector } from '../inspector/readiness'
 import { createSessionSummarySelector } from '../inspector/session-summary'
@@ -40,6 +48,9 @@ export interface RightDockWorkspaceProps extends Omit<InspectorProps, 'resizeHan
   terminals: Array<TerminalPaneProps & { id: string; ref: Ref<TerminalDrawerHandle> }>
   peek?: SessionPeekPanelProps
   onOpenOverviewSpecialist(id: string): void
+  onBreakOutSpecialist?(id: string, mode?: SpecialistBreakOutMode): void
+  onFocusBrokenOutSpecialist?(id: string): void
+  onRedockSpecialistToHub?(id: string): void
   onTabChange(tab: RightDockTabId, paneId?: string): void
   onCloseTab(tab: RightDockTabId, paneId?: string): void
   onDetachTab?(tab: RightDockTabId): void
@@ -50,6 +61,16 @@ export interface RightDockWorkspaceProps extends Omit<InspectorProps, 'resizeHan
 const shellStyles = stylex.create({
   slot: { display: 'contents' },
   scrim: { position: 'absolute', inset: 0, width: '100%', height: '100%', borderRadius: 0 },
+  missingSpecialist: {
+    paddingBlock: 24,
+    paddingInline: 18,
+    color: 'var(--text-secondary)',
+    textAlign: 'center',
+    display: 'flex',
+    flexDirection: 'column',
+    rowGap: 10,
+    alignItems: 'center',
+  },
 })
 
 // Keep the portal owner outside the pane tree, including while the native window owns its DOM.
@@ -65,6 +86,9 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
     terminals,
     peek,
     onOpenOverviewSpecialist,
+    onBreakOutSpecialist,
+    onFocusBrokenOutSpecialist,
+    onRedockSpecialistToHub,
     onLayoutAction,
     editorBridge,
     editorAutocompleteEnabled,
@@ -165,11 +189,84 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
     const specialists = reconcileSpecialists(rawSummary.specialists, trackedSpecialists)
     return specialists === rawSummary.specialists ? rawSummary : { ...rawSummary, specialists }
   }, [rawSummary, trackedSpecialists])
+  const parsedSpecialists = useMemo(() => extractPiSpecialistSessions(messages), [messages])
+  const sessionSpecialists = useMemo(
+    () =>
+      orderSpecialistTabs(
+        reconcileSpecialists(parsedSpecialists, trackedSpecialists, (entry) => ({
+          ...entry,
+          prompt: entry.mission,
+          messages: [],
+        })),
+      ),
+    [parsedSpecialists, trackedSpecialists],
+  )
+  const specialistById = useMemo(() => {
+    const map = new Map<string, PiSpecialistSession>()
+    for (const spec of sessionSpecialists) {
+      map.set(spec.id, spec)
+    }
+    return map
+  }, [sessionSpecialists])
+  const specialistTabs = useMemo(() => {
+    const map = new Map<RightDockTabId, RightDockSpecialistTabInfo>()
+    for (const spec of sessionSpecialists) {
+      const tabId = makeSpecialistDockTabId(spec.id)
+      map.set(tabId, {
+        id: spec.id,
+        tabId,
+        label: spec.agent,
+        status: spec.status,
+        model: shortModelName(spec.model),
+        mission: spec.mission,
+      })
+    }
+    return map
+  }, [sessionSpecialists])
+  const brokenOutSpecialistIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const tab of dock.allOpenTabs) {
+      const id = getSpecialistIdFromDockTab(tab)
+      if (id) ids.add(id)
+    }
+    return ids
+  }, [dock.allOpenTabs])
   const [selectReadiness] = useState(createReadinessSelector)
   const readiness = useMemo(() => selectReadiness(messages), [messages, selectReadiness])
   const counts: Partial<Record<RightDockTabId, number>> = { changes: git.files.length, specialists: summary.specialists.length, design: design?.pins.length, widgets: widgets?.widgets.length }
   const handleOpenFile = useCallback((path: string) => onOpenExternal(pathToFileUrl(path)), [onOpenExternal])
   const renderTabPanel = (tab: RightDockTabId): ReactNode => {
+    const specialistId = getSpecialistIdFromDockTab(tab)
+    if (specialistId) {
+      const specialist = specialistById.get(specialistId)
+      if (!specialist) {
+        return (
+          <div className={`inspector-scroll scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.inspectorScroll).className ?? ''}`}>
+            <div {...stylex.props(shellStyles.missingSpecialist)}>
+              <span>{loading ? 'Loading sub-agent transcript…' : 'This sub-agent is not in the current session.'}</span>
+              {onRedockSpecialistToHub ? (
+                <ApexButton variant="quiet" compact onClick={() => onRedockSpecialistToHub(specialistId)}>
+                  Return to Agents
+                </ApexButton>
+              ) : null}
+            </div>
+          </div>
+        )
+      }
+      return (
+        <SpecialistSessionView
+          key={`${agentSessionKey ?? 'no-session'}:${specialist.id}`}
+          specialist={specialist}
+          models={models}
+          onSelect={onSelectSpecialist}
+          homeDir={homeDir}
+          sessionKey={agentSessionKey}
+          cwd={cwd}
+          presentation="tab"
+          onRedockToHub={onRedockSpecialistToHub}
+        />
+      )
+    }
     switch (tab) {
       case 'terminal':
         return (
@@ -219,6 +316,10 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
             onSelect={onSelectSpecialist}
             homeDir={homeDir}
             sessionKey={agentSessionKey}
+            brokenOutIds={brokenOutSpecialistIds}
+            onBreakOutSpecialist={onBreakOutSpecialist}
+            onFocusBrokenOutSpecialist={onFocusBrokenOutSpecialist}
+            onRedockSpecialistToHub={onRedockSpecialistToHub}
           />
         )
       case 'changes':
@@ -337,6 +438,7 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
           mountedTabs={mountedTabs}
           detachedTabs={dock.detachedTabs}
           counts={counts}
+          specialistTabs={specialistTabs}
           browserActive={browserActive}
           browserFocus={browserFocus}
           canFitTwoColumns={canFitTwoColumns}
@@ -393,10 +495,11 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
           }}
           onPromoteEphemeralPane={dock.promoteEphemeralPane}
           onDetachTab={onDetachTab}
+          onRedockSpecialistToHub={onRedockSpecialistToHub}
         />
       </InspectorShell>
       {[...mountedTabs].map((tab) => {
-        const { label, Icon } = RIGHT_DOCK_TABS[tab]
+        const { label, Icon } = getRightDockTabMeta(tab, specialistTabs)
         return (
           <InspectorTabWindow
             key={tab}

@@ -3,8 +3,8 @@ import * as Schema from 'effect/Schema'
 import {
   BUILT_IN_RIGHT_DOCK_PRESETS, createDefaultRightDockLayout, decodeRightDockLayout, hasMultiColumnSplit,
   listRightDockPanes, listRightDockTabs, MAX_SAVED_RIGHT_DOCK_LAYOUTS, serializeRightDockLayout,
-  stripEphemeralAndMaximized, type RightDockLayout, type RightDockNewSessionPolicy,
-  type RightDockTabId, type SavedRightDockLayout,
+  stripDynamicRightDockTabs, stripEphemeralAndMaximized, type RightDockLayout,
+  type RightDockNewSessionPolicy, type RightDockTabId, type SavedRightDockLayout,
 } from 'apex-core/right-dock-layout'
 import type { AppSettings } from '@/types/api'
 import { errorMessage } from '@/lib/errors'
@@ -67,8 +67,8 @@ function useProjectDock(key: string, fallback: RightDockLayout, initialized: boo
       clearTimeout(timer)
       pending.current = undefined
       try {
-        const { layout } = state.context
-        window.localStorage.setItem(key, JSON.stringify(layout.columns.length ? layout : null))
+        const persisted = stripDynamicRightDockTabs(state.context.layout, true)
+        window.localStorage.setItem(key, JSON.stringify(persisted.columns.length ? persisted : null))
       } catch {
         // Local cache failures must not block dock operations.
       }
@@ -111,6 +111,12 @@ export function useRightDock({ projectId, settings, persistSettings, setToast, i
       send({ type: 'SPLIT_DOCK_EDGE', edge, moveTab, ratio }),
     openAgentsForSubagent: (source: 'overview' | 'transcript' | 'sidebar', canSplitY: boolean) =>
       send({ type: 'OPEN_AGENTS_FOR_SUBAGENT', source, canSplitY }),
+    breakOutSpecialist: (
+      specialistId: string,
+      options?: { mode?: 'auto' | 'tab' | 'split-right' | 'split-down'; sourcePaneId?: string; canSplitX?: boolean },
+    ) => send({ type: 'BREAK_OUT_SPECIALIST', specialistId, ...options }),
+    redockSpecialistToHub: (specialistId: string) => send({ type: 'REDOCK_SPECIALIST_TO_HUB', specialistId }),
+    clearSpecialistTabs: (keepIds?: readonly string[]) => send({ type: 'CLEAR_SPECIALIST_TABS', keepIds }),
     collapseEphemeralAgents: () => send({ type: 'COLLAPSE_EPHEMERAL_AGENTS' }),
     promoteEphemeralPane: (paneId: string) => send({ type: 'PROMOTE_EPHEMERAL_PANE', paneId }),
     openTerminalDock: () => send({ type: 'OPEN_TERMINAL_DOCK' }),

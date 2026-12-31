@@ -174,6 +174,8 @@ export function buildDesignFrameHtml(): string {
   }
 
   function selectorOf(el) {
+    const source = el.getAttribute('data-source-selector');
+    if (source) return source;
     const parts = [];
     let cur = el;
     let depth = 0;
@@ -200,7 +202,7 @@ export function buildDesignFrameHtml(): string {
     const id = el.id ? '#' + el.id : '';
     const cls = Array.from(el.classList || []).slice(0, 2).map((c) => '.' + c).join('');
     const dims = rect ? ' ' + Math.round(rect.width) + '×' + Math.round(rect.height) : '';
-    return tag + id + cls + dims;
+    return (el.getAttribute('data-apex-label') || tag + id + cls) + dims;
   }
 
   const STYLE_KEYS = [
@@ -229,20 +231,22 @@ export function buildDesignFrameHtml(): string {
       .map((n) => n.textContent || '')
       .join('')
       .trim();
-    const text = (directText || (el.textContent || '').trim()).slice(0, 500);
+    const label = el.getAttribute('data-apex-label');
+    const sourceText = el.getAttribute('data-source-text');
+    const text = label ? (sourceText && sourceText !== label ? label + ' · ' + sourceText : label) : (directText || (el.textContent || '').trim()).slice(0, 500);
     return {
       file: currentFile,
       nodeId: info.id,
       dynamic: info.dynamic,
-      tag: el.tagName.toLowerCase(),
+      tag: el.getAttribute('data-source-tag') || el.tagName.toLowerCase(),
       id: el.id || undefined,
-      classes: Array.from(el.classList || []),
+      classes: el.hasAttribute('data-source-class') ? (el.getAttribute('data-source-class') || '').trim().split(/\s+/).filter(Boolean) : Array.from(el.classList || []),
       selector: selectorOf(el),
       label: labelOf(el, rect),
       text: text || undefined,
       html: (el.outerHTML || '').slice(0, 800),
       attrs,
-      styles,
+      styles: attrs['data-source-selector'] ? undefined : styles,
       rect,
     };
   }
@@ -333,7 +337,7 @@ export function buildDesignFrameHtml(): string {
   function resolveAssetUrl(baseFile, ref, urlMap) {
     const trimmed = (ref || '').trim();
     if (!trimmed || /^(?:https?:|data:|blob:|mailto:|tel:|#|javascript:|\/\/)/i.test(trimmed)) return null;
-    const clean = trimmed.split(/[?#]/)[0];
+    const clean = trimmed.split(/[?#]/)[0].replace(/\\/g, '/');
     if (!clean || clean.startsWith('/')) return null;
     const parts = baseFile.split('/').slice(0, -1);
     for (const seg of clean.split('/')) {
@@ -475,25 +479,20 @@ export function buildDesignFrameHtml(): string {
     };
 
     for (const child of Array.from(doc.head.children)) {
-      const clone = document.importNode(child, true);
-      const keepInDom = !(clone.tagName.toLowerCase() === 'script' && isExecScript(clone));
-      rewriteNode(clone);
-      if (clone.parentNode === null && keepInDom) {
-        document.head.appendChild(clone);
-      }
+      rewriteNode(child);
+      if (child.parentNode) document.head.appendChild(document.importNode(child, true));
     }
 
+    // Rewrite the inert tree before importNode: even a detached live-document
+    // image can start loading its original apex-design: URL during cloning.
+    if (doc.body.hasAttribute('style')) doc.body.setAttribute('style', rewriteCss(doc.body.getAttribute('style'), currentFile, urlMap));
     // Copy body attributes & content
     for (const a of Array.from(document.body.attributes)) document.body.removeAttribute(a.name);
     for (const a of Array.from(doc.body.attributes)) document.body.setAttribute(a.name, a.value);
     document.body.innerHTML = '';
     for (const child of Array.from(doc.body.childNodes)) {
-      const clone = document.importNode(child, true);
-      const keepInDom = !(clone instanceof Element && clone.tagName.toLowerCase() === 'script' && isExecScript(clone));
-      if (clone instanceof Element) rewriteNode(clone);
-      if (keepInDom) {
-        document.body.appendChild(clone);
-      }
+      if (child instanceof Element) rewriteNode(child);
+      if (child.parentNode) document.body.appendChild(document.importNode(child, true));
     }
 
     // Run inline/local scripts via blob URLs after DOM mount
@@ -593,7 +592,7 @@ export function buildDesignFrameHtml(): string {
       const info = describeElement(el);
       selectedId = info.nodeId;
       tell({ type: 'selected', file: currentFile, selection: info, silent: true });
-      if (!info.dynamic) startInlineEdit(el);
+      if (!info.dynamic && !el.hasAttribute('data-source-selector')) startInlineEdit(el);
       return;
     }
     if (m.type === 'live-text') {

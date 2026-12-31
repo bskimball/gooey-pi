@@ -116,7 +116,7 @@ export type WidgetBridgeEvent = typeof WidgetBridgeEventSchema.Type
 
 export const WidgetPostMessageSchema = Schema.Union([
   Schema.Struct({
-    type: Schema.Literal('apex:widget:feedback'),
+    type: Schema.Literals(['apex:widget:feedback', 'apex:feedback']),
     text: Schema.NonEmptyString.check(
       Schema.isMaxLength(MAX_WIDGET_FEEDBACK_CHARS),
       Schema.makeFilter((value) => value.trim().length > 0),

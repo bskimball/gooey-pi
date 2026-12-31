@@ -2,9 +2,10 @@ import { equals } from 'effect/Equal'
 import { assign, initialTransition, setup, transition } from 'xstate'
 import {
   createDefaultRightDockLayout, findRightDockPane, findRightDockPaneForTab, findRightDockPaneLocation,
-  listRightDockPanes, listRightDockTabs, MAX_DOCK_COLUMNS, MAX_DOCK_ROWS, MIN_COLUMN_PERCENT,
-  MIN_ROW_PERCENT, normalizePercentages, normalizeRightDockLayout, RIGHT_DOCK_TAB_IDS,
-  type RightDockLayout, type RightDockNewSessionPolicy, type RightDockPane, type RightDockTabId,
+  isSpecialistDockTabId, listRightDockPanes, listRightDockTabs, makeSpecialistDockTabId, MAX_DOCK_COLUMNS,
+  MAX_DOCK_ROWS, MIN_COLUMN_PERCENT, MIN_ROW_PERCENT, normalizePercentages, normalizeRightDockLayout,
+  RIGHT_DOCK_TAB_IDS, type RightDockLayout, type RightDockNewSessionPolicy, type RightDockPane,
+  type RightDockTabId,
 } from 'apex-core/right-dock-layout'
 
 interface DockContext {
@@ -35,6 +36,15 @@ export type RightDockEvent =
   | SplitEvent
   | { type: 'SPLIT_DOCK_EDGE'; edge: 'left' | 'right'; moveTab: RightDockTabId; ratio?: number }
   | { type: 'OPEN_AGENTS_FOR_SUBAGENT'; source: 'overview' | 'transcript' | 'sidebar'; canSplitY: boolean }
+  | {
+      type: 'BREAK_OUT_SPECIALIST'
+      specialistId: string
+      mode?: 'auto' | 'tab' | 'split-right' | 'split-down'
+      sourcePaneId?: string
+      canSplitX?: boolean
+    }
+  | { type: 'REDOCK_SPECIALIST_TO_HUB'; specialistId: string }
+  | { type: 'CLEAR_SPECIALIST_TABS'; keepIds?: readonly string[] }
   | { type: 'PROMOTE_EPHEMERAL_PANE' | 'CLOSE_PANE' | 'FOCUS_PANE' | 'TOGGLE_MAXIMIZE_PANE'; paneId: string }
   | { type: 'COLLAPSE_EPHEMERAL_AGENTS' | 'OPEN_TERMINAL_DOCK' | 'EQUALIZE_ALL' }
   | { type: 'CLOSE_OTHER_TABS'; paneId: string; keepTab: RightDockTabId }
@@ -218,12 +228,19 @@ function edit(ctx: DockContext, event: RightDockEvent) {
       return splitDockEdge(ctx, event)
     case 'OPEN_AGENTS_FOR_SUBAGENT':
       return openContextual(ctx, 'specialists', event.source === 'overview' && event.canSplitY)
+    case 'BREAK_OUT_SPECIALIST':
+      return breakOutSpecialist(ctx, event)
+    case 'REDOCK_SPECIALIST_TO_HUB':
+      return redockSpecialistToHub(ctx, event.specialistId)
+    case 'CLEAR_SPECIALIST_TABS':
+      return clearSpecialistTabs(ctx, event.keepIds)
     case 'OPEN_TERMINAL_DOCK':
       return openContextual(ctx, 'terminal', false)
     case 'PROMOTE_EPHEMERAL_PANE':
       if (pane) delete pane.ephemeral
       return
     case 'HANDLE_NEW_SESSION':
+      clearSpecialistTabs(ctx)
       if (event.policy === 'reset') return applyLayout(ctx, event.defaultLayout)
       return collapseAgents(layout)
     case 'COLLAPSE_EPHEMERAL_AGENTS':
@@ -296,6 +313,110 @@ function edit(ctx: DockContext, event: RightDockEvent) {
 function collapseAgents(layout: RightDockLayout) {
   const pane = findRightDockPaneForTab(layout, 'specialists')
   if (pane?.ephemeral && pane.tabs.length === 1) pane.tabs = []
+}
+
+function clearSpecialistTabs(ctx: DockContext, keepIds?: readonly string[]) {
+  const keep = keepIds ? new Set(keepIds.map((id) => makeSpecialistDockTabId(id))) : null
+  for (const pane of listRightDockPanes(ctx.layout)) {
+    const filtered = pane.tabs.filter((tab) => !isSpecialistDockTabId(tab) || Boolean(keep?.has(tab)))
+    if (filtered.length !== pane.tabs.length) {
+      pane.tabs = filtered
+      if (!pane.tabs.includes(pane.activeTab)) {
+        pane.activeTab = pane.tabs[0] ?? pane.activeTab
+      }
+    }
+  }
+  ctx.detachedTabs = ctx.detachedTabs.filter((tab) => !isSpecialistDockTabId(tab) || Boolean(keep?.has(tab)))
+}
+
+function breakOutSpecialist(
+  ctx: DockContext,
+  event: Extract<RightDockEvent, { type: 'BREAK_OUT_SPECIALIST' }>,
+) {
+  const trimmed = event.specialistId.trim()
+  if (!trimmed) return
+  const tab = makeSpecialistDockTabId(trimmed)
+  if (ctx.detachedTabs.includes(tab)) return
+  const existing = findRightDockPaneForTab(ctx.layout, tab)
+  if (existing) {
+    focus(ctx.layout, existing, tab)
+    return
+  }
+
+  const { layout } = ctx
+  const mode = event.mode ?? 'auto'
+  const sourcePane =
+    (event.sourcePaneId ? findRightDockPane(layout, event.sourcePaneId) : undefined) ??
+    findRightDockPaneForTab(layout, 'specialists') ??
+    findRightDockPane(layout, layout.activePaneId) ??
+    listRightDockPanes(layout)[0]
+
+  if (!sourcePane) {
+    insert(layout, tab)
+    return
+  }
+
+  if (mode === 'tab') {
+    insert(layout, tab, sourcePane.id)
+    return
+  }
+
+  const canSplitX = event.canSplitX !== false
+  if (mode === 'split-right') {
+    if (canSplitX && layout.columns.length < MAX_DOCK_COLUMNS) {
+      split(ctx, { type: 'SPLIT_PANE', paneId: sourcePane.id, direction: 'horizontal', position: 'after', tab })
+    } else {
+      insert(layout, tab, sourcePane.id)
+    }
+    return
+  }
+
+  if (mode === 'split-down') {
+    const loc = findRightDockPaneLocation(layout, sourcePane.id)
+    if (loc && loc.column.rows.length < MAX_DOCK_ROWS) {
+      split(ctx, { type: 'SPLIT_PANE', paneId: sourcePane.id, direction: 'vertical', position: 'after', tab })
+    } else {
+      insert(layout, tab, sourcePane.id)
+    }
+    return
+  }
+
+  // Auto mode: open in an immediately visible split slot (up to the 2x2 grid) so multiple
+  // sub-agents can be monitored simultaneously without manual drag-splitting.
+  if (canSplitX && layout.columns.length < MAX_DOCK_COLUMNS) {
+    split(ctx, { type: 'SPLIT_PANE', paneId: sourcePane.id, direction: 'horizontal', position: 'after', tab })
+    return
+  }
+
+  const sourceLoc = findRightDockPaneLocation(layout, sourcePane.id)
+  const otherColumnWithSpace = layout.columns.find(
+    (column) => column.id !== sourceLoc?.column.id && column.rows.length < MAX_DOCK_ROWS,
+  )
+  const targetColumn =
+    otherColumnWithSpace ??
+    (sourceLoc && sourceLoc.column.rows.length < MAX_DOCK_ROWS ? sourceLoc.column : undefined)
+  const splitTargetPane = targetColumn?.rows.at(-1)?.pane
+  if (splitTargetPane) {
+    split(ctx, { type: 'SPLIT_PANE', paneId: splitTargetPane.id, direction: 'vertical', position: 'after', tab })
+    return
+  }
+
+  const existingSpecialistPane = listRightDockPanes(layout).find(
+    (candidate) => candidate.id !== sourcePane.id && candidate.tabs.some(isSpecialistDockTabId),
+  )
+  insert(layout, tab, existingSpecialistPane?.id ?? sourcePane.id)
+}
+
+function redockSpecialistToHub(ctx: DockContext, specialistId: string) {
+  const trimmed = specialistId.trim()
+  if (!trimmed) return
+  const tab = makeSpecialistDockTabId(trimmed)
+  const source = findRightDockPaneForTab(ctx.layout, tab)
+  if (source) remove(source, tab)
+  ctx.detachedTabs = ctx.detachedTabs.filter((item) => item !== tab)
+  if (!ctx.detachedTabs.includes('specialists')) {
+    select(ctx.layout, 'specialists')
+  }
 }
 
 const machine = setup({

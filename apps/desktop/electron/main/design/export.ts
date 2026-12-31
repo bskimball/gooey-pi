@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { BrowserWindow, session } from 'electron'
 import {
+  DESIGN_FRAME_SCHEME,
   hasDiagnosticIssues,
   inspectDesignHtml,
   mergeFrameDiagnostics,
@@ -10,9 +11,12 @@ import {
   type DesignExportResult,
   type DesignFrameDiagnostics,
 } from 'apex-core/design'
-import type { DesignStoreService } from './store'
+import { readImageDimensions, type DesignStoreService } from './store'
 
 const EXPORT_TIMEOUT_MS = 15_000
+// Standalone exports embed local scripts and styles as data URLs.
+const EXPORT_POLICY =
+  "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"
 
 function withDeadline<T>(promise: Promise<T>, timeoutMs: number, onTimeout: () => void): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -48,8 +52,18 @@ export async function renderDesignExport(
 
   const bundle = store.readBundle(opts.cwd, opts.workspace, opts.file)
   const staticDiag = inspectDesignHtml(bundle.html, bundle.file, bundle.assets)
-  const standalone = store.buildStandaloneHtml(opts.cwd, opts.workspace, opts.file)
   const stem = basename(opts.file, extname(opts.file))
+  // Re-rasterizing a native snapshot on a high-DPI monitor can scale or clip it.
+  if (opts.format === 'png' && opts.scale === 1 && bundle.snapshotFile) {
+    const bytes = Buffer.from(bundle.assets[bundle.snapshotFile].data, 'base64')
+    const size = readImageDimensions(bytes, '.png')
+    if (size?.width === frame.width && size.height === frame.height) {
+      const outputPath = opts.targetPath ?? store.writeExportBytes(opts.cwd, opts.workspace, `${stem}.png`, bytes)
+      if (opts.targetPath) writeFileSync(outputPath, bytes)
+      return { format: 'png', file: opts.file, outputPath, bytes: bytes.length, ...(hasDiagnosticIssues(staticDiag) ? { diagnostics: staticDiag } : {}) }
+    }
+  }
+  const standalone = store.buildStandaloneHtml(opts.cwd, opts.workspace, opts.file)
 
   if (opts.format === 'html') {
     const bytes = Buffer.from(standalone, 'utf8')
@@ -73,16 +87,16 @@ export async function renderDesignExport(
 
   // Ephemeral isolated partition with all external network traffic, downloads, and permissions blocked.
   const partition = `apex-design-export-${randomUUID()}`
+  // Reuse the standard, secure frame scheme in this partition only. Embedded
+  // assets stay in the response body, outside Chromium's navigation URL limit.
+  const documentUrl = `${DESIGN_FRAME_SCHEME}://export/${partition}/index.html`
   const exportSession = session.fromPartition(partition, { cache: false })
   exportSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false))
   exportSession.setPermissionCheckHandler(() => false)
   exportSession.setDevicePermissionHandler(() => false)
   exportSession.on('will-download', (event) => event.preventDefault())
   exportSession.webRequest.onBeforeRequest((details, callback) => {
-    const allowed =
-      details.url.startsWith('data:')
-      || details.url.startsWith('blob:')
-      || details.url === 'about:blank'
+    const allowed = details.url === documentUrl
     if (!allowed && blockedUrls.length < 12) blockedUrls.push(details.url.slice(0, 200))
     callback({ cancel: !allowed })
   })
@@ -103,17 +117,19 @@ export async function renderDesignExport(
     },
   })
 
-  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(standalone)}`
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', (event, url) => {
-    if (url !== dataUrl) event.preventDefault()
-  })
-  win.webContents.on('console-message', (_event, level, message) => {
-    if (level >= 3 && consoleErrors.length < 10) consoleErrors.push(message.slice(0, 240))
+  const restrictNavigation = (event: { url: string; preventDefault(): void }) => {
+    if (event.url !== documentUrl) event.preventDefault()
+  }
+  win.webContents.on('will-navigate', restrictNavigation)
+  win.webContents.on('will-frame-navigate', restrictNavigation)
+  win.webContents.on('will-redirect', restrictNavigation)
+  win.webContents.on('console-message', (event) => {
+    if (event.level === 'error' && consoleErrors.length < 10) consoleErrors.push(event.message.slice(0, 240))
   })
 
   const renderTask = async (): Promise<{ bytes: Buffer; runtimeDiag: DesignFrameDiagnostics }> => {
-    await win.loadURL(dataUrl)
+    await win.loadURL(documentUrl)
     await win.webContents.executeJavaScript(
       'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))',
       true,
@@ -171,6 +187,19 @@ export async function renderDesignExport(
   }
 
   try {
+    exportSession.protocol.handle(DESIGN_FRAME_SCHEME, (request) => {
+      if (request.method !== 'GET') return new Response(null, { status: 405 })
+      if (request.url !== documentUrl) return new Response(null, { status: 404 })
+      return new Response(standalone, {
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy': EXPORT_POLICY,
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+        },
+      })
+    })
     const { bytes, runtimeDiag } = await withDeadline(renderTask(), EXPORT_TIMEOUT_MS, () => {
       if (!win.isDestroyed()) win.destroy()
     })
@@ -188,6 +217,8 @@ export async function renderDesignExport(
     }
   } finally {
     if (!win.isDestroyed()) win.destroy()
+    exportSession.webRequest.onBeforeRequest(null)
+    exportSession.protocol.unhandle(DESIGN_FRAME_SCHEME)
     try {
       await exportSession.clearStorageData()
     } catch {

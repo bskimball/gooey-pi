@@ -5,7 +5,12 @@ import type { WheelEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useInstantMotion } from '../ContentMotion'
 import { ArrowSquareOut, Columns, Layout, Rows } from '../icons'
-import { getRightDockTabMeta, type RightDockDropZone, type RightDockTabId } from './rightDockTabs'
+import {
+  getRightDockTabMeta,
+  type RightDockDropZone,
+  type RightDockSpecialistTabInfo,
+  type RightDockTabId,
+} from './rightDockTabs'
 
 const DROP_ENTER_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] as const }
 const DROP_EXIT_TRANSITION = { duration: 0.1, ease: [0.2, 0, 0, 1] as const }
@@ -108,6 +113,7 @@ export function RightDockDropOverlay({
 export interface RightDockDragGhostProps {
   active: boolean
   tab: RightDockTabId | null
+  specialistTabs?: ReadonlyMap<RightDockTabId, RightDockSpecialistTabInfo>
   x: number
   y: number
   grabOffsetX: number
@@ -122,6 +128,7 @@ export interface RightDockDragGhostProps {
 export function RightDockDragGhost({
   active,
   tab,
+  specialistTabs,
   x,
   y,
   grabOffsetX,
@@ -137,7 +144,7 @@ export function RightDockDragGhost({
 
   if (typeof document === 'undefined' || !active || !tab) return null
 
-  const meta = getRightDockTabMeta(tab)
+  const meta = getRightDockTabMeta(tab, specialistTabs)
   const resolvedHint = dropHint ?? (isDetach ? 'Detach to Window' : null)
   // Keep the grab point aligned horizontally and leave the entire insertion line visible.
   // The fixed anchor's own dimensions (100%) account for the changing hint at window edges.

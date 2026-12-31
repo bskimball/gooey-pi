@@ -1,8 +1,15 @@
 import {
   RIGHT_DOCK_TAB_IDS,
+  getSpecialistIdFromDockTab,
   isRightDockTabId,
+  isSpecialistDockTabId,
+  isStaticRightDockTabId,
+  makeSpecialistDockTabId,
   type RightDockTabId,
+  type SpecialistDockTabId,
+  type StaticRightDockTabId,
 } from 'apex-core/right-dock-layout'
+import type { SpecialistStatus } from '@/lib/specialist-status'
 import {
   Code,
   Cube,
@@ -16,7 +23,17 @@ import {
   Terminal,
 } from '../icons'
 
-export { RIGHT_DOCK_TAB_IDS, isRightDockTabId, type RightDockTabId }
+export {
+  RIGHT_DOCK_TAB_IDS,
+  getSpecialistIdFromDockTab,
+  isRightDockTabId,
+  isSpecialistDockTabId,
+  isStaticRightDockTabId,
+  makeSpecialistDockTabId,
+  type RightDockTabId,
+  type SpecialistDockTabId,
+  type StaticRightDockTabId,
+}
 
 export type RightDockDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom'
 export type RightDockSplitAxis = 'x' | 'y'
@@ -28,7 +45,16 @@ export interface RightDockTabMeta {
   readonly description: string
 }
 
-export const RIGHT_DOCK_TABS: Readonly<Record<RightDockTabId, RightDockTabMeta>> = {
+export interface RightDockSpecialistTabInfo {
+  readonly id: string
+  readonly tabId: SpecialistDockTabId
+  readonly label: string
+  readonly status: SpecialistStatus
+  readonly model?: string
+  readonly mission?: string
+}
+
+export const RIGHT_DOCK_TABS: Readonly<Record<StaticRightDockTabId, RightDockTabMeta>> = {
   summary: {
     id: 'summary',
     label: 'Overview',
@@ -95,6 +121,19 @@ export const RIGHT_DOCK_TAB_LIST: readonly RightDockTabMeta[] = RIGHT_DOCK_TAB_I
   (id) => RIGHT_DOCK_TABS[id],
 )
 
-export function getRightDockTabMeta(id: RightDockTabId): RightDockTabMeta {
-  return RIGHT_DOCK_TABS[id]
+export function getRightDockTabMeta(
+  id: RightDockTabId,
+  specialistTabs?: ReadonlyMap<RightDockTabId, RightDockSpecialistTabInfo>,
+): RightDockTabMeta {
+  if (isStaticRightDockTabId(id)) {
+    return RIGHT_DOCK_TABS[id]
+  }
+  const info = specialistTabs?.get(id)
+  const fallback = getSpecialistIdFromDockTab(id) ?? 'Agent'
+  return {
+    id,
+    label: info?.label || fallback,
+    Icon: Robot,
+    description: info?.mission || 'Sub-agent session transcript',
+  }
 }

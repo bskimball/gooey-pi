@@ -1,9 +1,15 @@
 import { flushSync } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
-import { foldRightDockColumns, type RightDockTabId } from 'apex-core/right-dock-layout'
+import {
+  foldRightDockColumns,
+  getSpecialistIdFromDockTab,
+  isSpecialistDockTabId,
+  isStaticRightDockTabId,
+  makeSpecialistDockTabId,
+  type RightDockTabId,
+} from 'apex-core/right-dock-layout'
 import { getVisibleRightDockTabs } from '@/hooks/rightDockMachine'
 import { useRightDock } from '@/hooks/useRightDock'
-import { RightDockLayoutMenu } from '@/components/right-dock/RightDockLayoutMenu'
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import * as stylex from '@stylexjs/stylex'
 import { styles as pagesStyles } from 'apex-ui/styles/pages.stylex'
@@ -38,6 +44,8 @@ import { TranscriptHeader } from '@/components/TranscriptHeader'
 import { SessionHistoryTransition } from '@/components/SessionHistoryTransition'
 import { InteractiveChatProvider } from '@/components/InteractiveChatContext'
 import type { RightDockWorkspaceProps } from '@/components/right-dock/RightDockWorkspace'
+import { getRightDockTabMeta } from '@/components/right-dock/rightDockTabs'
+import type { SpecialistBreakOutMode } from '@/components/inspector/SpecialistsPanel'
 import type { TerminalCommandOutcome, TerminalDrawerHandle } from '@/components/TerminalDrawer'
 import { ResizeHandle } from '@/components/ResizeHandle'
 import { ActivityWorkspace } from '@/components/ActivityWorkspace'
@@ -56,8 +64,7 @@ import { findProjectForSession, gitStatusForWorkspace, shouldRefreshGitOnSession
 import { isAgentBusy, isSubmissionAdmitting, QUEUE_FLUSH_RETRY_MS, useAgentTurn } from '@/app/agentTurnMachine'
 import { indexSessionProjects } from '@/lib/session-projects'
 import { waitForVoiceSession } from '@/lib/voice'
-import { ApexButton, IconButton, Modal } from '@/components/ui'
-import { ArrowsClockwise } from '@/components/icons'
+import { ApexButton, Modal } from '@/components/ui'
 import { TurnRecoveryBar, useRetryTimer } from '@/components/TurnRecoveryBar'
 import { initialTurnRecovery, nextQuotaResetMs, turnRecoveryTransition } from '@/app/turnRecoveryMachine'
 import { autoPreview, activeProjectScriptKind, ProjectScriptBusyError, setupNeedsRun } from '@/lib/project-scripts'
@@ -435,12 +442,14 @@ export default function App() {
       closeTerminal(closingId)
     }
   })
+  const specialistLabelByTabRef = useRef<Map<RightDockTabId, string>>(new Map())
   const activityWindow = useInspectorWindow(bridge?.app, settingsState.inspectorOpen ? activityInspectorTitle : null, restoreInspector, reportError)
   const detachedTabs = useDetachedRightDockTabs({
     app: bridge?.app,
     sessionTitle: sessionInspectorTitle,
     openTabs: rightDock.allOpenTabs,
     detachedTabs: rightDock.detachedTabs,
+    getTabLabel: (tab) => specialistLabelByTabRef.current.get(tab) ?? getRightDockTabMeta(tab).label,
     onDetachTab: rightDock.detachTab,
     onDockTab: restoreDetachedTab,
     onDockAll: restoreAllDetachedTabs,
@@ -665,18 +674,20 @@ export default function App() {
     onSkillsReloaded: () => { void pluginSkills.refresh() },
     onNotify: ({ title, detail }) => setToast(detail ? `${title}: ${detail}` : title),
   })
-  const liveHarnessSlot = liveHarness.status && (liveHarness.status.enabled || liveHarness.status.isPreviewClone) ? (
-    <LiveHarnessChip
-      status={liveHarness.status}
-      busy={liveHarness.busy}
-      onCheckChanges={liveHarness.checkChanges}
-      onApplyUi={liveHarness.applyUi}
-      onRebuildAndRestart={liveHarness.rebuildAndRestart}
-      onReloadSkills={liveHarness.reloadSkills}
-      onDismissRollback={liveHarness.dismissRollback}
-      onRevealPath={bridge ? revealInFileManager : undefined}
-    />
-  ) : null
+  const liveHarnessSlot = useMemo(() => (
+    liveHarness.status && (liveHarness.status.enabled || liveHarness.status.isPreviewClone) ? (
+      <LiveHarnessChip
+        status={liveHarness.status}
+        busy={liveHarness.busy}
+        onCheckChanges={liveHarness.checkChanges}
+        onApplyUi={liveHarness.applyUi}
+        onRebuildAndRestart={liveHarness.rebuildAndRestart}
+        onReloadSkills={liveHarness.reloadSkills}
+        onDismissRollback={liveHarness.dismissRollback}
+        onRevealPath={bridge ? revealInFileManager : undefined}
+      />
+    ) : null
+  ), [liveHarness.status, liveHarness.busy, liveHarness.checkChanges, liveHarness.applyUi, liveHarness.rebuildAndRestart, liveHarness.reloadSkills, liveHarness.dismissRollback, bridge, revealInFileManager])
   useEffect(() => () => { demoTimerRef.current.forEach(window.clearTimeout) }, [])
 
   const refreshSchedules = useCallback(async () => {
@@ -752,11 +763,6 @@ export default function App() {
     },
     clearSessionAttention, reportError,
   })
-  const reloadControl = useMemo(() => (
-    <IconButton size="small" label="Reload MCP & runtime config" disabled={busy || submitting || !bridge} onClick={() => void reloadRuntime()}>
-      <ArrowsClockwise size={15} />
-    </IconButton>
-  ), [bridge, busy, submitting, reloadRuntime])
   const retryDisabled = busy || submitting || workspace.loadingSession || Boolean(activeOwner) || !activeProject
   const retryTurn = useStableCallback(() => {
     if (!failure || workspace.workspaceRef.current.generation !== workspace.workspaceGeneration) return
@@ -772,8 +778,37 @@ export default function App() {
   })
   useRetryTimer(failure?.retryAtMs ?? null, retryTurn)
   const selectSpecialist = useStableCallback((id: string) => setSelectedSpecialist({ sessionKey: terminalSessionKey, id }))
+  const focusBrokenOutSpecialist = useStableCallback((id: string) => {
+    const tab = makeSpecialistDockTabId(id)
+    if (detachedTabs.focusTab(tab)) return true
+    if (!rightDock.dockedTabs.includes(tab)) return false
+    revealDock()
+    rightDock.selectTab(tab)
+    return true
+  })
+  const breakOutSpecialist = useStableCallback((id: string, mode: SpecialistBreakOutMode = 'auto') => {
+    agentDesktopUi.noteUserLayoutAction()
+    selectSpecialist(id)
+    const tab = makeSpecialistDockTabId(id)
+    if (mode === 'detach') {
+      handleUserDetachInspectorTab(tab)
+      return
+    }
+    if (detachedTabs.focusTab(tab)) return
+    revealDock()
+    rightDock.breakOutSpecialist(id, { mode, canSplitX: layout.canFitTwoColumns })
+  })
+  const redockSpecialistToHub = useStableCallback((id: string) => {
+    agentDesktopUi.noteUserLayoutAction()
+    const tab = makeSpecialistDockTabId(id)
+    if (detachedTabs.popups[tab]) detachedTabs.closeTab(tab)
+    selectSpecialist(id)
+    revealDock()
+    rightDock.redockSpecialistToHub(id)
+  })
   const showSpecialist = useStableCallback((id: string, source: 'overview' | 'transcript' | 'sidebar') => {
     selectSpecialist(id)
+    if (focusBrokenOutSpecialist(id)) return
     if (detachedTabs.focusTab('specialists')) return
     revealDock()
     const height = document.querySelector('[data-right-dock-root]')?.getBoundingClientRect().height
@@ -792,11 +827,23 @@ export default function App() {
     () => reconcileSpecialists(specialists, activeTrackedSpecialists),
     [specialists, activeTrackedSpecialists],
   )
+  const specialistLabels = new Map<RightDockTabId, string>()
+  for (const spec of activeSpecialists) specialistLabels.set(makeSpecialistDockTabId(spec.id), spec.agent)
+  specialistLabelByTabRef.current = specialistLabels
   const specialistRosters = useMemo(() => {
     if (!activeSessionFilePath || workspace.loadingSession) return trackedRosters
     if (!activeSpecialists.length && !activeTrackedSpecialists?.length) return trackedRosters
     return { ...trackedRosters, [activeSessionFilePath]: activeSpecialists }
   }, [activeSessionFilePath, workspace.loadingSession, trackedRosters, activeSpecialists, activeTrackedSpecialists])
+  const prevSpecialistSessionKeyRef = useRef(terminalSessionKey)
+  useEffect(() => {
+    if (prevSpecialistSessionKeyRef.current === terminalSessionKey) return
+    prevSpecialistSessionKeyRef.current = terminalSessionKey
+    for (const tab of rightDock.detachedTabs) {
+      if (isSpecialistDockTabId(tab) && detachedTabs.popups[tab]) detachedTabs.closeTab(tab)
+    }
+    rightDock.clearSpecialistTabs()
+  }, [terminalSessionKey, rightDock.clearSpecialistTabs, rightDock.detachedTabs, detachedTabs])
   useEffect(() => {
     if (!workspace.loadingSession && activeSpecialists.length === 0) rightDock.collapseEphemeralAgents()
   }, [terminalSessionKey, workspace.loadingSession, activeSpecialists.length, rightDock.collapseEphemeralAgents])
@@ -973,7 +1020,7 @@ export default function App() {
   })
   // The desktop bridge still represents Terminal separately and has no Peek tab.
   const inspectorTab = [rightDock.focusedTab, ...visibleTabs].find((tab): tab is InspectorTab =>
-    tab !== undefined && tab !== 'terminal' && tab !== 'peek') ?? 'summary'
+    tab !== undefined && isStaticRightDockTabId(tab) && tab !== 'terminal' && tab !== 'peek') ?? 'summary'
   const agentDesktopUi = useAgentDesktopUi({
     bridge,
     view,
@@ -1395,16 +1442,6 @@ export default function App() {
       rightDock.splitPane(rightDock.activePaneId || 'dock-main', action === 'split-right' ? 'horizontal' : 'vertical')
     })
   })
-  const layoutControls = useMemo(() => view === 'session' && !fullWidth ? <RightDockLayoutMenu
-    activeLayoutId={rightDock.activeLayoutId} savedLayouts={rightDock.savedLayouts} defaultLayoutId={rightDock.defaultLayoutId}
-    canFitTwoColumns={layout.canFitTwoColumns} canSplitX={canSplitX} canSplitY={canSplitY} canEqualize={rightDock.panes.length > 1}
-    onSplitRight={() => dockCommand('split-right')} onSplitDown={() => dockCommand('split-down')}
-    onEqualizePanes={() => dockCommand('equalize')} onResetDefaultLayout={() => dockCommand('reset')}
-    onApplyPreset={id => changeDockLayout(() => rightDock.applyPreset(id))}
-    onApplySavedLayout={id => changeDockLayout(() => rightDock.applySavedLayout(id))}
-    onSaveCurrentLayout={async ({ name, setAsDefault }) => { await rightDock.saveCurrentLayout(name, setAsDefault) }}
-    onSetDefaultLayout={rightDock.setDefaultLayout} onDeleteSavedLayout={rightDock.deleteSavedLayout}
-  /> : null, [view, fullWidth, rightDock, layout.canFitTwoColumns, canSplitX, canSplitY, dockCommand, changeDockLayout])
   useAppShortcuts({
     'split-right': () => dockCommand('split-right'), 'split-down': () => dockCommand('split-down'),
     'navigate-back': sessionHistory.onGoBack, 'navigate-forward': sessionHistory.onGoForward,
@@ -1513,7 +1550,7 @@ export default function App() {
     : view === 'scheduled' ? <ScheduledPage harness={activeHarness} schedules={schedules} projects={projects} sessions={chatSessions} models={provider.catalog?.models ?? EMPTY_MODELS} lastSelectedModel={provider.model} error={scheduleError} initialProjectId={activeProject?.id} initialSessionId={activeSession?.id} selectedScheduleId={scheduleFocusId} onCreate={createSchedule} onUpdate={updateSchedule} onPause={(id: string) => mutateSchedule(() => bridge!.schedules.pause(id))} onResume={(id: string) => mutateSchedule(() => bridge!.schedules.resume(id))} onDelete={(id: string) => mutateSchedule(() => bridge!.schedules.delete(id))} onRunNow={(id: string) => mutateSchedule(() => bridge!.schedules.runNow(id))} onPreview={async (timing: ScheduleTiming) => bridge ? bridge.schedules.preview(timing, 3) : { timing, occurrences: [] }} onOpenSession={openScheduledSession} />
     : view === 'quota' ? <QuotaPage quota={bridge?.quota ?? null} onOpenExternal={openExternal} />
     : view === 'plugins' ? <PluginsPage harness={activeHarness} skills={pluginSkills.skills} warnings={pluginSkills.warnings} loading={pluginSkills.loading} activeProjectPath={activeProject?.primaryFolder} askUserEnabled={settingsState.settings.askUserEnabled} onSetAskUserEnabled={(enabled) => settingsState.updateSettings({ askUserEnabled: enabled })} browserEnabled={settingsState.settings.browserEnabled} onSetBrowserEnabled={(enabled) => settingsState.updateSettings({ browserEnabled: enabled })} computerUseEnabled={settingsState.settings.computerUseEnabled} onSetComputerUseEnabled={(enabled) => settingsState.updateSettings({ computerUseEnabled: enabled })} onOpenExternal={openExternal} onRefresh={pluginSkills.refresh} onInstall={installSkill} onInstallExtension={installExtension} onSetMcpSupport={setMcpSupport} onConnectMcp={connectMcp} onSetMcpEnabled={setMcpEnabled} onSetSkillEnabled={setSkillEnabled} onOpenMcpHub={openMcpHubSettings} onMutateCapability={mutateCapability} />
-    : view === 'settings' ? <SettingsPage initialSection={settingsSectionRequest.section} initialSectionRequestId={settingsSectionRequest.id} settings={settingsState.settings} meta={meta} projects={projects} activeProjectPath={activeProject?.primaryFolder} providerCatalog={provider.catalog} voice={bridge?.voice ?? null} pets={bridge?.pets ?? null} updateState={appUpdates.state} onCheckForUpdates={appUpdates.check} onUpdate={settingsState.updateSettings} onSwitchHarness={switchHarness} onRefreshHarnesses={refreshDetectedHarnesses} onRefreshProviders={() => provider.refresh(true)} onSetProviderEnabled={provider.setEnabled} onSetAllProvidersEnabled={provider.setAllEnabled} onSetAllProvidersDisabled={provider.setAllDisabled} onSetModelEnabled={provider.setModelEnabled} onResetBrowser={async () => {
+    : view === 'settings' ? <SettingsPage initialSection={settingsSectionRequest.section} initialSectionRequestId={settingsSectionRequest.id} settings={settingsState.settings} meta={meta} projects={projects} activeProjectPath={activeProject?.primaryFolder} providerCatalog={provider.catalog} voice={bridge?.voice ?? null} pets={bridge?.pets ?? null} updateState={appUpdates.state} onCheckForUpdates={appUpdates.check} onUpdate={settingsState.updateSettings} onSwitchHarness={switchHarness} onRefreshHarnesses={refreshDetectedHarnesses} onReloadRuntime={reloadRuntime} reloadRuntimeDisabled={busy || submitting || !bridge} onRefreshProviders={() => provider.refresh(true)} onSetProviderEnabled={provider.setEnabled} onSetAllProvidersEnabled={provider.setAllEnabled} onSetAllProvidersDisabled={provider.setAllDisabled} onSetModelEnabled={provider.setModelEnabled} onResetBrowser={async () => {
         if (!bridge) throw new Error('Browser data can only be cleared in the desktop app.')
         if (!await bridge.settings.resetBrowserData()) { const error = new Error('Apex could not clear all browser data. Close active downloads and try again.'); reportError(error); throw error }
         setBrowserGeneration((value) => value + 1)
@@ -1575,9 +1612,9 @@ export default function App() {
   return <MotionConfig reducedMotion={settingsState.settings.reduceMotion ? 'always' : 'user'}><FailureDismissals><I18nProvider preference={settingsState.settings.locale}><InspectorWindowContext value={view === 'activity' ? activityWindow : DOCKED_INSPECTOR_WINDOW}><TaskWorkflowContext.Provider value={taskWorkflow.context}><HandoffHub api={handoffs} open={openHandoff} notify={setToast} grantKey={grantKey}><div className={`app-shell ${stylex.props(workbenchStyles.appShell).className ?? ""}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px` } as CSSProperties} aria-busy={!initialized} data-platform={platform} data-ready={initialized ? 'true' : 'false'}>
     {startupReady && <WorkspaceSubscriptions cwd={activeCwd} sessions={chatSessions} activeSessionId={workspace.activeSessionId} liveBySession={liveBySession} onEditor={setEditorBridge} onRosters={setTrackedRosters} />}
     <div {...stylex.props(fullWidth ? focusStyles.hidden : focusStyles.contents)}>
-    <AppRail view={view} activeHarness={activeHarness} platform={platform} onNavigate={navigate} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} />
+    <AppRail view={view} activeHarness={activeHarness} platform={platform} onNavigate={navigate} activityAlertCount={coordinatorAlerts.totalUnreadCount} activityAlertUrgent={coordinatorAlerts.hasUrgentUnread} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} />
     <AnimatePresence initial={false} custom={panelInstant} presenceAffectsLayout={false}>
-    {sidebarVisible ? <Sidebar key="sidebar" onMentionSession={canMentionSession ? mentionSession : undefined} instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={selectedSpecialist?.sessionKey === terminalSessionKey && toolVisible('specialists') ? selectedSpecialist.id : null} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} sessionControls={sessionControls} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} overlay={layout.sidebarOverlay} platform={platform} /> : null}
+    {sidebarVisible ? <Sidebar key="sidebar" onMentionSession={canMentionSession ? mentionSession : undefined} instant={panelInstant} finishedSessions={taskWorkflow.context.finished} taskActionPending={taskWorkflow.pending} sideConversations={taskWorkflow.children} onOpenSideConversation={taskWorkflow.navigate} projects={projects} sessions={sidebarSessions} loading={catalogLoading} clearedAttention={clearedAttention} liveBySession={liveBySession} specialistRosters={specialistRosters} openSpecialistId={((rightDock.focusedTab && getSpecialistIdFromDockTab(rightDock.focusedTab)) ?? (selectedSpecialist?.sessionKey === terminalSessionKey && toolVisible('specialists') ? selectedSpecialist.id : null))} onOpenSpecialist={openSessionSpecialist} activeProjectId={activeProject?.id} activeSessionId={workspace.activeSessionId} activeView={view} activeHarness={activeHarness} projectSortMode={settingsState.settings.projectSortMode} {...sidebarActions} runtimeOwners={runtimeOwners} overlay={layout.sidebarOverlay} platform={platform} /> : null}
     </AnimatePresence>
     {sidebarVisible && !layout.sidebarOverlay ? <ResizeHandle orientation="vertical" edge="end" cssVariable="--sidebar-width" scopeSelector=".app-shell" label="Resize sidebar" value={layout.sidebarWidth} min={SIDEBAR_MIN} max={layout.sidebarMax} defaultValue={SIDEBAR_DEFAULT} onChange={layout.setSidebarWidth} /> : null}
     <AnimatePresence initial={false}>
@@ -1597,9 +1634,9 @@ export default function App() {
     </AnimatePresence>
     </div>
     <div className={`workbench ${stylex.props(workbenchStyles.workbench).className ?? ""}`} inert={layout.sidebarOverlay && sidebarVisible ? true : undefined}>
-      <TitleToolbar layoutControls={layoutControls} navigationHistory={sessionHistory} browserFocused={fullWidth} instant={panelInstant} sidebarOpen={sidebarVisible} onToggleSidebar={handleUserToggleSidebar} sessionControls={sidebarVisible ? null : sessionControls}
+      <TitleToolbar navigationHistory={sessionHistory} browserFocused={fullWidth} instant={panelInstant} sidebarOpen={sidebarVisible}
         activeHarness={activeHarness} vscodeLinked={Boolean(editorBridge.matchingWindow)} activeProjectScriptKind={activeProjectScriptKind(activeProjectScriptRun, activeProject?.id)}
-        onRunProjectScript={runToolbarScript} onStopProjectScript={stopProjectScript} terminalOpen={terminalOpen} onToggleTerminal={handleUserToggleTerminal} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined}
+        onRunProjectScript={runToolbarScript} onStopProjectScript={stopProjectScript} onOpenInVsCode={bridge ? sidebarActions.onOpenInVsCode : undefined}
         onBackToSession={backToSession} sessionActions={sessionActions} liveHarnessSlot={liveHarnessSlot} project={view === 'session' ? activeProject : undefined} sessionTitle={activeSession?.title} gitBranch={git.branch} view={view} productName={HARNESS_PRODUCT_NAMES[activeHarness]} inspectorOpen={inspectorVisible} inspectorDetached={inspectorDetached} onToggleInspector={activityDetached ? activityWindow.toggle : allSessionTabsDetached ? handleUserDockAllInspectorTabs : handleUserToggleInspector} platform={platform} />
       <WorkspaceTransition><div className={`workbench__content ${stylex.props(workbenchStyles.workbenchContent).className ?? ""}`}>
       {/* Keep the terminal host mounted across pages. Unmounting a terminal ends its shell. */}
@@ -1611,7 +1648,7 @@ export default function App() {
             {!fullWidth ? <ChatParticleBackdrop active={workspace.messages.length > 0} /> : null}
             <div {...stylex.props(fullWidth ? focusStyles.hidden : focusStyles.contents)}>
             <Suspense fallback={<LoadingPanel label="conversation" />}>
-              <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession}>{reloadControl}</TranscriptHeader>
+              <TranscriptHeader scrollRef={transcriptScrollRef} active={transcriptActive} loading={workspace.loadingSession}>{sessionControls}</TranscriptHeader>
               <SessionHistoryTransition sessionKey={historyKey} instant={panelInstant}>
                 {/* The outgoing transcript keeps its own task state during its exit. */}
                 <TaskWorkflowContext.Provider value={taskWorkflow.context}>
@@ -1641,6 +1678,9 @@ export default function App() {
           <RightDockWorkspace
             dock={rightDock} visibleTabs={visibleTabs} canFitTwoColumns={layout.canFitTwoColumns}
             browserGeneration={browserGeneration} onOpenOverviewSpecialist={openOverviewSpecialist}
+            onBreakOutSpecialist={breakOutSpecialist}
+            onFocusBrokenOutSpecialist={focusBrokenOutSpecialist}
+            onRedockSpecialistToHub={redockSpecialistToHub}
             terminals={terminals} peek={peek} onLayoutAction={agentDesktopUi.noteUserLayoutAction}
             browserFocus={focus.controls} resize={dockResize} onMentionInChat={mentionFile} onNotify={setToast}
             editorBridge={editorBridge} editorFileRequest={editorRequest} onEditorFileRequestHandled={handleEditorRequest}
@@ -1655,7 +1695,7 @@ export default function App() {
             onDetachTab={detachedTabs.detachTab ? handleUserDetachInspectorTab : undefined} onDockTab={handleUserDockInspectorTab} onClose={handleUserToggleInspector}
             agentName={HARNESS_AGENT_NAMES[activeHarness]} shortName={HARNESS_SHORT_NAMES[activeHarness]}
             project={activeProject} cwd={activeCwd} runtime={workspace.runtime} behaviorMode={activeSession?.behaviorMode} loading={workspace.loadingSession}
-            messages={visibleTabs.includes('summary') || visibleTabs.includes('specialists') || rightDock.detachedTabs.includes('summary') || rightDock.detachedTabs.includes('specialists') ? inspectorMessages : EMPTY_MESSAGES}
+            messages={visibleTabs.includes('summary') || visibleTabs.includes('specialists') || visibleTabs.some(isSpecialistDockTabId) || rightDock.detachedTabs.includes('summary') || rightDock.detachedTabs.includes('specialists') || rightDock.detachedTabs.some(isSpecialistDockTabId) ? inspectorMessages : EMPTY_MESSAGES}
             git={git} automations={inspectorAutomations} onOpenAutomation={openAutomation}
             browserHome={settingsState.settings.browserHome} browserNavigationRequest={browserNavigationRequest}
             onBrowserNavigationRequestHandled={handleBrowserNavigationRequest} browserAnnotations={browserAnnotations}

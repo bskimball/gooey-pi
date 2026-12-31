@@ -242,22 +242,30 @@ function compactPayload(value: unknown) {
 }
 
 function compactPart(part: MessagePart): MessagePart {
+  if (part.type === 'image' && part.data && part.data.length > 65_536) {
+    return { ...part, data: undefined, dataTruncated: true }
+  }
   if (part.type === 'toolCall') {
     const args = compactPayload(part.args)
     return args === part.args ? part : { ...part, args }
   }
   if (part.type !== 'toolResult') return part
+  const images = part.images?.some(image => image.data)
+    ? part.images.map(image => image.data ? { ...image, data: undefined, dataTruncated: true } : image)
+    : part.images
   const details = compactPayload(part.details)
   const omitted = part.text.length - storageLimit
-  if (omitted <= 0 && details === part.details) return part
+  if (omitted <= 0 && details === part.details && images === part.images) return part
   const text = omitted > 0
     ? (compactJsonText(part.text) ?? truncateStorageText(part.text, headChars, tailChars, ' for transcript storage'))
     : part.text
-  return details === part.details ? { ...part, text } : { ...part, text, details }
+  return { ...part, text, ...(details !== part.details && { details }), ...(images !== part.images && { images }) }
 }
 
-export function compactTranscriptForStorage(messages: readonly TranscriptMessage[]): TranscriptMessage[] {
-  return messages.slice(-500).map(message => {
+export function compactTranscriptForStorage(messages: readonly TranscriptMessage[]): readonly TranscriptMessage[] {
+  let result = messages.length > 500 ? messages.slice(-500) : undefined
+  const recent = result ?? messages
+  recent.forEach((message, messageIndex) => {
     let parts: MessagePart[] | undefined
     message.parts.forEach((part, index) => {
       const compact = compactPart(part)
@@ -265,8 +273,12 @@ export function compactTranscriptForStorage(messages: readonly TranscriptMessage
       parts ??= message.parts.slice()
       parts[index] = compact
     })
-    return parts ? { ...message, parts } : message
+    if (parts) {
+      result ??= messages.slice()
+      result[messageIndex] = { ...message, parts }
+    }
   })
+  return result ?? messages
 }
 
 function quarantine(file: string) {

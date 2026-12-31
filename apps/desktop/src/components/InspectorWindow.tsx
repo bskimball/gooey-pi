@@ -13,7 +13,7 @@ import {
   type DetachedTabWindowEvent,
 } from './detachedTabWindowMachine'
 import { ArrowSquareOut, SidebarRight } from './icons'
-import { RIGHT_DOCK_TABS } from './right-dock/rightDockTabs'
+import { getRightDockTabMeta } from './right-dock/rightDockTabs'
 import { IconButton, ModalContainerContext } from './ui'
 
 const detachedTabStyles = stylex.create({
@@ -41,8 +41,8 @@ const detachedTabStyles = stylex.create({
   },
 })
 
-function tabLabel(tab: DetachedTabId): string {
-  return RIGHT_DOCK_TABS[tab].label
+function tabLabel(tab: DetachedTabId, getTabLabel?: (tab: DetachedTabId) => string): string {
+  return getTabLabel?.(tab) ?? getRightDockTabMeta(tab).label
 }
 
 function mirrorAppearance(popup: Window) {
@@ -55,8 +55,19 @@ function mirrorAppearance(popup: Window) {
       else doc.documentElement.setAttribute(name, value)
     }
   }
+  let lastStyleSignature = ''
   const syncStyles = () => {
-    const copies = Array.from(document.head.querySelectorAll('style, link[rel="stylesheet"]'), (source) => {
+    const sources = Array.from(document.head.querySelectorAll('style, link[rel="stylesheet"]')).filter((source) => {
+      // Transient Motion popLayout rules target main-window coordinates and must not
+      // leak absolute positioning or trigger stylesheet reloads in detached popups.
+      return !(source instanceof HTMLStyleElement && source.textContent?.includes('data-motion-pop-id'))
+    })
+    const signature = sources
+      .map((source) => (source instanceof HTMLLinkElement ? `L:${source.href}` : `S:${source.textContent ?? ''}`))
+      .join('\0')
+    if (signature === lastStyleSignature) return
+    lastStyleSignature = signature
+    const copies = sources.map((source) => {
       const copy = doc.importNode(source, true)
       if (source instanceof HTMLLinkElement) copy.setAttribute('href', source.href)
       return copy
@@ -128,6 +139,7 @@ export interface UseDetachedInspectorTabsOptions<Tab extends DetachedTabId = Det
   sessionTitle: string | null
   openTabs: readonly Tab[]
   detachedTabs: readonly Tab[]
+  getTabLabel?(tab: Tab): string
   onDetachTab(tab: Tab): void
   onDockTab(tab: Tab, activate: boolean, openSidebar: boolean): void
   onDockAll(): void
@@ -144,6 +156,7 @@ export function useDetachedRightDockTabs({
   sessionTitle,
   openTabs,
   detachedTabs,
+  getTabLabel,
   onDetachTab,
   onDockTab,
   onDockAll,
@@ -161,6 +174,7 @@ export function useDetachedRightDockTabs({
   openTabsRef.current = openTabs
   const detachedTabsRef = useRef(detachedTabs)
   detachedTabsRef.current = detachedTabs
+  const resolveTabLabel = useStableCallback((tab: DetachedTabId) => tabLabel(tab, getTabLabel))
   const handleDetach = useStableCallback(onDetachTab)
   const handleDock = useStableCallback(onDockTab)
   const handleDockAll = useStableCallback(onDockAll)
@@ -226,7 +240,7 @@ export function useDetachedRightDockTabs({
       if (slot.window.closed) {
         finalizeClosedWindow(tab, slot.window, false)
       } else {
-        slot.window.document.title = `${tabLabel(tab)} - ${sessionTitle}`
+        slot.window.document.title = `${resolveTabLabel(tab)} - ${sessionTitle}`
       }
     }
   }, [dispatch, finalizeClosedWindow, sessionTitle])
@@ -277,7 +291,7 @@ export function useDetachedRightDockTabs({
       }
       child = window.open('about:blank', name)
       if (!child) throw new Error('The inspector window could not be opened.')
-      if (titleRef.current) child.document.title = `${tabLabel(tab)} - ${titleRef.current}`
+      if (titleRef.current) child.document.title = `${resolveTabLabel(tab)} - ${titleRef.current}`
       const cleanup = mirrorAppearance(child)
       cleanupsRef.current.set(child, cleanup)
       const opened = dispatch({ type: 'OPEN_SUCCEEDED', tab, requestId, window: child })

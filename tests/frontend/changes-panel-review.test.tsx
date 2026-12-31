@@ -66,7 +66,7 @@ it('reviews branch and commit files without offering stage or undo', async () =>
 it('focuses find, highlights matches, steps forward and backward, then closes', async () => {
   const pane = host.querySelector<HTMLElement>('.diff-pane')!
   function key(key: string, shiftKey = false) {
-    return act(async () => { (pane.querySelector('input') ?? pane).dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: key === 'f', shiftKey, bubbles: true })) })
+    return act(async () => { (pane.querySelector('[role="search"] input') ?? pane).dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: key === 'f', shiftKey, bubbles: true })) })
   }
   await key('f')
   await enter('[role="search"] input', 'VALUE')
@@ -116,7 +116,7 @@ it('pushes, refreshes and creates a PR from the modal', async () => {
   expect(refresh).toHaveBeenCalledOnce()
   await click('PR')
   expect(document.body.textContent).toContain('Create pull request')
-  await enter('input', 'Review changes')
+  await enter('[role="dialog"] input', 'Review changes')
   await click('Create PR')
   expect(git.createPr).toHaveBeenCalledWith('/repo', { title: 'Review changes', body: '', draft: false })
   expect(openExternal).toHaveBeenCalledWith('https://github.com/a/b/pull/5')

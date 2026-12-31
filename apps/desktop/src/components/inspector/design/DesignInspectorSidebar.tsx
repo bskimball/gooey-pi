@@ -4,7 +4,7 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useMemo, useState } from 'react'
-import { extractTokens, getNodeEditableText, parseHtmlSource, type DesignPin, type DesignSelection, type HtmlNode } from 'apex-core/design'
+import { designPinGeometry, extractTokens, getNodeEditableText, parseHtmlSource, type DesignPin, type DesignSelection, type HtmlNode } from 'apex-core/design'
 import { IconButton } from '@/components/ui'
 import { ArrowDown, ArrowUp, Copy, PushPin, Trash } from '../../icons'
 import { designStyles } from './design.stylex'
@@ -101,6 +101,7 @@ export interface DesignInspectorSidebarProps {
   onTabChange(tab: DesignSidebarTab): void
   activeFile: string | null
   html?: string
+  snapshot?: boolean
   selection: DesignSelection | null
   pins: DesignPin[]
   onLiveText(nodeId: string, text: string): void
@@ -128,8 +129,9 @@ function layerMatches(node: HtmlNode, html: string, query: string) {
       .find((a) => a.name === 'class')
       ?.value?.split(/\s+/)
       .join(' .') ?? ''
+  const label = node.attrs.find((a) => a.name === 'data-apex-label')?.value ?? ''
   const snippet = html.slice(node.openEnd, Math.min(node.end, node.openEnd + 160)).split('<', 1)[0]
-  return `<${node.tag}> #${id} .${classes} ${snippet}`.toLowerCase().includes(query)
+  return `<${node.tag}> #${id} .${classes} ${label} ${snippet}`.toLowerCase().includes(query)
 }
 
 interface FieldProps {
@@ -251,6 +253,7 @@ export function DesignInspectorSidebar({
   onTabChange,
   activeFile,
   html,
+  snapshot,
   selection,
   pins,
   onLiveText,
@@ -273,7 +276,7 @@ export function DesignInspectorSidebar({
   const tokens = useMemo(() => (html ? extractTokens(html) : []), [html])
   const parsed = useMemo(() => (html ? parseHtmlSource(html) : null), [html])
 
-  const canMutateNode = Boolean(selection && selection.nodeId && !selection.dynamic)
+  const canMutateNode = Boolean(selection && selection.nodeId && !selection.dynamic && !snapshot)
   const nodeId = selection?.nodeId ?? ''
 
   // Leaf-only full-text lookup from HTML source (never truncated preview text or non-leaf markup).
@@ -368,81 +371,93 @@ export function DesignInspectorSidebar({
                     ) : null}
                   </div>
                 </div>
+                {snapshot && <div {...stylex.props(styles.hint)}>Snapshot · {selection.text || selection.attrs?.['aria-label'] || selection.tag}</div>}
                 <div {...stylex.props(styles.selector)}>{selection.selector}</div>
                 {selection.dynamic ? <div {...stylex.props(styles.warning)}>JS-rendered element (inspect &amp; pin to ask agent to edit its script).</div> : null}
               </div>
 
-              {leafText.editable ? (
+              {snapshot ? (
                 <div {...stylex.props(designStyles.section)}>
-                  <div {...stylex.props(designStyles.sectionTitle)}>Text</div>
-                  <TextArea
-                    label="Text"
-                    isLabelHidden
-                    size="sm"
-                    value={textDraft}
-                    rows={2}
-                    controlXstyle={[designStyles.pinTextarea, styles.textarea]}
-                    onChange={(next) => {
-                      setTextDraft(next)
-                      onLiveText(nodeId, next)
-                    }}
-                    onBlur={() => {
-                      if (textDraft !== leafText.text) onCommitText(nodeId, textDraft)
-                    }}
-                  />
+                  {selection.rect && <div {...stylex.props(styles.selector)}>
+                    ({Math.round(selection.rect.x)}, {Math.round(selection.rect.y)}) · {Math.round(selection.rect.width)}×{Math.round(selection.rect.height)} px
+                  </div>}
+                  <div {...stylex.props(styles.hint)}>Pin a note to request a change to this control in Apex.</div>
                 </div>
-              ) : null}
+              ) : (
+                <>
+                  {leafText.editable ? (
+                    <div {...stylex.props(designStyles.section)}>
+                      <div {...stylex.props(designStyles.sectionTitle)}>Text</div>
+                      <TextArea
+                        label="Text"
+                        isLabelHidden
+                        size="sm"
+                        value={textDraft}
+                        rows={2}
+                        controlXstyle={[designStyles.pinTextarea, styles.textarea]}
+                        onChange={(next) => {
+                          setTextDraft(next)
+                          onLiveText(nodeId, next)
+                        }}
+                        onBlur={() => {
+                          if (textDraft !== leafText.text) onCommitText(nodeId, textDraft)
+                        }}
+                      />
+                    </div>
+                  ) : null}
 
-              <div {...stylex.props(designStyles.section)}>
-                <div {...stylex.props(designStyles.sectionTitle)}>Layout &amp; Size</div>
-                <div {...stylex.props(designStyles.fieldGrid)}>
-                  <StyleInput {...styleFields} selection={selection} label="Width" prop="width" />
-                  <StyleInput {...styleFields} selection={selection} label="Height" prop="height" />
-                  <StyleInput {...styleFields} selection={selection} label="Display" prop="display" />
-                  <StyleInput {...styleFields} selection={selection} label="Gap" prop="gap" />
-                  <StyleInput {...styleFields} selection={selection} label="Padding" prop="padding" />
-                  <StyleInput {...styleFields} selection={selection} label="Margin" prop="margin" />
-                </div>
-              </div>
+                  <div {...stylex.props(designStyles.section)}>
+                    <div {...stylex.props(designStyles.sectionTitle)}>Layout &amp; Size</div>
+                    <div {...stylex.props(designStyles.fieldGrid)}>
+                      <StyleInput {...styleFields} selection={selection} label="Width" prop="width" />
+                      <StyleInput {...styleFields} selection={selection} label="Height" prop="height" />
+                      <StyleInput {...styleFields} selection={selection} label="Display" prop="display" />
+                      <StyleInput {...styleFields} selection={selection} label="Gap" prop="gap" />
+                      <StyleInput {...styleFields} selection={selection} label="Padding" prop="padding" />
+                      <StyleInput {...styleFields} selection={selection} label="Margin" prop="margin" />
+                    </div>
+                  </div>
 
-              <div {...stylex.props(designStyles.section)}>
-                <div {...stylex.props(designStyles.sectionTitle)}>Typography</div>
-                <div {...stylex.props(designStyles.fieldGrid)}>
-                  <StyleInput {...styleFields} selection={selection} label="Size" prop="font-size" />
-                  <StyleInput {...styleFields} selection={selection} label="Weight" prop="font-weight" />
-                  <StyleInput {...styleFields} selection={selection} label="Line height" prop="line-height" />
-                  <StyleInput {...styleFields} selection={selection} label="Align" prop="text-align" />
-                </div>
-                <StyleInput {...styleFields} selection={selection} label="Font family" prop="font-family" />
-              </div>
+                  <div {...stylex.props(designStyles.section)}>
+                    <div {...stylex.props(designStyles.sectionTitle)}>Typography</div>
+                    <div {...stylex.props(designStyles.fieldGrid)}>
+                      <StyleInput {...styleFields} selection={selection} label="Size" prop="font-size" />
+                      <StyleInput {...styleFields} selection={selection} label="Weight" prop="font-weight" />
+                      <StyleInput {...styleFields} selection={selection} label="Line height" prop="line-height" />
+                      <StyleInput {...styleFields} selection={selection} label="Align" prop="text-align" />
+                    </div>
+                    <StyleInput {...styleFields} selection={selection} label="Font family" prop="font-family" />
+                  </div>
 
-              <div {...stylex.props(designStyles.section)}>
-                <div {...stylex.props(designStyles.sectionTitle)}>Appearance</div>
-                <ColorInput {...styleFields} selection={selection} label="Text color" prop="color" />
-                <ColorInput {...styleFields} selection={selection} label="Background" prop="background-color" />
-                <div {...stylex.props(designStyles.fieldGrid)}>
-                  <StyleInput {...styleFields} selection={selection} label="Radius" prop="border-radius" />
-                  <StyleInput {...styleFields} selection={selection} label="Opacity" prop="opacity" />
-                </div>
-                <StyleInput {...styleFields} selection={selection} label="Border" prop="border" />
-              </div>
+                  <div {...stylex.props(designStyles.section)}>
+                    <div {...stylex.props(designStyles.sectionTitle)}>Appearance</div>
+                    <ColorInput {...styleFields} selection={selection} label="Text color" prop="color" />
+                    <ColorInput {...styleFields} selection={selection} label="Background" prop="background-color" />
+                    <div {...stylex.props(designStyles.fieldGrid)}>
+                      <StyleInput {...styleFields} selection={selection} label="Radius" prop="border-radius" />
+                      <StyleInput {...styleFields} selection={selection} label="Opacity" prop="opacity" />
+                    </div>
+                    <StyleInput {...styleFields} selection={selection} label="Border" prop="border" />
+                  </div>
 
-              <div {...stylex.props(designStyles.section)}>
-                <div {...stylex.props(designStyles.sectionTitle)}>Attributes</div>
-                <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="class" name="class" />
-                <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="id" name="id" />
-                {selection.tag === 'img' || selection.attrs?.src !== undefined ? <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="src" name="src" /> : null}
-                {selection.tag === 'img' || selection.attrs?.alt !== undefined ? <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="alt" name="alt" /> : null}
-                {selection.tag === 'a' || selection.attrs?.href !== undefined ? <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="href" name="href" /> : null}
-              </div>
+                  <div {...stylex.props(designStyles.section)}>
+                    <div {...stylex.props(designStyles.sectionTitle)}>Attributes</div>
+                    <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="class" name="class" />
+                    <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="id" name="id" />
+                    {selection.tag === 'img' || selection.attrs?.src !== undefined ? <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="src" name="src" /> : null}
+                    {selection.tag === 'img' || selection.attrs?.alt !== undefined ? <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="alt" name="alt" /> : null}
+                    {selection.tag === 'a' || selection.attrs?.href !== undefined ? <AttrInput {...fields} selection={selection} onCommitAttr={onCommitAttr} label="href" name="href" /> : null}
+                  </div>
+                </>
+              )}
             </>
           ) : (
-            <div {...stylex.props(styles.hint)}>Select an element to inspect its styles. Double-click text to edit it on the canvas.</div>
+            <div {...stylex.props(styles.hint)}>{snapshot ? 'Select a captured control to inspect or pin it.' : 'Select an element to inspect its styles. Double-click text to edit it on the canvas.'}</div>
           )
         ) : null}
 
         {activeTab === 'tokens' ? (
-          tokens.length ? (
+          snapshot ? <div {...stylex.props(styles.hint)}>Snapshots preserve the original pixels. Select a control to pin feedback.</div> : tokens.length ? (
             <div {...stylex.props(designStyles.section)}>
               <div {...stylex.props(designStyles.sectionTitle)}>:root CSS Custom Properties</div>
               {tokens.map((tok) => (
@@ -477,6 +492,7 @@ export function DesignInspectorSidebar({
               <div {...stylex.props(styles.layers)}>
                 {bodyLayers.map(({ node, depth }) => {
                   const idAttr = node.attrs.find((a) => a.name === 'id')?.value
+                  const label = node.attrs.find((a) => a.name === 'data-apex-label')?.value
                   const clsAttr = node.attrs.find((a) => a.name === 'class')?.value
                   const firstCls = clsAttr ? `.${clsAttr.trim().split(/\s+/)[0]}` : ''
                   const isSelected = selection?.nodeId === node.nodeId && selection?.file === activeFile
@@ -485,13 +501,13 @@ export function DesignInspectorSidebar({
                       key={node.nodeId}
                       variant="ghost"
                       size="sm"
-                      label={[`<${node.tag}>`, idAttr && `#${idAttr}`, firstCls].filter(Boolean).join(' ')}
+                      label={label || [`<${node.tag}>`, idAttr && `#${idAttr}`, firstCls].filter(Boolean).join(' ')}
                       xstyle={[designStyles.layerItem, styles.layer, isSelected && designStyles.layerItemActive]}
                       style={{ paddingLeft: 6 + Math.min(depth, 8) * 12 }}
                       onClick={() => onSelectLayer(node.nodeId)}
                     >
                       <span {...stylex.props(styles.layerLabel)}>
-                        <span>&lt;{node.tag}&gt;</span>
+                        <span>{label || `<${node.tag}>`}</span>
                         {idAttr ? <span {...stylex.props(styles.accent)}>#{idAttr}</span> : null}
                         {firstCls ? <span {...stylex.props(styles.muted)}>{firstCls}</span> : null}
                       </span>
@@ -539,6 +555,7 @@ export function DesignInspectorSidebar({
                       </IconButton>
                     </div>
                     <code {...stylex.props(styles.pinSelector)}>{pin.selector}</code>
+                    {designPinGeometry(pin).map(line => <div key={line} {...stylex.props(styles.pinSelector)}>{line}</div>)}
                     <TextArea
                       label={`Pin ${idx + 1} note`}
                       isLabelHidden

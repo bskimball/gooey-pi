@@ -344,7 +344,7 @@ describe('session creation in App', () => {
     }
     await act(async () => root.render(<App />))
     await waitFor(() => container.querySelector('.sidebar__section-heading'))
-    await press(await waitFor(() => container.querySelector('.sidebar__title-actions [aria-label^="New session"]')))
+    await press(await waitFor(() => container.querySelector('[aria-label="New session in Zeta"]')))
     await waitFor(() => vi.mocked(bridge.sessions.create).mock.calls.length || null)
     expect(bridge.sessions.create).toHaveBeenCalledWith(projects[0].primaryFolder, 'pi')
     const textarea = container.querySelector<HTMLTextAreaElement>('.composer textarea')!
@@ -371,6 +371,7 @@ describe('session creation in App', () => {
       await press(container.querySelector('[aria-label="Send message"]')!)
     }
     await waitFor(() => vi.mocked(bridge.agent.start).mock.calls.length || null)
+    await waitFor(() => container.querySelector<HTMLTextAreaElement>('.composer textarea')?.value === 'Keep my image and prompt' || null)
     expect(container.querySelector<HTMLTextAreaElement>('.composer textarea')?.value).toBe('Keep my image and prompt')
     expect(container.querySelector('.composer-attachment')?.textContent).toContain('draft.png')
     expect(JSON.parse(window.localStorage.getItem(composerDraftStorageKey('zeta:created')) ?? '{}').text).toBe('Keep my image and prompt')

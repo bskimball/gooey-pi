@@ -1,10 +1,9 @@
 import { ProjectRunControl, type ProjectScriptTarget } from './ProjectRunControl'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
-import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { availableProjectScripts, scriptTarget } from '@/lib/project-scripts'
 import type { ProjectRecord } from '@/types/api'
-import { Code, DotsThree, Terminal } from './icons'
+import { Code, DotsThree } from './icons'
 import { IconButton } from './ui'
 
 const styles = stylex.create({
@@ -20,19 +19,16 @@ const styles = stylex.create({
 
 export interface ProjectToolsProps {
   project?: ProjectRecord
-  platform?: NodeJS.Platform
   vscodeLinked?: boolean
   activeProjectScriptKind?: 'setup' | 'run'
   onRunProjectScript?(target: ProjectScriptTarget): Promise<void> | void
   onStopProjectScript?(): void
-  terminalOpen?: boolean
-  onToggleTerminal?(): void
   onOpenInVsCode?(path: string): void
 }
 
 export function ProjectTools({
-  project, platform = 'darwin', vscodeLinked, activeProjectScriptKind, onRunProjectScript,
-  onStopProjectScript, terminalOpen = false, onToggleTerminal, onOpenInVsCode,
+  project, vscodeLinked, activeProjectScriptKind, onRunProjectScript,
+  onStopProjectScript, onOpenInVsCode,
 }: ProjectToolsProps) {
   const scripts = project ? availableProjectScripts(project) : []
   const runItems = project && onRunProjectScript && onStopProjectScript
@@ -50,10 +46,7 @@ export function ProjectTools({
     isDisabled: !project,
     onClick: () => { if (project) onOpenInVsCode(project.path) },
   }
-  const terminal = onToggleTerminal && {
-    id: 'terminal', label: `Toggle terminal (${shortcutLabel(platform, ['Primary', 'J'])})`, onClick: onToggleTerminal,
-  }
-  const items = [...runItems, ...(code ? [code] : []), ...(terminal ? [terminal] : [])]
+  const items = code ? [...runItems, code] : runItems
   if (!items.length) return null
 
   return <>
@@ -62,7 +55,6 @@ export function ProjectTools({
         <ProjectRunControl project={project} activeKind={activeProjectScriptKind} onRun={onRunProjectScript} onStop={onStopProjectScript} />
       )}
       {code && <IconButton xstyle={vscodeLinked && styles.active} label={code.label} disabled={code.isDisabled} onClick={code.onClick}><Code size={17} /></IconButton>}
-      {terminal && <IconButton xstyle={terminalOpen && styles.active} label={terminal.label} aria-pressed={terminalOpen} onClick={terminal.onClick}><Terminal size={17} /></IconButton>}
     </div>
     <div {...stylex.props(styles.overflow)}>
       <DropdownMenu presentation="popover" placement="below" alignment="end" items={items}

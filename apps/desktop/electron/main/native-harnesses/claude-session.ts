@@ -75,7 +75,7 @@ export class PromptStream implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-interface ClaudeProcess { query: Query; prompts: PromptStream; done: Promise<void>; stderr: { tail: string }; predictions: boolean }
+interface ClaudeProcess { query: Query; prompts: PromptStream; done: Promise<void>; stderr: { tail: string }; predictions: boolean; hasCanUseTool: boolean }
 
 function userMessage(text: string, images: readonly ClaudeImage[] = [], priority?: SDKUserMessage['priority']): SDKUserMessage & { uuid: string } {
   type Content = Exclude<SDKUserMessage['message']['content'], string>
@@ -151,8 +151,10 @@ export class ClaudeSession {
 
   open(): Promise<ClaudeProcess> {
     if (this.is('closed')) return Promise.reject(new Error('Claude session is closed'))
+    if (this.opening) return this.opening
     if (this.process) return Promise.resolve(this.process)
-    return this.opening ??= this.launch().finally(() => { this.opening = undefined })
+    this.opening = this.launch().finally(() => { this.opening = undefined })
+    return this.opening
   }
 
   private async launch(): Promise<ClaudeProcess> {
@@ -161,6 +163,7 @@ export class ClaudeSession {
     const stderr = { tail: '' }
     const effort = claudeEffort(thinking)
     const predictions = this.predictions
+    const hasCanUseTool = permissionMode === 'supervised'
     const query = sdk.query({
       prompt: prompts,
       options: {
@@ -181,13 +184,13 @@ export class ClaudeSession {
         // The flag only permits switching to full access later; the mode decides.
         permissionMode: permissionMode === 'full' ? 'bypassPermissions' : 'default',
         allowDangerouslySkipPermissions: true,
-        canUseTool: (name, input, context) => this.approve(name, input, context),
+        ...(hasCanUseTool && { canUseTool: (name, input, context) => this.approve(name, input, context) }),
         includePartialMessages: true,
         promptSuggestions: predictions,
         stderr: (data) => { stderr.tail = (stderr.tail + data).slice(-2_000) },
       },
     })
-    const child: ClaudeProcess = { query, prompts, stderr, predictions, done: Promise.resolve() }
+    const child: ClaudeProcess = { query, prompts, stderr, predictions, hasCanUseTool, done: Promise.resolve() }
     child.done = this.pump(child)
     try {
       const exited = child.done.then(() => { throw new Error(this.exitMessage(child)) })
@@ -210,7 +213,12 @@ export class ClaudeSession {
   }
 
   private release(child: ClaudeProcess) {
-    if (this.process === child) this.process = undefined
+    if (this.process === child) {
+      this.process = undefined
+      this.sent.clear()
+      this.doomed.clear()
+      this.backgroundTasks = 0
+    }
     child.prompts.end()
     child.query.close()
   }
@@ -232,9 +240,6 @@ export class ClaudeSession {
     }
     if (this.process !== child) return
     this.release(child)
-    this.sent.clear()
-    this.doomed.clear()
-    this.backgroundTasks = 0
     // The conversation is on disk, so the next prompt resumes it in a new process.
     if (this.streaming) this.endTurn({ error: child.stderr.tail.trim() ? this.exitMessage(child) : failure ?? this.exitMessage(child) })
   }
@@ -341,6 +346,10 @@ export class ClaudeSession {
     let child: ClaudeProcess
     try {
       child = await this.open()
+      if (this.options.permissionMode === 'supervised' && !child.hasCanUseTool) {
+        if (this.process === child) this.release(child)
+        child = await this.open()
+      }
     } catch (error) {
       if (!this.is('closed')) this.endTurn(this.is('aborting') ? { aborted: true } : { error: error instanceof Error ? error.message : String(error) })
       throw error
@@ -381,8 +390,6 @@ export class ClaudeSession {
       const stopped = withTimeout(interrupted(), INTERRUPT_TIMEOUT_MS, 'Claude did not stop in time').catch(() => {
         // A new process resumes the conversation, so a wedged one can simply go.
         this.release(child)
-        this.sent.clear()
-        this.doomed.clear()
         if (this.is('aborting')) this.endTurn({ aborted: true })
       })
       if (waitForEnd) await stopped
@@ -405,7 +412,19 @@ export class ClaudeSession {
   }
 
   async setPermissionMode(mode: NativePermissionMode) {
-    await this.process?.query.setPermissionMode(mode === 'full' ? 'bypassPermissions' : 'default')
+    // The SDK only accepts the approval callback at launch.
+    if (mode === 'supervised' && this.streaming && !this.process?.hasCanUseTool) {
+      throw new Error('Wait for the Claude turn to finish before switching to supervised mode')
+    }
+    // Await the same promise as prompt() so a later prompt cannot overtake this switch.
+    if (this.opening) {
+      try { await this.opening } catch { /* The next launch still needs the requested mode. */ }
+    }
+    if (this.process && mode === 'supervised' && !this.process.hasCanUseTool) {
+      this.release(this.process)
+    } else if (this.process) {
+      await this.process.query.setPermissionMode(mode === 'full' ? 'bypassPermissions' : 'default')
+    }
     this.options.permissionMode = mode
   }
 

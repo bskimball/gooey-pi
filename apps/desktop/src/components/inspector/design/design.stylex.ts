@@ -242,7 +242,8 @@ export const designStyles = stylex.create({
   boxTag: {
     position: 'absolute',
     bottom: '100%',
-    left: '-2px',
+    textOverflow: 'ellipsis',
+    overflow: 'hidden',
     marginBottom: '3px',
     padding: '1px 6px',
     borderRadius: '4px',
@@ -253,6 +254,7 @@ export const designStyles = stylex.create({
     whiteSpace: 'nowrap',
     pointerEvents: 'none',
   },
+  boxTagBelow: { bottom: 'auto' },
   resizeHandle: {
     touchAction: 'none',
     position: 'absolute',

@@ -21,6 +21,7 @@ function makeMockDesign(overrides: Partial<DesignWorkspaceApi> = {}): DesignWork
     boards: {},
     applyBoardEdit: vi.fn(),
     sendBoardToChat: vi.fn(),
+    captureApp: vi.fn(async () => undefined),
     addWhiteboardFrame: vi.fn(),
     bundles: {},
     imageAssets: {},
@@ -95,6 +96,51 @@ describe('DesignPanel & DesignPinTray', () => {
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="New or import design"]')!.click())
     act(() => [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent === 'New Whiteboard')!.click())
     expect(design.addWhiteboardFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes the add menu before capturing the window', async () => {
+    const design = makeMockDesign()
+    act(() => root.render(<DesignPanel design={design} />))
+    act(() => button('New or import design').click())
+    await act(async () => {
+      ;[...container.querySelectorAll('button')].find(b => b.textContent === 'Capture Apex window')!.click()
+    })
+    expect(design.captureApp).toHaveBeenCalledOnce()
+    expect(container.querySelector('[data-design-popover]')).toBeNull()
+  })
+
+  it('accepts clicks, cancels interrupted gestures and normalizes reverse image drags at zoom', () => {
+    const design = renderFloatingDesign()
+    const file = 'shot.png'
+    const activeWorkspace = { ...design.activeWorkspace!, frames: [{ ...design.activeWorkspace!.frames[0], kind: 'image' as const, file }] }
+    act(() => root.render(<DesignPanel design={{ ...design, activeWorkspace, activeFile: file, imageAssets: { [file]: { mime: 'image/png', data: 'png' } } }} />))
+    act(() => button('Annotate').click())
+    act(() => button('Zoom in').click())
+    const image = container.querySelector('img')!
+    const pointer = (type: string, clientX: number, clientY: number) => act(() => {
+      ;(type === 'pointerdown' ? image : window).dispatchEvent(new MouseEvent(type, { clientX, clientY, bubbles: true }))
+    })
+    pointer('pointerdown', 100, 50)
+    pointer('pointermove', 200, 125)
+    pointer('pointercancel', 200, 125)
+    expect(container.textContent).not.toContain('Pin note on')
+    pointer('pointerdown', 100, 50)
+    pointer('pointerup', 101, 51)
+    expect(container.textContent).toContain('shot.png · (80, 40)')
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent === 'Cancel')!.click())
+    pointer('pointerdown', 200, 125)
+    pointer('pointermove', 100, 50)
+    pointer('pointerup', 100, 50)
+    expect(container.textContent).toContain('shot.png · (120, 70)')
+    const note = container.querySelector<HTMLTextAreaElement>('textarea')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, 'Fix')
+      note.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent === 'Pin')!.click())
+    expect(design.addPin).toHaveBeenCalledWith(expect.objectContaining({
+      file, x: 120, y: 70, rect: { x: 80, y: 40, width: 80, height: 60 }, note: 'Fix',
+    }))
   })
 
   it('names and creates a workspace from the add menu without a native prompt', () => {
@@ -230,6 +276,26 @@ describe('DesignPanel & DesignPinTray', () => {
     expect(design.deleteWorkspace).toHaveBeenCalledExactlyOnceWith('studio')
     expect(prompt).not.toHaveBeenCalled()
     expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('keeps snapshots at their native size and offers pins without editing an invisible overlay', () => {
+    const design = renderFloatingDesign()
+    const file = 'index.html'
+    const selection = { file, nodeId: 'n1', tag: 'button', selector: '#save', classes: [], text: 'Save', rect: { x: 187, y: 3, width: 86, height: 25 }, attrs: { 'data-source-selector': '#save' } }
+    const bundle = { file, html: '<div data-apex-label="Save"></div><div data-apex-label="Cancel"></div>', assets: {}, mtimeMs: 1, revision: '1', snapshotFile: 'app.png' }
+    act(() => root.render(<DesignPanel design={{ ...design, selection, bundles: { [file]: bundle } }} />))
+    expect(container.textContent).toContain('Snapshot · Save')
+    expect(container.textContent).toContain('(187, 3) · 86×25 px')
+    expect(button('Pin note on element')).toBeTruthy()
+    expect(container.querySelector('aside input')).toBeNull()
+    expect(container.querySelector('[data-frame-resize], [aria-label="Responsive breakpoints"]')).toBeNull()
+    act(() => button('Frame actions for index.html').click())
+    expect(container.textContent).not.toContain('Resize preset')
+    act(() => button('Frame actions for index.html').click())
+    clickText('Layers', '[role=tab]')
+    typeText(container.querySelector<HTMLInputElement>('input[placeholder="Filter layers"]')!, 'save')
+    expect(container.querySelector('aside')?.textContent).toContain('Save')
+    expect(container.querySelector('aside')?.textContent).not.toContain('Cancel')
   })
 
   it('retains style field focus across sidebar updates and ignores shortcuts in inputs', () => {

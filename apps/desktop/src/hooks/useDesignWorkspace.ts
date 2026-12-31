@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useMachine } from '@xstate/react'
 import { designWorkspaceMachine } from './designWorkspaceMachine'
+import { pinImage } from '@/components/inspector/design/imageAnnotations'
 import { MAX_DESIGN_PINS } from 'apex-core/design'
 import { sameSessionPath } from '@/hooks/useBackgroundJobs'
 import type {
@@ -30,6 +31,7 @@ export interface DesignWorkspaceApi {
   boards: Record<string, DesignBoardBundle>
   applyBoardEdit(file: string, document: DesignBoardDocument, revision: string): Promise<string>
   sendBoardToChat(file: string, bytes: Uint8Array, summary: string): Promise<void>
+  captureApp(): Promise<void>
   addWhiteboardFrame(): Promise<DesignFrameLayout | null>
   bundles: Record<string, DesignBundle>
   imageAssets: Record<string, DesignAssetPayload>
@@ -382,7 +384,7 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
 
   const slug = activeWorkspace?.slug
   const workspacePath = activeWorkspace?.path
-  const lastReport = useRef<{ open: boolean; slug?: string } | null>(null)
+  const lastReport = useRef<{ open: boolean; slug?: string; sessionFile?: string } | null>(null)
   useEffect(() => {
     if (!designApi) return
     const report = () => {
@@ -395,10 +397,10 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
         ...(Object.keys(frameDiagnostics).length ? { frameDiagnostics } : {}),
         updatedAt: Date.now(),
       }
-      lastReport.current = { open: isOpen, slug }
+      lastReport.current = { open: isOpen, slug, sessionFile }
       void designApi.reportState(sessionFile, state).catch(() => undefined)
     }
-    if (lastReport.current?.open !== isOpen || lastReport.current.slug !== slug) return report()
+    if (lastReport.current?.open !== isOpen || lastReport.current.slug !== slug || lastReport.current.sessionFile !== sessionFile) return report()
     const timer = setTimeout(report, 150)
     return () => clearTimeout(timer)
   }, [designApi, sessionFile, isOpen, slug, workspacePath, activeFile, selection, pins, frameDiagnostics])
@@ -462,6 +464,23 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
     },
     [createWorkspace, current, designApi, isCurrentWorkspace, loadSingleFrame, send, setActiveFile],
   )
+
+  const captureApp = useCallback(async () => {
+    if (!designApi) return
+    const gen = scopeGenRef.current
+    try {
+      const result = await designApi.captureApp(cwd, slug ?? 'apex-snapshots')
+      if (gen !== scopeGenRef.current || sessionFile !== sessionFileRef.current) return
+      if (!slug) await openWorkspace(result.workspace.slug, result.frame.file)
+      else if (isCurrentWorkspace(slug, gen, cwd)) {
+        send({ type: 'WORKSPACE_UPDATED', workspace: result.workspace })
+        setActiveFile(result.frame.file)
+        await loadSingleFrame(slug, result.frame, gen, cwd)
+      }
+    } catch (error) {
+      callbacksRef.current.onToast?.(error instanceof Error ? error.message : String(error))
+    }
+  }, [cwd, sessionFile, slug, designApi, openWorkspace, isCurrentWorkspace, send, setActiveFile, loadSingleFrame])
 
   const addWhiteboardFrame = useCallback(() => addFrame({ kind: 'whiteboard', label: 'Whiteboard' }), [addFrame])
   const applyBoardEdit = useCallback(
@@ -659,9 +678,24 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
   const addPin = useCallback(
     (input: Omit<DesignPin, 'id' | 'at' | 'workspace'>): DesignPin | null => {
       const { activeWorkspace: ws, pins } = current()
-      if (!ws || pins.length >= MAX_DESIGN_PINS) return null
+      if (!ws) return null
+      if (pins.length >= MAX_DESIGN_PINS) {
+        callbacksRef.current.onToast?.(`Send or remove a pin first. Each message supports ${MAX_DESIGN_PINS} pins.`)
+        return null
+      }
+      const frame = ws.frames.find(f => f.file === input.file)
+      if (!frame) return null
+      const bundle = current().bundles[input.file]
+      const asset = frame.kind === 'image' ? current().imageAssets[input.file] : bundle?.snapshotFile ? bundle.assets[bundle.snapshotFile] : undefined
+      if (frame.kind === 'image' && !asset) {
+        callbacksRef.current.onToast?.('Image unavailable. Reload the frame before pinning.')
+        return null
+      }
       const created = {
         ...input,
+        frameWidth: frame.width,
+        frameHeight: frame.height,
+        ...(asset && { [pinImage]: asset }),
         id: `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         workspace: ws.slug,
         at: Date.now(),
@@ -689,58 +723,22 @@ export function useDesignWorkspace(options: UseDesignWorkspaceOptions): DesignWo
 
   return useMemo(
     () => ({
-      workspaces,
-      root,
-      scope,
-      activeWorkspace,
-      activeFile,
-      boards,
-      applyBoardEdit,
-      sendBoardToChat,
-      addWhiteboardFrame,
-      bundles,
-      imageAssets,
-      selection,
-      pins,
-      frameDiagnostics,
-      loading,
-      error,
-      canUndo,
-      canRedo,
-      sendSignal,
-      focusSignal,
-      setActiveFile,
-      setSelection,
-      reportFrameDiagnostics,
-      refreshWorkspaces,
-      openWorkspace,
-      createWorkspace,
-      renameWorkspace,
-      deleteWorkspace,
-      addFrame,
-      updateFrame,
-      renameFrame,
-      duplicateFrame,
-      deleteFrame,
-      applyHtmlEdit,
-      undo,
-      redo,
-      importFiles,
-      importDroppedFiles,
-      importFolder,
-      exportFrame,
-      addPin,
-      updatePinNote,
-      removePin,
-      clearPins,
-      requestSend,
-      focusComposer,
+      workspaces, root, scope, activeWorkspace, activeFile,
+      boards, applyBoardEdit, sendBoardToChat, addWhiteboardFrame,
+      bundles, imageAssets, selection, pins, frameDiagnostics,
+      loading, error, canUndo, canRedo, sendSignal, focusSignal,
+      setActiveFile, setSelection, reportFrameDiagnostics,
+      refreshWorkspaces, openWorkspace, createWorkspace, renameWorkspace, deleteWorkspace,
+      captureApp, addFrame, updateFrame, renameFrame, duplicateFrame, deleteFrame,
+      applyHtmlEdit, undo, redo,
+      importFiles, importDroppedFiles, importFolder, exportFrame,
+      addPin, updatePinNote, removePin, clearPins, requestSend, focusComposer,
     }),
     [
       workspaces, root, scope, activeWorkspace, activeFile, boards, bundles, imageAssets, selection, pins, frameDiagnostics,
       loading, error, canUndo, canRedo, sendSignal, focusSignal, setActiveFile, setSelection, reportFrameDiagnostics,
       refreshWorkspaces, openWorkspace, createWorkspace, renameWorkspace, deleteWorkspace, addFrame, updateFrame, renameFrame,
-      duplicateFrame, deleteFrame, applyBoardEdit, sendBoardToChat, addWhiteboardFrame, applyHtmlEdit, undo, redo,
+      captureApp, duplicateFrame, deleteFrame, applyBoardEdit, sendBoardToChat, addWhiteboardFrame, applyHtmlEdit, undo, redo,
       importFiles, importDroppedFiles, importFolder, exportFrame, addPin, updatePinNote, removePin, clearPins, requestSend, focusComposer,
     ],
   )

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { CHAT_CARD_GUIDANCE } from '../../apps/desktop/assets/extensions/apex-visual-previews'
 import type { ApexEventEnvelope, NativeExternalEngineId } from 'apex-core/types/api'
 import type { AntigravityAcpClient, AntigravityStartSessionOptions } from '../../apps/desktop/electron/main/native-harnesses/antigravity-acp'
 import type { CodexAppServerClient, ThreadOptions } from '../../apps/desktop/electron/main/native-harnesses/codex-app-server'
@@ -77,9 +78,26 @@ it('lists orchestration first, exposes live models and rejects scope overrides',
     expect(await api.call('apex_delegate_task', { task: 'review', ...args })).toMatchObject({ error: { code: -32602 } })
   }
   expect(startChild).not.toHaveBeenCalled()
-  for (const engine of ['codex-app-server', 'antigravity-acp'] as const) {
+  for (const engine of ['codex-app-server', 'antigravity-acp', 'claude-agent-sdk'] as const) {
     const instructions = buildNativeOrchestrationInstructions(engine)
-    expect(Buffer.byteLength(instructions)).toBeLessThan(1800)
+    const inline = instructions.split('\n').find(line => line.startsWith('Inline chat:')) ?? ''
+    expect(Buffer.byteLength(inline)).toBeLessThan(360)
+    expect(instructions).toContain(CHAT_CARD_GUIDANCE)
+    expect(Buffer.byteLength(CHAT_CARD_GUIDANCE)).toBeLessThan(1150)
+    expect(Buffer.byteLength(instructions.replace(CHAT_CARD_GUIDANCE, '')) - Buffer.byteLength(inline)).toBeLessThan(1800)
+    expect(instructions).toContain('prefer one compact ```apex-ui')
+    expect(instructions).toContain('```mermaid')
+    expect(instructions).toContain('For simple updates use plain text')
+    for (const [type, key] of Object.entries({
+      metrics: 'items', comparison: 'options', callout: 'actions', steps: 'steps', checklist: 'items', kv: 'items',
+    })) {
+      const line = instructions.split('\n').find(line => line.startsWith(`{"type":"${type}"`))
+      expect(JSON.parse(line!)[key]).toHaveLength(1)
+    }
+    expect(buildNativeOrchestrationInstructions(engine, { isSubagent: true })).not.toContain(CHAT_CARD_GUIDANCE)
+    for (const phrase of [
+      '![alt](relative/path.png)', '.mp4', '.webm', 'carousel', '```html', "parent.postMessage({ type: 'apex:feedback', text }, '*')", '```apex-preview', 'loopback',
+    ]) expect(inline).toContain(phrase)
     for (const tool of ['apex_design_list', 'apex_design_open', 'apex_browser_', 'apex_terminal_read', 'apex_desktop_ui_set']) {
       expect(instructions).toContain(tool)
     }
@@ -101,13 +119,13 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
     expect(parent).not.toContain('150s')
     expect(parent).toContain('Use apex_browser_* for web pages, Preview tabs, and shared browser tabs.')
   }
-  expect(Buffer.byteLength(parent)).toBeLessThan(2000)
+  expect(Buffer.byteLength(parent.replace(CHAT_CARD_GUIDANCE, '').replace(skillsRoot, '').replace(/^Inline chat:.*$/m, ''))).toBeLessThan(2000)
   for (const phrase of [
     'Always use apex_delegate_task for sub-agents',
     engine === 'codex-app-server' ? 'never spawn_agent' : 'never invoke_subagent/define_subagent/start_subagent',
     'apex_orchestrator_capabilities', 'live keys',
     'Drive tasks to resolution', 'recover stalled subagents', 'live browser or dev:inspect', 'Design tab artboards for UI redesign options',
-    'Inline chat: ```mermaid, ```apex-ui (cards), ```html.',
+    'Inline chat:',
     `Bundled skills in ${skillsRoot} (read <name>/SKILL.md when relevant):`,
     '- orchestrate:',
     '- oracle:',
@@ -149,6 +167,7 @@ it.each(['codex-app-server', 'antigravity-acp'] as const)('omits hardcoded role 
   const showMeDoc = readFileSync(join(skillsRoot, 'show-me', 'SKILL.md'), 'utf8')
   expect(showMeDoc).toContain('name: show-me')
   expect(showMeDoc).toContain('apex_design_open')
+  for (const phrase of ['![alt]', '.mp4', '.webm', 'carousel', '```mermaid', '```apex-ui', '`html`', 'apex:feedback', '```apex-preview']) expect(showMeDoc).toContain(phrase)
   const designTabDoc = readFileSync(join(skillsRoot, 'design-tab', 'SKILL.md'), 'utf8')
   expect(designTabDoc).toContain('name: design-tab')
   expect(designTabDoc).toContain('apex_design_export')
@@ -284,7 +303,7 @@ it('releases disconnected SSE waits but cancels only a delegation whose taskId w
   const wait = vi.spyOn(registry, 'wait')
   const waiting = await api.stream('apex_task_wait', { taskId })
   await waiting.body!.cancel()
-  await expect(wait.mock.results[0].value).resolves.toEqual({ settled: [], stillRunning: [taskId] })
+  await expect(wait.mock.results[0].value).resolves.toEqual({ settled: [], stillRunning: [taskId], hint: expect.stringContaining('apex_task_wait') })
   expect(registry.status(taskId).status).toBe('running')
 })
 
@@ -436,30 +455,34 @@ it('falls back to directory removal and prunes stale metadata only in the verifi
   expect(git('worktree', 'list', '--porcelain')).not.toContain('leftover')
 })
 
-it('protects registered trees, removes clean cancellations after stopping and keeps completed trees for follow-up', async () => {
+it('shares dependencies, protects running trees and removes clean completions and cancellations', async () => {
   const { registry, stopChild, emit } = await setup()
   const root = isolatedTemp()
   const { repo } = testRepo(root)
   const parent = { cwd: repo, engine: 'codex-app-server' as const, runtimeId: 'p' }
   const input = { task: 'Review', wait: false, isolation: 'worktree' as const }
+  const modules = join(repo, 'node_modules')
+  mkdirSync(modules)
+  writeFileSync(join(modules, 'keep'), 'shared')
   const completed = await registry.delegate(parent, input)
+  expect(realpathSync(join(completed.cwd, 'node_modules'))).toBe(realpathSync(modules))
   emit({ type: 'agent_end' })
+  await vi.waitFor(() => expect(existsSync(completed.cwd)).toBe(false), { timeout: 4000 })
   const cancelled = await registry.delegate(parent, input)
-  for (const task of [completed, cancelled]) ageTree(task.cwd)
-  expect(await registry.pruneOrphanedWorktrees(0)).toEqual({ removed: [], skipped: 2 })
+  ageTree(cancelled.cwd)
+  expect(await registry.pruneOrphanedWorktrees(0)).toEqual({ removed: [], skipped: 1 })
   await registry.cancel(cancelled.taskId)
   await vi.waitFor(() => expect(existsSync(cancelled.cwd)).toBe(false), { timeout: 4000 })
   expect(stopChild).toHaveBeenCalledWith('antigravity:2')
   expect(await registry.sendMessage(cancelled.taskId, 'Resume')).toMatchObject({ ok: false, error: 'Isolated worktree was removed.' })
-  expect(existsSync(completed.cwd)).toBe(true)
-  await registry.dispose()
-  expect(existsSync(completed.cwd)).toBe(false)
+  expect(readFileSync(join(modules, 'keep'), 'utf8')).toBe('shared')
 })
 
 it.each(['tracked', 'ignored', 'untracked', 'committed'])('preserves %s changes on cancellation and disposal', async kind => {
   const { registry } = await setup()
   const root = isolatedTemp()
   const { repo, git } = testRepo(root)
+  mkdirSync(join(repo, 'node_modules'))
   const parent = { cwd: repo, engine: 'codex-app-server' as const, runtimeId: 'p' }
   const task = await registry.delegate(parent, { task: 'Edit', wait: false, isolation: 'worktree' })
   if (kind === 'ignored') writeFileSync(join(repo, '.git', 'info', 'exclude'), 'ignored\n')
@@ -470,10 +493,55 @@ it.each(['tracked', 'ignored', 'untracked', 'committed'])('preserves %s changes 
     git('-C', task.cwd, 'commit', '--no-gpg-sign', '-qm', 'child')
   }
   await registry.cancelChildrenOf('p')
-  ageTree(task.cwd)
-  expect(await registry.pruneOrphanedWorktrees()).toEqual({ removed: [], skipped: 1 })
   await registry.dispose()
+  expect(realpathSync(join(task.cwd, 'node_modules'))).toBe(realpathSync(join(repo, 'node_modules')))
   expect(readFileSync(file, 'utf8')).toBe('keep')
+})
+
+it('keeps an aged worktree while stopping and resuming a child', async () => {
+  const { registry, emit, stopChild, sendPrompt } = await setup()
+  const { repo } = testRepo(isolatedTemp())
+  const parent = { cwd: repo, engine: 'codex-app-server' as const, runtimeId: 'p' }
+  const task = await registry.delegate(parent, { task: 'Edit', wait: false, isolation: 'worktree' })
+  ageTree(task.cwd)
+  let release!: () => void
+  const stopping = new Promise<void>(resolve => { release = resolve })
+  stopChild.mockReturnValueOnce(stopping)
+  emit({ type: 'error', error: 'interrupted' })
+  try {
+    await vi.waitFor(() => expect(stopChild).toHaveBeenCalled())
+    expect(await registry.pruneOrphanedWorktrees()).toEqual({ removed: [], skipped: 1 })
+  } finally {
+    release()
+  }
+  const resume = registry.sendMessage(task.taskId, 'Continue')
+  await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith('antigravity:2', 'Continue'))
+  expect(await registry.pruneOrphanedWorktrees()).toEqual({ removed: [], skipped: 1 })
+  expect(existsSync(task.cwd)).toBe(true)
+  emit({ type: 'agent_end' }, 'antigravity:2')
+  await expect(resume).resolves.toMatchObject({ ok: true, status: 'sent' })
+})
+
+it('restores dependencies after a dirty completion and releases the tree for age-based pruning', async () => {
+  const { registry, emit } = await setup()
+  const { repo } = testRepo(isolatedTemp())
+  const modules = join(repo, 'node_modules')
+  const nested = join(modules, 'pkg', 'sub')
+  mkdirSync(nested, { recursive: true })
+  writeFileSync(join(nested, 'file.txt'), 'shared')
+  const parent = { cwd: repo, engine: 'codex-app-server' as const, runtimeId: 'p' }
+  const task = await registry.delegate(parent, { task: 'Edit', wait: false, isolation: 'worktree' })
+  writeFileSync(join(task.cwd, 'tracked'), 'keep')
+  emit({ type: 'agent_end' })
+  await registry.cancelChildrenOf('p') // Await the already completed task's cleanup.
+  expect(registry.status(task.taskId).status).toBe('completed')
+  expect(readFileSync(join(task.cwd, 'tracked'), 'utf8')).toBe('keep')
+  expect(realpathSync(join(task.cwd, 'node_modules'))).toBe(realpathSync(modules))
+  ageTree(task.cwd)
+  expect(await registry.pruneOrphanedWorktrees()).toEqual({ removed: [task.cwd], skipped: 0 })
+  expect(existsSync(task.cwd)).toBe(false)
+  expect(readFileSync(join(nested, 'file.txt'), 'utf8')).toBe('shared')
+  expect(await registry.sendMessage(task.taskId, 'Resume')).toMatchObject({ ok: false, error: 'Isolated worktree was removed.' })
 })
 
 it('rejects non-repositories and removes unused detached worktrees on disposal', async () => {

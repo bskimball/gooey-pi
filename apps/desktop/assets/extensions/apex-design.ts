@@ -114,7 +114,7 @@ async function resolveHostTypebox(): Promise<ApexTypebox> {
 
 interface BridgeResult { ok: boolean; result?: unknown; error?: string }
 
-const DESIGN_ACTIONS = ['list', 'open', 'status', 'export', 'draw', 'clear_pins', 'close'] as const
+const DESIGN_ACTIONS = ['list', 'open', 'status', 'export', 'capture', 'draw', 'clear_pins', 'close'] as const
 const DESIGN_PRESETS = ['auto', 'desktop', 'tablet', 'mobile', 'flyer-a4', 'flyer-letter', 'square', 'story', 'slide'] as const
 const EXPORT_FORMATS = ['html', 'png', 'pdf'] as const
 
@@ -181,11 +181,11 @@ function registerTools(pi: ApexDesignExtensionApi, Type: ApexTypebox): void {
       'Control and inspect the Apex Design view: a multi-frame infinite canvas for HTML artboards and reference images. Use open and close only when the user explicitly asks. ' +
       'Actions: list (show designs directory and workspaces), open (open/create a workspace and display frames side by side), ' +
       'status (read open workspace, frames, currently selected element, and pinned annotations), ' +
-      'draw (edit the active whiteboard or create whiteboard.board.json), export (render an HTML artboard offline to standalone html, png, or pdf), clear_pins (clear resolved annotations), close (close Design tab).',
+      'capture (ask permission to save the full visible Apex window as a selectable HTML and PNG snapshot), draw (edit the active whiteboard or create whiteboard.board.json), export (render an HTML artboard offline to standalone html, png, or pdf), clear_pins (clear resolved annotations), close (close Design tab).',
     promptGuidelines: [...DESIGN_PROMPT_GUIDELINES],
     parameters: Type.Object({
       action: Type.Enum(DESIGN_ACTIONS, {
-        description: 'Design operation to perform: list, open, status, export, draw, clear_pins, or close.',
+        description: 'Design operation to perform: list, open, status, export, capture, draw, clear_pins, or close.',
       }),
       workspace: Type.Optional(Type.String({
         description: 'Workspace slug (lowercase letters, digits, hyphens). Defaults to the active workspace or "default".',

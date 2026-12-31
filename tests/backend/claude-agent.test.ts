@@ -8,7 +8,7 @@ import { createCompositeAgentManager } from '../../apps/desktop/electron/main/co
 import { claudeCatalog, ClaudeDriver } from '../../apps/desktop/electron/main/native-harnesses/claude-driver'
 import { claudeEnvironment, claudeSettingSources, resolveClaudeExecutable } from '../../apps/desktop/electron/main/native-harnesses/claude-environment'
 import { claudeHistory } from '../../apps/desktop/electron/main/native-harnesses/claude-messages'
-import type { ClaudeSdk } from '../../apps/desktop/electron/main/native-harnesses/claude-session'
+import { ClaudeSession, type ClaudeSdk } from '../../apps/desktop/electron/main/native-harnesses/claude-session'
 import type { EngineLaunch } from '../../apps/desktop/electron/main/native-harnesses/engine-driver'
 
 type Event = ApexEventEnvelope['event']
@@ -81,8 +81,7 @@ const toolResult = (id: string, content: unknown, is_error = false) => ({ type: 
 
 const cwd = join(tmpdir(), 'claude-workspace')
 
-async function open(overrides: Partial<EngineLaunch> = {}, sdkOverrides: Partial<Record<keyof ClaudeSdk, unknown>> = {}, configure?: (process: FakeProcess) => void, promptPredictions = () => true) {
-  const events: Event[] = []
+function fakeSdk(sdkOverrides: Partial<Record<keyof ClaudeSdk, unknown>> = {}, configure?: (process: FakeProcess) => void) {
   const processes: FakeProcess[] = []
   const sdk = {
     query: ({ prompt, options }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
@@ -96,6 +95,12 @@ async function open(overrides: Partial<EngineLaunch> = {}, sdkOverrides: Partial
     listSessions: async () => [],
     ...sdkOverrides,
   } as unknown as ClaudeSdk
+  return { sdk, processes }
+}
+
+async function open(overrides: Partial<EngineLaunch> = {}, sdkOverrides: Partial<Record<keyof ClaudeSdk, unknown>> = {}, configure?: (process: FakeProcess) => void, promptPredictions = () => true) {
+  const events: Event[] = []
+  const { sdk, processes } = fakeSdk(sdkOverrides, configure)
   const driver = new ClaudeDriver(
     { version: '1.0.0', resolve: () => '/bin/claude', loadSdk: async () => sdk, promptPredictions },
     { onEvent: ({ event }) => events.push(event), assertActive: () => undefined },
@@ -347,8 +352,62 @@ describe('Claude approvals', () => {
     expect(events.at(-1)?.message).toContain('1000 more characters not shown')
   })
 
-  it('switches modes on the live process', async () => {
-    const { process, send } = await open()
+  it('replaces a full-access process before the next supervised prompt', async () => {
+    const { process, processes, events, send } = await open()
+    expect(process.options).not.toHaveProperty('canUseTool')
+    await send({ type: 'prompt', message: 'One' })
+    await process.play(process.lifecycle(0, 'started'), init, result())
+    expect(await send({ type: 'set_permission_mode', mode: 'supervised' })).toMatchObject({ success: true, permissionMode: 'supervised' })
+    expect(process.closed).toBe(true)
+    await send({ type: 'prompt', message: 'Two' })
+    expect(processes[1].options).toMatchObject({ permissionMode: 'default', resume: process.options.sessionId })
+    const decision = ask(processes[1], 'Bash', { command: 'ls' })
+    expect(events.at(-1)).toMatchObject({ type: 'extension_ui_request' })
+    await send({ type: 'extension_ui_response', id: events.at(-1)!.id, confirmed: false })
+    expect(await decision).toMatchObject({ behavior: 'deny' })
+  })
+
+  it('rejects supervision during a full-access turn without changing mode', async () => {
+    const { process, processes, driver, send } = await open()
+    await send({ type: 'prompt', message: 'One' })
+    await expect(send({ type: 'set_permission_mode', mode: 'supervised' })).rejects.toThrow(
+      'Wait for the Claude turn to finish before switching to supervised mode',
+    )
+    expect(driver.listRuntimes()[0]).toMatchObject({ isStreaming: true, permissionMode: 'full' })
+    expect(process.setPermissionMode).not.toHaveBeenCalled()
+    expect(process.closed).toBe(false)
+    await process.play(process.lifecycle(0, 'started'), init, result())
+    await send({ type: 'set_permission_mode', mode: 'supervised' })
+    await send({ type: 'prompt', message: 'Two' })
+    expect(processes[1].options.canUseTool).toBeTypeOf('function')
+  })
+
+  it.each([false, true])('applies supervision during startup (initialization fails: %s)', async fails => {
+    const { sdk, processes } = fakeSdk({}, child => {
+      if (fails && !processes.length) child.failure = new Error('startup failed')
+    })
+    const session = new ClaudeSession({
+      sdk, executable: '/bin/claude', env: {}, settingSources: [], cwd, sessionId: 'opening',
+      resume: false, model: 'opus', permissionMode: 'full', instructions: '', hubServers: [],
+      mcp: { url: 'http://localhost', token: 'test' }, onEvent: () => undefined,
+    })
+    cleanup.push(() => session.close())
+    const opening = session.open()
+    const switching = session.setPermissionMode('supervised')
+    if (fails) await expect(opening).rejects.toThrow('startup failed')
+    await Promise.all([switching, session.prompt('Only with approval')])
+    await settle()
+    expect(session.info().permissionMode).toBe('supervised')
+    expect(processes[0].closed).toBe(true)
+    expect(processes[0].prompts).toHaveLength(0)
+    expect(processes[1].options.canUseTool).toBeTypeOf('function')
+    expect(processes[1].prompts).toHaveLength(1)
+  })
+
+  it('switches modes on the live process when it already has approval callbacks', async () => {
+    const { process, send } = await open({ permissionMode: 'supervised' })
+    await send({ type: 'set_permission_mode', mode: 'full' })
+    expect(process.setPermissionMode).toHaveBeenCalledWith('bypassPermissions')
     expect(await send({ type: 'set_permission_mode', mode: 'supervised' })).toMatchObject({ success: true, permissionMode: 'supervised' })
     expect(process.setPermissionMode).toHaveBeenCalledWith('default')
   })

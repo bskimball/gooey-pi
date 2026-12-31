@@ -21,10 +21,12 @@ Choose the smallest intervention that addresses each recurring problem.
 | --- | --- |
 | Prompt, skill or routing | Repeated corrections or wrong tool choices → edit the relevant `SKILL.md` and reload skills without a build. |
 | Sandboxed widget | Users repeatedly assemble the same view or interaction → propose a widget in `.apex/widgets/<slug>/`. |
-| UI or renderer | Stale views or broken controls → fix the renderer and reload with `apex_self_apply` (~3s). |
+| UI or renderer | Stale views or broken controls → fix the renderer and reload with `apex_self_apply` (~15s). |
 | Main process, native harness or lifecycle | Crashes, lost processes or restart loops → isolate the cause and verify with a supervised restart. |
 
 Return the **top 3–5 findings ranked by frequency × user pain**. Give the incident count, user impact, bucket, exact session IDs or file paths with timestamps, and one small fix with a way to verify it. Distinguish observed failures from suspected causes. Report fewer findings if evidence is thin. Avoid speculative rewrites.
+
+Lead with the most important finding. Use a short ranked list for evidence and fixes. If a visual helps, prefer one compact ` ```apex-ui ` summary or a ` ```mermaid ` diagram for a complex failure path. Avoid repeating the same figures in prose.
 
 ## When asked to fix
 

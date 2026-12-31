@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { setup } from 'xstate'
+import { fromPromise, setup } from 'xstate'
 import type { DesignExportFormat } from 'apex-core/design'
 import { ApexButton, IconButton } from '../../ui'
 import { ArrowClockwise, ArrowCounterClockwise, ArrowLineDown, CaretDown, FolderOpen, Plus, SlidersHorizontal, Trash } from '../../icons'
@@ -22,14 +22,26 @@ const styles = stylex.create({
 })
 
 const menus = setup({
-  types: { events: {} as { type: 'WORKSPACES' | 'ADD' | 'NEW' | 'EXPORT' | 'CLOSE' } },
+  actors: { capture: fromPromise(({ input }: { input: () => Promise<void> }) => input()) },
+  types: { events: {} as { type: 'WORKSPACES' | 'ADD' | 'NEW' | 'EXPORT' | 'CLOSE' } | { type: 'CAPTURE'; run: () => Promise<void> } },
 }).createMachine({
   initial: 'closed',
   on: { WORKSPACES: '.workspaces', ADD: '.add', EXPORT: '.export', CLOSE: '.closed' },
   states: {
     closed: {},
     workspaces: { on: { WORKSPACES: 'closed' } },
-    add: { on: { ADD: 'closed', NEW: 'create' } },
+    add: { on: { ADD: 'closed', NEW: 'create', CAPTURE: 'capturing' } },
+    capturing: {
+      invoke: {
+        src: 'capture',
+        input: ({ event }) => {
+          if (event.type !== 'CAPTURE') throw new Error('Missing capture action')
+          return event.run
+        },
+        onDone: 'closed',
+        onError: 'closed',
+      },
+    },
     create: { on: { ADD: 'closed' } },
     export: { on: { EXPORT: 'closed' } },
   },
@@ -172,7 +184,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
   const file = active?.frames.some((f) => f.file === design.activeFile && f.kind === 'whiteboard') ? undefined : (html?.find((f) => f.file === design.activeFile)?.file ?? html?.[0]?.file)
   const close = () => send({ type: 'CLOSE' })
   useEffect(() => {
-    if (menu === 'closed') return
+    if (menu === 'closed' || menu === 'capturing') return
     const dismiss = (event: PointerEvent) => {
       if (header.current && event.composedPath().includes(header.current) && (event.target as Element).closest?.('[data-design-popover],[aria-haspopup]')) return
       send({ type: 'CLOSE' })
@@ -218,6 +230,9 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
           <ApexButton compact variant="quiet" role="menuitem" xstyle={focus.item} onClick={() => send({ type: 'NEW' })}>
             New workspace
           </ApexButton>
+          <ApexButton compact variant="quiet" role="menuitem" xstyle={focus.item} onClick={() => send({ type: 'CAPTURE', run: design.captureApp })}>
+            Capture Apex window
+          </ApexButton>
           {item('New Whiteboard', () => void design.addWhiteboardFrame())}
           {active && item('New blank artboard', () => void design.addFrame({ label: `Artboard ${active.frames.length + 1}` }))}
           <div {...stylex.props(designStyles.menuDivider)} />
@@ -247,7 +262,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
           {active && <span {...stylex.props(focus.count)}>{active.frames.length}</span>}
         </span>
       </ApexButton>
-      <IconButton size="small" label="New or import design" xstyle={focus.icon} aria-haspopup="menu" aria-expanded={menu === 'add' || menu === 'create'} onClick={() => send({ type: 'ADD' })}>
+      <IconButton size="small" label="New or import design" disabled={menu === 'capturing'} xstyle={focus.icon} aria-haspopup="menu" aria-expanded={menu === 'add' || menu === 'create'} onClick={() => send({ type: 'ADD' })}>
         <Plus size={14} />
       </IconButton>
       <div {...stylex.props(focus.actions)}>
@@ -281,7 +296,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
           <SlidersHorizontal size={14} />
         </IconButton>
       </div>
-      {instant ? popover : <AnimatePresence initial={false}>{popover}</AnimatePresence>}
+      {menu !== 'capturing' && (instant ? popover : <AnimatePresence initial={false}>{popover}</AnimatePresence>)}
     </div>
   )
 }

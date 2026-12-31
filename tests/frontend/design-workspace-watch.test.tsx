@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pinImage } from '../../apps/desktop/src/components/inspector/design/imageAnnotations'
 import { blankDesignBoard } from 'apex-core/design'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -382,6 +383,20 @@ describe('useDesignWorkspace root watching', () => {
       root.unmount()
     })
     expect(mocks.watchWorkspace).toHaveBeenCalledWith('C:\\repo', null)
+  })
+
+  it('keeps the pinned image revision and dimensions when switching workspaces without serializing bytes', async () => {
+    const ws = makeWorkspace('first')
+    ws.frames = [{ file: 'shot.png', kind: 'image', width: 400, height: 240, x: 0, y: 0 }]
+    const { Harness, getApi } = setupHarness([ws, makeWorkspace('second')])
+    act(() => root.render(<Harness isOpen />))
+    await flush()
+    act(() => { getApi().addPin({ file: 'shot.png', tag: 'img', selector: 'img', x: 8, y: 7, note: 'Change it' }) })
+    await act(async () => { await getApi().openWorkspace('second') })
+    const [pin] = getApi().pins
+    expect(pin).toMatchObject({ frameWidth: 400, frameHeight: 240, workspace: 'first' })
+    expect(Reflect.get(pin, pinImage)).toEqual({ mime: 'image/png', data: 'png' })
+    expect(JSON.stringify(pin)).not.toContain('image/png')
   })
 
   it('ignores unscoped close/clear-pins events and does not resurrect watchers after closing mid-load', async () => {

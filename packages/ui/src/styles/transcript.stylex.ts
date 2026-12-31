@@ -32,6 +32,10 @@ export const styles = stylex.create({
   "transcriptHasPinnedChanges": { "paddingBottom": "96px" },
   "transcriptChangesPin": { "zIndex": 9, "bottom": "137px" },
   "transcriptInner": { "minHeight": "100%", "paddingTop": 0, "paddingRight": { "default": "38px", "@media (max-width: 720px)": "32px" }, "paddingBottom": 0, "paddingLeft": { "default": "38px", "@media (max-width: 720px)": "32px" } },
+  "transcriptInnerEmpty": {
+    "display": "flex",
+    "flexDirection": "column",
+  },
   "transcriptShowEarlier": {
     "minHeight": "30px",
     "display": "block",
@@ -84,9 +88,9 @@ export const styles = stylex.create({
   },
   "sessionWelcome": {
     "maxWidth": "520px",
-    "marginTop": "min(17vh, 136px)",
+    "marginTop": "auto",
     "marginRight": "auto",
-    "marginBottom": 0,
+    "marginBottom": "auto",
     "marginLeft": "auto",
     "display": "flex",
     "flexDirection": "column",

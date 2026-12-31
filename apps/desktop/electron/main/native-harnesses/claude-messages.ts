@@ -2,6 +2,7 @@ import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk'
 import * as S from 'effect/Schema'
 import type { ApexEventEnvelope, MessagePart, TranscriptMessage } from 'apex-core/types/api'
 import { isRecord } from 'apex-core/validation'
+import { toolResultContent, transcriptToolContent } from './tool-result-content'
 
 type ApexEvent = ApexEventEnvelope['event']
 
@@ -29,16 +30,15 @@ function toolArgs(input: unknown): unknown {
   return typeof path === 'string' && input.path === undefined ? { ...input, path } : input
 }
 
-function toolContent(content: unknown): Array<Record<string, unknown>> {
-  if (typeof content === 'string') return [{ type: 'text', text: content }]
-  return blocksOf(content).flatMap((block): Array<Record<string, unknown>> => {
-    if (block.type === 'text') return [{ type: 'text', text: text(block.text) }]
+function toolContent(content: unknown) {
+  if (typeof content === 'string') return toolResultContent([{ type: 'text', text: content }])
+  return toolResultContent(blocksOf(content).map((block) => {
     if (block.type === 'image' && isRecord(block.source) && block.source.type === 'base64') {
-      return [{ type: 'image', data: block.source.data, mimeType: block.source.media_type }]
+      return { type: 'image', data: block.source.data, mimeType: block.source.media_type }
     }
-    if (block.type === 'tool_reference') return [{ type: 'text', text: text(block.tool_name) }]
-    return []
-  })
+    if (block.type === 'tool_reference') return { type: 'text', text: text(block.tool_name) }
+    return block
+  }))
 }
 
 const delta = (type: 'text_delta' | 'thinking_delta', value: string): ApexEvent => ({ type: 'message_update', assistantMessageEvent: { type, delta: value } })
@@ -144,7 +144,7 @@ export function claudeHistory(messages: readonly SessionMessage[]): TranscriptMe
         const toolCallId = text(block.tool_use_id)
         results.push({
           type: 'toolResult', toolCallId, name: names.get(toolCallId), isError: block.is_error === true,
-          text: toolContent(block.content).map((part) => text(part.text)).filter(Boolean).join('\n'),
+          ...transcriptToolContent(toolContent(block.content)),
         })
       }
     }

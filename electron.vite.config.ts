@@ -3,13 +3,31 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { Rollup } from 'vite'
+
+const CLAUDE_SDK_ENTRY = '/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs'
+
+// The Claude Agent SDK is a devDependency that must stay bundled (packaged
+// builds ship only production node_modules). Its prebuilt file carries unused
+// Node built-in imports that Rollup already drops, so silence only that warning
+// and only when the SDK is the sole importer; everything else is still reported.
+export function onMainBundleWarning(warning: Rollup.RollupLog, warn: (warning: Rollup.RollupLog) => void): void {
+  const fromClaudeSdk = !!warning.ids?.length && warning.ids.every((id) => id.replaceAll('\\', '/').endsWith(CLAUDE_SDK_ENTRY))
+  if (warning.code === 'UNUSED_EXTERNAL_IMPORT' && fromClaudeSdk) return
+  warn(warning)
+}
 
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
     // Fully minify production code: Electron never consumes readable output,
     // and less source is faster for V8 to read, parse, and compile at startup.
-    build: { lib: { entry: 'apps/desktop/electron/main/index.ts' }, minify: 'esbuild', reportCompressedSize: false },
+    build: {
+      lib: { entry: 'apps/desktop/electron/main/index.ts' },
+      minify: 'esbuild',
+      reportCompressedSize: false,
+      rollupOptions: { onwarn: onMainBundleWarning },
+    },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],

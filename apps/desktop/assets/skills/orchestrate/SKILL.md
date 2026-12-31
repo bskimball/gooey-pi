@@ -65,4 +65,4 @@ For substantial completed work, trust-boundary changes (auth, permissions, IPC/p
 
 - Drive delegated work to resolution: inspect stalled or failed sub-agents, recover or re-scope them, and integrate worktree changes cleanly.
 - Verify UI and editor fixes in a live browser or preview when feasible; use Design tab artboards for visual redesign options.
-- When summarizing multi-wave delegation, fan-out, or review/remediation pipelines in chat, include a concise ` ```mermaid ` diagram (`flowchart LR` or `flowchart TD`, quoting node labels containing parentheses or punctuation) so the user can scan the workflow at a glance instead of parsing a dense table.
+- Lead with the outcome. Keep routine updates in plain text. When a visual helps, prefer one compact ` ```apex-ui ` card for key numbers or choices. Skip repeated details and delegation recaps. Use ` ```mermaid ` only when the workflow itself needs explaining.

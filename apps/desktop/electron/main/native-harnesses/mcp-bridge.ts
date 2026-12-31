@@ -80,7 +80,7 @@ export interface NativeMcpServices {
 export type NativeMcpTenant = Pick<NativeSessionRecord, 'cwd' | 'engine'> & { sessionKey?: string; threadFile?: string; runtimeId?: string; isSubagent?: boolean; isChild?: boolean; permissionMode?: 'full' | 'supervised' }
 type TenantScope = NativeMcpTenant
 const DEFAULT_WAIT_SEC = 300
-// Antigravity's MCP client aborts after 3 minutes. Keep delegation waits short even on longer-lived clients.
+// SSE keepalives prevent idle timeouts but cannot extend Antigravity's 180s client deadline. Reserve 30s for delivery.
 const MAX_BLOCKING_WAIT_SEC: Record<NativeMcpTenant['engine'], number> = { 'antigravity-acp': 150, 'codex-app-server': 840, 'claude-agent-sdk': 840 }
 const MAX_BODY = 4 * 1024 * 1024
 const MAX_TEXT = 64 * 1024
@@ -273,7 +273,7 @@ function desktopTools({ git, editor, browser, design, widgets, terminals, deskto
   if (editor) {
     tools.push(tool('apex_editor_context', 'Read the active VS Code file, cursor, selection, open tabs and workspace folders for this project.',
       noArgs, () => editor.context(cwd), READ_ONLY))
-    tools.push(tool('apex_editor_read', 'Read the live VS Code buffer including unsaved edits. Defaults to the active file. Lines start at 1.',
+    tools.push(tool('apex_editor_read', 'Live unsaved VS Code buffers only (requires connected VS Code window; max limit 1000). Use local file read tools otherwise. Defaults to the active file. Lines start at 1.',
       editorRead, args => editor.read(cwd, args), READ_ONLY))
     tools.push(tool('apex_editor_diagnostics', 'Read VS Code errors and warnings for a file. Defaults to the active editor.',
       editorFile, args => editor.diagnostics(cwd, args), READ_ONLY))
@@ -385,6 +385,7 @@ function desktopTools({ git, editor, browser, design, widgets, terminals, deskto
       tools.push(tool('apex_design_export', 'Export an HTML artboard offline (html/png/pdf) with render diagnostics. Pass workspace-relative file names and use format="png" to visually verify artboards before presenting them.', exportArgs,
         args => call({ cwd, sessionFile: isNativeSessionFile(scope.threadFile) ? scope.threadFile : undefined }, { action: 'export', ...args }), SAFE_ACTION))
       if (!child) {
+        tools.push(tool('apex_design_capture', 'Ask the user to capture the entire visible Apex window as an offline PNG and selectable HTML snapshot in Design.', Schema.Struct({ workspace: designTarget.workspace }), sessionAction('capture'), SAFE_ACTION))
         tools.push(tool('apex_design_draw','Append, replace or clear elements on a .board.json whiteboard. Defaults to the active board or creates whiteboard.board.json.', DesignBoardDraw, sessionAction('draw'), { ...SAFE_ACTION, destructiveHint: true }))
         tools.push(tool('apex_design_open', 'Open a Design workspace and register artboards. Pass workspace-relative file/files (e.g. "01-option.html"). Returns frame layout and preflight diagnostics.', openArgs, sessionAction('open'), SAFE_ACTION))
         tools.push(tool('apex_design_clear_pins', 'Clear the given Design pins or all pins if omitted.', clearPinsArgs, sessionAction('clear_pins'), SAFE_ACTION))
@@ -475,7 +476,7 @@ function isCustomMcpContent(value: unknown): value is { __mcpContent: McpContent
 
 // Only expose known desktop validation and domain failures, never raw filesystem or Electron errors.
 const desktopErrorPrefixes = [
-  'Design workspace "', 'No HTML frame found', 'Frame "', 'Exporting "', 'Too many pending desktop UI requests',
+  'Design export ', 'Design workspace "', 'No HTML frame found', 'Frame "', 'Exporting "', 'Too many pending desktop UI requests',
   'Widget "', 'Widget limit reached', 'Widget HTML exceeds', 'Widget state ', 'Widget session ', 'Invalid widget ',
   'That browser tab ', 'The browser tab ', 'Browser tab access changed', 'Browser extension is not connected',
   'Tab is paused by the user', 'There is no page to go ', 'The Preview tab ', "The user's Preview tab ",
@@ -622,11 +623,15 @@ async function callTool(res: ServerResponse, id: string | number, name: string, 
     timer.unref()
     res.once('close', () => clearInterval(timer))
   }
+  const waiting = name === 'apex_task_wait'
+  const waitInterrupted = 'Wait interrupted. Retry apex_task_wait with the same task IDs.'
   let content: McpContentBlock[]
   let isError = false
   try {
     const value = await run(controller.signal)
-    if (isCustomMcpContent(value)) {
+    if (waiting && value == null) {
+      content = []
+    } else if (isCustomMcpContent(value)) {
       content = value.__mcpContent
       isError = Boolean(value.isError)
     } else {
@@ -636,12 +641,17 @@ async function callTool(res: ServerResponse, id: string | number, name: string, 
     }
   } catch (error) {
     isError = true
-    const text = toolErrorMessage(name, error)
+    const text = waiting && error instanceof Error && error.name === 'AbortError'
+      ? waitInterrupted : toolErrorMessage(name, error)
     content = [{ type: 'text', text }]
   }
-  if (isError && !content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim())) {
-    content = [{ type: 'text', text: toolFailure }, ...content.filter(block => block?.type === 'image')]
+  // An interrupted wait can also arrive as an empty content array without an error flag.
+  if ((isError || waiting) && !content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim())) {
+    isError = true
+    const text = waiting ? waitInterrupted : toolFailure
+    content = [{ type: 'text', text }, ...content.filter(block => block?.type === 'image')]
   }
+  // A disconnected client cannot receive a fallback. Its close event releases the wait.
   if (res.destroyed) return
   const reply = { jsonrpc: '2.0', id, result: { isError, content } }
   if (stream) res.end(`event: message\ndata: ${JSON.stringify(reply)}\n\n`)

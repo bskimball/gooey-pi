@@ -4,6 +4,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { designImages, pinImage, projectPin } from "../../apps/desktop/src/components/inspector/design/imageAnnotations";
 import { Composer } from "../../apps/desktop/src/components/Composer";
 import { TaskWorkflowContext, type TaskWorkflowContextValue } from "../../apps/desktop/src/lib/task-context";
 import { groupModelsByProvider } from "../../apps/desktop/src/hooks/useProviderCatalog";
@@ -251,6 +252,59 @@ const pressKey = async (key: string, init: KeyboardEventInit = {}) => {
 	});
 	return event.defaultPrevented;
 };
+
+describe('Composer Design pins', () => {
+	const pin = {
+		file: 'app.png', workspace: 'ui', id: '1', note: 'Move it', selector: 'img', tag: 'img', at: 1,
+		x: 120, y: 90, frameWidth: 400, frameHeight: 400, rect: { x: 110, y: 60, width: 20, height: 60 },
+		[pinImage]: { data: 'base64', mime: 'image/png' },
+	};
+
+	it('composites one PNG per frame with letterboxing, region boxes and global pin numbers', async () => {
+		vi.stubGlobal('Image', class {
+			naturalWidth = 800;
+			naturalHeight = 600;
+			decode = async () => {};
+		});
+		try {
+			const drawImage = vi.fn(), fillText = vi.fn(), strokeRect = vi.fn(), moveTo = vi.fn();
+			vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+				return { canvas: this, drawImage, fillText, strokeRect, moveTo, fillRect: vi.fn(), beginPath: vi.fn(),
+					lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn() } as unknown as CanvasRenderingContext2D;
+			});
+			vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,encoded');
+			const onClearDesignPins = vi.fn();
+			const designPins = [
+				{ ...pin, [pinImage]: undefined, id: 'html', file: 'frame.html' },
+				pin, { ...pin, id: '2', x: 200, rect: undefined }, { ...pin, id: '3', workspace: 'other' },
+			];
+			const { onSend } = renderComposer({ composerProps: { designPins, onClearDesignPins } });
+			await clickSend();
+			const [prompt, images] = onSend.mock.calls[0];
+			expect(prompt).toContain('Position: (120, 90) / 400×400');
+			expect(prompt).not.toContain('base64');
+			expect(images).toEqual(Array.from({ length: 2 }, () => ({ type: 'image', data: 'encoded', mimeType: 'image/png' })));
+			expect(fillText.mock.calls.map(([label]) => label)).toEqual(['2','3','4']);
+			expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 50, 400, 300);
+			expect(strokeRect).toHaveBeenCalledWith(110, 60, 20, 60);
+			expect(moveTo).toHaveBeenCalledWith(120, 90);
+			expect(onClearDesignPins).toHaveBeenCalledOnce();
+			expect(projectPin(pin, { width: 800, height: 600 }, { width: 800, height: 600 })).toEqual({
+				x: 240, y: 80, rect: { x: 220, y: 20, width: 40, height: 120 },
+			});
+			await expect(designImages(designPins, 1, 5000)).rejects.toThrow('image slot');
+			await expect(designImages(designPins, 3, 40)).rejects.toThrow('message limit');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('keeps the text and coordinates for text-only models', async () => {
+		const { onSend } = renderComposer({ composerProps: { designPins: [pin], imageInputSupported: false } });
+		await clickSend();
+		expect(onSend).toHaveBeenCalledWith(expect.stringContaining('Position: (120, 90)'), [], expect.anything());
+	});
+});
 
 describe('Composer task context', () => {
 	it('sends exact quoted context, escapes boundary injection, and only removes it after success', async () => {

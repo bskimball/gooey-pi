@@ -18,12 +18,18 @@ export const RIGHT_DOCK_TAB_IDS = [
   'peek',
 ] as const
 
-export type RightDockTabId = (typeof RIGHT_DOCK_TAB_IDS)[number]
+export type StaticRightDockTabId = (typeof RIGHT_DOCK_TAB_IDS)[number]
+
+export const SPECIALIST_TAB_PREFIX = 'specialist:' as const
+export const MAX_SPECIALIST_TAB_ID_LENGTH = 128
+
+export type SpecialistDockTabId = `${typeof SPECIALIST_TAB_PREFIX}${string}`
+export type RightDockTabId = StaticRightDockTabId | SpecialistDockTabId
 
 /** Bounded 2x2 right-dock limits (max 2 columns x 2 rows = 4 panes). */
 export const MAX_DOCK_COLUMNS = 2
 export const MAX_DOCK_ROWS = 2
-export const MAX_DOCK_TABS_PER_PANE = RIGHT_DOCK_TAB_IDS.length
+export const MAX_DOCK_TABS_PER_PANE = 24
 export const MAX_SAVED_RIGHT_DOCK_LAYOUTS = 32
 export const MIN_COLUMN_PERCENT = 20
 export const MIN_ROW_PERCENT = 20
@@ -87,9 +93,28 @@ export interface RightDockLayoutPreset {
 }
 
 const RIGHT_DOCK_TAB_SET = new Set<string>(RIGHT_DOCK_TAB_IDS)
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+
+export function isStaticRightDockTabId(value: unknown): value is StaticRightDockTabId {
+  return typeof value === 'string' && RIGHT_DOCK_TAB_SET.has(value)
+}
+
+export function isSpecialistDockTabId(value: unknown): value is SpecialistDockTabId {
+  if (typeof value !== 'string' || !value.startsWith(SPECIALIST_TAB_PREFIX)) return false
+  const id = value.slice(SPECIALIST_TAB_PREFIX.length)
+  return id.length > 0 && id.length <= MAX_SPECIALIST_TAB_ID_LENGTH && id.trim() === id && !CONTROL_CHAR_RE.test(id)
+}
+
+export function makeSpecialistDockTabId(specialistId: string): SpecialistDockTabId {
+  return `${SPECIALIST_TAB_PREFIX}${specialistId.trim()}`
+}
+
+export function getSpecialistIdFromDockTab(tab: RightDockTabId): string | null {
+  return isSpecialistDockTabId(tab) ? tab.slice(SPECIALIST_TAB_PREFIX.length) : null
+}
 
 export function isRightDockTabId(value: unknown): value is RightDockTabId {
-  return typeof value === 'string' && RIGHT_DOCK_TAB_SET.has(value)
+  return isStaticRightDockTabId(value) || isSpecialistDockTabId(value)
 }
 
 export function createDefaultRightDockLayout(): RightDockLayout {
@@ -482,12 +507,40 @@ export function foldRightDockColumns(layout: RightDockLayout): RightDockLayout {
   })
 }
 
+export function stripDynamicRightDockTabs(layout: RightDockLayout, allowEmpty = true): RightDockLayout {
+  const columns = layout.columns.map((column) => ({
+    ...column,
+    rows: column.rows.map((row) => ({
+      ...row,
+      pane: {
+        ...row.pane,
+        tabs: row.pane.tabs.filter(isStaticRightDockTabId),
+      },
+    })),
+  }))
+  return normalizeRightDockLayout(
+    {
+      version: 1,
+      columns,
+      activePaneId: layout.activePaneId,
+      ...(layout.maximizedPaneId ? { maximizedPaneId: layout.maximizedPaneId } : {}),
+    },
+    allowEmpty,
+  )
+}
+
 export function stripEphemeralAndMaximized(layout: RightDockLayout): RightDockLayout {
   const columns = layout.columns.map((column) => ({
     ...column,
     rows: column.rows.map((row) => {
       const { ephemeral: _ephemeral, ...pane } = row.pane
-      return { ...row, pane }
+      return {
+        ...row,
+        pane: {
+          ...pane,
+          tabs: pane.tabs.filter(isStaticRightDockTabId),
+        },
+      }
     }),
   }))
   return normalizeRightDockLayout({
@@ -507,7 +560,7 @@ const RightDockTabSchema = Schema.Literals(RIGHT_DOCK_TAB_IDS)
 
 const RightDockPaneSchema = Schema.Struct({
   id: nonEmptyId,
-  tabs: Schema.Array(RightDockTabSchema).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_DOCK_TABS_PER_PANE)),
+  tabs: Schema.Array(RightDockTabSchema).check(Schema.isMinLength(1), Schema.isMaxLength(RIGHT_DOCK_TAB_IDS.length)),
   activeTab: RightDockTabSchema,
   ephemeral: Schema.optional(Schema.Boolean),
 })

@@ -224,20 +224,20 @@ body:not([class*='vscode-']) .button--primary:enabled {
 }
 .transcript--chat .message--assistant .message__bubble .prose { margin-bottom: 10px; }
 .transcript--chat .message--assistant .message__bubble .prose:last-child { margin-bottom: 0; }
-.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote) {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):not(:where([data-apex-widget] *)) {
 	margin-top: 10px;
 	margin-bottom: 10px;
 }
-.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):first-child {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):not(:where([data-apex-widget] *)):first-child {
 	margin-top: 0;
 }
-.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):last-child {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(p, ul, ol, pre, blockquote):not(:where([data-apex-widget] *)):last-child {
 	margin-bottom: 0;
 }
-.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(ul, ol) {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) :is(ul, ol):not(:where([data-apex-widget] *)) {
 	padding-inline-start: 20px;
 }
-.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) li + li {
+.transcript--chat .message--assistant .message__bubble :is(.prose, .markdown) li + li:not(:where([data-apex-widget] *)) {
 	margin-top: 4px;
 }
 /* Keep top-level work on the reply text edge. Expanded history has its own indent. */

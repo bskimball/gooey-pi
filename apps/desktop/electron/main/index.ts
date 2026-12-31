@@ -135,6 +135,11 @@ import { DesignStoreService } from "./design/store";
 import { WidgetsBridge } from "./widgets/agent-bridge";
 import { installWidgetProtocol, WidgetProtocolRegistry } from "./widgets/protocol";
 import { WidgetsStoreService } from "./widgets/store";
+import {
+	installWorkspaceMediaProtocol,
+	WORKSPACE_MEDIA_SCHEME,
+	WorkspaceMediaRegistry,
+} from "./workspace-media";
 import { McpHubAgentBridge } from "./mcp-hub/agent-bridge";
 import { McpHubClientPool } from "./mcp-hub/client-pool";
 import { githubSignIn } from "./mcp-hub/github-auth";
@@ -147,6 +152,10 @@ protocol.registerSchemesAsPrivileged([
 	{ scheme: DESIGN_FRAME_SCHEME, privileges: { standard: true, secure: true } },
 	{ scheme: WIDGET_SCHEME, privileges: { standard: true, secure: true } },
 	{
+		scheme: WORKSPACE_MEDIA_SCHEME,
+		privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true },
+	},
+	{
 		scheme: "prime-work",
 		privileges: { standard: true, secure: true, supportFetchAPI: true },
 	},
@@ -156,6 +165,7 @@ let mainWindow: BrowserWindow | null = null;
 let ipc: IpcRegistration | null = null;
 let piAgents: AgentRpcManager | null = null;
 let nativeHarnesses: NativeHarnessManager | null = null;
+let worktreePruneTimer: NodeJS.Timeout | undefined;
 let agentEvents: AgentEventCoalescer | undefined;
 let activityCoordinator: ActivityCoordinatorService | null = null;
 let sessionWatches: SessionWatchService | null = null;
@@ -178,6 +188,7 @@ let desktopUiBridge: DesktopUiBridge | null = null;
 let designStore: DesignStoreService | null = null;
 let designBridge: DesignBridge | null = null;
 const widgetProtocolRegistry = new WidgetProtocolRegistry();
+const workspaceMediaRegistry = new WorkspaceMediaRegistry();
 let widgetsStore: WidgetsStoreService | null = null;
 let widgetsBridge: WidgetsBridge | null = null;
 let mcpHubService: McpHubService | null = null;
@@ -219,7 +230,7 @@ function appIconPath(): string {
 // One policy for every surface that serves renderer content: the app protocol
 // response headers and the packaged browser-session header rewrite.
 const RENDERER_CONTENT_SECURITY_POLICY =
-	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' apex-preview: apex-design: apex-widget:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' apex-media: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' apex-preview: apex-design: apex-widget:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 const rendererContentTypes: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -1470,7 +1481,8 @@ async function bootstrap(): Promise<void> {
 		repositoryUseGate.beginWorkspaceUse(cwd, owner, retireIfIdle),
 	);
 	nativeHarnesses = nativeHarnessesInstance;
-	void nativeHarnessesInstance.pruneOrphanedWorktrees().catch(() => undefined);
+	const pruneWorktrees = () => void nativeHarnessesInstance.pruneOrphanedWorktrees().catch(() => undefined);
+	pruneWorktrees();
 	const sessions = createCompositeSessionService(piSessions, nativeHarnessesInstance);
 	const agents = createCompositeAgentManager(piManager, nativeHarnessesInstance);
 	const nativeAgents = createNativeCollaborationAdapter(nativeHarnessesInstance);
@@ -1643,6 +1655,8 @@ async function bootstrap(): Promise<void> {
 		revokeRuntimeCapabilities(environment, piScheduleBridge),
 	);
 	if (isShutdownStarted(shutdown)) return;
+	worktreePruneTimer = setInterval(pruneWorktrees, 6 * 60 * 60 * 1000);
+	worktreePruneTimer.unref();
 	const meta: AppMeta = {
 		version: app.getVersion(),
 		platform: process.platform,
@@ -1709,6 +1723,7 @@ async function bootstrap(): Promise<void> {
 			desktopUi: uiBridge,
 			design: { store: localDesignStore, bridge: localDesignBridge },
 			widgets: { store: localWidgetsStore, registry: widgetProtocolRegistry, bridge: localWidgetsBridge },
+			workspaceMedia: workspaceMediaRegistry,
 			mcpHub: localMcpHub,
 			git,
 			plugins: piPlugins,
@@ -1864,6 +1879,9 @@ else
 			installInteractivePreviews(session.defaultSession);
 			installDesignFrameProtocol(session.defaultSession);
 			installWidgetProtocol(session.defaultSession, widgetProtocolRegistry);
+			installWorkspaceMediaProtocol(session.defaultSession, workspaceMediaRegistry, {
+				trustedRendererUrl: () => trustedRendererUrl,
+			});
 			// Parsed from the first instance's own argv only: a second-instance command
 			// line must never be able to make a running application write a marker and quit.
 			const requestedSmokeMarker = packagedSmokeMarkerPath(process.argv);
@@ -1997,6 +2015,7 @@ app.on("before-quit", (event) => {
 		}
 	}
 	shutdown.send({ type: "START" });
+	clearInterval(worktreePruneTimer);
 
 	const registration = ipc;
 	ipc = null;
@@ -2027,6 +2046,7 @@ app.on("before-quit", (event) => {
 		widgetsBridge?.stop() ?? Promise.resolve(),
 		Promise.resolve(widgetsStore?.dispose()),
 		Promise.resolve(widgetProtocolRegistry.clear()),
+		Promise.resolve(workspaceMediaRegistry.dispose()),
 		mcpHubBridge?.stop() ?? Promise.resolve(),
 		mcpHubService?.close() ?? Promise.resolve(),
 		automation?.stop() ?? Promise.resolve(),

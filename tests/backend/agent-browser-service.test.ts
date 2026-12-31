@@ -810,6 +810,74 @@ describe("AgentBrowserService", () => {
 		});
 	});
 
+	it("uses navigationHistory for state, toolbar actions and agent navigation", async () => {
+		const { service, openAttached } = fixture();
+		const { guest, tabId } = await openAttached(sessionA);
+		const navigationHistory = {
+			canGoBack: () => true,
+			canGoForward: () => true,
+			goBack: vi.fn(),
+			goForward: vi.fn(),
+		};
+		Object.assign(guest, { navigationHistory });
+		expect(service.state().tabs[0]).toMatchObject({ canGoBack: true, canGoForward: true });
+		for (const action of ["back", "forward"]) {
+			service.navigateTab(tabId, action);
+			await service.navigate(sessionA, { tabId, action });
+		}
+		expect(navigationHistory.goBack).toHaveBeenCalledTimes(2);
+		expect(navigationHistory.goForward).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["error", "empty"])("retries a hidden capture after %s", async (failure) => {
+		const { service, openAttached } = fixture();
+		const { guest, tabId } = await openAttached(sessionA);
+		const image = await guest.capturePage();
+		const capture = vi.spyOn(guest, "capturePage");
+		if (failure === "error") capture.mockRejectedValueOnce(new Error("capture failed"));
+		else capture.mockResolvedValueOnce({ ...image, getSize: () => ({ width: 0, height: 960 }) });
+		await expect(service.screenshot(sessionA, { tabId })).resolves.toMatchObject({ width: 640, height: 480 });
+		expect(capture.mock.calls).toEqual([[undefined, { stayHidden: true, stayAwake: true }], []]);
+	});
+
+	it.each(["destroyed", "revoked"])("does not retry capture when the guest is %s", async (reason) => {
+		const { service, openAttached } = fixture();
+		const { guest, tabId } = await openAttached(sessionA);
+		const capture = vi.spyOn(guest, "capturePage").mockImplementationOnce(async () => {
+			if (reason === "destroyed") guest.destroyed = true;
+			else service.closeForSession(sessionA);
+			throw new Error("capture failed");
+		});
+		await expect(service.screenshot(sessionA, { tabId })).rejects.toThrow("Browser tab access changed");
+		expect(capture).toHaveBeenCalledTimes(1);
+	});
+
+	it("preserves extension screenshot failures", async () => {
+		const bridge = new ExtensionBrowserBridge();
+		vi.spyOn(bridge, "isConnected").mockReturnValue(true);
+		const failure = new Error("Chrome capture denied");
+		vi.spyOn(bridge, "call").mockImplementation(async (method) => {
+			if (method === "create_tab") return 42;
+			if (method === "evaluate") return JSON.stringify({ readyState: "complete" });
+			if (method === "screenshot") throw failure;
+			return true;
+		});
+		const { service } = fixture({ extensionBridge: bridge });
+		await service.openTab(sessionA, { url: "https://example.com/" });
+		await expect(service.screenshot(sessionA, {})).rejects.toBe(failure);
+	});
+
+	it("reports a useful capture error and preserves known browser diagnostics", async () => {
+		const { service, openAttached } = fixture();
+		const { guest, tabId } = await openAttached(sessionA);
+		const capture = vi.spyOn(guest, "capturePage").mockRejectedValue(new Error("Failed to capture page"));
+		await expect(service.screenshot(sessionA, { tabId })).rejects.toThrow(
+			"The browser tab could not be captured while hidden; open the Browser pane or retry.",
+		);
+		capture.mockRejectedValue(new Error("That browser tab closed"));
+		await expect(service.screenshot(sessionA, { tabId })).rejects.toThrow("That browser tab closed");
+	});
+
 	it("captures screenshots at CSS pixel scale with the pointer marker drawn in", async () => {
 		const { service, openAttached } = fixture();
 		const { guest } = await openAttached(

@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopUiBridge } from '../../apps/desktop/electron/main/desktop-ui-bridge'
 import { DesignBridge } from '../../apps/desktop/electron/main/design/agent-bridge'
+import { captureApp } from '../../apps/desktop/electron/main/design/app-capture'
+import { renderDesignExport } from '../../apps/desktop/electron/main/design/export'
+import type { WebContents } from 'electron'
 import { buildDesignFrameHtml } from '../../apps/desktop/electron/main/design/frame-protocol'
 import { DesignConflictError, DesignStoreService, readImageDimensions } from '../../apps/desktop/electron/main/design/store'
 import { applyDesignGuideline, DESIGN_GUIDELINE_SECTION } from '../../apps/desktop/assets/extensions/apex-design'
@@ -397,6 +400,41 @@ describe('DesignStoreService & DesignBridge', () => {
     expect(status.text).toContain('390×844 in workspace.json while <meta name="apex-artboard"> declares 880×788')
     expect(status.text).toContain('ReferenceError: render is not defined')
     expect(status.text).toContain('CSP blocked: connect-src blocked https://api.example')
+  })
+
+  it('captures PNG pixels, scales semantic targets and exports the original only while unchanged', async () => {
+    const cwd = makeTempDir('apex-live-')
+    const store = new DesignStoreService()
+    const png = Buffer.alloc(24)
+    png.writeUInt32BE(0x89504e47)
+    png.writeUInt32BE(5000, 16)
+    png.writeUInt32BE(1800, 20)
+    const target = {
+      tag: 'button', title: '', region: 'title', aria: 'Save"><script>oops</script>', text: 'Save & close',
+      role: 'button', classes: 'save', selector: '#save', x: 20, y: 15, width: 72, height: 30,
+    }
+    const executeJavaScript = vi.fn(async () => ({ width: 2500, height: 900, targets: [target] }))
+    const capturePage = vi.fn(async () => ({ isEmpty: () => false, toPNG: () => png, getScaleFactors: () => [2] }))
+    const contents = { mainFrame: { executeJavaScript }, capturePage, isDestroyed: () => false } as unknown as WebContents
+    const { frame, workspace } = await captureApp(store, contents, cwd, 'shots')
+    expect(frame).toMatchObject({ width: 5000, height: 1800, kind: 'html' })
+    expect(workspace.frames).toHaveLength(1)
+    const bundle = store.readBundle(cwd, 'shots', frame.file)
+    expect(bundle.snapshotFile).toBe(frame.file.replace('.html', '.png'))
+    expect(bundle.assets[bundle.snapshotFile!].data).toBe(png.toString('base64'))
+    expect(bundle.html).toContain('left:40px;top:30px;width:144px;height:60px')
+    expect(bundle.html).toContain('data-source-selector="#save"')
+    expect(bundle.html).toContain('aria-label="Save&quot;&gt;&lt;script&gt;')
+    expect(bundle.html).not.toContain('<script>')
+    expect(store.preflightWorkspace(cwd, 'shots')).toEqual({})
+    const result = await renderDesignExport(store, { cwd, workspace: 'shots', file: frame.file, format: 'png', scale: 1 })
+    expect(readFileSync(result.outputPath)).toEqual(png)
+    store.writeHtml(cwd, 'shots', frame.file, bundle.html.replace('#save', '#other'))
+    expect(store.readBundle(cwd, 'shots', frame.file).snapshotFile).toBeUndefined()
+    await expect(captureApp(store, contents, cwd, 'shots', () => false)).rejects.toThrow('changed')
+    expect(capturePage).toHaveBeenCalledTimes(1)
+    const bridge = new DesignBridge({ store, emitEvent: vi.fn() })
+    await expect(bridge.execute({ cwd, sessionFile: 'background' }, { action: 'capture' })).rejects.toThrow('requesting task')
   })
 
   it('builds a frame shell that preserves html attributes, json scripts, lifecycle events, and diagnostics', () => {

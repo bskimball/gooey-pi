@@ -17,10 +17,11 @@ import { DraftSettingField } from './DraftSettingField'
 import { McpHubSection } from './McpHubSection'
 import { SettingsToggle } from './SettingsToggle'
 
-export function AgentSettings({ settings, meta, projects, activeProjectPath, onUpdate, onSwitchHarness, onRefreshHarnesses }: SettingsMetaSectionProps) {
+export function AgentSettings({ settings, meta, projects, activeProjectPath, onUpdate, onSwitchHarness, onRefreshHarnesses, onReloadRuntime, reloadRuntimeDisabled }: SettingsMetaSectionProps) {
   const { t } = useI18n()
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
+  const [reloadingRuntime, setReloadingRuntime] = useState(false)
   const platform = meta?.platform ?? detectRendererPlatform()
   const oppositeActionShortcut = shortcutLabel(platform, ['Primary', 'Enter'])
   const newLineShortcut = shortcutLabel(platform, ['Shift', 'Enter'])
@@ -30,6 +31,11 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
     setRefreshError('')
     try { await onRefreshHarnesses() } catch (error) { setRefreshError(errorMessage(error)) }
     finally { setRefreshing(false) }
+  }
+  const reloadRuntime = async () => {
+    if (!onReloadRuntime || reloadingRuntime || reloadRuntimeDisabled) return
+    setReloadingRuntime(true)
+    try { await onReloadRuntime() } finally { setReloadingRuntime(false) }
   }
   const runtimePathValidation = (value: string, harness: HarnessId): string => {
     if (!value) return ''
@@ -84,6 +90,21 @@ export function AgentSettings({ settings, meta, projects, activeProjectPath, onU
             await refreshHarnesses()
           }}
         />)}
+        {onReloadRuntime ? (
+          <div className={`settings-row ${stylex.props(settingsStyles.settingsRow).className ?? ""}`}>
+            <span>
+              <strong>Reload MCP &amp; runtime config</strong>
+              <small>Stop the idle session runtime and reload MCP servers, skills, and runtime config for the next message.</small>
+            </span>
+            <ApexButton
+              disabled={reloadingRuntime || reloadRuntimeDisabled}
+              icon={<ArrowsClockwise className={[reloadingRuntime ? 'spin' : '', stylex.props(reloadingRuntime && activityStyles.spin, reloadingRuntime && overlaysStyles.spin).className].filter(Boolean).join(' ')} size={13} />}
+              onClick={() => { void reloadRuntime() }}
+            >
+              {reloadingRuntime ? 'Reloading…' : 'Reload config'}
+            </ApexButton>
+          </div>
+        ) : null}
       </section>
       {typeof window !== 'undefined' && window.apex?.mcpHub ? (
         <McpHubSection

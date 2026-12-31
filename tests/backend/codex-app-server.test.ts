@@ -77,6 +77,9 @@ class Server extends EventEmitter {
             { type: 'commandExecution', id: 'c', command: 'pwd', status: 'completed', aggregatedOutput: cwd },
             { type: 'fileChange', id: 'f', status: 'completed', changes: [{ path: 'a', diff: '+b' }] },
             { type: 'mcpToolCall', id: 'm', status: 'completed', server: 'apex', tool: 'status', result: { ok: true } },
+            { type: 'mcpToolCall', id: 'i', status: 'completed', tool: 'capture', result: { content: [
+              { type: 'text', text: 'Preview' }, { type: 'image', data: 'YQ==', mimeType: 'image/png' },
+            ] } },
             { type: 'agentMessage', id: 'a', text: 'Answer' },
           ] }] } })
           break
@@ -328,7 +331,9 @@ describe('Codex app-server', () => {
       { type: 'text', text: 'Question' }, { type: 'thinking', text: 'Plan' },
       { type: 'toolCall', name: 'commandExecution' }, { type: 'toolResult', text: cwd },
       { type: 'toolCall', name: 'fileChange' }, { type: 'toolResult', text: expect.stringContaining('+b') },
-      { type: 'toolCall', name: 'apex/status' }, { type: 'toolResult', text: '{"ok":true}' }, { type: 'text', text: 'Answer' },
+      { type: 'toolCall', name: 'apex/status' }, { type: 'toolResult', text: '{"ok":true}' },
+      { type: 'toolCall', name: 'capture' }, { type: 'toolResult', text: 'Preview', images: [{ type: 'image', data: 'YQ==', mimeType: 'image/png' }] },
+      { type: 'text', text: 'Answer' },
     ])
     expect(await client.stopThread(a.runtimeId)).toBe(true)
     expect(server.last()).toMatchObject({ method: 'thread/unsubscribe', params: { threadId: 't1' } })

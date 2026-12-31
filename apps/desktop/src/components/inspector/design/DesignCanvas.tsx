@@ -18,7 +18,9 @@ import {
 import { ApexButton, IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
-import { DesignArtboardFrame, trackFrameDrag, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
+import { trackFrameDrag } from './trackFrameDrag'
+import { DesignArtboardFrame, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
+import { imageTarget, projectPin } from './imageAnnotations'
 import { designStyles } from './design.stylex'
 
 export const DESIGN_MIN_ZOOM = 0.1
@@ -29,6 +31,7 @@ const ZOOM_STEP = 1.25
 
 const styles = stylex.create({
   image: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
+  crosshair: { cursor: 'crosshair', touchAction: 'none' },
   pinTitle: { fontSize: 11, fontWeight: 600, color: 'var(--text)' },
   pinTag: { fontFamily: 'var(--font-family-code)', color: 'var(--apex)' },
   pinInfo: { fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-family-code)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
@@ -100,7 +103,7 @@ export interface DesignCanvasProps extends Pick<DesignWorkspaceApi, 'boards' | '
   onSelectElement(selection: DesignSelection | null): void
   onCommitText(file: string, nodeId: string, text: string): void
   onCommitResize(file: string, nodeId: string, width: string, height: string): void
-  onAddPin(pin: Omit<DesignPin, 'id' | 'at' | 'workspace'>): void
+  onAddPin(pin: Omit<DesignPin, 'id' | 'at' | 'workspace'>): DesignPin | null
   onClickPin(pin: DesignPin): void
   onRequestSend(): void
   onDropFiles(files: FileList): void
@@ -152,6 +155,8 @@ export function DesignCanvas({
   const [spaceDown, setSpaceDown] = useState(false)
   const [draggingOver, setDraggingOver] = useState(false)
   const [pendingPin, setPendingPin] = useState<PendingPinDraft | null>(null)
+  const [region, setRegion] = useState<Pick<PendingPinDraft, 'file'> & { rect: NonNullable<DesignSelection['rect']> } | null>(null)
+  const [natural, setNatural] = useState<Record<string, { width: number; height: number }>>({})
   const [pinNote, setPinNote] = useState('')
   const [imageMenuFile, setImageMenuFile] = useState<string | null>(null)
 
@@ -174,12 +179,13 @@ export function DesignCanvas({
   const pinsByFile = useMemo(() => {
     const map = new Map<string, DesignPin[]>()
     for (const pin of pins) {
+      if (pin.workspace !== workspace.slug) continue
       const group = map.get(pin.file)
       if (group) group.push(pin)
       else map.set(pin.file, [pin])
     }
     return map
-  }, [pins])
+  }, [pins, workspace.slug])
 
   const pinIndices = useMemo(() => {
     const map = new Map<string, number>()
@@ -274,12 +280,15 @@ export function DesignCanvas({
     requestAnimationFrame(() => fitAll())
   }, [workspace.slug, fitAll])
 
-  // New boards are placed to the right and can be entirely outside the viewport.
+  // New frames are placed to the right and can be entirely outside the viewport.
   const priorFrames = useRef(workspace.frames)
+  const priorFile = useRef(activeFile)
   useEffect(() => {
     const previous = priorFrames.current
     priorFrames.current = workspace.frames
-    if (activeFile && !previous.some((frame) => frame.file === activeFile) && workspace.frames.some((frame) => frame.file === activeFile && frame.kind === 'whiteboard')) fitFrame(activeFile)
+    const switched = activeFile !== priorFile.current
+    priorFile.current = activeFile
+    if (activeFile && (!previous.some(frame => frame.file === activeFile) || (switched && activeFile.startsWith('apex-snapshot-')))) fitFrame(activeFile)
   }, [activeFile, workspace.frames, fitFrame])
 
   useImperativeHandle(
@@ -420,7 +429,7 @@ export function DesignCanvas({
   const submitPin = (sendNow = false) => {
     if (!pendingPin || !pinNote.trim()) return
     const { file, x, y, selection: sel } = pendingPin
-    onAddPin({
+    const added = onAddPin({
       file,
       nodeId: sel.nodeId,
       tag: sel.tag,
@@ -434,6 +443,7 @@ export function DesignCanvas({
       y,
       rect: sel.rect,
     })
+    if (!added) return
     setPendingPin(null)
     setPinNote('')
     if (sendNow) onRequestSend()
@@ -473,6 +483,8 @@ export function DesignCanvas({
           const isActive = activeFile === frame.file
           if (frame.kind !== 'html') {
             const asset = imageAssets[frame.file]
+            const annotating = mode === 'annotate' && frame.kind === 'image' && !spaceDown
+            const preview = region?.file === frame.file ? region.rect : pendingPin?.file === frame.file ? pendingPin.selection.rect : undefined
             const dataSrc = asset ? `data:${asset.mime};base64,${asset.data}` : undefined
             return (
               <div key={frame.file} {...stylex.props(designStyles.frameShell)} style={{ left: frame.x, top: frame.y, width: frame.width }} data-design-frame={frame.file}>
@@ -539,25 +551,25 @@ export function DesignCanvas({
                   </div>
                 </div>
                 <div
-                  {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive)}
+                  {...stylex.props(designStyles.frameSurface, isActive && designStyles.frameSurfaceActive, annotating && styles.crosshair)}
                   style={{ width: frame.width, height: frame.height }}
                   onPointerDown={(e) => {
-                    if (frame.kind === 'whiteboard') return
+                    if (frame.kind === 'whiteboard' || spaceDown || e.button !== 0) return
                     e.stopPropagation()
                     onSelectFrame(frame.file)
                     onSelectElement(null)
-                    if (mode === 'annotate') {
-                      const r = e.currentTarget.getBoundingClientRect()
-                      const x = Math.round((e.clientX - r.left) / zoom)
-                      const y = Math.round((e.clientY - r.top) / zoom)
-                      setPendingPin({
-                        file: frame.file,
-                        x,
-                        y,
-                        selection: { file: frame.file, tag: 'img', classes: [], selector: `img[src="${frame.file}"]` },
-                      })
+                    if (!annotating || !asset) return
+                    setPendingPin(null)
+                    const r = e.currentTarget.getBoundingClientRect()
+                    const start = { x: Math.round((e.clientX - r.left) / zoom), y: Math.round((e.clientY - r.top) / zoom) }
+                    const file = frame.file
+                    trackFrameDrag(e, zoom, (dx, dy, commit) => {
+                      const { x, y, rect } = imageTarget(frame, start, dx, dy, zoom)
+                      setRegion(!commit && rect ? { file, rect } : null)
+                      if (!commit) return
+                      setPendingPin({ file, x, y, selection: { file, tag: 'img', classes: [], selector: `img[src="${file}"]`, rect } })
                       setPinNote('')
-                    }
+                    }, () => setRegion(null), true)
                   }}
                 >
                   {frame.kind === 'whiteboard' && boards[frame.file] && (
@@ -574,7 +586,16 @@ export function DesignCanvas({
                       />
                     </Suspense>
                   )}
-                  {surfaceReady && dataSrc ? <img src={dataSrc} alt={frame.label || frame.file} draggable={false} {...stylex.props(styles.image)} /> : null}
+                  {surfaceReady && dataSrc ? <img src={dataSrc} alt={frame.label || frame.file} draggable={false}
+                    onLoad={({ currentTarget: img }) => {
+                      const size = { width: img.naturalWidth, height: img.naturalHeight }
+                      setNatural(prev => ({ ...prev, [frame.file]: size }))
+                    }} {...stylex.props(styles.image)} /> : null}
+                  {preview && <div {...stylex.props(designStyles.hoverBox)} style={{ left: preview.x, top: preview.y, width: preview.width, height: preview.height }} />}
+                  {framePins.map(pin => {
+                    const { rect } = projectPin(pin, frame, natural[frame.file])
+                    return rect && <div key={pin.id} {...stylex.props(designStyles.hoverBox)} style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }} />
+                  })}
                   {isActive && frame.kind === 'image'
                     ? IMAGE_HANDLES.map((h) => (
                         <div
@@ -588,6 +609,7 @@ export function DesignCanvas({
                     : null}
                   {/* Native markers keep their exact canvas hit area and translate transform at every zoom. */}
                   {framePins.map((pin) => {
+                    const { x, y } = projectPin(pin, frame, natural[frame.file])
                     const num = (pinIndices.get(pin.id) ?? 0) + 1
                     return (
                       <button
@@ -595,7 +617,7 @@ export function DesignCanvas({
                         type="button"
                         title={`Pin #${num}: ${pin.note}`}
                         {...stylex.props(designStyles.pinMarker)}
-                        style={{ left: pin.x, top: pin.y }}
+                        style={{ left: x, top: y }}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation()
@@ -665,7 +687,7 @@ export function DesignCanvas({
             Pin note on <code {...stylex.props(styles.pinTag)}>{pendingPin.selection.tag}</code>
           </div>
           <div {...stylex.props(styles.pinInfo)}>
-            {pendingPin.file}
+            {pendingPin.file} · ({pendingPin.x}, {pendingPin.y})
             {pendingPin.selection.lines ? ` · L${pendingPin.selection.lines.start}` : ''} · {pendingPin.selection.selector}
           </div>
           <TextArea

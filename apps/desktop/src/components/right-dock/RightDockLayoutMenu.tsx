@@ -7,11 +7,7 @@ import {
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
-import {
-  BUILT_IN_RIGHT_DOCK_PRESETS,
-  type RightDockLayoutPreset,
-  type SavedRightDockLayout,
-} from 'apex-core/right-dock-layout'
+import type { SavedRightDockLayout } from 'apex-core/right-dock-layout'
 import { styles } from 'apex-ui/styles/right-dock.stylex'
 import { AnimatePresence } from 'motion/react'
 import { useMemo, useRef } from 'react'
@@ -41,7 +37,6 @@ export interface RightDockSavedLayoutSummary {
 }
 
 export interface RightDockLayoutMenuProps {
-  presets?: readonly RightDockLayoutPreset[]
   activeLayoutId?: string | null
   savedLayouts: readonly (SavedRightDockLayout | RightDockSavedLayoutSummary)[]
   defaultLayoutId?: string | null
@@ -52,7 +47,6 @@ export interface RightDockLayoutMenuProps {
   onSplitRight(): void
   onSplitDown(): void
   onEqualizePanes(): void
-  onApplyPreset(presetId: string): void
   onApplySavedLayout(layoutId: string): void
   onSaveCurrentLayout(input: { name: string; setAsDefault: boolean }): void | Promise<void>
   onSetDefaultLayout?(layoutId: string): void | Promise<void>
@@ -143,7 +137,6 @@ function createSaveRightDockLayoutMachine(
 }
 
 export function RightDockLayoutMenu({
-  presets = BUILT_IN_RIGHT_DOCK_PRESETS,
   activeLayoutId = null,
   savedLayouts,
   defaultLayoutId = null,
@@ -154,7 +147,6 @@ export function RightDockLayoutMenu({
   onSplitRight,
   onSplitDown,
   onEqualizePanes,
-  onApplyPreset,
   onApplySavedLayout,
   onSaveCurrentLayout,
   onSetDefaultLayout,
@@ -209,22 +201,6 @@ export function RightDockLayoutMenu({
         id: 'quick-actions',
         title: 'Dock Panes',
         items: quickItems,
-      },
-      { type: 'divider' },
-      {
-        type: 'section',
-        id: 'presets',
-        title: 'Presets',
-        items: presets.map((preset) => ({
-          id: `preset:${preset.id}`,
-          label: preset.name,
-          description: preset.description,
-          endContent:
-            activeLayoutId === preset.id ? (
-              <Check size={14} {...stylex.props(styles.layoutMenuCheck)} aria-label="Active" />
-            ) : undefined,
-          onClick: () => onApplyPreset(preset.id),
-        })),
       },
     ]
 
@@ -336,7 +312,6 @@ export function RightDockLayoutMenu({
     canSplitX,
     canSplitY,
     defaultLayoutId,
-    onApplyPreset,
     onApplySavedLayout,
     onDeleteSavedLayout,
     onEqualizePanes,
@@ -344,7 +319,6 @@ export function RightDockLayoutMenu({
     onSetDefaultLayout,
     onSplitDown,
     onSplitRight,
-    presets,
     savedLayouts,
     send,
     splitXDisabledReason,

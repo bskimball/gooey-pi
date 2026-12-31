@@ -9,18 +9,19 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } fr
 import { appendTaskContext, EXCERPT_LIMIT, useTaskWorkflowContext, type TaskExcerpt } from '@/lib/task-context';
 import { cleanRequestErrorDetail } from "@/app/workspace";
 import type { ExtensionTabControls } from "@/hooks/useAgentBrowserTabs";
-import { useComposerImages } from "@/hooks/useComposerImages";
+import { MAX_COMPOSER_IMAGE_SOURCE_BYTES, useComposerImages } from "@/hooks/useComposerImages";
 import { useSharedBrowserSelection } from "@/hooks/useSharedBrowserSelection";
 import { useDictation } from "@/hooks/useDictation";
 import { appendAnnotationsToPrompt, type BrowserReference } from "@/lib/browser-annotations";
 import { appendDesignPinsToPrompt } from "apex-core/design";
 import { BrowserSelectionTray } from "./BrowserSelectionTray";
+import { designImages, pinImage } from "./inspector/design/imageAnnotations";
 import { DesignPinTray } from "./DesignPinTray";
 import { handleTypeaheadKey, useComposerTypeahead, type ComposerTypeaheadConfig } from "@/hooks/useComposerTypeahead";
 import { ComposerTypeaheadOverlay } from "./ComposerTypeaheadOverlay";
 import { useComposerSecrets, appendSecrets } from "@/lib/composer-secrets";
 import { ComposerSecrets } from "./SecretInputModal";
-import { useComposerDraft } from "@/hooks/useComposerDraft";
+import { isAdoptedDraft, useComposerDraft } from "@/hooks/useComposerDraft";
 import { useComposerMenu } from "@/hooks/useComposerMenu";
 import {
 	appendCapabilityRouting,
@@ -979,12 +980,15 @@ export const Composer = memo(function Composer({
 		);
 		const outgoing = appendSecrets(promptWithContext, secrets.attachments);
 		const frame = `${JSON.stringify({ type: intent === "steer" ? "steer" : "follow_up", message: outgoing, streamingBehavior: intent === "steer" ? "steer" : "followUp", ...(submittedImages.length ? { images: submittedImages } : {}), id: "00000000-0000-0000-0000-000000000000" })}\n`;
-		if (new TextEncoder().encode(frame).byteLength > MAX_IMAGE_PROMPT_BYTES) {
+		const remainingBytes = MAX_IMAGE_PROMPT_BYTES - new TextEncoder().encode(frame).byteLength;
+		if (remainingBytes < 0) {
 			setAttachmentError(
 				"This message and its attachments are too large to send. Shorten the message or remove an attachment.",
 			);
 			return;
 		}
+		const attachDesign = imageInputSupported && sentDesignPins.some(pin => pinImage in pin);
+		if (attachDesign && submittingRef.current) return;
 		submittingRef.current = true;
 		clearRecall();
 		const submittedRevision = recallRevision.current;
@@ -999,6 +1003,12 @@ export const Composer = memo(function Composer({
 		if (sentSharedCaptures.length) setPendingSharedCaptureKeys((keys) => new Set([...keys, ...sentSharedCaptures.map(({ captureKey }) => captureKey)]));
 		secrets.release();
 		try {
+			if (attachDesign) {
+				const imageBudget = Math.floor(MAX_COMPOSER_IMAGE_SOURCE_BYTES / 3) * 4 - submittedImages.reduce((n, image) => n + image.data.length, 0);
+				const previews = await designImages(sentDesignPins, MAX_RPC_IMAGES - submittedImages.length, Math.min(remainingBytes, imageBudget));
+				if (!mountedRef.current || (draftKeyRef.current !== draftKey && !isAdoptedDraft(draftKey, draftKeyRef.current))) throw new Error("Session changed during image preparation.");
+				submittedImages.push(...previews);
+			}
 			await onSend(outgoing, submittedImages, intent);
 			if (mountedRef.current && submittedValue.trim() && submittedRevision === recallRevision.current) {
 				lastSentRef.current = { text: submittedValue, sentAt: Date.now(), draftKey: draftKeyRef.current ?? "" };
@@ -1013,14 +1023,18 @@ export const Composer = memo(function Composer({
 					for (const id of sentLocalAnnotationIds) onRemoveAnnotation(id);
 				}
 			}
-			if (sentDesignPins.length > 0) onClearDesignPins();
+			if (sentDesignPins.length > 0 && mountedRef.current) {
+				if (designPinsRef.current === sentDesignPins) onClearDesignPins();
+				else for (const pin of sentDesignPins) onRemoveDesignPin(pin.id);
+			}
 			if (currentExcerpts.length) removeExcerpts?.(currentExcerpts.map((excerpt) => excerpt.id));
 		} catch (error) {
-			if (mountedRef.current && draftKey === draftKeyRef.current) secrets.restore();
-			if (!mountedRef.current && draftKeyRef.current) {
-				restoreComposerDraft(draftKeyRef.current, { text: submittedValue, model, effort, fast }, true);
+			const sameDraft = draftKey === draftKeyRef.current || isAdoptedDraft(draftKey, draftKeyRef.current);
+			if (mountedRef.current && sameDraft) secrets.restore();
+			if ((!mountedRef.current || !sameDraft) && draftKey) {
+				restoreComposerDraft(draftKey, { text: submittedValue, model, effort, fast }, true);
 			}
-			if (mountedRef.current) {
+			if (mountedRef.current && sameDraft) {
 				const current = submittedRevision === recallRevision.current ? "" : textareaRef.current?.value ?? "";
 				const restored = submittedValue && current
 					? `${submittedValue}\n\n${current}`
@@ -1198,7 +1212,7 @@ export const Composer = memo(function Composer({
 					}}
 					onReveal={onRevealBrowserReference}
 				/>
-				<DesignPinTray pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
+				<DesignPinTray imageInputSupported={imageInputSupported} pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
 				{images.length ||
 				unsupportedFiles.length ||
 				vscode ||

@@ -126,6 +126,21 @@ describe('WidgetsPanel and HtmlFence Pin as Widget', () => {
     }
   }
 
+  it('accepts inline feedback only from the pinned sandbox and applies the widget text limit', () => {
+    const onFeedback = vi.fn()
+    act(() => root.render(<WidgetsPanel widgets={makeApi()} onWidgetFeedback={onFeedback} />))
+    const frame = container.querySelector('iframe')!.contentWindow!
+    function post(text: string, source: Window = frame, origin = 'null') {
+      window.dispatchEvent(new MessageEvent('message', { source, origin, data: { type: 'apex:feedback', text } }))
+    }
+    post('spoof', window)
+    post('wrong origin', frame, 'https://example.com')
+    post('   ')
+    post('x'.repeat(4001))
+    post('x'.repeat(4000))
+    expect(onFeedback.mock.calls).toEqual([['x'.repeat(4000)]])
+  })
+
   it('unmounts iframe when hibernated and routes validated postMessage events with stable rate limiting across rerenders', () => {
     const onFeedback = vi.fn()
     const api = makeApi()

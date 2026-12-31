@@ -1,7 +1,12 @@
+import { Banner } from '@astryxdesign/core/Banner'
 import * as stylex from '@stylexjs/stylex'
+import { useMachine } from '@xstate/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { memo, useState } from 'react'
-import { Check, CheckCircle, Gauge, Info, Lightning, Sparkle, Stack, Warning, WarningCircle, X } from './icons'
+import { assign, fromPromise, setup } from 'xstate'
+import { Check, CheckCircle, Info, Sparkle, Warning, WarningCircle, X } from './icons'
 import { styles } from './styles/rich-widgets.stylex'
+import { styles as baseStyles } from './styles/base.stylex'
 import { ApexButton } from './ui'
 
 export type WidgetTone = 'info' | 'success' | 'warning' | 'danger' | 'tip'
@@ -275,11 +280,11 @@ export function parseRichWidget(source: string): RichWidgetSpec | null {
 
 function toneIcon(tone: WidgetTone) {
   switch (tone) {
-    case 'success': return <CheckCircle size={14} weight="fill" />
-    case 'warning': return <Warning size={14} weight="fill" />
-    case 'danger': return <WarningCircle size={14} weight="fill" />
-    case 'tip': return <Sparkle size={14} weight="fill" />
-    default: return <Info size={14} weight="fill" />
+    case 'success': return <CheckCircle size={16} />
+    case 'warning': return <Warning size={16} />
+    case 'danger': return <WarningCircle size={16} />
+    case 'tip': return <Sparkle size={16} />
+    default: return <Info size={16} />
   }
 }
 
@@ -290,47 +295,75 @@ export interface RichWidgetProps {
   actionsDisabled?: boolean
 }
 
-function CalloutWidget({ widget, onAction, actionsDisabled }: { widget: CalloutWidgetSpec; onAction?: RichWidgetProps['onAction']; actionsDisabled?: boolean }) {
-  const [sent, setSent] = useState<string | null>(null)
-  const tone = widget.tone ?? 'info'
+type Submission = { type: 'SUBMIT'; index: number; feedback: string; deliver: NonNullable<RichWidgetProps['onAction']> }
+const feedbackTypes: { events?: Submission; context?: { index: number | null } } = {}
+
+const feedbackMachine = setup({
+  types: feedbackTypes,
+  actors: {
+    deliver: fromPromise<void, Submission>(async ({ input }) => input.deliver(input.feedback)),
+  },
+}).createMachine({
+  initial: 'idle',
+  context: { index: null },
+  states: {
+    idle: { on: { SUBMIT: 'sending' } },
+    sending: {
+      entry: assign({ index: ({ event }) => event.index }),
+      invoke: {
+        src: 'deliver',
+        input: ({ event }) => event,
+        onDone: 'sent',
+        onError: 'error',
+      },
+    },
+    sent: { type: 'final' },
+    error: { on: { SUBMIT: 'sending' } },
+  },
+})
+
+function FeedbackError({ visible }: { visible: boolean }) {
+  const instant = useReducedMotion()
   return (
-    <section
-      aria-label={widget.title}
-      {...stylex.props(
-        styles.shell,
-        (tone === 'info' || tone === 'tip') && styles.shellToneInfo,
-        tone === 'success' && styles.shellToneSuccess,
-        tone === 'warning' && styles.shellToneWarning,
-        tone === 'danger' && styles.shellToneDanger,
+    <AnimatePresence initial={false}>
+      {visible && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1, transition: { duration: instant ? 0 : 0.15, ease: [0.23, 1, 0.32, 1] } }}
+          exit={{ opacity: 0, transition: { duration: instant ? 0 : 0.1, ease: [0.2, 0, 0, 1] } }}
+        >
+          <Banner status="error" role="alert" title="Could not send feedback. Try again." />
+        </motion.div>
       )}
-    >
-      <header {...stylex.props(styles.header)}>
+    </AnimatePresence>
+  )
+}
+
+function WidgetHeader({ title, badge, tone }: { title?: string; badge?: string; tone?: WidgetTone }) {
+  if (!title && !badge) return null
+  return (
+    <header {...stylex.props(styles.header)}>
+      {tone && (
         <span
-          {...stylex.props(
-            styles.iconBadge,
-            tone === 'success' && styles.iconBadgeSuccess,
-            tone === 'warning' && styles.iconBadgeWarning,
-            tone === 'danger' && styles.iconBadgeDanger,
-          )}
-          aria-hidden="true"
+          {...stylex.props(styles.toneIcon, tone === 'success' && styles.success, tone === 'warning' && styles.warning, tone === 'danger' && styles.danger)}
+          role="img"
+          aria-label={tone}
         >
           {toneIcon(tone)}
         </span>
-        <h4 {...stylex.props(styles.title)}>{widget.title}</h4>
-        {widget.badge ? (
-          <span
-            {...stylex.props(
-              styles.badge,
-              (tone === 'info' || tone === 'tip') && styles.badgeAccent,
-              tone === 'success' && styles.badgeSuccess,
-              tone === 'warning' && styles.badgeWarning,
-              tone === 'danger' && styles.badgeDanger,
-            )}
-          >
-            {widget.badge}
-          </span>
-        ) : null}
-      </header>
+      )}
+      {title && <h4 {...stylex.props(styles.title)}>{title}</h4>}
+      {badge && <span {...stylex.props(styles.badge)}>{badge}</span>}
+    </header>
+  )
+}
+
+function CalloutWidget({ widget, onAction, actionsDisabled }: { widget: CalloutWidgetSpec; onAction?: RichWidgetProps['onAction']; actionsDisabled?: boolean }) {
+  const [state, send] = useMachine(feedbackMachine)
+  const tone = widget.tone ?? 'info'
+  return (
+    <section data-apex-widget="" aria-label={widget.title} {...stylex.props(styles.shell)}>
+      <WidgetHeader title={widget.title} badge={widget.badge} tone={tone} />
       <p {...stylex.props(styles.body)}>{widget.body}</p>
       {widget.meta ? <p {...stylex.props(styles.metaText)}>{widget.meta}</p> : null}
       {widget.actions?.length && onAction ? (
@@ -339,51 +372,44 @@ function CalloutWidget({ widget, onAction, actionsDisabled }: { widget: CalloutW
             <ApexButton
               key={`${action.label}-${index}`}
               compact
-              variant={action.primary ? 'primary' : 'secondary'}
-              disabled={actionsDisabled || sent !== null}
-              onClick={() => {
-                setSent(action.label)
-                void onAction(action.feedback)
-              }}
+              variant={action.primary ? 'secondary' : 'quiet'}
+              disabled={actionsDisabled || state.matches('sending') || state.matches('sent')}
+              onClick={() => send({ type: 'SUBMIT', index, feedback: action.feedback, deliver: onAction })}
             >
-              {sent === action.label ? `Sent: ${action.label}` : action.label}
+              {state.context.index === index && state.matches('sending') ? 'Sending…'
+                : state.context.index === index && state.matches('sent') ? `Sent: ${action.label}` : action.label}
             </ApexButton>
           ))}
         </div>
       ) : null}
+      <FeedbackError visible={state.matches('error')} />
     </section>
   )
 }
 
 function MetricsWidget({ widget }: { widget: MetricsWidgetSpec }) {
   return (
-    <section aria-label={widget.title ?? 'Metrics summary'} {...stylex.props(styles.shell)}>
-      {widget.title || widget.badge ? (
-        <header {...stylex.props(styles.header)}>
-          <span {...stylex.props(styles.iconBadge)} aria-hidden="true"><Gauge size={14} /></span>
-          {widget.title ? <h4 {...stylex.props(styles.title)}>{widget.title}</h4> : null}
-          {widget.badge ? <span {...stylex.props(styles.badge)}>{widget.badge}</span> : null}
-        </header>
-      ) : null}
+    <section data-apex-widget="" aria-label={widget.title ?? 'Metrics summary'} {...stylex.props(styles.shell)}>
+      <WidgetHeader title={widget.title} badge={widget.badge} />
       <div {...stylex.props(styles.metricsGrid)}>
         {widget.items.map((item, index) => (
-          <div key={`${item.label}-${index}`} {...stylex.props(styles.metricTile)}>
-            <span {...stylex.props(styles.metricLabel)}>{item.label}</span>
+          <div key={`${item.label}-${index}`} {...stylex.props(styles.metricItem)}>
             <div {...stylex.props(styles.metricValueRow)}>
               <span {...stylex.props(styles.metricValue)}>{item.value}</span>
               {item.delta ? (
                 <span
                   {...stylex.props(
                     styles.metricDelta,
-                    item.trend === 'up' && styles.metricDeltaUp,
-                    item.trend === 'down' && styles.metricDeltaDown,
+                    item.trend === 'up' && styles.success,
+                    item.trend === 'down' && styles.danger,
                   )}
                 >
                   {item.delta}
                 </span>
               ) : null}
             </div>
-            {item.detail ? <span {...stylex.props(styles.metricDetail)}>{item.detail}</span> : null}
+            <span>{item.label}</span>
+            {item.detail ? <span {...stylex.props(styles.detail)}>{item.detail}</span> : null}
           </div>
         ))}
       </div>
@@ -392,25 +418,19 @@ function MetricsWidget({ widget }: { widget: MetricsWidgetSpec }) {
 }
 
 function ComparisonWidget({ widget, onAction, actionsDisabled }: { widget: ComparisonWidgetSpec; onAction?: RichWidgetProps['onAction']; actionsDisabled?: boolean }) {
-  const [picked, setPicked] = useState<string | null>(null)
+  const [state, send] = useMachine(feedbackMachine)
   return (
-    <section aria-label={widget.title ?? 'Comparison'} {...stylex.props(styles.shell)}>
-      {widget.title || widget.badge ? (
-        <header {...stylex.props(styles.header)}>
-          <span {...stylex.props(styles.iconBadge)} aria-hidden="true"><Stack size={14} /></span>
-          {widget.title ? <h4 {...stylex.props(styles.title)}>{widget.title}</h4> : null}
-          {widget.badge ? <span {...stylex.props(styles.badge)}>{widget.badge}</span> : null}
-        </header>
-      ) : null}
+    <section data-apex-widget="" aria-label={widget.title ?? 'Comparison'} {...stylex.props(styles.shell)}>
+      <WidgetHeader title={widget.title} badge={widget.badge} />
       <div {...stylex.props(styles.comparisonGrid)}>
         {widget.options.map((option, index) => {
-          const isPicked = picked === option.name
+          const isPicked = state.matches('sent') && state.context.index === index
           return (
-            <div key={`${option.name}-${index}`} {...stylex.props(styles.optionCard, option.recommended && styles.optionCardRecommended)}>
-              <div {...stylex.props(styles.optionHeader)}>
+            <div key={`${option.name}-${index}`} {...stylex.props(styles.option)}>
+              <div {...stylex.props(styles.header)}>
                 <h5 {...stylex.props(styles.optionName)}>{option.name}</h5>
                 {option.badge || option.recommended ? (
-                  <span {...stylex.props(styles.badge, option.recommended && styles.badgeAccent)}>
+                  <span {...stylex.props(styles.badge, option.recommended && styles.accent)}>
                     {option.badge ?? 'Recommended'}
                   </span>
                 ) : null}
@@ -446,15 +466,12 @@ function ComparisonWidget({ widget, onAction, actionsDisabled }: { widget: Compa
                 <div {...stylex.props(styles.optionFooter)}>
                   <ApexButton
                     compact
-                    variant={option.recommended || isPicked ? 'primary' : 'secondary'}
-                    disabled={actionsDisabled || picked !== null}
+                    variant={option.recommended || isPicked ? 'secondary' : 'quiet'}
+                    disabled={actionsDisabled || state.matches('sending') || state.matches('sent')}
                     icon={isPicked ? <Check size={12} weight="bold" /> : undefined}
-                    onClick={() => {
-                      setPicked(option.name)
-                      void onAction(option.feedback ?? `Let's go with ${option.name}.`)
-                    }}
+                    onClick={() => send({ type: 'SUBMIT', index, feedback: option.feedback ?? `Let's go with ${option.name}.`, deliver: onAction })}
                   >
-                    {isPicked ? 'Selected' : `Choose ${option.name}`}
+                    {isPicked ? 'Selected' : state.matches('sending') && state.context.index === index ? 'Sending…' : `Choose ${option.name}`}
                   </ApexButton>
                 </div>
               ) : null}
@@ -462,6 +479,7 @@ function ComparisonWidget({ widget, onAction, actionsDisabled }: { widget: Compa
           )
         })}
       </div>
+      <FeedbackError visible={state.matches('error')} />
     </section>
   )
 }
@@ -469,14 +487,8 @@ function ComparisonWidget({ widget, onAction, actionsDisabled }: { widget: Compa
 function StepsWidget({ widget }: { widget: StepsWidgetSpec }) {
   const horizontal = widget.layout === 'horizontal'
   return (
-    <section aria-label={widget.title ?? 'Steps'} {...stylex.props(styles.shell)}>
-      {widget.title || widget.badge ? (
-        <header {...stylex.props(styles.header)}>
-          <span {...stylex.props(styles.iconBadge)} aria-hidden="true"><Lightning size={14} /></span>
-          {widget.title ? <h4 {...stylex.props(styles.title)}>{widget.title}</h4> : null}
-          {widget.badge ? <span {...stylex.props(styles.badge)}>{widget.badge}</span> : null}
-        </header>
-      ) : null}
+    <section data-apex-widget="" aria-label={widget.title ?? 'Steps'} {...stylex.props(styles.shell)}>
+      <WidgetHeader title={widget.title} badge={widget.badge} />
       <ol {...stylex.props(styles.stepsList, horizontal && styles.stepsHorizontal)}>
         {widget.steps.map((step, index) => {
           const isLast = index === widget.steps.length - 1
@@ -484,25 +496,26 @@ function StepsWidget({ widget }: { widget: StepsWidgetSpec }) {
             <span
               {...stylex.props(
                 styles.stepDot,
-                step.status === 'done' && styles.stepDotDone,
-                step.status === 'active' && styles.stepDotActive,
-                step.status === 'warning' && styles.stepDotWarning,
-                step.status === 'error' && styles.stepDotError,
+                step.status === 'done' && styles.success,
+                step.status === 'active' && styles.accent,
+                step.status === 'warning' && styles.warning,
+                step.status === 'error' && styles.danger,
               )}
-              aria-hidden="true"
+              role="img"
+              aria-label={`Step ${index + 1}, ${step.status ?? 'pending'}`}
             >
-              {step.status === 'done' ? <Check size={11} weight="bold" /> : step.status === 'error' ? <X size={11} weight="bold" /> : index + 1}
+              {step.status === 'done' ? <Check size={14} weight="bold" /> : step.status === 'error' ? <X size={14} weight="bold" /> : step.status === 'warning' ? <Warning size={14} /> : index + 1}
             </span>
           )
           if (horizontal) {
             return (
-              <li key={`${step.title}-${index}`} {...stylex.props(styles.stepCardHorizontal)}>
+              <li key={`${step.title}-${index}`} {...stylex.props(styles.stepHorizontal)}>
                 <div {...stylex.props(styles.stepHeaderRow)}>
                   {dot}
                   {step.meta ? <span {...stylex.props(styles.stepMeta)}>{step.meta}</span> : null}
                 </div>
                 <span {...stylex.props(styles.stepTitle)}>{step.title}</span>
-                {step.detail ? <span {...stylex.props(styles.stepDetail)}>{step.detail}</span> : null}
+                {step.detail ? <span {...stylex.props(styles.detail)}>{step.detail}</span> : null}
               </li>
             )
           }
@@ -517,7 +530,7 @@ function StepsWidget({ widget }: { widget: StepsWidgetSpec }) {
                   <span {...stylex.props(styles.stepTitle)}>{step.title}</span>
                   {step.meta ? <span {...stylex.props(styles.stepMeta)}>{step.meta}</span> : null}
                 </div>
-                {step.detail ? <span {...stylex.props(styles.stepDetail)}>{step.detail}</span> : null}
+                {step.detail ? <span {...stylex.props(styles.detail)}>{step.detail}</span> : null}
               </div>
             </li>
           )
@@ -533,17 +546,9 @@ function ChecklistWidget({ widget }: { widget: ChecklistWidgetSpec }) {
   )
   const doneCount = widget.items.filter((_, index) => checkedMap[index]).length
   return (
-    <section aria-label={widget.title ?? 'Checklist'} {...stylex.props(styles.shell)}>
-      <header {...stylex.props(styles.header)}>
-        <span {...stylex.props(styles.iconBadge, doneCount === widget.items.length && styles.iconBadgeSuccess)} aria-hidden="true">
-          <CheckCircle size={14} />
-        </span>
-        <h4 {...stylex.props(styles.title)}>{widget.title ?? 'Checklist'}</h4>
-        <span {...stylex.props(styles.badge, doneCount === widget.items.length && styles.badgeSuccess)}>
-          {widget.badge ?? `${doneCount}/${widget.items.length}`}
-        </span>
-      </header>
-      <ul {...stylex.props(styles.checklist)}>
+    <section data-apex-widget="" aria-label={widget.title ?? 'Checklist'} {...stylex.props(styles.shell)}>
+      <WidgetHeader title={widget.title ?? 'Checklist'} badge={widget.badge ?? `${doneCount}/${widget.items.length}`} />
+      <ul {...stylex.props(styles.stepsList)}>
         {widget.items.map((item, index) => {
           const checked = Boolean(checkedMap[index])
           const failed = item.status === 'fail' && !checked
@@ -559,16 +564,17 @@ function ChecklistWidget({ widget }: { widget: ChecklistWidgetSpec }) {
                 <span
                   {...stylex.props(
                     styles.checklistBox,
-                    checked && styles.checklistBoxChecked,
-                    failed && styles.checklistBoxFail,
+                    (checked || failed) && styles.checklistMark,
+                    checked && styles.success,
+                    failed && styles.danger,
                   )}
                   aria-hidden="true"
                 >
-                  {checked ? <Check size={11} weight="bold" /> : failed ? <X size={11} weight="bold" /> : null}
+                  {checked ? <Check size={14} weight="bold" /> : failed ? <X size={14} weight="bold" /> : null}
                 </span>
                 <span {...stylex.props(styles.checklistText)}>
-                  <span {...stylex.props(checked && styles.checklistLabelChecked)}>{item.label}</span>
-                  {item.detail ? <span {...stylex.props(styles.stepDetail)}>{item.detail}</span> : null}
+                  <span>{item.label}</span>
+                  {item.detail ? <span {...stylex.props(styles.detail)}>{item.detail}</span> : null}
                 </span>
               </button>
             </li>
@@ -581,14 +587,8 @@ function ChecklistWidget({ widget }: { widget: ChecklistWidgetSpec }) {
 
 function KeyValueWidget({ widget }: { widget: KeyValueWidgetSpec }) {
   return (
-    <section aria-label={widget.title ?? 'Details'} {...stylex.props(styles.shell)}>
-      {widget.title || widget.badge ? (
-        <header {...stylex.props(styles.header)}>
-          <span {...stylex.props(styles.iconBadge)} aria-hidden="true"><Info size={14} /></span>
-          {widget.title ? <h4 {...stylex.props(styles.title)}>{widget.title}</h4> : null}
-          {widget.badge ? <span {...stylex.props(styles.badge)}>{widget.badge}</span> : null}
-        </header>
-      ) : null}
+    <section data-apex-widget="" aria-label={widget.title ?? 'Details'} {...stylex.props(styles.shell)}>
+      <WidgetHeader title={widget.title} badge={widget.badge} />
       <dl {...stylex.props(styles.kvList)}>
         {widget.items.map((item, index) => (
           <div key={`${item.key}-${index}`} {...stylex.props(styles.kvRow, index > 0 && styles.kvRowDivider)}>
@@ -597,9 +597,10 @@ function KeyValueWidget({ widget }: { widget: KeyValueWidgetSpec }) {
               {...stylex.props(
                 styles.kvValue,
                 item.mono && styles.kvMono,
-                item.tone === 'accent' && styles.badgeAccent,
-                item.tone === 'success' && styles.metricDeltaUp,
-                item.tone === 'danger' && styles.metricDeltaDown,
+                item.tone === 'accent' && styles.accent,
+                item.tone === 'success' && styles.success,
+                item.tone === 'warning' && styles.warning,
+                item.tone === 'danger' && styles.danger,
               )}
             >
               {item.value}
@@ -630,12 +631,9 @@ export const RichWidget = memo(function RichWidget({ widget, onAction, actionsDi
 
 export function StreamingWidgetSkeleton({ label = 'Rendering component…' }: { label?: string } = {}) {
   return (
-    <div {...stylex.props(styles.skeleton)} role="status" aria-label={label}>
-      <span {...stylex.props(styles.skeletonLabel)}>
-        <Sparkle size={12} aria-hidden="true" /> {label}
-      </span>
-      <div {...stylex.props(styles.skeletonBar)} style={{ width: '62%' }} />
-      <div {...stylex.props(styles.skeletonBar)} style={{ width: '88%' }} />
+    <div {...stylex.props(styles.skeleton)} role="status">
+      <span {...stylex.props(baseStyles.srOnly)}>{label}</span>
+      <span {...stylex.props(styles.skeletonBar)} />
     </div>
   )
 }

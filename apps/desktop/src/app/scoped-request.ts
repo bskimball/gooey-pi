@@ -15,9 +15,9 @@ export function createScopedRequestGuard(): ScopedRequestGuard {
   let latestId = 0
   return {
     begin: (generation, path) => ({ id: ++latestId, generation, path }),
-    invalidate: () => { latestId += 1 },
-    isCurrent: (request, generation, path) => request.id === latestId
-      && request.generation === generation
-      && request.path === path,
+    invalidate: () => {
+      latestId += 1
+    },
+    isCurrent: (request, generation, path) => request.id === latestId && request.generation === generation && request.path === path,
   }
 }

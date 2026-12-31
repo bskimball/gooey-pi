@@ -7,8 +7,9 @@ import { JsonStateStore } from '../../apps/desktop/electron/main/store'
 
 import {
   BUILT_IN_RIGHT_DOCK_PRESETS, createDefaultRightDockLayout, decodeDefaultRightDockLayoutId,
-  decodeRightDockLayout, decodeSavedRightDockLayouts, foldRightDockColumns, listRightDockPanes,
-  listRightDockTabs, normalizeRightDockLayout, stripEphemeralAndMaximized,
+  decodeRightDockLayout, decodeSavedRightDockLayouts, foldRightDockColumns, getSpecialistIdFromDockTab,
+  isRightDockTabId, isSpecialistDockTabId, isStaticRightDockTabId, listRightDockPanes, listRightDockTabs,
+  makeSpecialistDockTabId, normalizeRightDockLayout, stripDynamicRightDockTabs, stripEphemeralAndMaximized,
 } from 'apex-core/right-dock-layout'
 
 vi.mock('electron', () => ({ session: {} }))
@@ -106,5 +107,35 @@ describe('right dock persistence', () => {
     expect(decodeSavedRightDockLayouts([entry, entry])).toEqual([{ ...entry, name: 'Work', layout: clean }])
     expect(layout.maximizedPaneId).toBeDefined()
     expect(listRightDockPanes(layout)[1]!.ephemeral).toBe(true)
+  })
+
+  it('supports dynamic specialist tabs in memory while stripping them from persisted templates', () => {
+    const specTab = makeSpecialistDockTabId('ntask_1')
+    expect(specTab).toBe('specialist:ntask_1')
+    expect(isSpecialistDockTabId(specTab)).toBe(true)
+    expect(isStaticRightDockTabId(specTab)).toBe(false)
+    expect(isRightDockTabId(specTab)).toBe(true)
+    expect(getSpecialistIdFromDockTab(specTab)).toBe('ntask_1')
+    expect(isSpecialistDockTabId('specialist:')).toBe(false)
+    expect(isSpecialistDockTabId('specialist: padded ')).toBe(false)
+    expect(isSpecialistDockTabId('specialist:bad\nchar')).toBe(false)
+    expect(isSpecialistDockTabId(`specialist:${'a'.repeat(129)}`)).toBe(false)
+
+    const withDynamic = normalizeRightDockLayout({
+      version: 1,
+      activePaneId: 'dock-spec',
+      columns: [
+        { id: 'col-1', size: 50, rows: [{ size: 100, pane: { id: 'dock-main', tabs: ['specialists'], activeTab: 'specialists' } }] },
+        { id: 'col-2', size: 50, rows: [{ size: 100, pane: { id: 'dock-spec', tabs: [specTab, specTab], activeTab: specTab } }] },
+      ],
+    })
+    expect(listRightDockTabs(withDynamic)).toEqual(['specialists', specTab])
+    expect(decodeRightDockLayout(withDynamic)).toBeUndefined()
+
+    const stripped = stripDynamicRightDockTabs(withDynamic, true)
+    expect(listRightDockTabs(stripped)).toEqual(['specialists'])
+    expect(stripped.columns).toHaveLength(1)
+    expect(stripEphemeralAndMaximized(withDynamic).columns).toHaveLength(1)
+    expect(listRightDockTabs(stripEphemeralAndMaximized(withDynamic))).toEqual(['specialists'])
   })
 })

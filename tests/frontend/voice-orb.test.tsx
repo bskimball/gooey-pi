@@ -52,13 +52,13 @@ describe('realtime voice surface', () => {
 
   it('uses Linux shortcut labels on Linux', () => {
     act(() => root.render(<>
-      <TitleToolbar platform="linux" onToggleTerminal={vi.fn()} view="session" />
-      <AppRail onNavigate={vi.fn()} platform="linux" view="session" />
+      <TitleToolbar platform="linux" onToggleSidebar={vi.fn()} view="session" />
+      <AppRail onNavigate={vi.fn()} platform="linux" view="session" onToggleSidebar={vi.fn()} />
     </>))
     const toolbarLabels = [...container.querySelectorAll<HTMLButtonElement>('.app-rail__bottom button, .title-toolbar button')].map((button) => button.getAttribute('aria-label'))
     expect(container.querySelector('.sidebar__footer')).toBeNull()
     expect(toolbarLabels).toContain('Settings (Ctrl+,)')
-    expect(toolbarLabels).toContain('Toggle terminal (Ctrl+J)')
+    expect(toolbarLabels).toContain('Show sidebar (Ctrl+B)')
     expect(toolbarLabels).not.toContain('Open realtime voice')
   })
 

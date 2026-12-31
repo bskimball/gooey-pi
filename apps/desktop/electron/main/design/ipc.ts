@@ -14,8 +14,10 @@ import {
   type DesignState,
 } from 'apex-core/design'
 import * as S from 'effect/Schema'
+import { getOrUndefined } from 'effect/Option'
 import { requireRecord, requireString } from 'apex-core/validation'
 import type { DesignBridge } from './agent-bridge'
+import { captureApp } from './app-capture'
 import { renderDesignExport } from './export'
 import type { DesignStoreService } from './store'
 
@@ -46,6 +48,10 @@ function optionalPreset(raw: unknown): DesignPreset | undefined {
   return raw
 }
 
+const size = S.Finite.check(S.isGreaterThan(0))
+const decodeRect = S.decodeUnknownOption(S.Struct({ x: S.Finite, y: S.Finite, width: size, height: size }))
+const decodeSize = S.decodeUnknownOption(size)
+
 function sanitizeReportedState(raw: unknown): DesignState {
   const rec = requireRecord(raw, 'state')
   const open = rec.open === true
@@ -62,6 +68,7 @@ function sanitizeReportedState(raw: unknown): DesignState {
     if (file && tag && selector) {
       selection = {
         file,
+        rect: getOrUndefined(decodeRect(s.rect)),
         ...(typeof s.nodeId === 'string' ? { nodeId: s.nodeId.slice(0, 64) } : {}),
         ...(s.dynamic === true ? { dynamic: true } : {}),
         tag,
@@ -100,6 +107,9 @@ function sanitizeReportedState(raw: unknown): DesignState {
           : {}),
         ...(typeof p.text === 'string' ? { text: p.text.slice(0, 500) } : {}),
         note,
+        frameWidth: getOrUndefined(decodeSize(p.frameWidth)),
+        frameHeight: getOrUndefined(decodeSize(p.frameHeight)),
+        rect: getOrUndefined(decodeRect(p.rect)),
         x: typeof p.x === 'number' && Number.isFinite(p.x) ? Math.round(p.x) : 0,
         y: typeof p.y === 'number' && Number.isFinite(p.y) ? Math.round(p.y) : 0,
         at: typeof p.at === 'number' && Number.isFinite(p.at) ? p.at : Date.now(),
@@ -204,6 +214,11 @@ export function registerDesignIpc(deps: DesignIpcDeps): void {
   handle('design:delete-workspace', async (_event, rawCwd, rawSlug) => {
     const cwd = await resolveAuthorizedCwd(rawCwd)
     return store.deleteWorkspace(cwd, requireSlug(rawSlug))
+  })
+
+  handle('design:capture-app', async (event, rawCwd, rawSlug) => {
+    const cwd = await resolveAuthorizedCwd(rawCwd)
+    return captureApp(store, event.sender, cwd, requireSlug(rawSlug))
   })
 
   handle('design:add-frame', async (_event, rawCwd, rawSlug, rawInput) => {
@@ -356,9 +371,9 @@ export function registerDesignIpc(deps: DesignIpcDeps): void {
     return renderDesignExport(store, { cwd, workspace: slug, file, format, scale, targetPath })
   })
 
-  handle('design:report-state', (_event, rawSessionFile, rawState) => {
+  handle('design:report-state', (event, rawSessionFile, rawState) => {
     const sessionFile = typeof rawSessionFile === 'string' && rawSessionFile.trim() ? rawSessionFile.trim().slice(0, 4096) : undefined
-    bridge?.reportState(sessionFile, sanitizeReportedState(rawState))
+    bridge?.reportState(sessionFile, sanitizeReportedState(rawState), event.sender)
   })
 
   handle('design:watch-workspace', async (_event, rawCwd, rawSlug) => {

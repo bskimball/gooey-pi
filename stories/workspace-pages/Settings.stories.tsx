@@ -50,6 +50,7 @@ function Settings({
       onOpenDocs={noop}
       onRefreshProviders={action}
       onRefreshHarnesses={action}
+      onReloadRuntime={action}
       onSetProviderEnabled={async (id, enabled) =>
         setProviders((current) => ({ ...current, providers: current.providers.map((provider) => (provider.id === id ? { ...provider, enabled } : provider)) }))
       }

@@ -111,6 +111,8 @@ interface SettingsPageProps {
   onRefreshProviders(): Promise<void>
   onSwitchHarness?(harness: HarnessId): void
   onRefreshHarnesses(): Promise<void>
+  onReloadRuntime?(): Promise<void> | void
+  reloadRuntimeDisabled?: boolean
   onSetProviderEnabled(providerId: string, enabled: boolean): Promise<void>
   onSetAllProvidersEnabled(): Promise<void>
   onSetAllProvidersDisabled(): Promise<void>
@@ -120,7 +122,7 @@ interface SettingsPageProps {
   initialSectionRequestId?: number
 }
 
-export function SettingsPage({ settings, meta, projects, activeProjectPath, providerCatalog, voice, pets, updateState, onCheckForUpdates, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onSwitchHarness, onRefreshHarnesses, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
+export function SettingsPage({ settings, meta, projects, activeProjectPath, providerCatalog, voice, pets, updateState, onCheckForUpdates, onUpdate, onResetBrowser, onOpenDocs, onRefreshProviders, onSwitchHarness, onRefreshHarnesses, onReloadRuntime, reloadRuntimeDisabled, onSetProviderEnabled, onSetAllProvidersEnabled, onSetAllProvidersDisabled, onSetModelEnabled, initialSection = 'general', initialSectionRequestId = 0 }: SettingsPageProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection)
   const [resetState, sendReset] = useMachine(browserResetMachine)
   const confirmReset = !resetState.matches('idle')
@@ -142,7 +144,7 @@ export function SettingsPage({ settings, meta, projects, activeProjectPath, prov
     switch (section) {
       case 'general': return <GeneralSettings settings={settings} onUpdate={onUpdate} platform={platform} />
       case 'appearance': return <AppearanceSettings settings={settings} onUpdate={onUpdate} />
-      case 'agent': return <AgentSettings settings={settings} meta={meta} projects={projects} activeProjectPath={activeProjectPath} onUpdate={onUpdate} onSwitchHarness={onSwitchHarness} onRefreshHarnesses={onRefreshHarnesses} />
+      case 'agent': return <AgentSettings settings={settings} meta={meta} projects={projects} activeProjectPath={activeProjectPath} onUpdate={onUpdate} onSwitchHarness={onSwitchHarness} onRefreshHarnesses={onRefreshHarnesses} onReloadRuntime={onReloadRuntime} reloadRuntimeDisabled={reloadRuntimeDisabled} />
       case 'providers': return <ProvidersSettings settings={settings} onUpdate={onUpdate} harness={settings.activeHarness} catalog={providerCatalog} onRefresh={onRefreshProviders} onRefreshHarnesses={onRefreshHarnesses} onSetEnabled={onSetProviderEnabled} onSetAllEnabled={onSetAllProvidersEnabled} onSetAllDisabled={onSetAllProvidersDisabled} onSetModelEnabled={onSetModelEnabled} onOpenDocs={onOpenDocs} />
       case 'voice': return <VoiceSettings settings={settings} onUpdate={onUpdate} voice={voice} platform={platform} />
       case 'pets': return <PetsSettings settings={settings} onUpdate={onUpdate} pets={pets} />
