@@ -9,7 +9,7 @@ import type { SessionLive } from '@/app/sessionLiveMachine'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useId, useState } from 'react'
 import { activityLabel } from '@/lib/session-discovery'
-import { arrivalMotionProps, useInstantMotion } from './ContentMotion'
+import { arrivalMotionProps, MorphInline, PickerCaret, popMotionProps, Reveal, useInstantMotion } from './ContentMotion'
 import { CaretDown, Clock } from './icons'
 import { SidebarPresenceRow, sidebarRowMotion, SidebarSelectionMark } from './SidebarMotion'
 import { StatusMark } from './activity/StatusMark'
@@ -23,8 +23,8 @@ const dotStyles = stylex.create({
     font: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit', cursor: 'pointer',
   },
   count: { fontVariantNumeric: 'tabular-nums' },
-  caret: { marginInlineStart: 'auto' },
-  collapsed: { transform: 'rotate(-90deg)' },
+  caret: { marginInlineStart: 'auto', display: 'inline-flex' },
+  glyph: { display: 'inline-grid', placeItems: 'center' },
   text: { display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1, gap: 2 },
   detail: { display: 'flex', gap: 5, alignItems: 'center', minWidth: 0, lineHeight: 1.35, fontSize: 'var(--fs-micro)', color: 'var(--text-tertiary)' },
   phase: { flexShrink: 0, maxWidth: '58%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
@@ -66,12 +66,22 @@ export function WaitingClockBadge() {
  */
 export function SessionStatusGlyph({ session, attention, live, specialists }: { session: SessionRecord; attention: boolean; live?: SessionLive; specialists?: readonly Pick<SpecialistRosterEntry, 'status'>[] }) {
   const waiting = isSessionWaiting(session) || Boolean(live?.pendingQuestion)
-  const mark = isSessionRunning(session, live, specialists) ? <WorkingDot />
-    : waiting ? <WaitingClockBadge />
+  const instant = useInstantMotion()
+  const running = isSessionRunning(session, live, specialists)
+  const state = running ? 'running' : waiting ? 'waiting' : attention ? session.status : 'idle'
+  const mark = waiting ? <WaitingClockBadge />
       : session.status === 'failed' && attention ? <StatusMark state="failed" size={14} />
         : attention ? <span className={`session-row__dot ${stylex.props(sidebarStyles.sessionRowDot).className ?? ""}`} />
           : null
-  return <span className={`session-row__trail ${stylex.props(sidebarStyles.sessionRowTrail).className ?? ""}`} aria-hidden="true">{mark}</span>
+  return (
+    <span className={`session-row__trail ${stylex.props(sidebarStyles.sessionRowTrail).className ?? ''}`} aria-hidden="true">
+      <AnimatePresence initial={false} mode="popLayout">
+        {running ? (
+          <motion.span key="running" aria-hidden="true" {...stylex.props(dotStyles.workingDot)} {...popMotionProps(instant)} />
+        ) : mark && <motion.span key={state} {...stylex.props(dotStyles.glyph)} {...popMotionProps(instant)}>{mark}</motion.span>}
+      </AnimatePresence>
+    </span>
+  )
 }
 
 export function SessionDraftBadge({ visible, instant }: { visible: boolean; instant: boolean }) {
@@ -84,7 +94,6 @@ export function SessionDraftBadge({ visible, instant }: { visible: boolean; inst
 
 interface SidebarAttentionGroupsProps {
   draftScopes?: ReadonlySet<string>
-  instant?: boolean
   attention: SessionRecord[]
   running: SessionRecord[]
   liveBySession?: SessionLiveMap
@@ -151,7 +160,7 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasD
           <span {...stylex.props(dotStyles.detail)}>
             <span className={`sidebar-attention__project ${stylex.props(sidebarStyles.sidebarAttentionProject).className ?? ""}`} title={projectName}>{projectName}</span>
             <span aria-hidden="true">·</span>
-            <span {...stylex.props(dotStyles.phase)}>{phase}</span>
+            <span {...stylex.props(dotStyles.phase)}><MorphInline morphKey={phase} instant={skipMotion}>{phase}</MorphInline></span>
           </span>
         </span>
         <SessionStatusGlyph session={session} attention={attention} live={live} specialists={specialists} />
@@ -167,7 +176,7 @@ type AttentionGroupProps = Omit<SidebarAttentionGroupsProps, 'attention' | 'runn
   skipMotion: boolean
 }
 
-function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, instant = false, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession, onPeekSession }: AttentionGroupProps) {
+function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession, onPeekSession }: AttentionGroupProps) {
   const scope = useId()
   const [collapsed, setCollapsed] = useState(false)
   const isPresent = useIsPresent()
@@ -179,38 +188,42 @@ function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, i
       {...sidebarRowMotion(skipMotion)}
     >
       <h2 className={`sidebar__label ${stylex.props(sidebarStyles.sidebarLabel).className ?? ""}`}>
-        <button type="button" {...stylex.props(dotStyles.toggle)} aria-expanded={!collapsed} aria-controls={scope} onClick={() => setCollapsed((value) => !value)}>
+        <button type="button" {...stylex.props(dotStyles.toggle)} aria-expanded={!collapsed} aria-controls={collapsed ? undefined : scope} onClick={() => setCollapsed((value) => !value)}>
           {label} <span {...stylex.props(dotStyles.count)}>{sessions.length}</span>
-          <CaretDown size={12} {...stylex.props(dotStyles.caret, collapsed && dotStyles.collapsed)} />
+          <span {...stylex.props(dotStyles.caret)}><PickerCaret open={!collapsed} instant={skipMotion} disclosure><CaretDown size={12} /></PickerCaret></span>
         </button>
       </h2>
-      <div id={scope} hidden={collapsed}>
-        <AnimatePresence initial={false}>
-          {sessions.map((session, index) => {
-            const project = projects.find((candidate) => candidate.path === session.projectPath || candidate.folders.includes(session.projectPath))
-            const selected = activeSessionId === session.id && activeView === 'session'
-            return (
-              <AttentionPresenceRow
-                key={session.id}
-                index={index}
-                scope={scope}
-                instant={skipMotion || instant}
-                skipMotion={skipMotion}
-                session={session}
-                hasDraft={!!project && !!draftScopes?.has(`${project.id}:${session.id}`)}
-                projectId={project?.id}
-                projectName={project?.name ?? session.projectPath.split(/[\\/]/).pop()}
-                selected={selected}
-                attention={attention}
-                live={liveBySession?.[session.filePath]}
-                specialists={specialistRosters?.[session.filePath]}
-                onOpenSession={onOpenSession}
-                onPeekSession={onPeekSession}
-              />
-            )
-          })}
-        </AnimatePresence>
-      </div>
+      <Reveal instant={skipMotion}>
+        {!collapsed && (
+          <div id={scope}>
+            <AnimatePresence initial={false}>
+              {sessions.map((session, index) => {
+                const project = projects.find((candidate) => candidate.path === session.projectPath || candidate.folders.includes(session.projectPath))
+                const selected = activeSessionId === session.id && activeView === 'session'
+                return (
+                  <AttentionPresenceRow
+                    key={session.id}
+                    index={index}
+                    scope={scope}
+                    instant={skipMotion}
+                    skipMotion={skipMotion}
+                    session={session}
+                    hasDraft={!!project && !!draftScopes?.has(`${project.id}:${session.id}`)}
+                    projectId={project?.id}
+                    projectName={project?.name ?? session.projectPath.split(/[\\/]/).pop()}
+                    selected={selected}
+                    attention={attention}
+                    live={liveBySession?.[session.filePath]}
+                    specialists={specialistRosters?.[session.filePath]}
+                    onOpenSession={onOpenSession}
+                    onPeekSession={onPeekSession}
+                  />
+                )
+              })}
+            </AnimatePresence>
+          </div>
+        )}
+      </Reveal>
     </motion.section>
   )
 }

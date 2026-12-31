@@ -15,6 +15,7 @@ interface ComposerSubmitProps {
   slideTransition: Transition
   onSubmit(intent: PromptDeliveryIntent): void
   onStop(): void
+  onTranscribeAndSend?(): void
 }
 
 interface ComposerShortcutHintProps {
@@ -135,14 +136,15 @@ function FollowUpButton({
   )
 }
 
-export function ComposerSubmit({ busy, admitting, onStop, ...props }: ComposerSubmitProps) {
+export function ComposerSubmit({ busy, admitting, onStop, onTranscribeAndSend, ...props }: ComposerSubmitProps) {
   const { disabled, instant, onSubmit } = props
-  const unavailable = !busy && disabled
-  const target = busy ? 1 : 0
+  const stopping = busy && !onTranscribeAndSend
+  const unavailable = !busy && !onTranscribeAndSend && disabled
+  const target = stopping ? 1 : 0
   return (
     <>
       <AnimatePresence mode="popLayout" initial={false} anchorX="right">
-        {busy ? <FollowUpButton key="follow-up" {...props} /> : null}
+        {stopping ? <FollowUpButton key="follow-up" {...props} /> : null}
       </AnimatePresence>
       <motion.button
         type="button"
@@ -153,13 +155,13 @@ export function ComposerSubmit({ busy, admitting, onStop, ...props }: ComposerSu
           styles.send,
           styles.submit,
           unavailable && !admitting && styles.sendDisabled,
-          busy && styles.stop,
+          stopping && styles.stop,
           instant && styles.instant,
         )}
-        aria-label={busy ? 'Stop Pi' : 'Send message'}
-        title={busy ? 'Stop this run' : undefined}
+        aria-label={onTranscribeAndSend ? 'Transcribe and send message' : stopping ? 'Stop Pi' : 'Send message'}
+        title={stopping ? 'Stop this run' : undefined}
         disabled={unavailable}
-        onClick={busy ? onStop : () => onSubmit('queue')}
+        onClick={onTranscribeAndSend ?? (stopping ? onStop : () => onSubmit('queue'))}
       >
         <svg width="16" height="16" viewBox="8 8 16 16" fill="currentColor" stroke="currentColor" strokeLinejoin="round" aria-hidden="true">
           {instant ? <path d={submitPath(target)} /> : <AnimatedSubmitPath target={target} />}

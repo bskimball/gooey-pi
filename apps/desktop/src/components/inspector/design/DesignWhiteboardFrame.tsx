@@ -96,7 +96,9 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
     function key(e: KeyboardEvent) {
       const target = e.target as HTMLElement
       if (e.defaultPrevented || e.altKey || e.isComposing || gesture.current || target?.closest?.('input,textarea,[contenteditable],dialog,[role=menu]')) return
-      if (target !== ownerWindow.document.body && !viewport.current?.contains(target)) return
+      const root = viewport.current
+      if (!root || root.closest('[inert]')) return
+      if (target !== ownerWindow.document.body && target?.nodeType && !root.contains(target)) return
       const key = e.key.toUpperCase()
       const next = toolKeys.find((t) => tools[t] === key)
       if ((e.ctrlKey || e.metaKey) && key === 'D') send({ type: 'FLUSH' })
@@ -216,7 +218,7 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
                 variant="quiet"
                 title={names[t] + ' (' + tools[t] + ')'}
                 aria-pressed={tool === t}
-                xstyle={tool === t && styles.selected}
+                xstyle={[styles.action, tool === t && styles.selected]}
                 onClick={() => send({ type: 'TOOL', tool: t })}
               >
                 {names[t]}
@@ -225,7 +227,7 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
           </div>
           <div {...stylex.props(styles.group)}>
             {Object.entries(inks).map(([name, ink]) => (
-              <IconButton key={ink} label={name} size="small" aria-pressed={ink === color} xstyle={ink === color && styles.selected} onClick={() => send({ type: 'COLOR', color: ink })}>
+              <IconButton key={ink} label={name} size="small" aria-pressed={ink === color} xstyle={[styles.swatch, ink === color && styles.selected]} onClick={() => send({ type: 'COLOR', color: ink })}>
                 <span {...stylex.props(styles.dot)} style={{ backgroundColor: ink }} />
               </IconButton>
             ))}
@@ -237,7 +239,7 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
                 size="small"
                 label={width + ' px'}
                 aria-pressed={width === strokeWidth}
-                xstyle={width === strokeWidth && styles.selected}
+                xstyle={[styles.swatch, width === strokeWidth && styles.selected]}
                 onClick={() => send({ type: 'WIDTH', width })}
               >
                 <span {...stylex.props(styles.dot)} style={{ width: width + 3, height: width + 3, backgroundColor: 'currentColor' }} />
@@ -245,16 +247,16 @@ export default function DesignWhiteboardFrame({ board, active, panning, viewport
             ))}
           </div>
           <div {...stylex.props(styles.group)}>
-            <ApexButton compact variant="quiet" disabled={!past.length} onClick={() => send({ type: 'UNDO' })}>
+            <ApexButton compact xstyle={styles.action} variant="quiet" disabled={!past.length} onClick={() => send({ type: 'UNDO' })}>
               Undo
             </ApexButton>
-            <ApexButton compact variant="quiet" disabled={!future.length} onClick={() => send({ type: 'REDO' })}>
+            <ApexButton compact xstyle={styles.action} variant="quiet" disabled={!future.length} onClick={() => send({ type: 'REDO' })}>
               Redo
             </ApexButton>
-            <ApexButton compact variant="quiet" disabled={!doc.elements.length} onClick={() => send({ type: 'COMMIT', elements: [] })}>
+            <ApexButton compact xstyle={styles.action} variant="quiet" disabled={!doc.elements.length} onClick={() => send({ type: 'COMMIT', elements: [] })}>
               Clear
             </ApexButton>
-            <ApexButton compact disabled={state.matches({ sharing: 'sending' })} title="Send sketch to chat" onClick={sendSketch}>
+            <ApexButton compact xstyle={styles.action} disabled={state.matches({ sharing: 'sending' })} title="Send sketch to chat" onClick={sendSketch}>
               Send to chat
             </ApexButton>
           </div>

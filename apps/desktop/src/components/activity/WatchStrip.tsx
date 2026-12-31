@@ -173,7 +173,6 @@ export function WatchStrip({
   }, [overflowOpen])
 
   const stripStylex = stylex.props(styles.strip)
-  const collapseProps = collapseMotionProps(instant)
 
   return (
     <AnimatePresence initial={false}>
@@ -182,9 +181,9 @@ export function WatchStrip({
           key="watch-strip"
           role="region"
           aria-label="Watched sessions"
-          {...collapseProps}
+          {...collapseMotionProps(instant)}
           className={['watch-strip', stripStylex.className].filter(Boolean).join(' ')}
-          style={{ ...collapseProps.style, ...stripStylex.style }}
+          style={stripStylex.style}
         >
           <div {...stylex.props(styles.inner)}>
             <span {...stylex.props(styles.label)}>

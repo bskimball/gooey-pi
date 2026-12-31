@@ -5,6 +5,7 @@ import {
   type RightDockLayout as RightDockLayoutState,
   type RightDockTabId,
 } from 'apex-core/right-dock-layout'
+import * as contentMotion from 'apex-ui/ContentMotion'
 import { act, useEffect, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -232,6 +233,48 @@ describe('RightDockLayout pointer alignment', () => {
 })
 
 describe('RightDockLayout', () => {
+  it('keeps the outgoing host and portal together but inert, including a rapid reversal', async () => {
+    vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const handlers = makeHandlers()
+    async function select(tab: 'summary' | 'files', dockVisible = true) {
+      const layout = createDefaultRightDockLayout()
+      const pane = layout.columns[0]!.rows[0]!.pane
+      pane.tabs = ['summary', 'files']
+      pane.activeTab = tab
+      await act(async () => {
+        root.render(
+          <RightDockLayout
+            {...handlers}
+            layout={layout}
+            dockVisible={dockVisible}
+            mountedTabs={new Set([tab])}
+            renderTab={(id) => <div data-slot={id} />}
+            renderTabWindow={(id) => <div data-window={id} />}
+          />,
+        )
+      })
+    }
+
+    await select('summary')
+    const host = container.querySelector('[data-right-dock-host="summary"]')!
+    const portal = container.querySelector('[data-window="summary"]')!
+    await select('files')
+    expect(host.isConnected).toBe(true)
+    expect(portal.isConnected).toBe(true)
+    expect(host.hasAttribute('inert')).toBe(true)
+    expect(host.getAttribute('aria-hidden')).toBe('true')
+    expect(container.querySelector('[role="tabpanel"]')?.getAttribute('data-right-dock-host')).toBe('files')
+
+    await select('summary')
+    expect(container.querySelector('[role="tabpanel"]')).toBe(host)
+    expect(container.querySelector('[data-window="summary"]')).toBe(portal)
+    expect(host.hasAttribute('inert')).toBe(false)
+    await select('summary', false)
+    expect(host.hasAttribute('inert')).toBe(true)
+    expect(host.querySelector('[data-slot="summary"]')).not.toBeNull()
+    expect(container.querySelector('[role="tabpanel"]')).toBeNull()
+  })
+
   it('renders quiet single-pane chrome with only Z-tabs and the compact + button', async () => {
     const layout = createDefaultRightDockLayout()
     const handlers = makeHandlers()

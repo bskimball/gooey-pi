@@ -1,6 +1,5 @@
 import { createContext, useCallback, useMemo, type ReactNode } from 'react'
 import * as stylex from '@stylexjs/stylex'
-import { Dialog } from '@astryxdesign/core/Dialog'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
@@ -13,14 +12,11 @@ import {
 } from '@/lib/prompt-shortcuts'
 import type { PromptShortcut } from '@/types/api'
 import { collapseMotionProps, SurfaceSwap, useInstantMotion } from './ContentMotion'
-import { ApexButton, IconButton } from './ui'
+import { ApexButton, IconButton, Modal } from './ui'
 import { PencilSimple, Trash } from './icons'
-
-const ShortcutDialog = motion.create(Dialog)
 
 const styles = stylex.create({
   body: { display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto', maxHeight: '70dvh', padding: 4 },
-  title: { fontSize: 18, fontWeight: 600, margin: 0, color: 'var(--text)' },
   hint: { fontSize: 13, lineHeight: 1.45, color: 'var(--text-secondary)', overflowWrap: 'anywhere' },
   error: { color: 'var(--danger)' },
   actions: { display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' },
@@ -152,12 +148,9 @@ export function PromptShortcutDialog({ children, projectPath, shortcuts, onUpdat
     <SaveShortcutContext.Provider value={onUpdate ? open : undefined}>
       {children}
       <AnimatePresence initial={false}>
-        {!state.matches('closed') && <ShortcutDialog key="shortcuts" isOpen aria-label={title} purpose={saving || deleting ? 'required' : 'form'}
-          exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
-          onOpenChange={next => { if (!next) close() }} width={500} padding={5}>
+        {!state.matches('closed') && <Modal key="shortcuts" title={title} purpose={saving || deleting ? 'required' : 'form'} onClose={close}>
           <SurfaceSwap contentKey={title} instant={instant}>
             <div {...stylex.props(styles.body)}>
-              <h2 {...stylex.props(styles.title)}>{title}</h2>
               {removal ? <>
                 <div {...stylex.props(styles.hint)}>Remove /{removal.name} {scopeLabel(removal.scope)}?</div>
                 <div {...stylex.props(styles.actions)}>
@@ -207,7 +200,7 @@ export function PromptShortcutDialog({ children, projectPath, shortcuts, onUpdat
               </AnimatePresence>
             </div>
           </SurfaceSwap>
-        </ShortcutDialog>}
+        </Modal>}
       </AnimatePresence>
     </SaveShortcutContext.Provider>
   )

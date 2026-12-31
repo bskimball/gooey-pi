@@ -8,7 +8,7 @@ export const sharedCoverage = [
   { source: 'packages/ui/src/ui.tsx', family: 'EmptyState', title: 'Shared/Controls', storyIds: ['shared-controls--actionable-empty-states'] },
   { source: 'packages/ui/src/ui.tsx', family: 'PiMark', title: 'Shared/Marks', storyIds: ['shared-marks--brand-sizes'] },
   { source: 'packages/ui/src/ui.tsx', family: 'PiWelcomeMark', title: 'Shared/Marks', storyIds: ['shared-marks--brand-sizes', 'shared-marks--reduced-motion'] },
-  { source: 'packages/ui/src/ui.tsx', family: 'GooeyPiMark', title: 'Shared/Marks', storyIds: ['shared-marks--brand-sizes'] },
+  { source: 'packages/ui/src/ui.tsx', family: 'ApexMark', title: 'Shared/Marks', storyIds: ['shared-marks--brand-sizes'] },
   {
     source: 'packages/ui/src/icons.tsx',
     family: 'IconContext + every named icon wrapper (Archive through X)',

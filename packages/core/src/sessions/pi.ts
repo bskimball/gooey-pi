@@ -1,3 +1,4 @@
+import { normalizeSavedRouting } from '../legacy-desktop'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
@@ -66,8 +67,8 @@ function summarizeImportedParts(parts: readonly MessagePart[]): string {
 }
 
 export function stripNativeRouting(text: string): string {
-  return text
-    .replace(/===== BEGIN GOOEYPI CAPABILITY ROUTING =====[\s\S]*?(?:===== END GOOEYPI CAPABILITY ROUTING =====|$)/g, '')
+  return normalizeSavedRouting(text)
+    .replace(/===== BEGIN APEX CAPABILITY ROUTING =====[\s\S]*?(?:===== END APEX CAPABILITY ROUTING =====|$)/g, '')
     .replace(/===== BEGIN APEX MODEL ROUTING =====[\s\S]*?(?:===== END APEX MODEL ROUTING =====|$)/g, '')
     .replace(/<!--\s*apex:(capability|model)-routing\s*-->[\s\S]*?(?:<!--\s*(?:\/apex:\1-routing|apex:\1-routing:end|apex:end-\1-routing)\s*-->|$)/gi, '')
     .replace(/\[Delegation hint:[^\]\r\n]*\]/gi, '')

@@ -1,14 +1,16 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
-import { motion, useAnimationControls, useReducedMotion } from 'motion/react'
+import { motion, useAnimationControls } from 'motion/react'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { InspectorWindowContext, InspectorWindowMount } from './InspectorWindow'
+import { useInstantMotion } from './ContentMotion'
 import { useFocusTrap } from './ui'
 
 const INSPECTOR_WIDTH = 'var(--inspector-width, clamp(280px, 36vw, 400px))'
-const DOCKED_TRANSITION: { duration: number; ease: [number, number, number, number] } = { duration: 0.22, ease: [0.32, 0.72, 0, 1] }
+const OPEN_TRANSITION = { duration: 0.22, ease: [0.23, 1, 0.32, 1] } as const
+const CLOSE_TRANSITION = { duration: 0.17, ease: [0.2, 0, 0, 1] } as const
 const INSTANT_TRANSITION = { duration: 0 } as const
 
 const FRAME_VARIANTS = {
@@ -22,14 +24,6 @@ const ASIDE_VARIANTS = {
 }
 
 type MotionDriver = 'docked' | 'overlay'
-
-function prefersInstantMotion(): boolean {
-  return (
-    (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion')) ||
-    (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-    Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
-  )
-}
 
 export interface InspectorShellProps {
   visible: boolean
@@ -59,8 +53,8 @@ export function InspectorShell({
   const frameControls = useAnimationControls()
   const asideControls = useAnimationControls()
   const initialState = useRef(visible ? 'open' : 'closed')
-  const prefersReducedMotion = useReducedMotion()
-  const skipMotion = Boolean(instant) || Boolean(prefersReducedMotion) || prefersInstantMotion()
+  const skipMotion = useInstantMotion() || Boolean(instant)
+  const transition = skipMotion ? INSTANT_TRANSITION : visible ? OPEN_TRANSITION : CLOSE_TRANSITION
 
   const [prevVisible, setPrevVisible] = useState(visible)
   const [settledOpen, setSettledOpen] = useState(visible)
@@ -98,8 +92,8 @@ export function InspectorShell({
       }
       return
     }
-    if (!skipMotion && activeDriverRef.current === 'docked' && overlay) {
-      activeDriverRef.current = 'overlay'
+    if (!skipMotion && activeDriverRef.current) {
+      activeDriverRef.current = overlay ? 'overlay' : 'docked'
     }
   }, [visible, overlay, skipMotion])
 
@@ -126,9 +120,9 @@ export function InspectorShell({
       asideControls.set(target)
       return
     }
-    void frameControls.start(target, overlay ? INSTANT_TRANSITION : DOCKED_TRANSITION)
-    void asideControls.start(target, DOCKED_TRANSITION)
-  }, [visible, overlay, skipMotion, frameControls, asideControls])
+    void frameControls.start(target, overlay ? INSTANT_TRANSITION : transition)
+    void asideControls.start(target, transition)
+  }, [visible, overlay, skipMotion, transition, frameControls, asideControls])
 
   const handleAnimationStart = (driver: MotionDriver, definition: unknown) => {
     if (skipMotionRef.current) return
@@ -164,7 +158,7 @@ export function InspectorShell({
       initial={initialState.current}
       variants={FRAME_VARIANTS}
       animate={frameControls}
-      transition={overlay || skipMotion ? INSTANT_TRANSITION : DOCKED_TRANSITION}
+      transition={overlay ? INSTANT_TRANSITION : transition}
       style={{
         display: overlay ? 'contents' : 'block',
         flexShrink: 0,
@@ -186,7 +180,7 @@ export function InspectorShell({
         initial={initialState.current}
         variants={ASIDE_VARIANTS}
         animate={asideControls}
-        transition={skipMotion ? INSTANT_TRANSITION : DOCKED_TRANSITION}
+        transition={transition}
         style={{ height: overlay ? undefined : '100%' }}
         onAnimationStart={(definition) => handleAnimationStart('overlay', definition)}
         onAnimationComplete={(definition) => handleAnimationComplete('overlay', definition)}

@@ -171,9 +171,13 @@ describe('dynamic inspector tabs', () => {
     expect(tabLabels()).toEqual(['Overview', 'Files'])
     expect(activeTab()?.id).toBe('right-dock-tab-dock-main-files')
     expect(document.activeElement).toBe(activeTab())
+    const middlePress = new MouseEvent('mousedown', { button: 1, bubbles: true, cancelable: true })
+    activeTab()?.dispatchEvent(middlePress)
+    expect(middlePress.defaultPrevented).toBe(true)
     await act(async () => { activeTab()?.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true })) })
     expect(tabLabels()).toEqual(['Overview'])
     expect(activeTab()?.id).toBe('right-dock-tab-dock-main-summary')
+    expect(document.activeElement).toBe(activeTab())
   })
 
   it('moves focus and selection through open tabs in insertion order, including wrapping', async () => {

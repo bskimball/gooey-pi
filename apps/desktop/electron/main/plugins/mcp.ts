@@ -1,3 +1,4 @@
+import { LEGACY_DESKTOP_ID } from 'apex-core/legacy-desktop'
 import { createHash, randomUUID } from 'node:crypto'
 import { renameSync, type BigIntStats, type Stats } from 'node:fs'
 import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -502,7 +503,12 @@ export async function updatePackageState(
       const packages = Array.isArray(snapshot.settings.packages) ? snapshot.settings.packages : []
       const index = packages.findIndex((item) => item === source || (isRecord(item) && item.source === source))
       if (index < 0) return { ok: false, reason: 'blocked', output: `Package “${source}” was not found in this scope.` }
-      const saved = isRecord(snapshot.settings.gooeypiDisabledPackages) ? { ...snapshot.settings.gooeypiDisabledPackages } : {}
+      const previousKey = LEGACY_DESKTOP_ID + 'DisabledPackages'
+      const previous = snapshot.settings[previousKey]
+      const saved = {
+        ...(isRecord(previous) ? previous : {}),
+        ...(isRecord(snapshot.settings.apexDisabledPackages) ? snapshot.settings.apexDisabledPackages : {}),
+      }
       const next = [...packages]
       if (input.action === 'disable') {
         if (saved[source] === undefined) saved[source] = next[index]
@@ -516,8 +522,9 @@ export async function updatePackageState(
         delete saved[source]
       }
       snapshot.settings.packages = next
-      if (Object.keys(saved).length) snapshot.settings.gooeypiDisabledPackages = saved
-      else delete snapshot.settings.gooeypiDisabledPackages
+      if (isRecord(previous)) delete snapshot.settings[previousKey]
+      if (Object.keys(saved).length) snapshot.settings.apexDisabledPackages = saved
+      else delete snapshot.settings.apexDisabledPackages
       if (await writeSettingsAtomically(settingsPath, snapshot.settings, snapshot.fingerprint, snapshot.source, fingerprint, verify)) {
         const verb = input.action === 'enable' ? 'Enabled' : input.action === 'disable' ? 'Disabled' : 'Removed'
         return { ok: true, output: `${verb} package “${source}”.` }

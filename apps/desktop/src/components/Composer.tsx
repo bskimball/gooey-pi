@@ -2,10 +2,9 @@ import { styles as voiceStyles } from 'apex-ui/styles/voice.stylex'
 import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layout.stylex';
 import { styles as workbenchStyles } from 'apex-ui/styles/workbench.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
-import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
+import { type ReactNode, type Ref, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { appendTaskContext, EXCERPT_LIMIT, useTaskWorkflowContext, type TaskExcerpt } from '@/lib/task-context';
 import { cleanRequestErrorDetail } from "@/app/workspace";
 import type { ExtensionTabControls } from "@/hooks/useAgentBrowserTabs";
@@ -57,8 +56,9 @@ import {
 import type { SessionProjects } from "@/lib/session-projects";
 import { appendEditorContextToPrompt, splitEditorContextBlock, type EditorSelectionContext } from "@/lib/editor-context";
 import { appendVsCodeContextToPrompt, splitVsCodeContextBlock } from "@/lib/vscode-context";
-import { EditorSelectionPreview, EditorSelectionTray, useEditorSelectionContext } from "./EditorSelectionTray";
-import { VsCodeContextPreview, VsCodeContextTray, useVsCodeContext } from "./VsCodeContextTray";
+import { ComposerAttachments, ContextExcerpts } from "./ComposerAttachments";
+import { useEditorSelectionContext } from "./EditorSelectionTray";
+import { useVsCodeContext } from "./VsCodeContextTray";
 import { appendTerminalContextToPrompt } from "@/lib/terminal-context";
 import { APEX_THINKING_LABELS } from "@/types/api";
 import type {
@@ -91,26 +91,22 @@ import { ActiveConfigOverview } from "./ActiveConfigOverview";
 import { CheckoutPickerFields, useCheckoutPickerController } from "./CheckoutPicker";
 import { ComposerQueue } from "./ComposerQueue";
 import { DictationButton, DictationLevels } from "./ComposerDictation";
-import { arrivalMotionProps, useInstantMotion } from "./ContentMotion";
+import { fadeMotionProps, MorphInline, popMotionProps, Reveal, SurfaceSwap, useInstantMotion } from "./ContentMotion";
 import { busyShortcutCopy, ComposerShortcutHint, ComposerSubmit } from "./ComposerSubmit";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { ExecutingModelChip } from "./ExecutingModelChip";
 import { NativeEngineDockChip, NativePermissionToggle, SessionHarnessChip } from "./NativeEngineControl";
 import { ExtensionTabs } from "./ExtensionTabsPopover";
 import {
-	ArrowUp,
 	Brain,
 	GitBranch,
-	CaretDown,
 	Gauge,
 	SlidersHorizontal,
 	CaretRight,
-	Image as ImageIcon,
 	Lightning,
 	Waveform,
 	Paperclip,
 	Plus,
-	TerminalWindow,
 	X,
 } from "./icons";
 import { ModelPicker } from "./ModelPicker";
@@ -253,6 +249,27 @@ function resolveDroppedFilePath(file: File): string {
 	return typeof window === "undefined"
 		? ""
 		: (window.apex?.app.pathForFile?.(file) ?? "");
+}
+
+function SuggestionMenu({ add, instant, children, ref }: {
+	add: boolean;
+	instant: boolean;
+	children: ReactNode;
+	ref: Ref<HTMLDivElement>;
+}) {
+	const present = useIsPresent();
+	// Release the shared ref before the replacement menu mounts, not at the end of this exit.
+	return (
+		<motion.div
+			ref={present ? ref : undefined}
+			inert={!present}
+			aria-hidden={!present || undefined}
+			className={`composer-menu ${stylex.props(styles.menu, add && styles.addMenu).className}`}
+			{...(add ? popMotionProps(instant) : fadeMotionProps(instant))}
+		>
+			{children}
+		</motion.div>
+	);
 }
 
 export const Composer = memo(function Composer({
@@ -408,7 +425,9 @@ export const Composer = memo(function Composer({
 	const checkoutController = useCheckoutPickerController();
 	const closeSettings = () => {
 		setSettingsOpen(false);
-		requestAnimationFrame(() => settingsTriggerRef.current?.focus());
+		requestAnimationFrame(() => {
+			if (document.activeElement === document.body) settingsTriggerRef.current?.focus();
+		});
 	};
 	const modelControlsDisabled = Boolean(disabled || loading || (admitting && !busy));
 	const modelControls = (
@@ -461,12 +480,13 @@ export const Composer = memo(function Composer({
 	>(() => new Map());
 	const vscode = useVsCodeContext(vscodeWindow);
 	const editorContext = useEditorSelectionContext(editorSelection);
-	const [terminalSelectionOpen, setTerminalSelectionOpen] = useState(false);
 	const referenceFilesRef = useRef<(paths: string[]) => void>(noop);
 	const [forwardFileReferences] = useState(
 		() => (paths: string[]) => referenceFilesRef.current(paths),
 	);
+	const attachmentsDisabled = Boolean(disabled || loading);
 	const imageAttachments = useComposerImages({
+		disabled: attachmentsDisabled,
 		shortName,
 		resolveFilePath: resolveDroppedFilePath,
 		onFileReferences: forwardFileReferences,
@@ -485,7 +505,7 @@ export const Composer = memo(function Composer({
 		transcriptionProvider,
 		setAttachmentError,
 	);
-	const menuId = useId();
+	const menuPrefix = useId();
 	const menuRef = useRef<HTMLDivElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
@@ -565,9 +585,6 @@ export const Composer = memo(function Composer({
 			mountedRef.current = false;
 		};
 	}, []);
-	useEffect(() => {
-		if (!terminalSelection?.text) setTerminalSelectionOpen(false);
-	}, [terminalSelection?.text]);
 
 	const replaceRange = (start: number, end: number, text: string) => {
 		clearRecall();
@@ -699,6 +716,7 @@ export const Composer = memo(function Composer({
 	}, [insertDraft, onDraftInserted]);
 	// Argument choices execute commands immediately rather than just editing the draft.
 	const menu = loading && draftMenu === "argument" ? null : draftMenu;
+	const SuggestionButton = menu === "add" ? motion.button : "button";
 	const nativePrediction = isNativeModelKey(model) ? promptPrediction : undefined;
 	const typeahead = useComposerTypeahead({
 		enabled: false,
@@ -707,6 +725,7 @@ export const Composer = memo(function Composer({
 		suppressed: Boolean(!focused || disabled || loading || busy || admitting || menu || dictation.state !== "idle" || isComposing),
 	});
 	const { ghostText } = typeahead;
+	const menuId = `${menuPrefix}-${menu === "add" ? "add" : "suggestions"}`;
 	const chooseSuggestion = (index: number) => suggestions[index]?.choose();
 	useEffect(() => {
 		menuRef.current
@@ -716,7 +735,8 @@ export const Composer = memo(function Composer({
 
 	useEffect(() => {
 		if (!menu) return;
-		const close = (event: MouseEvent) => {
+		const close = (event: MouseEvent | FocusEvent) => {
+			if (event.type === "focusin" && (event.target === textareaRef.current || !event.relatedTarget)) return;
 			const target = event.target;
 			if (!(target instanceof Node) || menuRef.current?.contains(target))
 				return;
@@ -728,12 +748,16 @@ export const Composer = memo(function Composer({
 			setMenu(null);
 		};
 		const onEscape = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setMenu(null);
+			if (event.key !== "Escape" || event.isComposing) return;
+			if (menuRef.current?.contains(document.activeElement)) textareaRef.current?.focus();
+			setMenu(null);
 		};
 		document.addEventListener("mousedown", close);
+		document.addEventListener("focusin", close);
 		document.addEventListener("keydown", onEscape);
 		return () => {
 			document.removeEventListener("mousedown", close);
+			document.removeEventListener("focusin", close);
 			document.removeEventListener("keydown", onEscape);
 		};
 	}, [menu]);
@@ -1136,16 +1160,9 @@ export const Composer = memo(function Composer({
 					/>
 				) : null}
 			</AnimatePresence>
-			<AnimatePresence initial={false}>
+			<Reveal instant={instant}>
 				{browserExtension && extensionTabs.length > 0 ? (
-					<motion.div
-						key="composer-extension-tabs"
-						data-testid="composer-extension-tabs-bar"
-						{...stylex.props(styles.extensionTabsBar)}
-						initial={instant ? false : { opacity: 0, y: 4 }}
-						animate={{ opacity: 1, y: 0, transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] } }}
-						exit={instant ? undefined : { opacity: 0, y: 4, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-					>
+					<div data-testid="composer-extension-tabs-bar" {...stylex.props(styles.extensionTabsBar)}>
 						<ExtensionTabs
 							extension={browserExtension}
 							tabs={extensionTabs.map((tab) => {
@@ -1153,12 +1170,12 @@ export const Composer = memo(function Composer({
 								return key && !pendingSharedCaptureKeys.has(key) ? tab : { ...tab, selection: undefined };
 							})}
 						/>
-					</motion.div>
+					</div>
 				) : null}
-			</AnimatePresence>
+			</Reveal>
 			<div
 				ref={dockRef}
-				className={`composer ${stylex.props(composerMarker, styles.composer, floating && styles.floating, showUtilities && styles.withUtilities, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
+				className={`composer ${stylex.props(composerMarker, styles.composer, floating && styles.floating, imageAttachments.dragging && styles.dragging, [responsiveStyles.composer, responsiveLayoutStyles.composer]).className ?? ""}`}
 				{...imageAttachments.dragHandlers}
 			>
 				<ComposerBusyIndicator busy={busy} admitting={admitting} instant={instant} />
@@ -1177,24 +1194,13 @@ export const Composer = memo(function Composer({
 						</motion.div>
 					) : null}
 				</AnimatePresence>
-				{excerpts.length ? (
-					<div className={`task-context-tray ${stylex.props(taskWorkflowsStyles.taskContextTray).className ?? ""}`} aria-label="Selected context attachments">
-						<AnimatePresence initial={false}>
-							{excerpts.map((excerpt) => (
-								<motion.div
-									className={`task-context-tray__item ${stylex.props(taskWorkflowsStyles.taskContextTrayItem).className ?? ""}`}
-									key={excerpt.id}
-									initial={instant ? false : { scale: 0.95, opacity: 0 }}
-									animate={{ scale: 1, opacity: 1, transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] } }}
-									exit={instant ? undefined : { scale: 0.95, opacity: 0, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-								>
-									<details><summary>{excerpt.source}{excerpt.path ? ` · ${excerpt.path}` : ''}{excerpt.range ? ` · ${excerpt.range}` : ''}</summary>{excerpt.sessionFile ? <small>{excerpt.sessionFile}</small> : null}<pre>{excerpt.text}</pre></details>
-									<IconButton size="small" label={`Remove context ${excerpt.source}`} onClick={() => removeExcerpts?.([excerpt.id])}><X size={12} /></IconButton>
-								</motion.div>
-							))}
-						</AnimatePresence>
-					</div>
-				) : null}
+				<ContextExcerpts
+					items={excerpts}
+					onRemove={(id) => {
+						removeExcerpts?.([id]);
+						textareaRef.current?.focus({ preventScroll: true });
+					}}
+				/>
 				<BrowserSelectionTray
 					annotations={visibleSelections}
 					processing={processingSelection}
@@ -1213,130 +1219,17 @@ export const Composer = memo(function Composer({
 					onReveal={onRevealBrowserReference}
 				/>
 				<DesignPinTray imageInputSupported={imageInputSupported} pins={designPins} onRemove={onRemoveDesignPin} onClear={onClearDesignPins} onFocusPin={onFocusDesignPin} />
-				{images.length ||
-				unsupportedFiles.length ||
-				vscode ||
-				editorContext ||
-				terminalSelection?.text ? (
-					<div {...stylex.props(baseStyles.scrollArea, styles.attachments)} aria-label="Attachments">
-						{vscode && <VsCodeContextTray tray={vscode} />}
-						<EditorSelectionTray tray={editorContext} />
-						<AnimatePresence initial={false}>
-							{terminalSelection?.text ? (
-								<motion.div
-									key="terminal-selection-chip"
-									initial={instant ? false : { scale: 0.95, opacity: 0 }}
-									animate={{ scale: 1, opacity: 1, transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] } }}
-									exit={instant ? undefined : { scale: 0.95, opacity: 0, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-									className={`composer-attachment composer-attachment--terminal ${stylex.props(styles.attachment, styles.terminalAttachment).className}`}
-									title={`Selected text from ${terminalSelection.label}`}
-								>
-									<button
-										type="button"
-										{...stylex.props(styles.terminalExpand)}
-										aria-expanded={terminalSelectionOpen}
-										aria-label={`Inspect selected text from ${terminalSelection.label}`}
-										onClick={() => setTerminalSelectionOpen((open) => !open)}
-									>
-										<TerminalWindow size={13} />
-										<span {...stylex.props(styles.terminalLabel)}>{terminalSelection.label}</span>
-										<small {...stylex.props(styles.terminalSelected)}>selected</small>
-										<CaretDown
-											size={11}
-											{...stylex.props(styles.fixedIcon, terminalSelectionOpen && styles.openCaret)}
-										/>
-									</button>
-									<IconButton
-										size="small"
-										xstyle={styles.terminalClear}
-										label="Clear terminal selection"
-										onClick={onClearTerminalSelection}
-									>
-										<X size={12} />
-									</IconButton>
-								</motion.div>
-							) : null}
-						</AnimatePresence>
-						<AnimatePresence initial={false}>
-							{images.map((image) => (
-								<motion.div
-									className={`composer-attachment ${stylex.props(styles.attachment).className}`}
-									key={image.id}
-									initial={instant ? false : { scale: 0.95, opacity: 0 }}
-									animate={{ scale: 1, opacity: 1, transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] } }}
-									exit={instant ? undefined : { scale: 0.95, opacity: 0, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-								>
-									<img
-										{...stylex.props(styles.attachmentImage)}
-										src={`data:${image.mimeType};base64,${image.data}`}
-										alt=""
-									/>
-									<span {...stylex.props(styles.attachmentLabel)}>
-										<ImageIcon {...stylex.props(styles.fixedIcon)} size={12} />
-										{image.name}
-									</span>
-									<IconButton
-										size="small"
-										xstyle={styles.attachmentRemove}
-										label={`Remove ${image.name}`}
-										onClick={() => imageAttachments.remove(image.id)}
-									>
-										<X size={12} />
-									</IconButton>
-								</motion.div>
-							))}
-						</AnimatePresence>
-						<AnimatePresence initial={false}>
-							{unsupportedFiles.map((file) => (
-								<motion.div
-									className={`composer-attachment ${stylex.props(styles.attachment).className}`}
-									key={file.id}
-									initial={instant ? false : { scale: 0.95, opacity: 0 }}
-									animate={{ scale: 1, opacity: 1, transition: instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] } }}
-									exit={instant ? undefined : { scale: 0.95, opacity: 0, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-								>
-									<span {...stylex.props(styles.attachmentLabel)}>
-										<Paperclip {...stylex.props(styles.fixedIcon)} size={12} />
-										{file.name}
-									</span>
-									<IconButton
-										size="small"
-										xstyle={styles.attachmentRemove}
-										label={`Remove ${file.name}`}
-										onClick={() => imageAttachments.remove(file.id)}
-									>
-										<X size={12} />
-									</IconButton>
-								</motion.div>
-							))}
-						</AnimatePresence>
-					</div>
-				) : null}
-				<VsCodeContextPreview tray={vscode} onOpenInEditor={onOpenVsCodeFile} />
-				<EditorSelectionPreview tray={editorContext} />
-				<AnimatePresence initial={false}>
-					{terminalSelectionOpen && terminalSelection?.text ? (
-						<motion.div
-							key="terminal-selection-preview"
-							initial={instant ? false : { height: 0, opacity: 0 }}
-							animate={{ height: "auto", opacity: 1, transition: instant ? { duration: 0 } : { duration: 0.18, ease: [0.23, 1, 0.32, 1] } }}
-							exit={instant ? undefined : { height: 0, opacity: 0, transition: { duration: 0.13, ease: [0.2, 0, 0, 1] } }}
-							style={{ overflow: "hidden" }}
-							className={`composer-terminal-selection ${stylex.props(styles.terminalSelection).className}`}
-							role="region"
-							aria-label="Selected terminal text"
-						>
-							<div {...stylex.props(styles.terminalHeading)}>
-								<TerminalWindow size={14} aria-hidden="true" />
-								<strong {...stylex.props(styles.terminalHeadingLabel)}>{terminalSelection.label}</strong>
-								{terminalSelection.truncated ? (
-									<small {...stylex.props(styles.terminalTruncated)}>start truncated</small>
-								) : null}
-							</div>
-							<pre {...stylex.props(styles.terminalText)}>{terminalSelection.text}</pre>
-						</motion.div>
-					) : null}
-				</AnimatePresence>
+				<ComposerAttachments
+					images={images}
+					files={unsupportedFiles}
+					onRemove={imageAttachments.remove}
+					editor={editorContext}
+					vscode={vscode}
+					onOpenFile={onOpenVsCodeFile}
+					terminal={terminalSelection}
+					onClearTerminal={onClearTerminalSelection}
+					textareaRef={textareaRef}
+				/>
 				<div {...stylex.props(styles.input, floating && styles.compactInput)}>
 					<ComposerTypeaheadOverlay value={value} ghostText={ghostText} mirrorRef={mirrorRef} textareaRef={textareaRef} />
 					<textarea
@@ -1420,12 +1313,16 @@ export const Composer = memo(function Composer({
 							void imageAttachments.ingest(files);
 						}}
 						onKeyDown={(event) => {
+							if (event.nativeEvent.isComposing) return;
+							if (event.key === "Tab" && menu === "add") {
+								setMenu(null);
+								return;
+							}
 							if (
 								isNative &&
 								(event.metaKey || event.ctrlKey) &&
 								event.shiftKey &&
 								!event.altKey &&
-								!event.nativeEvent.isComposing &&
 								event.key.toLowerCase() === "a"
 							) {
 								event.preventDefault();
@@ -1437,7 +1334,7 @@ export const Composer = memo(function Composer({
 								return;
 							}
 							const last = lastSentRef.current;
-							if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing &&
+							if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey &&
 								event.key.toLowerCase() === "z" && value === "" && last &&
 								last.draftKey === (draftKey ?? "") && Date.now() - last.sentAt <= 30_000) {
 								event.preventDefault();
@@ -1467,7 +1364,6 @@ export const Composer = memo(function Composer({
 								!event.metaKey &&
 								!event.altKey &&
 								!event.shiftKey &&
-								!event.nativeEvent.isComposing &&
 								menu &&
 								suggestions.length
 							) {
@@ -1478,7 +1374,7 @@ export const Composer = memo(function Composer({
 							if (prediction && event.currentTarget.value === "" &&
 								(event.key === "Tab" || event.key === "Escape") &&
 								!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
-								!event.nativeEvent.isComposing && !event.defaultPrevented) {
+								!event.defaultPrevented) {
 								event.preventDefault();
 								onDismissPrediction?.();
 								if (event.key === "Tab") setDraft(prediction);
@@ -1509,24 +1405,7 @@ export const Composer = memo(function Composer({
 				</div>
 				<AnimatePresence initial={false}>
 					{menu && suggestions.length ? (
-						<motion.div
-							key={menu === "add" ? "composer-menu-add" : "composer-menu-kbd"}
-							ref={menuRef}
-							className={`composer-menu ${stylex.props(styles.menu, menu === "add" && styles.addMenu).className}`}
-							style={{ transformOrigin: "bottom left" }}
-							initial={instant || menu !== "add" ? false : { opacity: 0, scale: 0.95, y: 4 }}
-							animate={{
-								opacity: 1,
-								scale: 1,
-								y: 0,
-								transition: instant || menu !== "add" ? { duration: 0 } : { duration: 0.15, ease: [0.23, 1, 0.32, 1] },
-							}}
-							exit={
-								instant || menu !== "add"
-									? undefined
-									: { opacity: 0, scale: 0.96, y: 2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }
-							}
-						>
+						<SuggestionMenu key={menu === "add" ? "composer-menu-add" : "composer-menu-kbd"} ref={menuRef} add={menu === "add"} instant={instant}>
 							{menu === "add" && (
 								<div {...stylex.props(styles.menuHeading)}>
 									Add context
@@ -1549,7 +1428,8 @@ export const Composer = memo(function Composer({
 								}
 							>
 								{suggestions.map((suggestion, index) => (
-									<button
+									<SuggestionButton
+										{...(menu === "add" ? popMotionProps(instant, index) : {})}
 										id={`${menuId}-option-${index}`}
 										type="button"
 										role="option"
@@ -1566,25 +1446,20 @@ export const Composer = memo(function Composer({
 											{suggestion.detail && <small {...stylex.props(styles.menuDetail)}>{suggestion.detail}</small>}
 										</span>
 										{menu === "add" && (suggestion.shortcut ? <kbd {...stylex.props(styles.shortcutKey)}>{suggestion.shortcut}</kbd> : <CaretRight size={12} />)}
-									</button>
+									</SuggestionButton>
 								))}
 							</div>
-						</motion.div>
+						</SuggestionMenu>
 					) : null}
 				</AnimatePresence>
-				<AnimatePresence initial={false}>
-					{attachmentError ? (
-						<motion.div
-							key={attachmentError}
-							initial={instant ? false : { opacity: 0, y: 4 }}
-							animate={{ opacity: 1, y: 0, transition: instant ? { duration: 0 } : { duration: 0.15, ease: [0.23, 1, 0.32, 1] } }}
-							exit={instant ? undefined : { opacity: 0, y: -2, transition: { duration: 0.11, ease: [0.2, 0, 0, 1] } }}
-						>
+				<Reveal instant={instant}>
+					{attachmentError && (
+						<SurfaceSwap instant={instant} contentKey={attachmentError}>
 							<Banner status="error" role="alert" xstyle={styles.attachmentError} title={attachmentError} />
-						</motion.div>
-					) : null}
-				</AnimatePresence>
-				{showRecallHint && <p role="status" {...stylex.props(styles.recallHint)}>Restored last sent prompt.</p>}
+						</SurfaceSwap>
+					)}
+				</Reveal>
+				<Reveal instant={instant}>{showRecallHint && <p role="status" {...stylex.props(styles.recallHint)}>Restored last sent prompt.</p>}</Reveal>
 				<p
 					id={imageStatusId}
 					className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}
@@ -1608,7 +1483,7 @@ export const Composer = memo(function Composer({
 							aria-controls={menu === "add" ? menuId : undefined}
 							onClick={() => {
 								setMenu((current) => (current === "add" ? null : "add"));
-								requestAnimationFrame(() => textareaRef.current?.focus());
+								textareaRef.current?.focus({ preventScroll: true });
 							}}
 						>
 							<Plus size={17} />
@@ -1621,7 +1496,7 @@ export const Composer = memo(function Composer({
 							tabIndex={-1}
 							aria-label="Choose files to attach"
 							aria-describedby={imageStatusId}
-							disabled={disabled || loading || admitting}
+							disabled={attachmentsDisabled}
 							onChange={(event) => {
 								const files = Array.from(event.currentTarget.files ?? []);
 								event.currentTarget.value = "";
@@ -1715,30 +1590,31 @@ export const Composer = memo(function Composer({
 					<div className={`composer__actions ${stylex.props(styles.actions).className}`}>
 						{!showUtilities && shortcutHint}
 						<DictationLevels observeLevel={dictation.observeLevel} instant={instant} />
-						{dictation.state === "connecting" ||
-						dictation.state === "recording" ? (
-							<motion.button
-								type="button"
-								layout={instant ? false : "position"}
-								layoutDependency={`${dictation.state}:${busy}`}
-								transition={{ layout: slideTransition }}
-								{...stylex.props(styles.actionSize, styles.cancelDictation)}
-								aria-label="Cancel dictation"
-								title="Cancel dictation"
-								onClick={dictation.cancel}
-							>
-								<X size={14} />
-							</motion.button>
-						) : (
-							<ContextUsageRing
-								xstyle={styles.actionSize}
-								contextUsage={contextUsage}
-								sessionUsage={sessionUsage}
-								layout={instant ? false : "position"}
-								layoutDependency={`${dictation.state}:${busy}`}
-								layoutTransition={slideTransition}
-							/>
-						)}
+						<MorphInline instant={instant} morphKey={dictation.state === "connecting" || dictation.state === "recording" ? "cancel" : "usage"}>
+							{dictation.state === "connecting" || dictation.state === "recording" ? (
+								<motion.button
+									type="button"
+									layout={instant ? false : "position"}
+									layoutDependency={`${dictation.state}:${busy}`}
+									transition={{ layout: slideTransition }}
+									{...stylex.props(styles.actionSize, styles.cancelDictation)}
+									aria-label="Cancel dictation"
+									title="Cancel dictation"
+									onClick={dictation.cancel}
+								>
+									<X size={14} />
+								</motion.button>
+							) : (
+								<ContextUsageRing
+									xstyle={styles.actionSize}
+									contextUsage={contextUsage}
+									sessionUsage={sessionUsage}
+									layout={instant ? false : "position"}
+									layoutDependency={`${dictation.state}:${busy}`}
+									layoutTransition={slideTransition}
+								/>
+							)}
+						</MorphInline>
 						{onToggleVoice && (
 							<IconButton
 								label={voiceOpen ? "Close realtime voice" : "Open realtime voice"}
@@ -1760,44 +1636,25 @@ export const Composer = memo(function Composer({
 								else void dictation.start();
 							}}
 						/>
-						{dictation.state === "recording" ? (
-							<motion.button
-								type="button"
-								layout={instant ? false : "position"}
-								layoutDependency={`${dictation.state}:${busy}`}
-								transition={{ layout: slideTransition, scale: { duration: 0.11, ease: "easeOut" } }}
-								whileTap={instant ? undefined : { scale: 0.96 }}
-								{...stylex.props(styles.actionSize, styles.send)}
-								aria-label="Transcribe and send message"
-								onClick={() => void finishDictation(true)}
-							>
-								<ArrowUp size={16} />
-							</motion.button>
-						) : (
-							<ComposerSubmit
-								busy={busy}
-								admitting={Boolean(admitting)}
-								disabled={Boolean(submitDisabled)}
-								instant={instant}
-								enterAction={messageEnterAction}
-								slideTransition={slideTransition}
-								onSubmit={(intent) => void submit(intent)}
-								onStop={() => void onStop()}
-							/>
-						)}
+						<ComposerSubmit
+							busy={busy}
+							admitting={Boolean(admitting)}
+							disabled={Boolean(submitDisabled)}
+							instant={instant}
+							enterAction={messageEnterAction}
+							slideTransition={slideTransition}
+							onSubmit={(intent) => void submit(intent)}
+							onStop={() => void onStop()}
+							onTranscribeAndSend={dictation.state === "recording" ? () => void finishDictation(true) : undefined}
+						/>
 					</div>
 					</LayoutGroup>
 				</div>
 				{!isNative && !conversationOnly ? <PiModeStatus controller={modeController} /> : null}
 			</div>
-			<AnimatePresence initial={false}>
+			<Reveal instant={instant}>
 				{showUtilities && (
-					<motion.div
-						key="composer-utilities"
-						className={`composer__utilities ${stylex.props(styles.utilities).className}`}
-						{...arrivalMotionProps(instant, true)}
-						exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
-					>
+					<div className={`composer__utilities ${stylex.props(styles.utilities).className}`}>
 						<div {...stylex.props(styles.utilitiesStart)}>
 							{showNativeControls && (
 								<div role="group" aria-label="Native engine and permissions" {...stylex.props(styles.nativeControls)}>
@@ -1823,9 +1680,9 @@ export const Composer = memo(function Composer({
 							<ExecutingModelChip executingModel={executingModel ?? undefined} />
 						</div>
 						{shortcutHint}
-					</motion.div>
+					</div>
 				)}
-			</AnimatePresence>
+			</Reveal>
 		</div>
 	);
 });

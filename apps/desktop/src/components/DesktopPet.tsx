@@ -1,3 +1,6 @@
+import { LEGACY_DESKTOP_ID } from 'apex-core/legacy-desktop'
+import { motion, useIsPresent } from 'motion/react'
+import { fadeMotionProps, useInstantMotion } from './ContentMotion'
 import * as stylex from '@stylexjs/stylex'
 import { styles as petContext, desktopPetMarker } from 'apex-ui/styles/pets-context.stylex'
 import { styles as petsStyles } from 'apex-ui/styles/pets.stylex'
@@ -13,7 +16,7 @@ interface Position { x: number; y: number }
 
 const BUILT_INS: PetDefinition[] = [
   { id: 'orb', petId: 'orb', displayName: 'Orb', description: 'A fluid voice orb that shifts with Apex activity.', source: 'built-in', kind: 'orb' },
-  { id: 'gooey-pi', petId: 'gooey-pi', displayName: 'Apex', description: 'A friendly purple jelly pet shaped like the mathematical pi symbol.', source: 'built-in', kind: 'spritesheet' },
+  { id: 'apex', petId: 'apex', displayName: 'Apex', description: 'A friendly purple jelly pet shaped like the mathematical pi symbol.', source: 'built-in', kind: 'spritesheet' },
 ]
 
 function defaultPosition(): Position {
@@ -22,7 +25,7 @@ function defaultPosition(): Position {
 
 function savedPosition(): Position | undefined {
   try {
-    const saved = JSON.parse(window.localStorage.getItem('gooeypi:pet-position') ?? '') as Partial<Position>
+    const saved = JSON.parse(window.localStorage.getItem('apex:pet-position') ?? window.localStorage.getItem(LEGACY_DESKTOP_ID + ':pet-position') ?? '') as Partial<Position>
     return typeof saved.x === 'number' && typeof saved.y === 'number' ? { x: saved.x, y: saved.y } : undefined
   } catch { return undefined }
 }
@@ -43,6 +46,7 @@ export interface DesktopPetProps {
   petSize?: number
   /** Use the rail's free space instead of floating over a full-width conversation. */
   defaultToRail?: boolean
+  instantLayout?: boolean
   voiceActivity?: PetActivity
   voiceMuted?: boolean
   voiceStatus?: string
@@ -56,7 +60,9 @@ export interface DesktopPetProps {
   children?: ReactNode
 }
 
-export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, petSize = 75, defaultToRail = false, voiceActivity, voiceMuted = false, voiceStatus, voiceError, onOpenVoice, onToggleVoiceMute, onCloseVoice, onDismiss, focusVoiceControl = false, onVoiceControlFocused, children }: DesktopPetProps) {
+export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, petSize = 75, defaultToRail = false, instantLayout = false, voiceActivity, voiceMuted = false, voiceStatus, voiceError, onOpenVoice, onToggleVoiceMute, onCloseVoice, onDismiss, focusVoiceControl = false, onVoiceControlFocused, children }: DesktopPetProps) {
+  const present = useIsPresent()
+  const instant = useInstantMotion() || reduceMotion
   const normalizedPetSize = Math.max(50, Math.min(125, Math.round(petSize)))
   const avatarSize = Math.round(96 * normalizedPetSize / 100)
   const surfaceWidth = Math.max(112, avatarSize + 24)
@@ -97,7 +103,8 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     const surface = surfaceRef.current
     if (!surface) return
     const updateBounds = () => {
-      const measured = Math.ceil(surface.getBoundingClientRect().height)
+      // Measure the settled box, independent of the transform while docking.
+      const measured = surface.offsetHeight || Math.ceil(surface.getBoundingClientRect().height)
       const nextHeight = Math.max(initialSurfaceHeight, measured || (voiceActive ? 320 : initialSurfaceHeight))
       const previous = metricsRef.current
       const sizeChanged = previous.width !== surfaceWidth || previous.idleHeight !== initialSurfaceHeight
@@ -119,10 +126,10 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     return () => observer.disconnect()
   }, [voiceActive, hasVoiceDetails, initialSurfaceHeight, surfaceWidth])
   useEffect(() => {
-    if (!focusVoiceControl || !voiceControlRef.current) return
+    if (!present || !focusVoiceControl || !voiceControlRef.current) return
     voiceControlRef.current.focus()
     onVoiceControlFocused?.()
-  }, [focusVoiceControl, onVoiceControlFocused, voiceActive])
+  }, [focusVoiceControl, onVoiceControlFocused, present, voiceActive])
   useEffect(() => {
     if (!jumping) return
     const timer = window.setTimeout(() => sendPet({ type: 'JUMP_END' }), reduceMotion ? 80 : 700)
@@ -178,7 +185,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
     if (!current.matches('dragging') || current.context.pointerId !== event.pointerId) return
     if (cancelled) {
       sendPet({ type: 'POINTER_CANCEL', pointerId: event.pointerId })
-      if (current.context.moved) window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(positionRef.current))
+      if (current.context.moved) window.localStorage.setItem('apex:pet-position', JSON.stringify(positionRef.current))
       return
     }
     const overDismiss = isOverDismissTarget(event.clientX, event.clientY)
@@ -188,7 +195,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
       onDismiss?.()
       return
     }
-    if (current.context.moved) window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(positionRef.current))
+    if (current.context.moved) window.localStorage.setItem('apex:pet-position', JSON.stringify(positionRef.current))
   }
   const moveByKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const movement = event.shiftKey ? 24 : 8
@@ -204,7 +211,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
         const from = inRail ? displayed : current
         const next = constrained({ x: from.x + delta.x, y: from.y + delta.y }, surfaceHeight, surfaceWidth)
         positionRef.current = next
-        window.localStorage.setItem('gooeypi:pet-position', JSON.stringify(next))
+        window.localStorage.setItem('apex:pet-position', JSON.stringify(next))
         return next
       })
     } else if (event.key === 'Enter' || event.key === ' ') {
@@ -217,8 +224,17 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
   }
 
   return (
-    <div
+    <motion.div
       ref={surfaceRef}
+      inert={!present}
+      aria-hidden={!present || undefined}
+      {...fadeMotionProps(instant)}
+      layout={!instant && !instantLayout && !placed && !dragging && !voiceActive}
+      layoutDependency={inRail}
+      transition={{
+        opacity: { duration: instant ? 0 : 0.16, ease: [0.23, 1, 0.32, 1] },
+        layout: { duration: instant ? 0 : 0.26, ease: [0.32, 0.72, 0, 1] },
+      }}
       className={[`desktop-pet desktop-pet--${activity}${voiceActive ? ' is-voice-active' : ''}${dismissArmed ? ' is-dismiss-armed' : ''}`, stylex.props(petsStyles.desktopPet, desktopPetMarker).className].filter(Boolean).join(' ')}
       style={{ left: displayed.x, top: displayed.y, '--pet-avatar-size': `${displayedSize}px`, '--pet-surface-width': `${inRail ? 40 : surfaceWidth}px`, '--pet-surface-min-height': `${displayedSize + 26}px` } as React.CSSProperties}
       role={voiceActive ? 'complementary' : undefined}
@@ -249,7 +265,7 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
       </div>
       {voiceError ? <p className={`desktop-pet__voice-error ${stylex.props(petsStyles.desktopPetVoiceError, position.x > window.innerWidth / 2 ? petContext.edgeRight : petContext.edgeLeft).className ?? ""}`} role="alert">{voiceError}</p> : null}
       {children}
-      {onDismiss ? createPortal(
+      {present && onDismiss ? createPortal(
         <div
           className={[`pet-dismiss-drawer${dragging ? ' is-visible' : ''}${dismissArmed ? ' is-armed' : ''}`, stylex.props(petsStyles.petDismissDrawer).className].filter(Boolean).join(' ')}
           role={dragging ? 'status' : undefined}
@@ -263,6 +279,6 @@ export function DesktopPet({ pets, petId, agentBusy, voiceActive, reduceMotion, 
         </div>,
         document.body,
       ) : null}
-    </div>
+    </motion.div>
   )
 }

@@ -47,10 +47,9 @@ export const styles = stylex.create({
   current: { transform: 'scaleX(1)', backgroundColor: 'var(--interaction-accent, var(--apex))', opacity: 1 },
   instant: { transition: 'none' },
   anchor: { position: 'absolute', right: 'calc(100% + 8px)', transform: 'translateY(-50%)', pointerEvents: 'none' },
+  details: { display: 'grid', gap: 5 },
   preview: {
     width: 220,
-    display: 'grid',
-    gap: 5,
     padding: '9px 11px',
     borderRadius: 'var(--radius-sm)',
     backgroundColor: 'var(--surface-raised)',

@@ -71,13 +71,13 @@ const expectedRegistrations: Record<string, Registration[]> = {
   ],
   'apex-ask-user.ts': [{ kind: 'tool', name: 'ask_user' }],
   'apex-collaboration.ts': [
-    ...['gooeypi_session_list', 'gooeypi_session_projects', 'gooeypi_session_models', 'gooeypi_session_create', 'gooeypi_session_read', 'gooeypi_session_send', 'gooeypi_session_steer', 'gooeypi_session_stop', 'gooeypi_session_watch', 'gooeypi_session_unwatch', 'gooeypi_session_wait', 'gooeypi_handoff_list', 'gooeypi_handoff_propose', 'gooeypi_handoff_update'].map((name) => ({ kind: 'tool' as const, name })),
+    ...['apex_session_list', 'apex_session_projects', 'apex_session_models', 'apex_session_create', 'apex_session_read', 'apex_session_send', 'apex_session_steer', 'apex_session_stop', 'apex_session_watch', 'apex_session_unwatch', 'apex_session_wait', 'apex_handoff_list', 'apex_handoff_propose', 'apex_handoff_update'].map((name) => ({ kind: 'tool' as const, name })),
   ],
   'apex-schedules.ts': [
     ...['scheduled_tasks_list', 'scheduled_task_create_once', 'scheduled_task_create_recurring', 'scheduled_task_update', 'scheduled_task_manage'].map((name) => ({ kind: 'tool' as const, name })),
   ],
   'pi-work-fast-mode.ts': [
-    { kind: 'command', name: 'gooeypi-fast-mode' },
+    { kind: 'command', name: 'apex-fast-mode' },
     { kind: 'event', name: 'before_provider_request' },
   ],
   'apex-visual-previews.ts': [{ kind: 'event', name: 'before_agent_start' }],
@@ -95,7 +95,7 @@ const brokerVariables: Partial<Record<ExtensionInjection['capability'], readonly
   browser: ['APEX_BROWSER_URL', 'APEX_BROWSER_TOKEN'],
   browserAgent: ['APEX_BROWSER_URL', 'APEX_BROWSER_TOKEN'],
   schedule: ['APEX_SCHEDULE_URL', 'APEX_SCHEDULE_TOKEN'],
-  collaboration: ['GOOEYPI_COLLABORATION_URL', 'GOOEYPI_COLLABORATION_TOKEN'],
+  collaboration: ['APEX_COLLABORATION_URL', 'APEX_COLLABORATION_TOKEN'],
   desktopUi: ['APEX_DESKTOP_UI_URL', 'APEX_DESKTOP_UI_TOKEN'],
   design: ['APEX_DESIGN_URL', 'APEX_DESIGN_TOKEN'],
   widgets: ['APEX_WIDGETS_URL', 'APEX_WIDGETS_TOKEN'],
@@ -179,7 +179,7 @@ describe('shipped extension contracts', () => {
     for (const registrations of Object.values(expectedRegistrations)) {
       for (const registration of registrations) {
         if (registration.kind !== 'tool') continue
-        expect(registration.name.startsWith('gooeypi_') || UNPREFIXED_TOOLS.includes(registration.name)).toBe(true)
+        expect(registration.name.startsWith('apex_') || UNPREFIXED_TOOLS.includes(registration.name)).toBe(true)
       }
     }
   })

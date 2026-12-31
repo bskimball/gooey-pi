@@ -68,6 +68,7 @@ export const designStyles = stylex.create({
     gap: '2px',
   },
   menuPopoverRight: {
+    transformOrigin: 'top right',
     left: 'auto',
     right: 0,
   },

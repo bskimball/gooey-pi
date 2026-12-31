@@ -7,7 +7,7 @@ import { Button as AstryxButton } from '@astryxdesign/core/Button'
 import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
 import * as stylex from '@stylexjs/stylex'
 import { ArrowLeft, ArrowRight, ChatCircleText, GitBranch, SidebarRight } from './icons'
-import { MorphInline, useInstantMotion } from './ContentMotion'
+import { InlineReveal, MorphInline, useInstantMotion } from './ContentMotion'
 import { IconButton, PiMark } from './ui'
 import { ProjectTools, type ProjectToolsProps } from './ProjectTools'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
@@ -23,6 +23,7 @@ const styles = stylex.create({
   identity: { overflow: 'hidden' },
   active: { color: 'var(--apex)', backgroundColor: 'var(--surface-selected)' },
   historyGroup: { display: 'inline-flex', alignItems: 'center', gap: 1, flexShrink: 0 },
+  heading: { position: 'relative' },
   back: { display: 'inline-flex', flexShrink: 0 },
   backLabel: { display: { default: 'inline', '@media (max-width: 560px)': 'none' } },
   divider: { width: 1, height: 16, flexShrink: 0, backgroundColor: 'var(--edge)' },
@@ -84,6 +85,8 @@ interface TitleToolbarProps extends ProjectToolsProps {
 export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project, sessionTitle, gitBranch, view, instant = false, productName = 'Apex', sessionActions, liveHarnessSlot, navigationHistory, inspectorOpen = false, inspectorDetached = false, onToggleInspector, onBackToSession, platform = 'darwin', activeHarness, sidebarOpen, ...tools }: TitleToolbarProps) {
   const { t } = useI18n()
   const reduced = useInstantMotion()
+  const skip = instant || reduced
+  const heading = view === 'session' ? project?.name ?? productName : view === 'plugins' && activeHarness === 'native' ? 'Skills & MCP' : t(viewTitles[view])
   const branch = gitBranch ?? project?.gitBranch
   const [historyMenu, setHistoryMenu] = useState<'back' | 'forward' | null>(null)
   const backShortcut = shortcutLabel(platform, platform === 'darwin' ? ['Primary', '['] : ['Alt', 'ArrowLeft'])
@@ -113,98 +116,113 @@ export const TitleToolbar = memo(function TitleToolbar({ browserFocused, project
   return (
     <header className={`title-toolbar drag-region ${stylex.props(baseStyles.dragRegion, workbenchStyles.titleToolbar, responsiveStyles.titleToolbar, styles.toolbar, platform === 'darwin' && !sidebarOpen && styles.macClearance, platform === 'darwin' && browserFocused && styles.macFullWidth, (platform === 'win32' || platform === 'linux') && workbenchStyles.titleToolbarWindowControls).className ?? ""}`}>
       <span className="ink-bloom" aria-hidden="true" />
-      {browserFocused ? <span {...stylex.props(styles.back)}><PiMark size={25} /></span> : null}
-      {!browserFocused && navigationHistory ? (
-        <div className={stylex.props(baseStyles.noDrag, styles.historyGroup).className} role="group" aria-label="Session history">
-          <DropdownMenu
-            presentation="popover"
-            placement="below"
-            alignment="start"
-            menuWidth={240}
-            isMenuOpen={historyMenu === 'back' && backMenuItems.length > 0}
-            onOpenChange={(open) => setHistoryMenu(open ? 'back' : null)}
-            items={backMenuItems}
-            renderTrigger={(triggerProps) => (
-              <IconButton
-                ref={triggerProps.ref}
-                label={`Back (${backShortcut})`}
-                title={navigationHistory.canGoBack ? `Back (${backShortcut}) · Right-click for history` : `Back (${backShortcut})`}
-                disabled={!navigationHistory.canGoBack}
-                size="small"
-                onClick={navigationHistory.onGoBack}
-                onContextMenu={(event) => {
-                  if (backMenuItems.length === 0) return
-                  event.preventDefault()
-                  setHistoryMenu((current) => (current === 'back' ? null : 'back'))
-                }}
-              >
-                <ArrowLeft size={15} />
-              </IconButton>
-            )}
-          />
-          <DropdownMenu
-            presentation="popover"
-            placement="below"
-            alignment="start"
-            menuWidth={240}
-            isMenuOpen={historyMenu === 'forward' && forwardMenuItems.length > 0}
-            onOpenChange={(open) => setHistoryMenu(open ? 'forward' : null)}
-            items={forwardMenuItems}
-            renderTrigger={(triggerProps) => (
-              <IconButton
-                ref={triggerProps.ref}
-                label={`Forward (${forwardShortcut})`}
-                title={navigationHistory.canGoForward ? `Forward (${forwardShortcut}) · Right-click for history` : `Forward (${forwardShortcut})`}
-                disabled={!navigationHistory.canGoForward}
-                size="small"
-                onClick={navigationHistory.onGoForward}
-                onContextMenu={(event) => {
-                  if (forwardMenuItems.length === 0) return
-                  event.preventDefault()
-                  setHistoryMenu((current) => (current === 'forward' ? null : 'forward'))
-                }}
-              >
-                <ArrowRight size={15} />
-              </IconButton>
-            )}
-          />
-        </div>
-      ) : null}
-      {view !== 'session' && onBackToSession ? (
-        <>
-          <span {...stylex.props(baseStyles.noDrag, styles.back)} title={sessionTitle ? `${t('nav.backToSession')}: ${sessionTitle}` : t('nav.backToSession')}>
-            <AstryxButton
-              label={t('nav.backToSession')}
-              aria-keyshortcuts="Escape"
-              variant="ghost"
-              size="sm"
-              icon={<ArrowLeft size={15} />}
-              xstyle={workbenchStyles.navigationAction}
-              onClick={onBackToSession}
-            >
-              <span {...stylex.props(styles.backLabel)}>{t('nav.backToSession')}</span>
-              <kbd {...stylex.props(workbenchStyles.shortcutKey)} aria-hidden="true">Esc</kbd>
-            </AstryxButton>
-          </span>
-          <span {...stylex.props(styles.divider)} aria-hidden="true" />
-        </>
-      ) : null}
-      <div className={`title-toolbar__identity ${stylex.props(workbenchStyles.titleToolbarIdentity, styles.identity, [responsiveStyles.titleToolbarIdentity, responsiveLayoutStyles.titleToolbarIdentity]).className ?? ""}`}>
-        <strong>{view === 'session' ? project?.name ?? productName : view === 'plugins' && activeHarness === 'native' ? 'Skills & MCP' : t(viewTitles[view])}</strong>
-        {sessionTitle && view === 'session' ? (
+      <InlineReveal instant={skip}>
+        {browserFocused ? <span {...stylex.props(styles.back)}><PiMark size={25} /></span> : null}
+      </InlineReveal>
+      <InlineReveal instant={skip}>
+        {!browserFocused && navigationHistory ? (
+          <div className={stylex.props(baseStyles.noDrag, styles.historyGroup).className} role="group" aria-label="Session history">
+            <DropdownMenu
+              presentation="popover"
+              placement="below"
+              alignment="start"
+              menuWidth={240}
+              isMenuOpen={historyMenu === 'back' && backMenuItems.length > 0}
+              onOpenChange={(open) => setHistoryMenu(open ? 'back' : null)}
+              items={backMenuItems}
+              renderTrigger={(triggerProps) => (
+                <IconButton
+                  ref={triggerProps.ref}
+                  label={`Back (${backShortcut})`}
+                  title={navigationHistory.canGoBack ? `Back (${backShortcut}) · Right-click for history` : `Back (${backShortcut})`}
+                  disabled={!navigationHistory.canGoBack}
+                  size="small"
+                  onClick={navigationHistory.onGoBack}
+                  onContextMenu={(event) => {
+                    if (backMenuItems.length === 0) return
+                    event.preventDefault()
+                    setHistoryMenu((current) => (current === 'back' ? null : 'back'))
+                  }}
+                >
+                  <ArrowLeft size={15} />
+                </IconButton>
+              )}
+            />
+            <DropdownMenu
+              presentation="popover"
+              placement="below"
+              alignment="start"
+              menuWidth={240}
+              isMenuOpen={historyMenu === 'forward' && forwardMenuItems.length > 0}
+              onOpenChange={(open) => setHistoryMenu(open ? 'forward' : null)}
+              items={forwardMenuItems}
+              renderTrigger={(triggerProps) => (
+                <IconButton
+                  ref={triggerProps.ref}
+                  label={`Forward (${forwardShortcut})`}
+                  title={navigationHistory.canGoForward ? `Forward (${forwardShortcut}) · Right-click for history` : `Forward (${forwardShortcut})`}
+                  disabled={!navigationHistory.canGoForward}
+                  size="small"
+                  onClick={navigationHistory.onGoForward}
+                  onContextMenu={(event) => {
+                    if (forwardMenuItems.length === 0) return
+                    event.preventDefault()
+                    setHistoryMenu((current) => (current === 'forward' ? null : 'forward'))
+                  }}
+                >
+                  <ArrowRight size={15} />
+                </IconButton>
+              )}
+            />
+          </div>
+        ) : null}
+      </InlineReveal>
+      <InlineReveal instant={skip}>
+        {view !== 'session' && onBackToSession ? (
           <>
-            <span className={`title-toolbar__separator ${stylex.props(styles.separator).className ?? ''}`} aria-hidden="true">/</span>
-            <span className={`title-toolbar__session ${stylex.props(styles.session).className ?? ''}`} title={sessionTitle}><MorphInline morphKey={sessionTitle} instant={instant || reduced}>{sessionTitle}</MorphInline></span>
+            <span {...stylex.props(baseStyles.noDrag, styles.back)} title={sessionTitle ? `${t('nav.backToSession')}: ${sessionTitle}` : t('nav.backToSession')}>
+              <AstryxButton
+                label={t('nav.backToSession')}
+                aria-keyshortcuts="Escape"
+                variant="ghost"
+                size="sm"
+                icon={<ArrowLeft size={15} />}
+                xstyle={workbenchStyles.navigationAction}
+                onClick={onBackToSession}
+              >
+                <span {...stylex.props(styles.backLabel)}>{t('nav.backToSession')}</span>
+                <kbd {...stylex.props(workbenchStyles.shortcutKey)} aria-hidden="true">Esc</kbd>
+              </AstryxButton>
+            </span>
+            <span {...stylex.props(styles.divider)} aria-hidden="true" />
           </>
         ) : null}
-        {branch && view === 'session' ? <Badge icon={<GitBranch size={12} />} label={branch} className="branch-pill" xstyle={[workbenchStyles.branchPill, styles.branchBadge, responsiveStyles.branchPill]} /> : null}
+      </InlineReveal>
+      <div className={`title-toolbar__identity ${stylex.props(workbenchStyles.titleToolbarIdentity, styles.identity, [responsiveStyles.titleToolbarIdentity, responsiveLayoutStyles.titleToolbarIdentity]).className ?? ""}`}>
+        <strong {...stylex.props(styles.heading)}><MorphInline morphKey={heading} instant={skip}>{heading}</MorphInline></strong>
+        <InlineReveal instant={skip} shrink>
+          {sessionTitle && view === 'session' ? (
+            <>
+              <span className={`title-toolbar__separator ${stylex.props(styles.separator).className ?? ''}`} aria-hidden="true">/</span>
+              <span className={`title-toolbar__session ${stylex.props(styles.session).className ?? ''}`} title={sessionTitle}><MorphInline morphKey={sessionTitle} instant={skip}>{sessionTitle}</MorphInline></span>
+            </>
+          ) : null}
+        </InlineReveal>
+        <InlineReveal instant={skip} shrink>
+          {branch && view === 'session' ? <Badge icon={<GitBranch size={12} />} label={branch} className="branch-pill" xstyle={[workbenchStyles.branchPill, styles.branchBadge, responsiveStyles.branchPill]} /> : null}
+        </InlineReveal>
       </div>
-      {!browserFocused && <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
-        {liveHarnessSlot}
-        {view === 'session' ? sessionActions : null}
-        {view === 'session' && <ProjectTools {...tools} project={project} />}
-        {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}
-      </div>}
+      <InlineReveal instant={skip}>
+        {!browserFocused && <div className={`title-toolbar__actions no-drag ${stylex.props(baseStyles.noDrag, workbenchStyles.titleToolbarActions).className ?? ""}`}>
+          {liveHarnessSlot}
+          <InlineReveal instant={skip}>
+            {view === 'session' && <>{sessionActions}<ProjectTools {...tools} project={project} /></>}
+          </InlineReveal>
+          <InlineReveal instant={skip}>
+            {onToggleInspector && (view === 'session' || view === 'activity') ? <IconButton className={inspectorOpen ? 'is-active' : ''} label={inspectorDetached ? 'Dock inspector' : 'Toggle inspector'} aria-pressed={inspectorDetached ? undefined : inspectorOpen} onClick={onToggleInspector}><SidebarRight size={16} /></IconButton> : null}
+          </InlineReveal>
+        </div>}
+      </InlineReveal>
     </header>
   )
 })

@@ -43,31 +43,31 @@ describe('packaged smoke contract', () => {
 
 describe('packaged smoke argument parsing', () => {
   it('reads an absolute marker path', () => {
-    expect(packagedSmokeMarkerPath(['gooeypi', `${PACKAGED_SMOKE_FLAG}/tmp/ready.json`])).toBe('/tmp/ready.json')
+    expect(packagedSmokeMarkerPath(['apex', `${PACKAGED_SMOKE_FLAG}/tmp/ready.json`])).toBe('/tmp/ready.json')
   })
 
   it('stays inactive without the flag', () => {
-    expect(packagedSmokeMarkerPath(['gooeypi', '--user-data-dir=/tmp/data'])).toBeNull()
+    expect(packagedSmokeMarkerPath(['apex', '--user-data-dir=/tmp/data'])).toBeNull()
   })
 
   it('rejects ambiguous, relative, empty, and multi-line marker paths', () => {
-    expect(() => packagedSmokeMarkerPath(['gooeypi', `${PACKAGED_SMOKE_FLAG}/tmp/a.json`, `${PACKAGED_SMOKE_FLAG}/tmp/b.json`])).toThrow('exactly one')
-    expect(() => packagedSmokeMarkerPath(['gooeypi', `${PACKAGED_SMOKE_FLAG}ready.json`])).toThrow('absolute single-line')
-    expect(() => packagedSmokeMarkerPath(['gooeypi', PACKAGED_SMOKE_FLAG])).toThrow('absolute single-line')
-    expect(() => packagedSmokeMarkerPath(['gooeypi', `${PACKAGED_SMOKE_FLAG}/tmp/ready.json\n/etc/passwd`])).toThrow('absolute single-line')
+    expect(() => packagedSmokeMarkerPath(['apex', `${PACKAGED_SMOKE_FLAG}/tmp/a.json`, `${PACKAGED_SMOKE_FLAG}/tmp/b.json`])).toThrow('exactly one')
+    expect(() => packagedSmokeMarkerPath(['apex', `${PACKAGED_SMOKE_FLAG}ready.json`])).toThrow('absolute single-line')
+    expect(() => packagedSmokeMarkerPath(['apex', PACKAGED_SMOKE_FLAG])).toThrow('absolute single-line')
+    expect(() => packagedSmokeMarkerPath(['apex', `${PACKAGED_SMOKE_FLAG}/tmp/ready.json\n/etc/passwd`])).toThrow('absolute single-line')
   })
 })
 
 describe('packaged smoke launcher invocation', () => {
   it('runs the executable directly when a display is available', () => {
-    expect(launcher.launchCommand('/app/gooeypi', ['--flag'], { platform: 'linux', display: ':0' })).toEqual({ command: '/app/gooeypi', args: ['--flag'] })
+    expect(launcher.launchCommand('/app/apex', ['--flag'], { platform: 'linux', display: ':0' })).toEqual({ command: '/app/apex', args: ['--flag'] })
     expect(launcher.launchCommand('C:\\app\\Apex.exe', ['--flag'], { platform: 'win32', display: '' })).toEqual({ command: 'C:\\app\\Apex.exe', args: ['--flag'] })
   })
 
   it('wraps a headless Linux launch in a virtual display', () => {
-    expect(launcher.launchCommand('/app/gooeypi', ['--flag'], { platform: 'linux', display: '' })).toEqual({
+    expect(launcher.launchCommand('/app/apex', ['--flag'], { platform: 'linux', display: '' })).toEqual({
       command: 'xvfb-run',
-      args: ['--auto-servernum', '--server-args=-screen 0 1280x720x24', '/app/gooeypi', '--flag'],
+      args: ['--auto-servernum', '--server-args=-screen 0 1280x720x24', '/app/apex', '--flag'],
     })
   })
 
@@ -108,18 +108,18 @@ describe('packaged smoke launch', () => {
   let application: ReturnType<typeof spawn> | undefined
 
   const writeFakeApplication = (script: string): void => {
-    writeFileSync(join(unpacked, 'gooeypi'), script, { encoding: 'utf8' })
+    writeFileSync(join(unpacked, 'apex'), script, { encoding: 'utf8' })
   }
 
   const spawnProcess: launcher.SpawnProcess = (command, args, options) => {
-    if (command !== join(unpacked, 'gooeypi')) throw new Error(`Unexpected fixture executable: ${command}`)
+    if (command !== join(unpacked, 'apex')) throw new Error(`Unexpected fixture executable: ${command}`)
     application = spawn(process.execPath, [command, ...args], options)
     return application
   }
   const markerArgument = `const marker = process.argv.slice(2).find(argument => argument.startsWith('${PACKAGED_SMOKE_FLAG}')).slice('${PACKAGED_SMOKE_FLAG}'.length);`
 
   beforeAll(() => {
-    sandbox = mkdtempSync(join(tmpdir(), 'gooeypi-smoke-test-'))
+    sandbox = mkdtempSync(join(tmpdir(), 'apex-smoke-test-'))
     unpacked = join(sandbox, 'release', 'linux', 'x64', 'linux-unpacked')
     mkdirSync(unpacked, { recursive: true })
     // The launcher resolves the release tree relative to the working directory,
@@ -137,7 +137,7 @@ describe('packaged smoke launch', () => {
     rmSync(join(sandbox, 'release', 'linux', 'x64', 'packaged-smoke-diagnostics.log'), { force: true })
   })
 
-  const temporaryWorkspaces = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith('gooeypi-packaged-smoke-'))
+  const temporaryWorkspaces = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith('apex-packaged-smoke-'))
 
   it('accepts an application that reports readiness and leaves no temporary state', async () => {
     writeFakeApplication(`${markerArgument}\nrequire('node:fs').writeFileSync(marker, JSON.stringify({ event: '${PACKAGED_SMOKE_READY_EVENT}', url: '${PACKAGED_RENDERER_URL}', version: '9.9.9' }))`)
@@ -179,7 +179,7 @@ describe('packaged smoke launch', () => {
   })
 
   it('reports a missing packaged executable rather than launching something else', async () => {
-    rmSync(join(unpacked, 'gooeypi'), { force: true })
+    rmSync(join(unpacked, 'apex'), { force: true })
 
     await expect(launcher.smokePackagedApp('linux', 'x64', { spawnProcess })).rejects.toThrow('missing its executable')
 

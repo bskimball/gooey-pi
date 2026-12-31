@@ -35,7 +35,7 @@ const PACKAGE_HELP: Record<HarnessId, string> = {
   native: 'Native harnesses manage capabilities through their own CLI configuration.',
 }
 const GITHUB_ISSUES_URL = 'https://github.com/am-will/gooey-pi/issues/new'
-const MCP_SUPPORT_SKILL_ID = 'gooeypi-pi-mcp'
+const MCP_SUPPORT_SKILL_ID = 'apex-pi-mcp'
 
 function capabilityDetailId(skill: SkillRecord): string {
   return `capability-detail-${skill.id.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 128)}`
@@ -98,13 +98,13 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     mcpSupportNotice,
     capabilityAlert,
   } = operation
-  const piMcpAdapterInstalled = skills.some((skill) => skill.id === 'gooeypi-pi-mcp' && skill.enabled)
+  const piMcpAdapterInstalled = skills.some((skill) => skill.id === 'apex-pi-mcp' && skill.enabled)
   const canConfigureMcp = piMcpAdapterInstalled
 
-  const visible = useMemo(() => skills.map((skill) => skill.id === 'gooeypi-ask-user'
+  const visible = useMemo(() => skills.map((skill) => skill.id === 'apex-ask-user'
     ? { ...skill, enabled: askUserEnabled }
     : skill.id === 'apex-browser' ? { ...skill, enabled: browserEnabled }
-    : skill.id === 'gooeypi-computer-use' ? { ...skill, enabled: computerUseEnabled } : skill).filter((skill) => {
+    : skill.id === 'apex-computer-use' ? { ...skill, enabled: computerUseEnabled } : skill).filter((skill) => {
     const capability = skill.id === 'apex-browser' || skill.kind !== 'skill' && skill.kind !== 'prompt'
     return (activeTab === 'plugins' ? capability : !capability)
       && (filter === 'all' || filter === 'installed' && skill.enabled || filter === skill.location)
@@ -198,9 +198,9 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
   })
   const disableCapability = async (skill: SkillRecord) => {
     operation.confirm()
-    if (skill.id === 'gooeypi-ask-user') await setAskUser(skill, false)
+    if (skill.id === 'apex-ask-user') await setAskUser(skill, false)
     else if (skill.id === 'apex-browser') await setBrowser(skill, false)
-    else if (skill.id === 'gooeypi-computer-use') await setComputerUse(skill, false)
+    else if (skill.id === 'apex-computer-use') await setComputerUse(skill, false)
     else if (skill.id === MCP_SUPPORT_SKILL_ID) await setMcpSupport(skill, false)
     else if (skill.kind === 'mcp') await setMcp(skill, false)
     else if (skill.kind === 'skill') await setSkill(skill, false)
@@ -239,13 +239,13 @@ export function PluginsPage({ harness, skills, warnings, loading, activeProjectP
     }
     const isBrowser = skill.id === 'apex-browser'
     const skillToggleable = skill.kind === 'skill' && Boolean(onSetSkillEnabled) && (skill.location === 'user' || skill.location === 'bundled' || (skill.location === 'project' && Boolean(activeProjectPath)))
-    const actionable = skill.id === 'gooeypi-ask-user' || isBrowser || skill.id === 'gooeypi-computer-use' || skill.id === MCP_SUPPORT_SKILL_ID || skill.kind === 'mcp' || skill.kind === 'package' || skillToggleable
+    const actionable = skill.id === 'apex-ask-user' || isBrowser || skill.id === 'apex-computer-use' || skill.id === MCP_SUPPORT_SKILL_ID || skill.kind === 'mcp' || skill.kind === 'package' || skillToggleable
     if (!actionable) return <span className={[skill.enabled ? 'plugin-toggle is-enabled' : 'plugin-toggle', stylex.props(pluginsStyles.pluginToggle, skill.enabled && pluginsStyles.pluginToggleIsEnabled).className].filter(Boolean).join(' ')} aria-label={`${skill.enabled ? 'Enabled' : 'Unavailable'} ${skill.name}`}>{skill.enabled ? <Check size={14}/> : <Plus size={14}/>}</span>
     const updating = operation.busyId === skill.id
     const enable = () => {
-      if (skill.id === 'gooeypi-ask-user') return setAskUser(skill, true)
+      if (skill.id === 'apex-ask-user') return setAskUser(skill, true)
       if (isBrowser) return setBrowser(skill, true)
-      if (skill.id === 'gooeypi-computer-use') return setComputerUse(skill, true)
+      if (skill.id === 'apex-computer-use') return setComputerUse(skill, true)
       if (skill.id === MCP_SUPPORT_SKILL_ID) return setMcpSupport(skill, true)
       if (skill.kind === 'skill') return setSkill(skill, true)
       if (skill.kind === 'package') return mutate(skill, 'enable')

@@ -21,7 +21,16 @@ export const styles = stylex.create({
     boxShadow: '0 3px 16px #0002,0 0 0 1px var(--border)',
     zIndex: 6,
   },
-  group: { display: 'flex', gap: 2, alignItems: 'center' },
+  group: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 2, alignItems: 'center' },
+  action: {
+    paddingLeft: { default: 12, '@container (max-width: 460px)': 5 },
+    paddingRight: { default: 12, '@container (max-width: 460px)': 5 },
+    fontSize: { default: 'var(--fs-meta)', '@container (max-width: 460px)': 11 },
+  },
+  swatch: {
+    width: { default: 26, '@container (max-width: 320px)': 22 },
+    minWidth: 0,
+  },
   selected: { backgroundColor: 'var(--surface-selected)', boxShadow: 'inset 0 0 0 1px var(--apex)' },
   dot: { borderRadius: '50%', display: 'block', width: 14, height: 14 },
   editor: { position: 'absolute', width: 240, zIndex: 2 },

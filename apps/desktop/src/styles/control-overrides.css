@@ -68,6 +68,20 @@
 .activity-row:has(.activity-row__clear):is(:hover, :focus-within, .is-selected) .activity-meta, .activity-row--running.is-confirming-stop .activity-meta { opacity: 0; pointer-events: none; }
 .activity-row:hover .activity-row__clear, .activity-row:focus-within .activity-row__clear, .activity-row.is-selected .activity-row__clear { opacity: 1; pointer-events: auto; }
 
+/* Astryx owns these native top-layer popovers. Keep the layer painted while
+   it leaves, including when the browser dismisses it on Escape or an outside click. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduce-motion) [data-astryx-layer-root][popover][data-layer-anchored]:not(:popover-open) {
+    pointer-events: none;
+    interactivity: inert;
+    opacity: 0;
+    scale: .97;
+    transform-origin: var(--_astryx-layer-enter-origin, center);
+    transition: opacity 110ms cubic-bezier(.2, 0, 0, 1), scale 110ms cubic-bezier(.2, 0, 0, 1),
+      display 110ms allow-discrete, overlay 110ms allow-discrete;
+  }
+}
+
 /* Astryx selector menu: elevated surface in the Agents-tab language.
    Low elevation (menus) with the apex gradient and tinted border;
    semantic option states are untouched. */

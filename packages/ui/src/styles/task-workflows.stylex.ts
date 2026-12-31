@@ -85,7 +85,7 @@ export const styles = stylex.create({
     "pointerEvents": { "default": "none", ":focus-within": "auto" },
     "transition": { "default": "opacity 120ms ease", "@media (prefers-reduced-motion: reduce)": "none" },
   },
-  "taskContextTray": { "paddingTop": "8px", "paddingRight": "12px", "paddingBottom": "8px", "paddingLeft": "12px", "fontSize": "12px" },
+  "taskContextTray": { "position": "relative", "paddingTop": "8px", "paddingRight": "12px", "paddingBottom": "8px", "paddingLeft": "12px", "fontSize": "12px" },
   "taskContextTrayItem": { "display": "flex", "alignItems": "flex-start", "rowGap": "8px", "columnGap": "8px" },
   "taskFinishedBadge": {
     "marginInlineStart": "6px",

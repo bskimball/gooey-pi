@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { configureGooeyPiAgentMessageSigning } from 'apex-core/collaboration/message-envelope'
+import { configureApexAgentMessageSigning } from 'apex-core/collaboration/message-envelope'
 import type { CoordinatorAlertEvent, SessionRecord } from 'apex-core/types/api'
 import { NativeHarnessManager } from '../../apps/desktop/electron/main/native-harnesses/manager'
 import type { CodexAppServerClient } from '../../apps/desktop/electron/main/native-harnesses/codex-app-server'
@@ -13,7 +13,7 @@ import { HandoffService } from '../../apps/desktop/electron/main/collaboration/h
 import { SessionWatchService } from '../../apps/desktop/electron/main/collaboration/session-watch'
 import { JsonStateStore } from '../../apps/desktop/electron/main/store'
 
-configureGooeyPiAgentMessageSigning(Buffer.alloc(32, 7))
+configureApexAgentMessageSigning(Buffer.alloc(32, 7))
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   vi.useRealTimers()
@@ -75,8 +75,8 @@ it('lists both engines alongside Pi, reads supervised operations, waits and cont
   cleanup.push(() => bridge.stop())
   const env = bridge.environmentFor({ cwd, sessionPath: chief.filePath, harness: 'pi' })
   async function call(method: string, params: Record<string, unknown> = {}) {
-    const response = await fetch(env.GOOEYPI_COLLABORATION_URL!, {
-      method: 'POST', headers: { authorization: `Bearer ${env.GOOEYPI_COLLABORATION_TOKEN}`, 'content-type': 'application/json' },
+    const response = await fetch(env.APEX_COLLABORATION_URL!, {
+      method: 'POST', headers: { authorization: `Bearer ${env.APEX_COLLABORATION_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ method, params }),
     })
     const body = await response.json() as { ok: boolean; result: unknown }

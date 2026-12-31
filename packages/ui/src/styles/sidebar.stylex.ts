@@ -340,7 +340,11 @@ export const styles = stylex.create({
   },
   sidebarAttentionTitle: { minWidth: 0, lineHeight: 1.35, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   sidebarAttentionProject: { minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-  "sessionRowTrail": { "width": "14px", "height": "14px", "display": { "default": "inline-grid", ":empty": "none" }, "placeItems": "center", "flexGrow": 0, "flexShrink": 0, "flexBasis": "14px" },
+  "sessionRowTrail": {
+    position: "relative",
+    maxWidth: 14,
+    transition: { default: 'opacity 100ms ease-out, max-width 140ms cubic-bezier(0.23, 1, 0.32, 1), margin-left 140ms cubic-bezier(0.23, 1, 0.32, 1)', '@media (prefers-reduced-motion: reduce)': 'none' },
+    "width": "14px", "height": "14px", "display": { "default": "inline-grid", ":empty": "none" }, "placeItems": "center", "flexGrow": 0, "flexShrink": 0, "flexBasis": "14px" },
   "sessionRowDot": {
     "width": "6px",
     "height": "6px",
@@ -601,7 +605,7 @@ export const styles = stylex.create({
     "backgroundOrigin": "padding-box",
     "backgroundClip": "border-box",
     "textAlign": "left",
-    "transition": "color var(--fast)",
+    transition: { default: 'color var(--fast), padding-right 140ms cubic-bezier(0.23, 1, 0.32, 1)', '@media (prefers-reduced-motion: reduce)': 'none' },
     "outlineWidth": { "default": null, ":focus-visible": "2px" },
     "outlineStyle": { "default": null, ":focus-visible": "solid" },
     "outlineColor": { "default": null, ":focus-visible": "var(--focus)" },
@@ -656,6 +660,10 @@ export const styles = stylex.create({
     "transition": "color var(--fast)",
   },
   "sessionRowMeta": {
+    maxWidth: 96,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    transition: { default: 'opacity 100ms ease-out, max-width 140ms cubic-bezier(0.23, 1, 0.32, 1), margin-left 140ms cubic-bezier(0.23, 1, 0.32, 1)', '@media (prefers-reduced-motion: reduce)': 'none' },
     "flexGrow": 0,
     "flexShrink": 0,
     "flexBasis": "auto",

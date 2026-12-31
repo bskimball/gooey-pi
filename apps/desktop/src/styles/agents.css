@@ -22,13 +22,9 @@
 .specialist-tabstrip__divider + .specialist-tabstrip__item { margin-left: 0; }
 @media (hover: hover) and (pointer: fine) {
 	.specialist-tabstrip__item:hover { z-index: var(--tab-z-front, 100); }
-	.specialist-tabstrip__item:hover + .specialist-tabstrip__item { margin-left: -2px; }
-	.specialist-tabstrip__item:hover + .specialist-tabstrip__divider { margin-left: 10px; }
 }
 .specialist-tabstrip__item:focus-visible { z-index: var(--tab-z-front, 100); }
-.specialist-tabstrip__item:focus-visible + .specialist-tabstrip__item { margin-left: -2px; }
-.specialist-tabstrip__item:focus-visible + .specialist-tabstrip__divider { margin-left: 10px; }
-.specialist-tabstrip__item strong { font-weight: 550; }
+.specialist-tabstrip__item strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
 .specialist-tabstrip__item span { color: var(--text-tertiary); font-family: var(--chat-mono); font-size: 10.5px; font-weight: 400; }
 .specialist-tabstrip[data-instant] .specialist-tabstrip__item,
 .specialist-tabstrip[data-instant] .specialist-tabstrip__divider,
@@ -39,23 +35,6 @@
 .reduce-motion .specialist-tabstrip__item { transform: none !important; scale: none !important; translate: none !important; transition: none !important; }
 
 /* Specialist info bar & collapsible run details */
-.specialist-header__details, .specialist-files {
-	interpolate-size: allow-keywords;
-}
-.specialist-header__details::details-content, .specialist-files::details-content {
-	opacity: 0;
-	block-size: 0;
-	overflow-y: clip;
-	transition: content-visibility 160ms allow-discrete, opacity 160ms var(--ease-out), block-size 160ms var(--ease-out);
-}
-.specialist-header__details[open]::details-content, .specialist-files[open]::details-content {
-	opacity: 1;
-	block-size: auto;
-}
-@media (prefers-reduced-motion: reduce) {
-	.specialist-header__details::details-content, .specialist-files::details-content { transition: none; }
-}
-.reduce-motion .specialist-header__details::details-content, .reduce-motion .specialist-files::details-content { transition: none; }
 .specialist-header__details>summary {
 	min-height: 28px;
 	display: flex;

@@ -70,6 +70,37 @@ describe('TerminalDrawer project command handle', () => {
     return { current: null } as RefObject<TerminalDrawerHandle | null>
   }
 
+  it('keeps keyboard focus on the selected tab when navigating across terminal tabs', async () => {
+    const handle = createHandle()
+    renderDrawer(handle)
+    await act(async () => { handle.current?.runCommand('npm run dev', 'Run', vi.fn()) })
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs).toHaveLength(2)
+    tabs[1].focus()
+    for (const [key, index] of [['Home', 0], ['ArrowLeft', 1], ['ArrowRight', 0], ['End', 1]] as const) {
+      await act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      })
+      expect(document.activeElement).toBe(tabs[index])
+      expect(tabs[index].getAttribute('aria-selected')).toBe('true')
+      expect(tabs[1 - index].tabIndex).toBe(-1)
+    }
+  })
+
+  it('keeps focus where the user moved it while the shell was starting', async () => {
+    let finish!: (result: { terminalId: string; shell: string }) => void
+    create.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    renderDrawer(createHandle())
+    const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    await act(nextFrame)
+    const newTab = container.querySelector<HTMLButtonElement>('[aria-label="New terminal"]')!
+    newTab.focus()
+    await act(async () => { finish({ terminalId: 'slow-terminal', shell: '/bin/bash' }) })
+    await act(nextFrame)
+    expect(document.activeElement).toBe(newTab)
+    expect(container.querySelector('[role="tab"]')?.textContent).toContain('bash')
+  })
+
   it('runs a labelled command tab and passes the command to terminal.create', async () => {
     const handle = createHandle()
     renderDrawer(handle)

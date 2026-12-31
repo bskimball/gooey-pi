@@ -5,7 +5,7 @@ import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
 import { ArrowsClockwise, ArrowUUpLeft, Check, CircleNotch, Code, File, FileCode, GitBranch, MagnifyingGlass, Plus, Sparkle } from '../icons'
 import { assign, fromPromise, setup } from 'xstate'
-import { arrivalMotionProps, useInstantMotion } from '../ContentMotion'
+import { arrivalMotionProps, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { AnimatePresence, motion } from 'motion/react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSplitDiffRows, parseUnifiedDiffWithLineNumbers, type EnrichedDiffLine } from '@/lib/word-diff'
@@ -166,6 +166,11 @@ interface Cell {
   side?: 'left' | 'right'
   displayLine?: number
 }
+// Exiting and entering diffs can coexist. Only the newly active mark owns the scroll.
+function revealDiffMatch(mark: HTMLElement | null) {
+  mark?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+}
+
 function DiffCell({ cell: { line, number, side, displayLine }, path, scope, send, matches, active, query }: {
   cell: Cell; path?: string; scope: string; send: PanelSend
   matches: { index: number; offset: number }[]; active: number; query: string
@@ -183,7 +188,7 @@ function DiffCell({ cell: { line, number, side, displayLine }, path, scope, send
     : line.newLine ? 'line ' + line.newLine : 'patch line ' + (displayLine ?? number)
   const content = matches.length ? matches.flatMap(({ index, offset }, i) => [
     raw.slice(i ? matches[i - 1].offset + query.length : 0, offset),
-    <mark key={index} data-find-active={active === index || undefined} {...stylex.props(active === index ? styles.current : styles.result)}>{raw.slice(offset, offset + query.length)}</mark>,
+    <mark key={offset} ref={active === index ? revealDiffMatch : undefined} data-find-active={active === index || undefined} {...stylex.props(active === index ? styles.current : styles.result)}>{raw.slice(offset, offset + query.length)}</mark>,
     i === matches.length - 1 ? raw.slice(offset + query.length) : '',
   ]) : <>{diffPrefix[line.kind]}<DiffWords line={line} /></>
   return <span className={`diff-line ${modifier ? `diff-line--${modifier}` : ''} ${props.className ?? ''}`}
@@ -195,12 +200,12 @@ function DiffCell({ cell: { line, number, side, displayLine }, path, scope, send
   </span>
 }
 
-const DiffView = memo(function DiffView({ text, path, scope, mode, query, match, finding, send }: {
-  text: string; path?: string; scope: string; mode: DiffMode; query: string; match: number; finding: boolean; send: PanelSend
+const DiffView = memo(function DiffView({ text, loading, path, scope, mode, query, match, finding, send }: {
+  text: string; loading: boolean; path?: string; scope: string; mode: DiffMode; query: string; match: number; finding: boolean; send: PanelSend
 }) {
+  const instant = useInstantMotion()
   const { displayLines, splitLines, truncated } = useMemo(() => displayDiff(text), [text])
   const workflow = useTaskWorkflowContext()
-  const pre = useRef<HTMLPreElement>(null)
   const split = mode === 'split'
   const { rows, count } = useMemo(() => {
     const cells: Cell[] = split ? buildSplitDiffRows(splitLines).flatMap<Cell>((row, i) => row.gap !== undefined
@@ -222,18 +227,25 @@ const DiffView = memo(function DiffView({ text, path, scope, mode, query, match,
     return { rows, count }
   }, [displayLines, splitLines, split, query])
   const active = count ? match % count : 0
-  useEffect(() => {
-    pre.current?.querySelector('[data-find-active]')?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
-  }, [rows, active])
-  if (!text) return <div className={`diff-placeholder ${stylex.props(inspectorStyles.diffPlaceholder).className ?? ''}`}><FileCode size={22} /><span>Select a changed file to inspect its diff.</span></div>
   return <>
-    {finding && <FindBar send={send} query={query} match={active} count={count} />}
-    <ContextExcerpt key={`${path}:${scope}`} source={`Live ${scope} diff`} path={path} text={text}>
-    <pre ref={pre} className={`diff-view ${split ? 'diff-view--split' : ''} ${stylex.props(inspectorStyles.diffView, split && inspectorStyles.diffViewSplit).className ?? ''}`}>
-      {rows.map((row, index) => <DiffCell key={index} {...row} active={active} query={query} send={send} path={workflow?.sessionFile ? path : undefined} scope={scope} />)}
-      {truncated && <span className={`diff-line diff-line--truncated ${stylex.props(inspectorStyles.diffLine, inspectorStyles.diffLineTruncated, inspectorStyles.diffSplitFullWidth).className ?? ''}`}><i>…</i><code>Diff truncated in the desktop view. Open the file or use Git for the complete diff.</code></span>}
-    </pre>
-  </ContextExcerpt></>
+    <AnimatePresence initial={false}>
+      {finding && <FindBar send={send} query={query} match={active} count={count} />}
+    </AnimatePresence>
+    <SurfaceSwap instant={instant} contentKey={loading ? 'loading' : !text ? 'empty' : JSON.stringify([scope, path])}>
+      {loading ? (
+        <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div>
+      ) : !text ? (
+        <div className={`diff-placeholder ${stylex.props(inspectorStyles.diffPlaceholder).className ?? ''}`}><FileCode size={22} /><span>Select a changed file to inspect its diff.</span></div>
+      ) : (
+        <ContextExcerpt key={`${path}:${scope}`} source={`Live ${scope} diff`} path={path} text={text}>
+          <pre className={`diff-view ${split ? 'diff-view--split' : ''} ${stylex.props(inspectorStyles.diffView, split && inspectorStyles.diffViewSplit).className ?? ''}`}>
+            {rows.map((row, index) => <DiffCell key={index} {...row} active={active} query={query} send={send} path={workflow?.sessionFile ? path : undefined} scope={scope} />)}
+            {truncated && <span className={`diff-line diff-line--truncated ${stylex.props(inspectorStyles.diffLine, inspectorStyles.diffLineTruncated, inspectorStyles.diffSplitFullWidth).className ?? ''}`}><i>…</i><code>Diff truncated in the desktop view. Open the file or use Git for the complete diff.</code></span>}
+          </pre>
+        </ContextExcerpt>
+      )}
+    </SurfaceSwap>
+  </>
 })
 
 type PanelProps = EditorActions & { repositories?: ProjectRepositorySummary[]; selector?: React.ReactNode; cwd?: string; harness?: HarnessId; git: GitStatus; readOnly?: boolean; onGrantProject?(): Promise<void> | void; onRefreshGit(): Promise<void> | void }
@@ -302,6 +314,13 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
   const { history, pr, query, match } = snapshot.context
   const historical = scope === 'branch' || scope === 'commits'
   const finding = snapshot.matches({ find: 'open' })
+  const diffPane = useRef<HTMLDivElement>(null)
+  const openFind = () => {
+    if (!finding) return send({ type: 'FIND' })
+    const field = diffPane.current?.querySelector<HTMLInputElement>('[role="search"] input')
+    field?.focus({ preventScroll: true })
+    field?.select()
+  }
   const remoteBusy = !snapshot.matches({ remote: 'idle' })
   const loading = snapshot.matches({ catalog: 'reading' }) || snapshot.matches({ diffView: 'loading' })
   const commitOpen = snapshot.matches({ modal: 'commit' })
@@ -495,12 +514,11 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
           })}
           {!loading && visibleFiles.length === 0 ? <div className="compact-state"><EmptyState title={`No ${scope} changes.`}>{null}</EmptyState></div> : null}
         </div>
-        <div tabIndex={0} onKeyDown={event => {
-          if (diff && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        <div ref={diffPane} tabIndex={0} onKeyDown={event => {
+          if (selectedPath && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
             event.preventDefault()
             event.stopPropagation()
-            send({ type: 'FIND' })
-            event.currentTarget.querySelector<HTMLInputElement>('[role="search"] input')?.select()
+            openFind()
           } else if (finding && event.key === 'Escape') {
             event.stopPropagation()
             send({ type: 'CLOSE_FIND' })
@@ -510,17 +528,18 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
           {selectedPath ? (
             <div className={`diff-header ${stylex.props(inspectorStyles.diffHeader, styles.header, styles.diffHeader, finding && styles.inSearch).className ?? ''}`}>
               <div {...stylex.props(styles.diffPath)}><FileCode size={13} /><FilePathLabel path={selectedPath} /></div>
-              {!loading && diff && <DiffModeToggle mode={mode} onChange={setMode} />}
+              <DiffModeToggle mode={mode} onChange={setMode} />
               <div {...stylex.props(styles.diffActions)}>
-                {activeFile && !loading && (
+                {activeFile && (
                   <CheckboxInput
                     label="Viewed"
+                    isDisabled={loading}
                     xstyle={styles.viewedToggle}
                     value={activeViewed}
                     onChange={() => send({ type: 'TOGGLE_VIEWED', path: activeFile.path, fingerprint: activeFingerprint })}
                   />
                 )}
-                {diff && <IconButton size="small" label="Find in diff" onClick={() => send({ type: 'FIND' })}><MagnifyingGlass size={13} /></IconButton>}
+                <IconButton size="small" label="Find in diff" onClick={openFind}><MagnifyingGlass size={13} /></IconButton>
                 {target && onOpenInEditor && <IconButton size="small" label="Open in Editor" onClick={() => onOpenInEditor(target)}><FileCode size={13} /></IconButton>}
                 {target && onOpenInVsCode && <IconButton size="small" label="Open in VS Code" onClick={() => onOpenInVsCode(target.fullPath)}><Code size={13} /></IconButton>}
                 {!historical && <><ApexButton variant="quiet" compact xstyle={styles.action} disabled={readOnly} onClick={() => void mutate(scope === 'staged' ? 'unstage' : 'stage', [selectedPath])}>
@@ -530,7 +549,7 @@ function Panel({ selector, cwd, harness = 'pi', onOpenInEditor, onOpenInVsCode, 
               </div>
             </div>
           ) : null}
-          {loading ? <div className={`diff-loading ${stylex.props(inspectorStyles.diffLoading).className ?? ""}`} role="status"><CircleNotch className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ""}`} size={15} aria-hidden="true" /><div className="compact-state"><EmptyState title="Loading diff…">{null}</EmptyState></div></div> : <DiffView text={diff} path={activeSelectedPath} scope={history.sha ?? scope} mode={mode} send={send} query={query} match={match} finding={finding} />}
+          <DiffView loading={loading} text={loading ? '' : diff} path={activeSelectedPath} scope={history.sha ?? scope} mode={mode} send={send} query={query} match={match} finding={finding} />
         </div>
       </div>
       <AnimatePresence initial={false}>

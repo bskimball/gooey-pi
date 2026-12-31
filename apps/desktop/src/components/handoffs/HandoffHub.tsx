@@ -6,6 +6,8 @@ import { attentionKind, handoffHubMachine, type Draft, type Confirmation } from 
 import { countActionableHandoffs, followUpDraft } from './handoff-meta'
 import { styles as handoffStyles } from './handoffs.stylex'
 import type { ToastInput } from '@/hooks/useToast'
+import { AnimatePresence } from 'motion/react'
+import { Reveal, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { ApexButton, Modal } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
 import type { HandoffApi, HandoffAttentionKind, HandoffEndpoint, HandoffRecord } from '@/types/api'
@@ -115,62 +117,66 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
   return (
     <Context.Provider value={context}>
       <AttentionCount.Provider value={attentionCount}>{children}</AttentionCount.Provider>
-      {api && draft && (
-        <Suspense fallback={null}>
-          <Dialog
-            api={api}
-            {...draft}
+      <AnimatePresence initial={false}>
+        {api && draft && (
+          <Suspense fallback={null}>
+            <Dialog
+              api={api}
+              {...draft}
+              onClose={dismiss}
+              onSent={(record) => {
+                if (record.status === 'queued' || record.status === 'delivered') draft.onAccepted?.()
+                send({ type: 'FINISHED' })
+                notify(record.status === 'failed' ? (record.error ?? 'Delivery could not be confirmed.') : `${record.status === 'queued' ? 'Queued for' : 'Sent to'} ${record.target.title}.`)
+              }}
+            />
+          </Suspense>
+        )}
+      </AnimatePresence>
+      <AnimatePresence initial={false}>
+        {api && action && (
+          <Modal
+            xstyle={handoffStyles.dialogSurface}
+            title={action.type === 'return' ? 'Return result to source?' : 'Close handoff?'}
             onClose={dismiss}
-            onSent={(record) => {
-              if (record.status === 'queued' || record.status === 'delivered') draft.onAccepted?.()
-              send({ type: 'FINISHED' })
-              notify(record.status === 'failed' ? (record.error ?? 'Delivery could not be confirmed.') : `${record.status === 'queued' ? 'Queued for' : 'Sent to'} ${record.target.title}.`)
-            }}
-          />
-        </Suspense>
-      )}
-      {api && action && (
-        <Modal
-          xstyle={handoffStyles.dialogSurface}
-          title={action.type === 'return' ? 'Return result to source?' : 'Close handoff?'}
-          onClose={dismiss}
-          footer={
-            <>
-              <ApexButton variant="quiet" disabled={pending} onClick={dismiss}>
-                Cancel
-              </ApexButton>
-              <ApexButton variant="primary" disabled={pending} onClick={() => void finish()}>
-                {action.type === 'return' ? 'Return result' : 'Close handoff'}
-              </ApexButton>
-            </>
-          }
-        >
-          <strong>{action.record.assignment}</strong>
-          {action.type === 'return' ? (
-            <>
-              <p>
-                Send the following result to {action.record.source.projectName} / {action.record.source.title}. A busy session queues it. An idle session will wake up.
-              </p>
-              <div {...stylex.props(styles.reply)}>{action.record.reply}</div>
-            </>
-          ) : (
-            <p>This removes it from active handoffs. It won’t interrupt any running session.</p>
-          )}
-        </Modal>
-      )}
+            footer={
+              <>
+                <ApexButton variant="quiet" disabled={pending} onClick={dismiss}>
+                  Cancel
+                </ApexButton>
+                <ApexButton variant="primary" disabled={pending} onClick={() => void finish()}>
+                  {action.type === 'return' ? 'Return result' : 'Close handoff'}
+                </ApexButton>
+              </>
+            }
+          >
+            <strong>{action.record.assignment}</strong>
+            {action.type === 'return' ? (
+              <>
+                <p>
+                  Send the following result to {action.record.source.projectName} / {action.record.source.title}. A busy session queues it. An idle session will wake up.
+                </p>
+                <div {...stylex.props(styles.reply)}>{action.record.reply}</div>
+              </>
+            ) : (
+              <p>This removes it from active handoffs. It won’t interrupt any running session.</p>
+            )}
+          </Modal>
+        )}
+      </AnimatePresence>
     </Context.Provider>
   )
 }
 
 export function HandoffCards({ sessionId }: { sessionId?: string }) {
   const hub = useHandoffs()
+  const instant = useInstantMotion()
   if (!hub) return null
   const parents = new Set(hub.records.filter((r) => r.source.sessionId === sessionId && r.target.kind === 'chief').map((r) => r.id))
   // Proposed briefs are never shown in the destination session before review.
   const rows = !sessionId
     ? hub.records
     : hub.records.filter((r) => r.status !== 'closed' && (r.source.sessionId === sessionId || (r.target.sessionId === sessionId && r.status !== 'proposed') || (r.parentId && parents.has(r.parentId))))
-  if (sessionId && !rows.length) return null
   const list = (
     <Suspense fallback={null}>
       <List
@@ -187,19 +193,21 @@ export function HandoffCards({ sessionId }: { sessionId?: string }) {
     </Suspense>
   )
   return sessionId ? (
-    list
+    <Reveal instant={instant}>{rows.length > 0 && list}</Reveal>
   ) : (
     <div {...stylex.props(styles.scroll)}>
-      {hub.failure ? (
-        <>
-          <Banner status="error" title={hub.failure} />
-          <ApexButton compact onClick={hub.refresh}>
-            Retry
-          </ApexButton>
-        </>
-      ) : (
-        list
-      )}
+      <SurfaceSwap contentKey={hub.failure ? 'error' : rows.length ? 'list' : 'empty'} instant={instant}>
+        {hub.failure ? (
+          <>
+            <Banner status="error" title={hub.failure} />
+            <ApexButton compact onClick={hub.refresh}>
+              Retry
+            </ApexButton>
+          </>
+        ) : (
+          list
+        )}
+      </SurfaceSwap>
     </div>
   )
 }

@@ -1,5 +1,4 @@
 import * as stylex from '@stylexjs/stylex';
-export const projectItemMarker = stylex.defineMarker();
 export const styles = stylex.create({
   "terminalDrawer": {
     "height": {
@@ -303,18 +302,6 @@ export const styles = stylex.create({
       "default": "28px",
       "@media (max-width: 720px)": {
         "default": "18px"
-      }
-    }
-  },
-  "projectItemActions": {
-    "opacity": {
-      "default": 0,
-      [stylex.when.ancestor(":hover", projectItemMarker)]: 1,
-      [stylex.when.ancestor(":focus-within", projectItemMarker)]: 1,
-      "@media (max-width: 720px)": {
-        "default": 1,
-        [stylex.when.ancestor(":hover", projectItemMarker)]: 1,
-        [stylex.when.ancestor(":focus-within", projectItemMarker)]: 1
       }
     }
   },

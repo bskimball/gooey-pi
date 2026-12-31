@@ -1,3 +1,5 @@
+import { AnimatePresence } from 'motion/react'
+import { FloatingPanel } from '../ContentMotion'
 import * as stylex from '@stylexjs/stylex'
 import { styles as activityStyles } from 'apex-ui/styles/activity.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
@@ -432,53 +434,57 @@ export function ActivityPeek({
         </div>
 
         <div className={`activity-peek__actions ${stylex.props(activityStyles.activityPeekActions).className ?? ""}`}>
-          {isRunning && onStop ? (
-            confirmingStop ? (
-              <div
-                ref={confirmBoxRef}
-                className={`activity-stop-confirm activity-peek__stop-confirm ${stylex.props(activityStyles.activityStopConfirm).className ?? ""}`}
-                role="group"
-                aria-label="Confirm stopping run"
-                onKeyDown={handleConfirmKeyDown}
-              >
-                <span className={`activity-stop-confirm__prompt ${stylex.props(activityStyles.activityStopConfirmPrompt).className ?? ""}`}>Stop this run?</span>
-                <ApexButton
-                  ref={cancelStopRef}
-                  type="button"
-                  compact
-                  className="activity-stop-confirm__cancel"
-                  onClick={cancelStopConfirm}
+          <AnimatePresence initial={false} mode="popLayout">
+            {isRunning && onStop ? (
+              confirmingStop ? (
+                <FloatingPanel key="confirm"
+                  ref={confirmBoxRef}
+                  className={`activity-stop-confirm activity-peek__stop-confirm ${stylex.props(activityStyles.activityStopConfirm).className ?? ""}`}
+                  role="group"
+                  aria-label="Confirm stopping run"
+                  onKeyDown={handleConfirmKeyDown}
                 >
-                  Cancel
-                </ApexButton>
-                <ApexButton
-                  type="button"
-                  compact
-                  variant="danger"
-                  className="activity-stop-confirm__confirm"
-                  onClick={() => {
-                    setConfirmingStop(false)
-                    onStop(session, live?.runtimeId)
-                  }}
-                >
-                  Stop
-                </ApexButton>
-              </div>
-            ) : (
-              <ApexButton xstyle={[activityStyles.activityPeekStop]}
-                ref={stopTriggerRef}
-                type="button"
-                compact
-                className="activity-peek__stop"
-                aria-label="Stop run"
-                title="Stop run (x)"
-                onClick={() => setConfirmingStop(true)}
-                icon={<Square size={11} weight="fill" />}
-              >
-                Stop
-              </ApexButton>
-            )
-          ) : null}
+                  <span className={`activity-stop-confirm__prompt ${stylex.props(activityStyles.activityStopConfirmPrompt).className ?? ""}`}>Stop this run?</span>
+                  <ApexButton
+                    ref={cancelStopRef}
+                    type="button"
+                    compact
+                    className="activity-stop-confirm__cancel"
+                    onClick={cancelStopConfirm}
+                  >
+                    Cancel
+                  </ApexButton>
+                  <ApexButton
+                    type="button"
+                    compact
+                    variant="danger"
+                    className="activity-stop-confirm__confirm"
+                    onClick={() => {
+                      setConfirmingStop(false)
+                      onStop(session, live?.runtimeId)
+                    }}
+                  >
+                    Stop
+                  </ApexButton>
+                </FloatingPanel>
+              ) : (
+                <FloatingPanel key="trigger">
+                  <ApexButton xstyle={[activityStyles.activityPeekStop]}
+                    ref={stopTriggerRef}
+                    type="button"
+                    compact
+                    className="activity-peek__stop"
+                    aria-label="Stop run"
+                    title="Stop run (x)"
+                    onClick={() => setConfirmingStop(true)}
+                    icon={<Square size={11} weight="fill" />}
+                  >
+                    Stop
+                  </ApexButton>
+                </FloatingPanel>
+              )
+            ) : null}
+          </AnimatePresence>
 
           {reviewable ? (
             <ApexButton

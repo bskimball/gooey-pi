@@ -34,7 +34,7 @@ import { diffCounts, EditDiff, editDiffLines, isEditTool } from './edit-diff'
 import { AskUserCard, askUserExchange } from './ask-user-card'
 import { extractThinkingHeading } from './thinking-heading'
 import { isSubagentCall, isSubagentWaitCall, liveSubagentTarget, pairSubagentCalls, SubagentContext, SubagentLane, subagentWaitTarget, TodoStep, type SubagentPairs, type SubagentRoster } from './subagent-lane'
-import { arrivalMotionProps, collapseMotionProps, MorphInline, useInstantMotion } from '../ContentMotion'
+import { arrivalMotionProps, collapseMotionProps, fadeMotionProps, InlineReveal, MorphInline, Reveal, useInstantMotion } from '../ContentMotion'
 
 function timestamp(value?: string | number): number | undefined {
   if (value === undefined) return undefined
@@ -106,7 +106,7 @@ function ToolRun({ members, children, animateArrival = false }: { members: RunMe
         <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
       </button>
       <AnimatePresence initial={false}>
-        {open ? <motion.div key="run-items" className={`activity-run__items ${stylex.props(transcriptStyles.activityRunItems).className ?? ""}`} id={bodyId} {...collapseMotionProps(instant)}>{children}</motion.div> : null}
+        {open ? <motion.div key="run-items" className={`activity-run__items ${stylex.props(transcriptStyles.activityRunItems).className ?? ""}`} id={bodyId} {...collapseMotionProps(instant)}><AnimatePresence initial={false}>{children}</AnimatePresence></motion.div> : null}
       </AnimatePresence>
     </motion.div>
   )
@@ -208,8 +208,28 @@ export function LiveElapsed({ since }: { since?: string | number }) {
 
 /** The last few lines of streamed output, shown under a running command like a terminal's live scrollback. */
 const TAIL_LINES = 10
-function outputTail(output: string, lines = TAIL_LINES): string {
-  return output.slice(-4_000).trimEnd().split('\n').slice(-lines).join('\n')
+function OutputTail({ output, instant }: { output: string; instant: boolean }) {
+  const chunk = output.slice(-4_000)
+  const text = chunk.trimEnd()
+  const lines = text.split('\n').slice(-TAIL_LINES)
+  const tail = lines.join('\n')
+  if (instant) return tail
+
+  // The same line stays mounted as its text grows or earlier lines scroll off.
+  // Keep a burst of console output legible by fading only the newest two lines.
+  let offset = output.length - chunk.length + text.length - tail.length
+  return <AnimatePresence initial={false}>
+    {lines.map((line, index) => {
+      const key = index === 0 && lines.length < TAIL_LINES ? 0 : offset
+      offset += line.length + 1
+      return <motion.span
+        key={key}
+        initial={index < lines.length - 2 ? false : { opacity: 0.42 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.13, ease: [0.23, 1, 0.32, 1] }}
+      >{index > 0 && '\n'}{line}</motion.span>
+    })}
+  </AnimatePresence>
 }
 
 function stringArg(part: Extract<MessagePart, { type: 'toolCall' }>, key: string): string | undefined {
@@ -293,37 +313,41 @@ const ToolPart = memo(function ToolPart({ part, result, animateArrival = false }
             {preview ? <code className={`activity-tool__preview ${stylex.props(transcriptStyles.activityToolPreview).className ?? ""}`}><SyntaxText text={preview} /></code> : null}
             {range ? <span className={`activity-tool__range ${stylex.props(transcriptStyles.activityToolRange).className ?? ""}`}>{range}</span> : null}
           </>}
-        {showDiff ? <span className={`activity-tool__diff-counts ${stylex.props(transcriptStyles.activityToolDiffCounts).className ?? ""}`}><span className={`diff-count diff-count--add ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountAdd).className ?? ""}`}>+{additions}</span><span className={`diff-count diff-count--remove ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountRemove).className ?? ""}`}>−{deletions}</span></span> : null}
+        <InlineReveal instant={instant}>{showDiff ? <span className={`activity-tool__diff-counts ${stylex.props(transcriptStyles.activityToolDiffCounts).className ?? ""}`}><span className={`diff-count diff-count--add ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountAdd).className ?? ""}`}>+{additions}</span><span className={`diff-count diff-count--remove ${stylex.props(transcriptStyles.diffCount, transcriptStyles.diffCountRemove).className ?? ""}`}>−{deletions}</span></span> : null}</InlineReveal>
         <span className={`activity-tool__state ${stylex.props(transcriptStyles.activityToolState, state === 'running' && transcriptStyles.activeTool, [responsiveStyles.activityToolState, responsiveLayoutStyles.activityToolState]).className ?? ""}`}>
           <MorphInline morphKey={interrupted ? 'interrupted' : state} instant={instant}>
             {interrupted ? <><WarningCircle size={12} /> interrupted</> : failed ? <><WarningCircle size={12} /> failed</> : finished ? <><Check size={12} /> done</> : kind === 'question' ? 'needs input' : 'running'}
           </MorphInline>
         </span>
-        {canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}
+        <InlineReveal instant={instant}>{canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}</InlineReveal>
       </button>
       <AnimatePresence initial={false}>
         {showDiff && open ? <motion.div key="edit-diff" {...collapse}><EditDiff id={detailsId} diff={diff} /></motion.div> : null}
       </AnimatePresence>
-      <AnimatePresence initial={false}>
-        {(state === 'running' || state === 'error' && command) && !open && output.trim() ? <motion.pre key="tool-tail" className={[`activity-tool__tail${state === 'error' ? ' is-error' : ''}`, stylex.props(transcriptStyles.activityToolTail).className].filter(Boolean).join(' ')} {...collapse}>{outputTail(output)}</motion.pre> : null}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      <Reveal instant={instant}>
+        {(state === 'running' || state === 'error' && command) && !open && output.trim() ? <pre className={[`activity-tool__tail${state === 'error' ? ' is-error' : ''}`, stylex.props(transcriptStyles.activityToolTail).className].filter(Boolean).join(' ')}><OutputTail output={output} instant={instant} /></pre> : null}
+      </Reveal>
+      <Reveal instant={instant}>
         {sections.length > 0 ? (
-          <motion.div key="tool-details" className={`activity-tool__details ${stylex.props(transcriptStyles.activityToolDetails).className ?? ""}`} id={detailsId} {...collapse}>
-            {sections.map(({ label, text }, index) => (
-              <div key={label === 'Input' ? 'input' : 'result'} role="group" aria-label={label}>
-                <div className={`activity-tool__details-toolbar ${stylex.props(transcriptStyles.activityToolDetailsToolbar).className ?? ""}`}>
-                  <span {...stylex.props(transcriptStyles.activityToolDetailLabel, label === 'Error' && transcriptStyles.activityToolDetailLabelIsError)}>{label}</span>
-                  {index === 0 ? <button type="button" className={`activity-tool__copy ${stylex.props(transcriptStyles.activityToolCopy).className ?? ""}`} aria-label={`${copied ? 'Copied' : 'Copy'} tool contents`} onClick={() => void copyContents()}>
-                    {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}
-                  </button> : null}
-                </div>
-                <pre className={`activity-tool__contents ${stylex.props(transcriptStyles.activityToolContents).className ?? ""}`}><SyntaxText text={text} /></pre>
-              </div>
-            ))}
-          </motion.div>
+          <div className={`activity-tool__details ${stylex.props(transcriptStyles.activityToolDetails).className ?? ""}`} id={detailsId}>
+            <AnimatePresence initial={false}>
+              {sections.map(({ label, text }, index) => (
+                <motion.div {...collapse} key={label === 'Input' ? 'input' : 'result'} role="group" aria-label={label}>
+                  <div className={`activity-tool__details-toolbar ${stylex.props(transcriptStyles.activityToolDetailsToolbar).className ?? ""}`}>
+                    <span {...stylex.props(transcriptStyles.activityToolDetailLabel, label === 'Error' && transcriptStyles.activityToolDetailLabelIsError)}>{label}</span>
+                    {index === 0 ? <button type="button" className={`activity-tool__copy ${stylex.props(transcriptStyles.activityToolCopy).className ?? ""}`} aria-label={`${copied ? 'Copied' : 'Copy'} tool contents`} onClick={() => void copyContents()}>
+                      <MorphInline morphKey={copied ? 'copied' : 'copy'} instant={instant}>
+                        {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}
+                      </MorphInline>
+                    </button> : null}
+                  </div>
+                  <pre className={`activity-tool__contents ${stylex.props(transcriptStyles.activityToolContents).className ?? ""}`}><SyntaxText text={text} /></pre>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </div>
         ) : null}
-      </AnimatePresence>
+      </Reveal>
     </motion.div>
     <ImageParts images={result?.images} /></>
   )
@@ -343,11 +367,11 @@ function AgentActivityPart({ part, animateArrival = false }: { part: Extract<Mes
       <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}><ChatCircle size={14} /></span>
       <span className={`activity-line__kind ${stylex.props(transcriptStyles.activityLineKind).className ?? ""}`}>Message from agent</span>
       {part.agentName ? <span className={`activity-agent__name ${stylex.props(transcriptStyles.activityAgentName).className ?? ""}`}>{part.agentName}</span> : null}
-      {canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}
+      <InlineReveal instant={instant}>{canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}</InlineReveal>
     </button>
-    <AnimatePresence initial={false}>
-      {open && part.text ? <motion.div key="agent-details" className={`activity-agent__details ${stylex.props(transcriptStyles.activityAgentDetails).className ?? ""}`} {...collapseMotionProps(instant)}><MarkdownText variant="compact" text={boundText(part.text, 40_000, '\n… [Agent message truncated in the desktop view.]')} /></motion.div> : null}
-    </AnimatePresence>
+    <Reveal instant={instant}>
+      {open && part.text ? <div className={`activity-agent__details ${stylex.props(transcriptStyles.activityAgentDetails).className ?? ""}`}><MarkdownText variant="compact" text={boundText(part.text, 40_000, '\n… [Agent message truncated in the desktop view.]')} /></div> : null}
+    </Reveal>
   </motion.div>
 }
 
@@ -390,11 +414,11 @@ function CompactionPart({ part, animateArrival = false }: { part: Extract<Messag
       <span className={`activity-tool__state ${stylex.props(transcriptStyles.activityToolState, [responsiveStyles.activityToolState, responsiveLayoutStyles.activityToolState]).className ?? ""}`}>
         <MorphInline morphKey={stateKey} instant={instant}>{state}</MorphInline>
       </span>
-      {canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}
+      <InlineReveal instant={instant}>{canExpand ? <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} /> : null}</InlineReveal>
     </button>
-    <AnimatePresence initial={false}>
-      {open && details ? <motion.div key="compaction-details" className={[`activity-compaction__details ${part.status === 'done' ? '' : 'is-error'}`, stylex.props(transcriptStyles.activityCompactionDetails, !(part.status === 'done') && transcriptStyles.activityCompactionDetailsIsError).className].filter(Boolean).join(' ')} {...collapseMotionProps(instant)}><MarkdownText variant="compact" text={boundText(details, 40_000, '\n… [Compaction details truncated in the desktop view.]')} /></motion.div> : null}
-    </AnimatePresence>
+    <Reveal instant={instant}>
+      {open && details ? <div className={[`activity-compaction__details ${part.status === 'done' ? '' : 'is-error'}`, stylex.props(transcriptStyles.activityCompactionDetails, !(part.status === 'done') && transcriptStyles.activityCompactionDetailsIsError).className].filter(Boolean).join(' ')}><MarkdownText variant="compact" text={boundText(details, 40_000, '\n… [Compaction details truncated in the desktop view.]')} /></div> : null}
+    </Reveal>
   </motion.div>
 }
 
@@ -409,7 +433,7 @@ function partKey(part: MessagePart, index: number): string {
   return part.partId ?? `${part.type}:${index}`
 }
 
-export function WorkTimeline({ id, parts, showReasoning, showTools, streaming = false, subagents, foldPastThoughts = false }: { id?: string; parts: MessagePart[]; showReasoning: boolean; showTools: boolean; streaming?: boolean; subagents?: SubagentPairs; foldPastThoughts?: boolean }) {
+export function WorkTimeline({ section = false, id, parts, showReasoning, showTools, streaming = false, subagents, foldPastThoughts = false }: { section?: boolean; id?: string; parts: MessagePart[]; showReasoning: boolean; showTools: boolean; streaming?: boolean; subagents?: SubagentPairs; foldPastThoughts?: boolean }) {
   const instant = useInstantMotion()
   const { followUps, absorbed } = subagents ?? pairSubagentCalls(parts)
   const pairedResults = new Set<number>()
@@ -472,7 +496,8 @@ export function WorkTimeline({ id, parts, showReasoning, showTools, streaming = 
     const recent = index >= pageCount - RECENT_TIMELINE_PAGES || page.some((row) => row.key !== null && pendingKeys.has(String(row.key)))
     pages.push(<TimelinePage key={`page:${start}`} recent={recent} start={start + 1} count={page.length}>{page}</TimelinePage>)
   }
-  return <div className={`work-timeline ${stylex.props(transcriptStyles.workTimeline).className ?? ""}`} id={id}>{pages}</div>
+  const Root = section ? motion.div : 'div'
+  return <Root {...(section && fadeMotionProps(instant))} className={`work-timeline ${stylex.props(transcriptStyles.workTimeline).className ?? ""}`} id={id}>{pages}</Root>
 }
 
 
@@ -604,12 +629,10 @@ function liveActivity(message: TranscriptMessage | undefined, showTools: boolean
 
 export function LiveActivityText({ activity, instant }: { activity: LiveActivity; instant: boolean }) {
   if (activity.step) return <ActiveWorkText step={activity.step} instant={instant} />
-  return <MorphInline morphKey={activity.label} instant={instant}>
-    <span>
-      <span {...stylex.props(transcriptStyles.thinkingLabel, !instant && shimmer.text)}>{activity.waitingFor ? 'Waiting' : activity.label}</span>
-      {activity.waitingFor && ` for ${activity.waitingFor}`}
-    </span>
-  </MorphInline>
+  return <>
+    <span {...stylex.props(transcriptStyles.thinkingLabel, !instant && shimmer.text)}>{activity.waitingFor ? 'Waiting' : activity.label}</span>
+    {activity.waitingFor && ` for ${activity.waitingFor}`}
+  </>
 }
 
 /** Keep the same descendants when live work settles, including any expanded history. */

@@ -86,7 +86,7 @@ export const PI_RPC_ADAPTER: HarnessRpcAdapter = {
     }
     if (input.thinking) args.push('--thinking', input.thinking)
     if (input.readOnly) return [...args, '--tools', 'read,grep,find,ls', '--no-extensions', '--no-mcp']
-    const computerUseSkillPath = input.environment.GOOEYPI_COMPUTER_USE_SKILL_PATH
+    const computerUseSkillPath = input.environment.APEX_COMPUTER_USE_SKILL_PATH
     if (computerUseSkillPath && !unsafeArgValue(computerUseSkillPath)) args.push('--skill', computerUseSkillPath)
     for (const injection of extensionInjections('pi')) {
       const extensionPath = input.environment[injection.environmentVariable]
@@ -102,6 +102,6 @@ export const PI_RPC_ADAPTER: HarnessRpcAdapter = {
     return rest
   },
   normalizeEvent: (event) => event,
-  buildServiceTierCommand: (serviceTier) => ({ type: 'prompt', message: `/gooeypi-fast-mode ${serviceTier}` }),
+  buildServiceTierCommand: (serviceTier) => ({ type: 'prompt', message: `/apex-fast-mode ${serviceTier}` }),
   readState: () => ({}),
 }

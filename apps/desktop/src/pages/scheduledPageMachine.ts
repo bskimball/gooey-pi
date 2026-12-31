@@ -57,6 +57,7 @@ export interface ScheduledPageContext {
   action: string | null
   actionError: string
   actionNotice: string
+  deleteId: string | null
 }
 
 export type ScheduledPageEvent =
@@ -67,6 +68,9 @@ export type ScheduledPageEvent =
   | { type: 'OPEN_EDIT'; scheduleId: string; form: ScheduleForm }
   | { type: 'UPDATE_FORM'; patch: Partial<ScheduleForm> }
   | { type: 'CLOSE_EDITOR' }
+  | { type: 'REQUEST_DISCARD' }
+  | { type: 'REQUEST_DELETE'; id: string }
+  | { type: 'CANCEL_CONFIRMATION' }
   | { type: 'VALIDATION_ERROR'; error: string }
   | { type: 'SUBMIT' }
   | { type: 'SAVE_SUCCESS' }
@@ -156,6 +160,7 @@ export const scheduledPageMachine = setup({
   context: {
     filter: 'active',
     selectedId: null,
+    deleteId: null,
     editorMode: 'create',
     scheduleId: undefined,
     form: EMPTY_FORM,
@@ -184,6 +189,22 @@ export const scheduledPageMachine = setup({
     },
   },
   states: {
+    confirmation: {
+      initial: 'closed',
+      states: {
+        closed: {
+          on: {
+            REQUEST_DISCARD: 'discard',
+            REQUEST_DELETE: { target: 'delete', actions: assign({ deleteId: ({ event }) => event.id }) },
+          },
+        },
+        discard: { on: { CANCEL_CONFIRMATION: 'closed', CLOSE_EDITOR: 'closed', SAVE_SUCCESS: 'closed' } },
+        delete: {
+          exit: assign({ deleteId: null }),
+          on: { CANCEL_CONFIRMATION: 'closed', ROW_ACTION_START: 'closed' },
+        },
+      },
+    },
     editor: {
       initial: 'closed',
       states: {

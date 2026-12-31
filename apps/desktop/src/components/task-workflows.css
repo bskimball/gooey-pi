@@ -1,6 +1,6 @@
 /* Imported from styles.css into layer(apex); component styles for new chrome live in StyleX. */
 .task-review p, .task-review h3, .task-review h4, .task-review ul { margin: 0; }
-.task-review pre, .task-context-tray pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.task-review pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
 .task-review code { overflow-wrap: anywhere; }
 .task-review [role="alert"], .context-excerpt [role="alert"] { color: var(--danger); }
 .context-excerpt .diff-line > i { user-select: none; }
@@ -9,6 +9,3 @@
 /* Manual-excerpt fallback: invisible until the region is hovered or keyboard focus enters it. */
 .context-excerpt:focus-within > .context-excerpt__reveal { opacity: 1; pointer-events: auto; transition-delay: 0ms; }
 @media (prefers-reduced-motion: reduce) { }
-.task-context-tray details { flex: 1; min-width: 0; }
-.task-context-tray summary { min-height: 32px; padding-block: 6px; cursor: pointer; overflow-wrap: anywhere; }
-.task-context-tray summary:focus-visible { outline: 2px solid var(--apex); outline-offset: 2px; }

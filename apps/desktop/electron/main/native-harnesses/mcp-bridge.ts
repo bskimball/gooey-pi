@@ -234,7 +234,7 @@ const sendArgs = Schema.Struct({ ...targetArgs.fields, message: bounded(64 * 102
 
 function collaborationTools(call: Collaborate) {
   const broker = <S extends Schema.ConstraintDecoder<Record<string, unknown>>>(group: 'session' | 'handoff', method: string, description: string, schema: S, annotations = READ_ONLY) =>
-    tool(`gooeypi_${group}_${method}`, description, schema, (args, signal) => call(group === 'handoff' ? `handoff_${method}` : method, args, signal), annotations)
+    tool(`apex_${group}_${method}`, description, schema, (args, signal) => call(group === 'handoff' ? `handoff_${method}` : method, args, signal), annotations)
   return [
     broker('session', 'list', 'List authorized peer threads. Page by 100 using offset; coordinators and delegated children are excluded.', Schema.Struct({ offset: Schema.optional(integer(1_000_000)) })),
     broker('session', 'projects', 'Global Chief only: list authorized writable projects. Pass an explicit cwd when creating a thread.', noArgs),
@@ -532,7 +532,7 @@ const collaborationErrors = new Set([
   'Chief of Staff session changed',
   'At most 32 active watches per Chief of Staff',
 
-  'The Chief is coordinating a reviewed handoff. Propose each assignment with gooeypi_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.',
+  'The Chief is coordinating a reviewed handoff. Propose each assignment with apex_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.',
   'Wait for reviewed results or close unresolved child handoffs before completing this assignment.',
   'Wait for child results or close unresolved child handoffs before completing this assignment.',
   'Link each route to the incoming handoff with parent_id.',
@@ -593,7 +593,7 @@ const collaborationValidationErrors = new Set([
 const collaborationStringError = /^(?:target_session_id|id|destination|spaceId|parentId|prompt|title|model|reasoning|cwd|message|query|after_cursor|Assignment|context|due|deliverable|sourceLabel|reply) (?:must be a string|contains a NUL byte|contains invalid characters|is too short|is too long)$/
 
 function toolErrorMessage(name: string, error: unknown): string {
-  if (/^gooeypi_(session|handoff)_/.test(name) && error instanceof Error) {
+  if (/^apex_(session|handoff)_/.test(name) && error instanceof Error) {
     const message = error.message
     if (collaborationErrors.has(message)) return message.slice(0, 300)
     if (error instanceof TypeError && (collaborationValidationErrors.has(message) || collaborationStringError.test(message))) return message.slice(0, 300)

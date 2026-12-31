@@ -18,7 +18,8 @@ import {
   type TouchEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { useInstantMotion } from '../ContentMotion'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
+import { fadeMotionProps, useInstantMotion } from '../ContentMotion'
 import { CaretRight, X } from '../icons'
 import { IconButton, useAppShellOverlay, useFocusTrap } from '../ui'
 import { mediaCarouselMachine } from './mediaLightboxMachine'
@@ -133,8 +134,13 @@ export function ImageLightbox({
 }) {
   const titleId = useId()
   const [localSwipeLocked, setLocalSwipeLocked] = useState(false)
-  const ref = useFocusTrap<HTMLElement>(true, onClose)
-  useAppShellOverlay(true)
+  const present = useIsPresent()
+  const instant = useInstantMotion()
+  const ref = useFocusTrap<HTMLElement>(present, onClose)
+  useAppShellOverlay(present)
+  useEffect(() => {
+    if (!present) pauseMediaElements(ref.current)
+  }, [present, ref])
 
   const swipeLocked = controlledSwipeLocked ?? localSwipeLocked
   const setSwipeLocked = controlledSetSwipeLocked ?? setLocalSwipeLocked
@@ -143,15 +149,23 @@ export function ImageLightbox({
     [swipeLocked, setSwipeLocked],
   )
 
+  if (!present && instant) return null
   return createPortal(
-    <div
+    <motion.div
+      inert={!present}
+      aria-hidden={!present || undefined}
+      {...fadeMotionProps(instant)}
       className={`image-lightbox ${stylex.props(transcriptStyles.imageLightbox).className}`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <section
+      <motion.section
         ref={ref}
+        initial={instant ? false : { scale: 0.965, y: 6 }}
+        animate={{ scale: 1, y: 0 }}
+        exit={instant ? undefined : { scale: 0.98, y: 3, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
+        transition={{ duration: instant ? 0 : 0.18, ease: [0.23, 1, 0.32, 1] }}
         className={`image-lightbox__panel ${stylex.props(transcriptStyles.imageLightboxPanel, styles.expandedPanel).className}`}
         role="dialog"
         aria-modal="true"
@@ -174,8 +188,8 @@ export function ImageLightbox({
           <X size={18} />
         </IconButton>
         <LightboxContext.Provider value={contextValue}>{children}</LightboxContext.Provider>
-      </section>
-    </div>,
+      </motion.section>
+    </motion.div>,
     document.body,
   )
 }
@@ -434,7 +448,8 @@ export function ImageCarousel({ children }: { children: ReactNode[] }) {
               <ImageSlideContext.Provider
                 value={{
                   expand: () => openLightbox(index),
-                  expandedTarget: zoomed === index ? expandedTarget : null,
+                  // The last viewed slide still owns its portal until the lightbox finishes exiting.
+                  expandedTarget: (zoomed ?? current) === index ? expandedTarget : null,
                   slideDirection: direction,
                   setSwipeLocked,
                 }}
@@ -446,31 +461,33 @@ export function ImageCarousel({ children }: { children: ReactNode[] }) {
         </Carousel>
         <ImageControls index={current} count={count} go={goInline} />
       </div>
-      {zoomed !== null && (
-        <ImageLightbox
-          onClose={closeLightbox}
-          onKeyDown={(event) => arrowKey(event, zoomed, goExpanded)}
-          swipeLocked={swipeLocked}
-          setSwipeLocked={setSwipeLocked}
-        >
-          <div
-            className={`chat-image-carousel__expanded ${stylex.props(styles.expandedStage, swipeLocked ? styles.expandedStageLocked : styles.expandedStageSwipeable).className}`}
-            ref={setExpandedTarget}
-            data-swipe-locked={swipeLocked ? 'true' : 'false'}
-            style={swipeOffsetX ? { transform: `translate3d(${swipeOffsetX}px, 0, 0)` } : undefined}
-            onPointerDown={handleStagePointerDown}
-            onPointerMove={handleStagePointerMove}
-            onPointerUp={handleStagePointerUp}
-            onPointerCancel={handleStagePointerCancel}
-            onLostPointerCapture={handleStageLostPointerCapture}
-            onTouchStart={handleStageTouchStart}
-            onTouchMove={handleStageTouchMove}
-            onTouchEnd={handleStageTouchEnd}
-            onTouchCancel={handleStageTouchCancel}
-          />
-          <ImageControls index={zoomed} count={count} go={goExpanded} expanded />
-        </ImageLightbox>
-      )}
+      <AnimatePresence initial={false}>
+        {zoomed !== null && (
+          <ImageLightbox
+            onClose={closeLightbox}
+            onKeyDown={(event) => arrowKey(event, zoomed, goExpanded)}
+            swipeLocked={swipeLocked}
+            setSwipeLocked={setSwipeLocked}
+          >
+            <div
+              className={`chat-image-carousel__expanded ${stylex.props(styles.expandedStage, swipeLocked ? styles.expandedStageLocked : styles.expandedStageSwipeable).className}`}
+              ref={setExpandedTarget}
+              data-swipe-locked={swipeLocked ? 'true' : 'false'}
+              style={swipeOffsetX ? { transform: `translate3d(${swipeOffsetX}px, 0, 0)` } : undefined}
+              onPointerDown={handleStagePointerDown}
+              onPointerMove={handleStagePointerMove}
+              onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerCancel}
+              onLostPointerCapture={handleStageLostPointerCapture}
+              onTouchStart={handleStageTouchStart}
+              onTouchMove={handleStageTouchMove}
+              onTouchEnd={handleStageTouchEnd}
+              onTouchCancel={handleStageTouchCancel}
+            />
+            <ImageControls index={zoomed} count={count} go={goExpanded} expanded />
+          </ImageLightbox>
+        )}
+      </AnimatePresence>
     </div>
   )
 }

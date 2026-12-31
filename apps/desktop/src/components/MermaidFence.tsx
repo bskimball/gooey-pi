@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react'
 import { styles as markdownStyles } from 'apex-ui/styles/markdown.stylex'
 import { StreamingWidgetSkeleton } from 'apex-ui/RichWidgets'
 import { parseSanitizedMermaidSvg } from '@/lib/mermaid-svg'
+import { AnimatePresence } from 'motion/react'
 import { SurfaceSwap, useInstantMotion } from './ContentMotion'
 import { ArrowsOutSimple, Check, Code, Copy, Eye, Minus, Plus } from './icons'
 import { mermaidFenceMachine, type MermaidZoom } from './mermaidFenceMachine'
@@ -255,38 +256,40 @@ function MermaidFenceCard({ source, xstyle, sourceXstyle }: Props) {
         )}
       </figure>
 
-      {lightboxOpen && svg ? (
-        <ImageLightbox onClose={() => send({ type: 'CLOSE_LIGHTBOX' })}>
-          <div className={`mermaid-lightbox ${stylex.props(styles.lightboxSurface).className ?? ''}`}>
-            <div {...stylex.props(styles.lightboxToolbar)}>
-              <span {...stylex.props(styles.label)}>Mermaid Diagram</span>
-              <div {...stylex.props(styles.actions)}>
-                <IconButton label="Zoom out" size="small" onClick={() => send({ type: 'ZOOM_OUT' })}>
-                  <Minus size={14} />
-                </IconButton>
-                <span {...stylex.props(styles.zoomReadout)} aria-live="polite">
-                  {zoomLabel}
-                </span>
-                <IconButton label="Zoom in" size="small" onClick={() => send({ type: 'ZOOM_IN' })}>
-                  <Plus size={14} />
-                </IconButton>
-                <ApexButton compact variant={zoom === 1 ? 'primary' : 'quiet'} onClick={() => send({ type: 'ZOOM_ACTUAL' })}>
-                  100%
-                </ApexButton>
-                <ApexButton compact variant={zoom === 'fit' ? 'primary' : 'quiet'} onClick={() => send({ type: 'ZOOM_FIT' })}>
-                  Fit
-                </ApexButton>
-                <ApexButton compact variant="quiet" icon={copied ? <Check size={13} /> : <Copy size={13} />} onClick={() => send({ type: 'COPY' })}>
-                  {copied ? 'Copied' : 'Copy'}
-                </ApexButton>
+      <AnimatePresence initial={false}>
+        {lightboxOpen && svg ? (
+          <ImageLightbox onClose={() => send({ type: 'CLOSE_LIGHTBOX' })}>
+            <div className={`mermaid-lightbox ${stylex.props(styles.lightboxSurface).className ?? ''}`}>
+              <div {...stylex.props(styles.lightboxToolbar)}>
+                <span {...stylex.props(styles.label)}>Mermaid Diagram</span>
+                <div {...stylex.props(styles.actions)}>
+                  <IconButton label="Zoom out" size="small" onClick={() => send({ type: 'ZOOM_OUT' })}>
+                    <Minus size={14} />
+                  </IconButton>
+                  <span {...stylex.props(styles.zoomReadout)} aria-live="polite">
+                    {zoomLabel}
+                  </span>
+                  <IconButton label="Zoom in" size="small" onClick={() => send({ type: 'ZOOM_IN' })}>
+                    <Plus size={14} />
+                  </IconButton>
+                  <ApexButton compact variant={zoom === 1 ? 'primary' : 'quiet'} onClick={() => send({ type: 'ZOOM_ACTUAL' })}>
+                    100%
+                  </ApexButton>
+                  <ApexButton compact variant={zoom === 'fit' ? 'primary' : 'quiet'} onClick={() => send({ type: 'ZOOM_FIT' })}>
+                    Fit
+                  </ApexButton>
+                  <ApexButton compact variant="quiet" icon={copied ? <Check size={13} /> : <Copy size={13} />} onClick={() => send({ type: 'COPY' })}>
+                    {copied ? 'Copied' : 'Copy'}
+                  </ApexButton>
+                </div>
+              </div>
+              <div {...stylex.props(styles.lightboxCanvas)}>
+                <SanitizedSvgHost svg={svg} mode="lightbox" zoom={zoom} />
               </div>
             </div>
-            <div {...stylex.props(styles.lightboxCanvas)}>
-              <SanitizedSvgHost svg={svg} mode="lightbox" zoom={zoom} />
-            </div>
-          </div>
-        </ImageLightbox>
-      ) : null}
+          </ImageLightbox>
+        ) : null}
+      </AnimatePresence>
     </>
   )
 }

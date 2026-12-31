@@ -41,17 +41,17 @@ const MAX_ERROR_CHARS = 256 * 1024
 const EMPTY_TURN_FALLBACK = 'Completed without a text response.'
 const ACP_NOTICE_PREFIX = 'acp-notice:'
 const ACP_REPLY_PREFIX = 'acp-reply:'
-const LOCAL_STEER_PICKUP = Symbol('gooeypi-steer-pickup')
-const LOCAL_STEER_ACCEPTED = Symbol('gooeypi-steer-accepted')
+const LOCAL_STEER_PICKUP = Symbol('apex-steer-pickup')
+const LOCAL_STEER_ACCEPTED = Symbol('apex-steer-accepted')
 
 /** Renderer-only event: fixes an admitted steer in history at response time. */
 export function createSteerAcceptedEvent(prompt: QueuedPrompt): Record<string, unknown> {
-  return { type: 'gooeypi_steer_accepted', prompt, [LOCAL_STEER_ACCEPTED]: true }
+  return { type: 'apex_steer_accepted', prompt, [LOCAL_STEER_ACCEPTED]: true }
 }
 
 /** Renderer-only event: the symbol prevents an agent frame from spoofing a local pickup. */
 export function createSteerPickupEvent(prompts: QueuedPrompt[]): Record<string, unknown> {
-  return { type: 'gooeypi_steer_pickup', prompts, [LOCAL_STEER_PICKUP]: true }
+  return { type: 'apex_steer_pickup', prompts, [LOCAL_STEER_PICKUP]: true }
 }
 
 function userContent(parts: unknown[]) {
@@ -348,7 +348,7 @@ export function replayApexEvents(
       continue
     }
     if (!type) continue
-    if (type === 'gooeypi_steer_accepted' && (raw as Record<PropertyKey, unknown>)[LOCAL_STEER_ACCEPTED] === true) {
+    if (type === 'apex_steer_accepted' && (raw as Record<PropertyKey, unknown>)[LOCAL_STEER_ACCEPTED] === true) {
       const accepted = steerMessage(raw.prompt, 'accepted')
       if (!accepted || next.some((message) => message.id === accepted.id)) continue
       // Freeze the output already visible when the RPC response confirms
@@ -359,7 +359,7 @@ export function replayApexEvents(
       next.push(accepted)
       continue
     }
-    if (type === 'gooeypi_steer_pickup' && (raw as Record<PropertyKey, unknown>)[LOCAL_STEER_PICKUP] === true) {
+    if (type === 'apex_steer_pickup' && (raw as Record<PropertyKey, unknown>)[LOCAL_STEER_PICKUP] === true) {
       const prompts = Array.isArray(raw.prompts) ? raw.prompts : []
       const pickedUp = prompts.flatMap((value) => {
         const message = steerMessage(value, 'read')

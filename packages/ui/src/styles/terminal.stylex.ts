@@ -44,6 +44,7 @@ export const styles = stylex.create({
     "flexBasis": "auto"
   },
   "terminalToolbar": {
+    containerType: "inline-size",
     "height": "37px",
     "flexGrow": 0,
     "flexShrink": 0,
@@ -69,6 +70,8 @@ export const styles = stylex.create({
     "backgroundClip": "border-box"
   },
   "terminalTabs": {
+    position: "relative",
+    overflowY: "hidden",
     "height": "100%",
     "display": "flex",
     "alignItems": "center",
@@ -82,6 +85,8 @@ export const styles = stylex.create({
     }
   },
   "terminalActions": {
+    marginLeft: "auto",
+    flexShrink: 0,
     "height": "100%",
     "display": "flex",
     "alignItems": "center",
@@ -89,6 +94,7 @@ export const styles = stylex.create({
     "columnGap": "2px"
   },
   "terminalTab": {
+    maxWidth: "min(210px, 100%)",
     "position": "relative",
     "height": "29px",
     "display": "flex",
@@ -129,6 +135,7 @@ export const styles = stylex.create({
     "pointerEvents": "none"
   },
   "terminalTabClose": {
+    flexShrink: 0,
     "position": "relative",
     "zIndex": 1,
     "width": "20px",
@@ -178,11 +185,11 @@ export const styles = stylex.create({
       ":hover": 1,
       [stylex.when.ancestor(":hover", terminalTabMarker)]: {
         "default": 0.7,
-        ":hover": 0.7
+        ":hover": 1
       },
       [stylex.when.ancestor(":focus-within", terminalTabMarker)]: {
         "default": 0.7,
-        ":hover": 0.7
+        ":hover": 1
       }
     },
     "::before": {
@@ -195,6 +202,7 @@ export const styles = stylex.create({
     }
   },
   "terminalLiveDot": {
+    "flexShrink": 0,
     "width": "5px",
     "height": "5px",
     "borderTopLeftRadius": "50%",
@@ -221,6 +229,7 @@ export const styles = stylex.create({
     "backgroundClip": "border-box"
   },
   "terminalCwd": {
+    display: { default: null, "@container (max-width: 440px)": "none", "@media (max-width: 720px)": "none" },
     "maxWidth": "150px",
     "overflowX": "hidden",
     "overflowY": "hidden",
@@ -257,7 +266,9 @@ export const contextStyles = stylex.create({
   hidden: {
     display: 'none'
   },
+  tabLabel: { minWidth: 0, whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' },
   tabButton: {
+    minWidth: 0,
     position: 'relative',
     zIndex: 1,
     height: 29,
@@ -280,7 +291,7 @@ export const contextStyles = stylex.create({
   closeActive: {
     opacity: {
       default: .7,
-      ':hover': .7
+      ':hover': 1
     }
   },
   xterm: {

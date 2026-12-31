@@ -870,6 +870,7 @@ export const styles = stylex.create({
   "activityPeekPhaseIdle": { "color": "var(--text-tertiary)" },
   "activityPeekMetrics": { "display": "inline-flex", "alignItems": "center", "rowGap": "10px", "columnGap": "10px" },
   "activityPeekActions": {
+    position: 'relative',
     "flexGrow": 0,
     "flexShrink": 0,
     "flexBasis": "auto",

@@ -1,3 +1,4 @@
+import { normalizeSavedRouting } from 'apex-core/legacy-desktop'
 import { isNativeSessionId } from 'apex-core/native-engines'
 import { endsMention } from '@/lib/capability-mentions'
 import { isCurrentProject, sessionProjectName, type SessionProjects } from '@/lib/session-projects'
@@ -10,8 +11,8 @@ export interface SessionMention {
   session: SessionRecord
 }
 
-export const SESSION_ROUTING_BEGIN = '===== BEGIN GOOEYPI SESSION REFERENCES ====='
-export const SESSION_ROUTING_END = '===== END GOOEYPI SESSION REFERENCES ====='
+export const SESSION_ROUTING_BEGIN = '===== BEGIN APEX SESSION REFERENCES ====='
+export const SESSION_ROUTING_END = '===== END APEX SESSION REFERENCES ====='
 
 export interface SessionRoutingSplit {
   text: string
@@ -82,13 +83,14 @@ export function appendSessionRouting(
   return [
     visiblePrompt, '', SESSION_ROUTING_BEGIN,
     'Use the exact session IDs below. Titles and project names are display labels only.',
-    'Use gooeypi_session_read to inspect a session. Use gooeypi_session_send only when the user explicitly asks to message or coordinate with that session. Use gooeypi_session_wait if a reply is needed.',
+    'Use apex_session_read to inspect a session. Use apex_session_send only when the user explicitly asks to message or coordinate with that session. Use apex_session_wait if a reply is needed.',
     ...references, SESSION_ROUTING_END,
   ].join('\n')
 }
 
 /** Removes model-only session routing before a sent prompt is rendered to the user. */
 export function splitSessionRouting(value: string): SessionRoutingSplit {
+  value = normalizeSavedRouting(value)
   const begin = value.lastIndexOf(SESSION_ROUTING_BEGIN)
   if (begin < 0) return { text: value }
   const end = value.indexOf(SESSION_ROUTING_END, begin + SESSION_ROUTING_BEGIN.length)

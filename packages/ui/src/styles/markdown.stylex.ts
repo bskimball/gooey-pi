@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 
-const cursorBlink = stylex.keyframes({ '50%': { opacity: 0 } })
+const cursorPulse = stylex.keyframes({ '0%': { opacity: 0.95 }, '50%': { opacity: 0.22 }, '100%': { opacity: 0.95 } })
 
 export const styles = stylex.create({
   block: { marginTop: 0, marginRight: 0, marginBottom: 20, marginLeft: 0 },
@@ -55,7 +55,11 @@ export const styles = stylex.create({
   cursor: {
     '::after': {
       display: 'inline-block', width: '.45em', height: '.95em', marginLeft: 2, marginRight: 'calc(-.45em - 2px)', borderRadius: 1, verticalAlign: '-.12em', pointerEvents: 'none', backgroundColor: 'var(--apex)', content: "''",
-      animationName: cursorBlink, animationDuration: '1.06s', animationTimingFunction: 'steps(1)', animationIterationCount: 'infinite',
+    },
+  },
+  cursorMotion: {
+    '::after': {
+      animationName: cursorPulse, animationDuration: '1.2s', animationTimingFunction: 'ease-in-out', animationIterationCount: 'infinite',
     },
   },
 })

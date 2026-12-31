@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { AnimatePresence } from 'motion/react'
 import { CaretRight } from '../icons'
 
 export const TIMELINE_PAGE_SIZE = 50
@@ -50,6 +51,6 @@ export function TimelinePage({ recent, start, count, children }: { recent: boole
       hidden={!open}
       onFocusCapture={() => setExpanded(true)}
       onClickCapture={() => setExpanded(true)}
-    >{open ? children : null}</div>
+    >{open ? <AnimatePresence initial={false}>{children}</AnimatePresence> : null}</div>
   </div>
 }

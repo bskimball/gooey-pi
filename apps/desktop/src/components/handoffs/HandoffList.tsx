@@ -1,7 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
+import { AnimatePresence } from 'motion/react'
+import { Collapse, PickerCaret, Reveal, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { useEffect, useId, useMemo, useState } from 'react'
-import { ArrowRight, ArrowUUpLeft, CalendarDots, CaretDown, CaretRight, CheckCircle, Clock, MagnifyingGlass, ShieldCheck, Sparkle, WarningCircle } from '@/components/icons'
+import { ArrowRight, ArrowUUpLeft, CalendarDots, CaretDown, CheckCircle, Clock, MagnifyingGlass, ShieldCheck, Sparkle, WarningCircle } from '@/components/icons'
 import { ApexButton, EmptyState, Segmented } from '@/components/ui'
 import type { HandoffEndpoint, HandoffRecord } from '@/types/api'
 import {
@@ -78,6 +80,7 @@ function EndpointButton({ endpoint, onOpen, showProject = true }: { endpoint: Ha
 function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFollowUp, sessionId, prefiltered }: Omit<HandoffListProps, 'compact'>) {
   const dockBodyId = useId()
 
+  const instant = useInstantMotion()
   const relevant = useMemo(() => {
     const filtered = records.filter((record) => {
       if (record.status === 'closed') return false
@@ -113,7 +116,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFo
       <button
         type="button"
         aria-expanded={!collapsed}
-        aria-controls={dockBodyId}
+        aria-controls={collapsed ? undefined : dockBodyId}
         onClick={() => {
           setUserToggled(true)
           setCollapsed((prev) => !prev)
@@ -121,93 +124,100 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFo
         {...stylex.props(dock.compactHeader)}
       >
         <span {...stylex.props(dock.compactHeaderLeft)}>
-          {collapsed ? <CaretRight size={12} /> : <CaretDown size={12} />}
+          <PickerCaret disclosure open={!collapsed} instant={instant}><CaretDown size={12} /></PickerCaret>
           <span {...stylex.props(dock.compactTitle)}>{relevant.length === 1 ? '1 active handoff' : `${relevant.length} active handoffs`}</span>
           {summaryParts.length > 0 ? <span {...stylex.props(dock.compactSummary)}>· {summaryParts.join(' · ')}</span> : null}
         </span>
         <span {...stylex.props(dock.compactSummary)}>{collapsed ? 'Show' : 'Hide'}</span>
       </button>
 
-      {!collapsed ? (
-        <div id={dockBodyId} {...stylex.props(dock.compactBody)}>
-          {relevant.map((record, index) => {
-            const meta = HANDOFF_STATUS_META[record.status]
-            const tones = toneStyles(meta.tone)
-            const isIncoming = Boolean(sessionId && record.target.sessionId === sessionId)
-            const counterpart = isIncoming ? record.source : record.target
-            const canReturn = record.status === 'ready' && !record.returnedAt
-            return (
-              <article key={record.id} {...stylex.props(dock.compactRow, index > 0 && dock.compactRowDivided)}>
-                <div {...stylex.props(dock.compactRowTop)}>
-                  <div {...stylex.props(dock.compactRowLead)}>
-                    {isIncoming || record.source.sessionId === sessionId ? <span {...stylex.props(dock.compactDirection)}>{isIncoming ? 'In' : 'Out'}</span> : null}
-                    <EndpointButton endpoint={counterpart} onOpen={onOpen} showProject={false} />
-                    <span {...stylex.props(styles.pill, tones.pill)}>
-                      <span aria-hidden="true" {...stylex.props(styles.dot, tones.dot)} />
-                      {record.status === 'ready' && record.returnedAt ? 'Returned' : meta.shortLabel}
-                    </span>
-                    {record.due ? <span {...stylex.props(dock.compactSummary)}>Due {record.due}</span> : null}
-                  </div>
+      <Reveal instant={instant}>
+        {!collapsed ? (
+          <div id={dockBodyId} {...stylex.props(dock.compactBody)}>
+            <AnimatePresence initial={false}>
+              {relevant.map((record, index) => {
+                const meta = HANDOFF_STATUS_META[record.status]
+                const tones = toneStyles(meta.tone)
+                const isIncoming = Boolean(sessionId && record.target.sessionId === sessionId)
+                const counterpart = isIncoming ? record.source : record.target
+                const canReturn = record.status === 'ready' && !record.returnedAt
+                return (
+                  <Collapse key={record.id} instant={instant}>
+                    <article {...stylex.props(dock.compactRow, index > 0 && dock.compactRowDivided)}>
+                      <div {...stylex.props(dock.compactRowTop)}>
+                        <div {...stylex.props(dock.compactRowLead)}>
+                          {isIncoming || record.source.sessionId === sessionId ? <span {...stylex.props(dock.compactDirection)}>{isIncoming ? 'In' : 'Out'}</span> : null}
+                          <EndpointButton endpoint={counterpart} onOpen={onOpen} showProject={false} />
+                          <span {...stylex.props(styles.pill, tones.pill)}>
+                            <span aria-hidden="true" {...stylex.props(styles.dot, tones.dot)} />
+                            {record.status === 'ready' && record.returnedAt ? 'Returned' : meta.shortLabel}
+                          </span>
+                          {record.due ? <span {...stylex.props(dock.compactSummary)}>Due {record.due}</span> : null}
+                        </div>
 
-                  <div {...stylex.props(dock.compactRowActions)}>
-                    <FollowUpButton record={record} sessionId={sessionId} onFollowUp={onFollowUp} />
-                    {record.status === 'proposed' ? (
-                      <>
-                        <ApexButton compact variant="primary" onClick={() => onReview(record)}>
-                          Review
-                        </ApexButton>
-                        <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
-                          Dismiss
-                        </ApexButton>
-                      </>
-                    ) : null}
-                    {canReturn ? (
-                      <ApexButton compact variant="primary" onClick={() => onReturn(record)}>
-                        Return reply
-                      </ApexButton>
-                    ) : null}
-                    {record.status === 'needs_user' ? (
-                      <ApexButton compact onClick={() => onOpen(record.target)}>
-                        Open
-                      </ApexButton>
-                    ) : null}
-                    {record.status === 'failed' ? (
-                      <>
-                        <ApexButton compact onClick={() => onOpen(record.reply ? record.source : record.target)}>
-                          Check session
-                        </ApexButton>
-                        <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
-                          Dismiss
-                        </ApexButton>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
+                        <div {...stylex.props(dock.compactRowActions)}>
+                          <FollowUpButton record={record} sessionId={sessionId} onFollowUp={onFollowUp} />
+                          {record.status === 'proposed' ? (
+                            <>
+                              <ApexButton compact variant="primary" onClick={() => onReview(record)}>
+                                Review
+                              </ApexButton>
+                              <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
+                                Dismiss
+                              </ApexButton>
+                            </>
+                          ) : null}
+                          {canReturn ? (
+                            <ApexButton compact variant="primary" onClick={() => onReturn(record)}>
+                              Return reply
+                            </ApexButton>
+                          ) : null}
+                          {record.status === 'needs_user' ? (
+                            <ApexButton compact onClick={() => onOpen(record.target)}>
+                              Open
+                            </ApexButton>
+                          ) : null}
+                          {record.status === 'failed' ? (
+                            <>
+                              <ApexButton compact onClick={() => onOpen(record.reply ? record.source : record.target)}>
+                                Check session
+                              </ApexButton>
+                              <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
+                                Dismiss
+                              </ApexButton>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
 
-                <p {...stylex.props(dock.compactAssignment)} title={record.assignment}>
-                  {record.assignment}
-                </p>
+                      <p {...stylex.props(dock.compactAssignment)} title={record.assignment}>
+                        {record.assignment}
+                      </p>
 
-                {record.status === 'ready' && record.reply ? (
-                  <p {...stylex.props(dock.compactReplySnippet)} title={record.reply}>
-                    Reply: {record.reply}
-                  </p>
-                ) : null}
-                {record.status === 'failed' && record.error ? (
-                  <p {...stylex.props(dock.compactReplySnippet)} title={record.error}>
-                    Error: {record.error}
-                  </p>
-                ) : null}
-              </article>
-            )
-          })}
-        </div>
-      ) : null}
+                      {record.status === 'ready' && record.reply ? (
+                        <p {...stylex.props(dock.compactReplySnippet)} title={record.reply}>
+                          Reply: {record.reply}
+                        </p>
+                      ) : null}
+                      {record.status === 'failed' && record.error ? (
+                        <p {...stylex.props(dock.compactReplySnippet)} title={record.error}>
+                          Error: {record.error}
+                        </p>
+                      ) : null}
+                    </article>
+                  </Collapse>
+                )
+              })}
+            </AnimatePresence>
+          </div>
+        ) : null}
+      </Reveal>
     </section>
   )
 }
 
 export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFollowUp, sessionId, prefiltered, compact = false }: HandoffListProps) {
+  const instant = useInstantMotion()
   const [filter, setFilter] = useState<HandoffListFilter>('all')
   const [query, setQuery] = useState('')
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -303,219 +313,231 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFo
         </div>
       </div>
 
-      {visible.length === 0 ? (
-        <div {...stylex.props(styles.filteredEmpty)} role="status">
-          <span>No handoffs match the current filter{query.trim() ? ` "${query.trim()}"` : ''}.</span>
-          <ApexButton
-            compact
-            variant="quiet"
-            onClick={() => {
-              setFilter('all')
-              setQuery('')
-            }}
-          >
-            Show all
-          </ApexButton>
-        </div>
-      ) : (
-        <ul {...stylex.props(styles.listItems)}>
-          {visible.map((record) => {
-            const meta = HANDOFF_STATUS_META[record.status]
-            const tones = toneStyles(meta.tone)
-            const expanded = expandedIds.has(record.id)
-            const detailsId = `handoff-details-${record.id}`
-            const isIncoming = Boolean(sessionId && record.target.sessionId === sessionId)
-            const isOutgoing = Boolean(sessionId && record.source.sessionId === sessionId)
-            const canReturn = record.status === 'ready' && !record.returnedAt
+      <SurfaceSwap contentKey={visible.length ? 'list' : 'empty'} instant={instant}>
+        {visible.length === 0 ? (
+          <div {...stylex.props(styles.filteredEmpty)} role="status">
+            <span>No handoffs match the current filter{query.trim() ? ` "${query.trim()}"` : ''}.</span>
+            <ApexButton
+              compact
+              variant="quiet"
+              onClick={() => {
+                setFilter('all')
+                setQuery('')
+              }}
+            >
+              Show all
+            </ApexButton>
+          </div>
+        ) : (
+          <ul {...stylex.props(styles.listItems)}>
+            <AnimatePresence initial={false}>
+              {visible.map((record) => {
+                const meta = HANDOFF_STATUS_META[record.status]
+                const tones = toneStyles(meta.tone)
+                const expanded = expandedIds.has(record.id)
+                const detailsId = `handoff-details-${record.id}`
+                const isIncoming = Boolean(sessionId && record.target.sessionId === sessionId)
+                const isOutgoing = Boolean(sessionId && record.source.sessionId === sessionId)
+                const canReturn = record.status === 'ready' && !record.returnedAt
 
-            const cardBorderStyle =
-              record.status === 'closed'
-                ? styles.cardClosed
-                : record.status === 'needs_user'
-                  ? styles.cardWarning
-                  : record.status === 'ready' && !record.returnedAt
-                    ? styles.cardSuccess
-                    : record.status === 'failed'
-                      ? styles.cardDanger
-                      : record.status === 'proposed'
-                        ? styles.cardAttention
-                        : null
+                const cardBorderStyle =
+                  record.status === 'closed'
+                    ? styles.cardClosed
+                    : record.status === 'needs_user'
+                      ? styles.cardWarning
+                      : record.status === 'ready' && !record.returnedAt
+                        ? styles.cardSuccess
+                        : record.status === 'failed'
+                          ? styles.cardDanger
+                          : record.status === 'proposed'
+                            ? styles.cardAttention
+                            : null
 
-            return (
-              <li key={record.id}>
-                <article {...stylex.props(styles.card, cardBorderStyle)}>
-                  <div {...stylex.props(styles.cardTop)}>
-                    <div {...stylex.props(styles.routeLine)}>
-                      <EndpointButton endpoint={record.source} onOpen={onOpen} />
-                      <ArrowRight size={12} aria-hidden="true" />
-                      <EndpointButton endpoint={record.target} onOpen={onOpen} />
-                      {isIncoming ? (
-                        <span {...stylex.props(styles.pill, styles.pillNeutral)}>Incoming</span>
-                      ) : isOutgoing ? (
-                        <span {...stylex.props(styles.pill, styles.pillNeutral)}>Outgoing</span>
-                      ) : null}
-                      {record.parentId ? (
-                        <span {...stylex.props(styles.pill, styles.pillAccent)}>
-                          <Sparkle size={11} />
-                          Routed item
-                        </span>
-                      ) : null}
-                    </div>
+                return (
+                  <li key={record.id}>
+                    <Collapse instant={instant}>
+                      <article {...stylex.props(styles.card, cardBorderStyle)}>
+                        <div {...stylex.props(styles.cardTop)}>
+                          <div {...stylex.props(styles.routeLine)}>
+                            <EndpointButton endpoint={record.source} onOpen={onOpen} />
+                            <ArrowRight size={12} aria-hidden="true" />
+                            <EndpointButton endpoint={record.target} onOpen={onOpen} />
+                            {isIncoming ? (
+                              <span {...stylex.props(styles.pill, styles.pillNeutral)}>Incoming</span>
+                            ) : isOutgoing ? (
+                              <span {...stylex.props(styles.pill, styles.pillNeutral)}>Outgoing</span>
+                            ) : null}
+                            {record.parentId ? (
+                              <span {...stylex.props(styles.pill, styles.pillAccent)}>
+                                <Sparkle size={11} />
+                                Routed item
+                              </span>
+                            ) : null}
+                          </div>
 
-                    <span {...stylex.props(styles.pill, tones.pill)} title={meta.description}>
-                      <span aria-hidden="true" {...stylex.props(styles.dot, tones.dot)} />
-                      {record.status === 'ready' && record.returnedAt ? 'Reply returned' : meta.label}
-                    </span>
-                  </div>
+                          <span {...stylex.props(styles.pill, tones.pill)} title={meta.description}>
+                            <span aria-hidden="true" {...stylex.props(styles.dot, tones.dot)} />
+                            {record.status === 'ready' && record.returnedAt ? 'Reply returned' : meta.label}
+                          </span>
+                        </div>
 
-                  <p {...stylex.props(styles.assignmentText)}>{record.assignment}</p>
+                        <p {...stylex.props(styles.assignmentText)}>{record.assignment}</p>
 
-                  <div {...stylex.props(styles.metaRow)}>
-                    {record.due ? (
-                      <span {...stylex.props(styles.metaItem)}>
-                        <CalendarDots size={12} />
-                        Due {record.due}
-                      </span>
-                    ) : null}
-                    {record.deliverable ? <span {...stylex.props(styles.metaItem)}>Deliverable: {record.deliverable}</span> : null}
-                    <span {...stylex.props(styles.metaItem)}>{intentLabel(record.intent)}</span>
-                    <span {...stylex.props(styles.metaItem)}>
-                      <Clock size={12} />
-                      Updated {formatHandoffTimestamp(record.updatedAt)}
-                    </span>
-                    {record.returnedAt ? (
-                      <span {...stylex.props(styles.metaItem)}>
-                        <CheckCircle size={12} />
-                        Returned {formatHandoffTimestamp(record.returnedAt)}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {record.status === 'ready' && record.reply ? (
-                    <div {...stylex.props(styles.replyBox)}>
-                      <span {...stylex.props(styles.replyLabel)}>Ready reply</span>
-                      <p {...stylex.props(styles.replyText)}>{record.reply}</p>
-                    </div>
-                  ) : null}
-
-                  {record.status === 'failed' && record.error ? (
-                    <p role="alert" {...stylex.props(styles.errorBox)}>
-                      <WarningCircle size={13} /> {record.error}
-                    </p>
-                  ) : null}
-
-                  <div {...stylex.props(styles.cardFooter)}>
-                    <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => toggleExpanded(record.id)} {...stylex.props(styles.optionalToggle)}>
-                      {expanded ? <CaretDown size={12} /> : <CaretRight size={12} />}
-                      <span>{expanded ? 'Hide details' : 'Details'}</span>
-                    </button>
-
-                    <div {...stylex.props(styles.cardActions)}>
-                      <FollowUpButton record={record} sessionId={sessionId} onFollowUp={onFollowUp} />
-                      {record.status === 'proposed' ? (
-                        <>
-                          <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
-                            Dismiss
-                          </ApexButton>
-                          <ApexButton compact variant="primary" onClick={() => onReview(record)}>
-                            Review & send
-                          </ApexButton>
-                        </>
-                      ) : null}
-
-                      {record.status === 'needs_user' ? (
-                        <ApexButton compact variant="primary" onClick={() => onOpen(record.target)}>
-                          Open destination
-                        </ApexButton>
-                      ) : null}
-
-                      {record.status === 'ready' ? (
-                        <>
-                          <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
-                            Close
-                          </ApexButton>
-                          {canReturn ? (
-                            <ApexButton compact variant="primary" icon={<ArrowUUpLeft size={13} />} onClick={() => onReturn(record)}>
-                              Return to {endpointLabel(record.source)}
-                            </ApexButton>
+                        <div {...stylex.props(styles.metaRow)}>
+                          {record.due ? (
+                            <span {...stylex.props(styles.metaItem)}>
+                              <CalendarDots size={12} />
+                              Due {record.due}
+                            </span>
                           ) : null}
-                        </>
-                      ) : null}
+                          {record.deliverable ? <span {...stylex.props(styles.metaItem)}>Deliverable: {record.deliverable}</span> : null}
+                          <span {...stylex.props(styles.metaItem)}>{intentLabel(record.intent)}</span>
+                          <span {...stylex.props(styles.metaItem)}>
+                            <Clock size={12} />
+                            Updated {formatHandoffTimestamp(record.updatedAt)}
+                          </span>
+                          {record.returnedAt ? (
+                            <span {...stylex.props(styles.metaItem)}>
+                              <CheckCircle size={12} />
+                              Returned {formatHandoffTimestamp(record.returnedAt)}
+                            </span>
+                          ) : null}
+                        </div>
 
-                      {record.status === 'failed' ? (
-                        <>
-                          <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
-                            Dismiss
-                          </ApexButton>
-                          <ApexButton compact onClick={() => onOpen(record.reply ? record.source : record.target)}>
-                            Check session
-                          </ApexButton>
-                        </>
-                      ) : null}
+                        <Reveal instant={instant}>
+                          {record.status === 'ready' && record.reply ? (
+                            <div {...stylex.props(styles.replyBox)}>
+                              <span {...stylex.props(styles.replyLabel)}>Ready reply</span>
+                              <p {...stylex.props(styles.replyText)}>{record.reply}</p>
+                            </div>
+                          ) : null}
+                        </Reveal>
 
-                      {record.status === 'queued' || record.status === 'delivered' || record.status === 'working' ? (
-                        <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
-                          Close
-                        </ApexButton>
-                      ) : null}
-                    </div>
-                  </div>
+                        <Reveal instant={instant}>
+                          {record.status === 'failed' && record.error ? (
+                            <p role="alert" {...stylex.props(styles.errorBox)}>
+                              <WarningCircle size={13} /> {record.error}
+                            </p>
+                          ) : null}
+                        </Reveal>
 
-                  {expanded ? (
-                    <div id={detailsId} {...stylex.props(styles.detailsPanel)}>
-                      <dl {...stylex.props(styles.detailsGrid)}>
-                        <dt {...stylex.props(styles.detailsTerm)}>Status</dt>
-                        <dd {...stylex.props(styles.detailsValue)}>{meta.description}</dd>
+                        <div {...stylex.props(styles.cardFooter)}>
+                          <button type="button" aria-expanded={expanded} aria-controls={expanded ? detailsId : undefined} onClick={() => toggleExpanded(record.id)} {...stylex.props(styles.optionalToggle)}>
+                            <PickerCaret disclosure open={expanded} instant={instant}><CaretDown size={12} /></PickerCaret>
+                            <span>{expanded ? 'Hide details' : 'Details'}</span>
+                          </button>
 
-                        {record.context ? (
-                          <>
-                            <dt {...stylex.props(styles.detailsTerm)}>Context</dt>
-                            <dd {...stylex.props(styles.detailsValue)}>{record.context}</dd>
-                          </>
-                        ) : null}
+                          <div {...stylex.props(styles.cardActions)}>
+                            <FollowUpButton record={record} sessionId={sessionId} onFollowUp={onFollowUp} />
+                            {record.status === 'proposed' ? (
+                              <>
+                                <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
+                                  Dismiss
+                                </ApexButton>
+                                <ApexButton compact variant="primary" onClick={() => onReview(record)}>
+                                  Review & send
+                                </ApexButton>
+                              </>
+                            ) : null}
 
-                        {record.deliverable ? (
-                          <>
-                            <dt {...stylex.props(styles.detailsTerm)}>Deliverable</dt>
-                            <dd {...stylex.props(styles.detailsValue)}>{record.deliverable}</dd>
-                          </>
-                        ) : null}
+                            {record.status === 'needs_user' ? (
+                              <ApexButton compact variant="primary" onClick={() => onOpen(record.target)}>
+                                Open destination
+                              </ApexButton>
+                            ) : null}
 
-                        {record.sourceLabel ? (
-                          <>
-                            <dt {...stylex.props(styles.detailsTerm)}>Source label</dt>
-                            <dd {...stylex.props(styles.detailsValue)}>{record.sourceLabel}</dd>
-                          </>
-                        ) : null}
+                            {record.status === 'ready' ? (
+                              <>
+                                <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
+                                  Close
+                                </ApexButton>
+                                {canReturn ? (
+                                  <ApexButton compact variant="primary" icon={<ArrowUUpLeft size={13} />} onClick={() => onReturn(record)}>
+                                    Return to {endpointLabel(record.source)}
+                                  </ApexButton>
+                                ) : null}
+                              </>
+                            ) : null}
 
-                        <dt {...stylex.props(styles.detailsTerm)}>Delivery</dt>
-                        <dd {...stylex.props(styles.detailsValue)}>{intentLabel(record.intent)}</dd>
+                            {record.status === 'failed' ? (
+                              <>
+                                <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
+                                  Dismiss
+                                </ApexButton>
+                                <ApexButton compact onClick={() => onOpen(record.reply ? record.source : record.target)}>
+                                  Check session
+                                </ApexButton>
+                              </>
+                            ) : null}
 
-                        <dt {...stylex.props(styles.detailsTerm)}>Created</dt>
-                        <dd {...stylex.props(styles.detailsValue)}>{new Date(record.createdAt).toLocaleString()}</dd>
+                            {record.status === 'queued' || record.status === 'delivered' || record.status === 'working' ? (
+                              <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
+                                Close
+                              </ApexButton>
+                            ) : null}
+                          </div>
+                        </div>
 
-                        {record.parentId ? (
-                          <>
-                            <dt {...stylex.props(styles.detailsTerm)}>Parent</dt>
-                            <dd {...stylex.props(styles.detailsValue)}>{record.parentId}</dd>
-                          </>
-                        ) : null}
+                        <Reveal instant={instant}>
+                          {expanded ? (
+                            <div id={detailsId} {...stylex.props(styles.detailsPanel)}>
+                              <dl {...stylex.props(styles.detailsGrid)}>
+                                <dt {...stylex.props(styles.detailsTerm)}>Status</dt>
+                                <dd {...stylex.props(styles.detailsValue)}>{meta.description}</dd>
 
-                        {record.reply && record.status !== 'ready' ? (
-                          <>
-                            <dt {...stylex.props(styles.detailsTerm)}>Reply</dt>
-                            <dd {...stylex.props(styles.detailsValue)}>{record.reply}</dd>
-                          </>
-                        ) : null}
-                      </dl>
-                    </div>
-                  ) : null}
-                </article>
-              </li>
-            )
-          })}
-        </ul>
-      )}
+                                {record.context ? (
+                                  <>
+                                    <dt {...stylex.props(styles.detailsTerm)}>Context</dt>
+                                    <dd {...stylex.props(styles.detailsValue)}>{record.context}</dd>
+                                  </>
+                                ) : null}
+
+                                {record.deliverable ? (
+                                  <>
+                                    <dt {...stylex.props(styles.detailsTerm)}>Deliverable</dt>
+                                    <dd {...stylex.props(styles.detailsValue)}>{record.deliverable}</dd>
+                                  </>
+                                ) : null}
+
+                                {record.sourceLabel ? (
+                                  <>
+                                    <dt {...stylex.props(styles.detailsTerm)}>Source label</dt>
+                                    <dd {...stylex.props(styles.detailsValue)}>{record.sourceLabel}</dd>
+                                  </>
+                                ) : null}
+
+                                <dt {...stylex.props(styles.detailsTerm)}>Delivery</dt>
+                                <dd {...stylex.props(styles.detailsValue)}>{intentLabel(record.intent)}</dd>
+
+                                <dt {...stylex.props(styles.detailsTerm)}>Created</dt>
+                                <dd {...stylex.props(styles.detailsValue)}>{new Date(record.createdAt).toLocaleString()}</dd>
+
+                                {record.parentId ? (
+                                  <>
+                                    <dt {...stylex.props(styles.detailsTerm)}>Parent</dt>
+                                    <dd {...stylex.props(styles.detailsValue)}>{record.parentId}</dd>
+                                  </>
+                                ) : null}
+
+                                {record.reply && record.status !== 'ready' ? (
+                                  <>
+                                    <dt {...stylex.props(styles.detailsTerm)}>Reply</dt>
+                                    <dd {...stylex.props(styles.detailsValue)}>{record.reply}</dd>
+                                  </>
+                                ) : null}
+                              </dl>
+                            </div>
+                          ) : null}
+                        </Reveal>
+                      </article>
+                    </Collapse>
+                  </li>
+                )
+              })}
+            </AnimatePresence>
+          </ul>
+        )}
+      </SurfaceSwap>
     </section>
   )
 }

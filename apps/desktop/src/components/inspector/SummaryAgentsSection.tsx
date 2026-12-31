@@ -20,12 +20,13 @@ const TOKEN_STEP = 19 // 24px token with fixed 5px overlap
 const STACK_HORIZONTAL_PADDING = 8
 const EASE_OUT: Transition['ease'] = [0.23, 1, 0.32, 1]
 const EASE_IN: Transition['ease'] = [0.2, 0, 0, 1]
-const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
+const DISCLOSURE_TRANSITION = { duration: 0.21, ease: EASE_OUT } as const
 const runningPulse = stylex.keyframes({
   '50%': { boxShadow: '0 0 5px 2px color-mix(in srgb, var(--apex) 45%, transparent)' },
 })
 const styles = stylex.create({
   failed: { color: 'var(--danger)', fontSize: 'var(--fs-meta)', marginBlock: 6 },
+  finishedTransition: { overflow: 'clip', overflowClipMargin: 4 },
   instantTransition: { transitionProperty: 'none' },
   heading: { justifyContent: 'flex-start', columnGap: 10 },
   name: { minWidth: 0, flexShrink: 1, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
@@ -96,7 +97,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
   const [stackWidth, setStackWidth] = useState(0)
   const finishedHeight = useMotionValue<number | 'auto'>('auto')
   const instantRef = useRef(instantToggle)
-  instantRef.current = instantToggle
+  instantRef.current = instantToggle || skipMotion
   const tweenRef = useRef<AnimationPlaybackControls | undefined>(undefined)
   const targetHeightRef = useRef<number | null>(null)
   const measureRef = useRef<(() => void) | undefined>(undefined)
@@ -113,7 +114,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
     const measure = () => {
       const next = node.offsetHeight
       const current = finishedHeight.get()
-      if (tweenRef.current && targetHeightRef.current === next) return
+      if (!instantRef.current && tweenRef.current && targetHeightRef.current === next) return
       tweenRef.current?.stop()
       tweenRef.current = undefined
       targetHeightRef.current = next
@@ -124,7 +125,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
         return setTransitioning(false)
       }
       tweenRef.current = animate(finishedHeight, next, {
-        ...DISCLOSURE_SPRING,
+        ...DISCLOSURE_TRANSITION,
         onComplete: () => {
           tweenRef.current = undefined
           setTransitioning(false)
@@ -146,7 +147,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
   }, [hasFinished, finishedHeight])
   useLayoutEffect(() => {
     measureRef.current?.()
-  }, [finishedCollapsed, instantToggle])
+  }, [finishedCollapsed, instantToggle, skipMotion])
   useLayoutEffect(() => {
     const node = finishedListRef.current
     if (!finishedCollapsed || !node || typeof ResizeObserver === 'undefined') return
@@ -178,7 +179,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
 
   const enter = (index: number): Transition => (skipMotion ? { duration: 0 } : { duration: 0.18, ease: EASE_OUT, delay: Math.min(index, 8) * 0.025 })
   const instant = instantToggle || skipMotion
-  const disclosure: Transition = instant ? { duration: 0 } : DISCLOSURE_SPRING
+  const disclosure: Transition = instant ? { duration: 0 } : DISCLOSURE_TRANSITION
   const exit = skipMotion ? undefined : { opacity: 0, transition: { duration: 0.1, ease: EASE_IN } }
   const row = (specialist: PiSpecialistSummary, index: number) => (
     <motion.button
@@ -289,7 +290,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
       </AnimatePresence>
       {finished.length ? (
         <motion.div
-          className={stylex.props((live.length > 0 || failed.length > 0) && inspectorStyles.summaryAgentsFinishedAfterLive).className}
+          className={stylex.props((live.length > 0 || failed.length > 0) && inspectorStyles.summaryAgentsFinishedAfterLive, transitioning && styles.finishedTransition).className}
           style={{ height: finishedHeight }}
         >
         <div ref={finishedGridRef} className={`summary-agents__finished ${stylex.props(inspectorStyles.summaryAgentsFinished).className ?? ''}`}>
@@ -300,7 +301,7 @@ export function SummaryAgentsSection({ specialists, onOpenSpecialist, sessionKey
             aria-controls={finishedListId}
             onClick={(event) => {
               // Keyboard activation (detail 0) toggles instantly; pointer disclosure animates.
-              const snap = event.detail === 0 || prefersInstantMotion()
+              const snap = skipMotion || event.detail === 0 || prefersInstantMotion()
               const apply = () => {
                 setInstantToggle(snap)
                 setTransitioning(!snap)

@@ -1,4 +1,5 @@
 import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
+import { TransientMenu } from '../TransientMenu'
 import * as stylex from '@stylexjs/stylex'
 import { inspectorTabMarker, styles } from 'apex-ui/styles/inspector.stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
@@ -178,7 +179,7 @@ const TabStripContent = memo(function TabStripContent({ openTabs, detachedTabs =
   const list = useRef<HTMLDivElement>(null)
   const group = useRef<HTMLDivElement>(null)
   const [capacity, setCapacity] = useState(inspectorTabs.length)
-  const [contextTab, setContextTab] = useState<InspectorTab | null>(null)
+  const [contextTab, setContextTab] = useState<{ id: InspectorTab; openedAt: number } | null>(null)
   useLayoutEffect(() => {
     const node = group.current
     if (!node) return
@@ -220,7 +221,7 @@ const TabStripContent = memo(function TabStripContent({ openTabs, detachedTabs =
   }, [activeTab, openTabs])
 
   useEffect(() => {
-    if (contextTab && !openTabs.includes(contextTab)) setContextTab(null)
+    if (contextTab && !openTabs.includes(contextTab.id)) setContextTab(null)
   }, [contextTab, openTabs])
 
   const visible = openTabs.slice(0, capacity)
@@ -270,7 +271,7 @@ const TabStripContent = memo(function TabStripContent({ openTabs, detachedTabs =
         onClose={close ? () => close(false) : undefined}
         onContextMenu={menuItems.length > 0 ? (event) => {
           event.preventDefault()
-          setContextTab(id)
+          setContextTab({ id: id, openedAt: event.timeStamp })
         } : undefined}
       >
         <button
@@ -309,18 +310,19 @@ const TabStripContent = memo(function TabStripContent({ openTabs, detachedTabs =
         </button>
         {close ? <IconButton label={`Close ${tab.label} tab`} size="small" xstyle={[styles.inspectorTabClose, compact ? tabStripStyles.tabCloseCompact : tabStripStyles.tabClose, selected && styles.inspectorTabCloseActive]} onClick={(event) => close(event.detail === 0 && lastInput.current === 'keyboard')}><X size={12} /></IconButton> : null}
         {selected ? <motion.span layoutId={indicatorId} layoutDependency={tabLayout} {...stylex.props(styles.inspectorTabIndicator)} transition={instantIndicator ? { duration: 0 } : tabTransition} /> : null}
-        {contextTab === id && menuItems.length > 0 ? (
-          <DropdownMenu
-            presentation="popover"
-            placement="below"
-            alignment="start"
-            menuWidth={172}
-            isMenuOpen
-            onOpenChange={(open) => { if (!open) setContextTab(null) }}
-            renderTrigger={(trigger) => <span ref={trigger.ref} aria-hidden="true" {...stylex.props(tabStripStyles.contextAnchor)} />}
-            items={menuItems}
-          />
-        ) : null}
+        <AnimatePresence initial={false}>
+          {contextTab?.id === id && menuItems.length > 0 ? (
+            <TransientMenu key={contextTab.openedAt}
+              presentation="popover"
+              placement="below"
+              alignment="start"
+              menuWidth={172}
+              onOpenChange={(open) => { if (!open) setContextTab(null) }}
+              renderTrigger={(trigger) => <span ref={trigger.ref} aria-hidden="true" {...stylex.props(tabStripStyles.contextAnchor)} />}
+              items={menuItems}
+            />
+          ) : null}
+        </AnimatePresence>
       </TabSlot>
     )
   })

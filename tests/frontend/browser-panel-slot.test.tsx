@@ -93,6 +93,7 @@ async function renderPanel(
 		visible?: boolean;
 		sliding?: boolean;
 		shellViewport?: HTMLElement | null;
+		slideViewport?: HTMLElement | null;
 	} = {},
 ) {
 	await act(async () => {
@@ -107,7 +108,7 @@ async function renderPanel(
 				onAgentSlotRect={onAgentSlotRect}
 				visible={slide.visible}
 				sliding={slide.sliding}
-				slideViewport={slide.sliding === undefined ? undefined : viewport}
+				slideViewport={slide.slideViewport === undefined ? (slide.sliding === undefined ? undefined : viewport) : slide.slideViewport}
 				shellViewport={slide.shellViewport}
 			/>,
 		);
@@ -181,6 +182,67 @@ describe("BrowserPanel agent slot measurement", () => {
 		});
 
 		expect(onAgentSlotRect).toHaveBeenCalledTimes(1);
+	});
+
+	it("clips the guest to the right dock shell even without a separate sliding viewport", async () => {
+		shellRect = { left: 92, top: 8, width: 28, height: 320 };
+		await renderPanel(false, { visible: false, sliding: true, slideViewport: null, shellViewport: shell });
+		expect(onAgentSlotRect).toHaveBeenLastCalledWith(expect.objectContaining({ clip: shellRect }));
+		shellRect = { ...shellRect, left: 119, width: 1 };
+		await nextFrame();
+		expect(onAgentSlotRect).toHaveBeenLastCalledWith(expect.objectContaining({ clip: shellRect }));
+	});
+
+	it("supports wrapping keyboard navigation and keeps closing separate from activating a tab", async () => {
+		const select = vi.fn();
+		const preview = vi.fn();
+		const close = vi.fn();
+		const other = { ...agentTab, tabId: "other", title: "Other" };
+		await act(async () => {
+			root.render(<BrowserPanel home="about:blank" annotations={annotations} onOpenExternal={vi.fn()}
+				agentTabs={[agentTab, other]} onShowPreview={preview} onSelectAgentTab={select} onCloseAgentTab={close} />);
+		});
+		const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+		expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1]);
+		expect(container.querySelector('[role="tab"] button')).toBeNull();
+		tabs[0].focus();
+		function key(key: string) {
+			act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })) });
+		}
+		key("ArrowLeft");
+		expect(document.activeElement).toBe(tabs[2]);
+		expect(select).toHaveBeenLastCalledWith("other");
+		key("ArrowRight");
+		expect(document.activeElement).toBe(tabs[0]);
+		expect(preview).toHaveBeenCalledOnce();
+		key("End");
+		expect(document.activeElement).toBe(tabs[2]);
+		key("Home");
+		expect(document.activeElement).toBe(tabs[0]);
+		select.mockClear();
+		act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close agent tab Other"]')!.click());
+		expect(close).toHaveBeenCalledExactlyOnceWith("other");
+		expect(select).not.toHaveBeenCalled();
+	});
+
+	it("keeps keyboard focus in Browser after closing an agent tab, including the last one", async () => {
+		const other = { ...agentTab, tabId: "other", title: "Other" };
+		const render = (tabs: AgentBrowserTabRecord[]) => act(async () => {
+			root.render(<BrowserPanel home="about:blank" annotations={annotations} onOpenExternal={vi.fn()}
+				agentTabs={tabs} activeAgentTabId={tabs[0]?.tabId} previewSelected={!tabs.length} onCloseAgentTab={vi.fn()} />);
+		});
+		function close(name: string) {
+			const button = container.querySelector<HTMLButtonElement>('[aria-label="Close agent tab ' + name + '"]')!;
+			button.focus();
+			act(() => button.click());
+		}
+		await render([other, agentTab]);
+		close("Other");
+		await render([agentTab]);
+		expect(document.activeElement?.textContent).toBe("Example");
+		close("Example");
+		await render([]);
+		expect(document.activeElement).toBe(container.querySelector('input[aria-label="Browser address"]'));
 	});
 
 	it("keeps polling as the geometry fallback when ResizeObserver is unavailable", async () => {

@@ -1,3 +1,4 @@
+import { normalizeSavedRouting } from 'apex-core/legacy-desktop'
 import type { SessionRecord, SkillRecord } from '@/types/api'
 import { isCurrentProject, sessionProjectName, type SessionProjects } from '@/lib/session-projects'
 
@@ -20,8 +21,8 @@ export interface MentionQuery {
 
 export const capabilityTrigger = (skill: SkillRecord): MentionTrigger => (skill.kind === 'skill' ? '$' : '@')
 
-export const CAPABILITY_ROUTING_BEGIN = '===== BEGIN GOOEYPI CAPABILITY ROUTING ====='
-export const CAPABILITY_ROUTING_END = '===== END GOOEYPI CAPABILITY ROUTING ====='
+export const CAPABILITY_ROUTING_BEGIN = '===== BEGIN APEX CAPABILITY ROUTING ====='
+export const CAPABILITY_ROUTING_END = '===== END APEX CAPABILITY ROUTING ====='
 
 const boundaryBefore = (value: string | undefined): boolean => value === undefined || /[\s([{"'`]/.test(value)
 const boundaryAfter = (value: string | undefined): boolean => value === undefined || /[\s.,!?;:()[\]{}"'`]/.test(value)
@@ -215,6 +216,7 @@ export function appendCapabilityRouting(
 }
 
 export function splitCapabilityRouting(text: string): { text: string; block: string | null } {
+  text = normalizeSavedRouting(text)
   const begin = text.indexOf(CAPABILITY_ROUTING_BEGIN)
   if (begin === -1) return { text, block: null }
   const end = text.indexOf(CAPABILITY_ROUTING_END, begin)

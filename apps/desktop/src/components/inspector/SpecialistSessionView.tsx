@@ -5,14 +5,14 @@ import { styles as agentsStyles } from 'apex-ui/styles/agents.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
-import { AnimatePresence, motion } from 'motion/react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { observedPath } from '@/lib/specialist-evidence'
 import type { PiSpecialistSession } from '@/lib/specialist-records'
 import { isLiveSpecialist, specialistStatusLabel } from '@/lib/specialist-status'
 import { subscribeSpecialistWorkerFile } from '@/lib/specialist-worker-watch'
 import type { ApexModelDescriptor, MessagePart, TranscriptMessage } from '@/types/api'
-import { useInstantMotion } from '../ContentMotion'
+import { FloatingPanel, Reveal, useContentArrival, useInstantMotion } from '../ContentMotion'
 import { ArrowCounterClockwise, ArrowSquareOut, CaretRight, WarningCircle } from '../icons'
 import { MarkdownScopeContext, MarkdownText } from '../MarkdownText'
 import { NativeEngineLogo, nativeEngineForSpecialist } from '../NativeEngineAvatar'
@@ -33,12 +33,22 @@ const viewStyles = stylex.create({
     display: 'flex',
     flexDirection: 'column',
   },
+  transcriptArea: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minHeight: 0 },
+  jump: { position: 'absolute', bottom: 10, left: '50%', translate: '-50% 0', zIndex: 4, width: 'max-content' },
   headerRow: {
     display: 'flex',
     alignItems: 'flex-start',
     columnGap: 6,
   },
+  handle: {
+    maxWidth: 110, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+    display: { default: 'inline-block', '@container (max-width: 370px)': 'none' },
+  },
+  turns: { display: { default: 'inline', '@container (max-width: 286px)': 'none' } },
+  detailHandle: { overflowWrap: 'anywhere', display: { default: 'none', '@container (max-width: 370px)': 'inline' } },
+  detailTurns: { display: { default: 'none', '@container (max-width: 286px)': 'inline' } },
   detailsFlex: {
+    containerType: 'inline-size', flexBasis: 0,
     flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
@@ -56,7 +66,7 @@ const viewStyles = stylex.create({
     fontSize: 'var(--fs-micro)',
   },
   brokenOutNotice: {
-    display: 'flex',
+    display: 'flex', flexWrap: 'wrap', rowGap: 4,
     alignItems: 'center',
     justifyContent: 'space-between',
     columnGap: 8,
@@ -153,6 +163,7 @@ export interface SpecialistSessionViewProps {
   sessionKey?: string
   cwd?: string
   presentation?: 'hub' | 'tab'
+  instantSwitch?: boolean
   isBrokenOut?: boolean
   onBreakOut?(id: string): void
   onFocusBrokenOut?(id: string): void
@@ -167,11 +178,15 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
   sessionKey,
   cwd,
   presentation = 'hub',
+  instantSwitch = false,
   isBrokenOut = false,
   onBreakOut,
   onFocusBrokenOut,
   onRedockToHub,
 }: SpecialistSessionViewProps) {
+  const present = useIsPresent()
+  const instant = useInstantMotion()
+  const arrival = useContentArrival(active.id, instant || instantSwitch)
   const [diskTranscript, setDiskTranscript] = useState<{
     sessionKey: string | undefined
     specId: string
@@ -192,6 +207,7 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
   const [composerSending, setComposerSending] = useState(false)
 
   useEffect(() => {
+    if (!present) return
     if (!candidateSessionPath || typeof window === 'undefined' || !window.apex?.sessions?.read) {
       reloadTranscriptRef.current = null
       setDiskTranscript(null)
@@ -270,7 +286,7 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
       if (reloadTranscriptRef.current === load) reloadTranscriptRef.current = null
       window.clearInterval(timer)
     }
-  }, [active.id, active.status, candidateSessionPath, composerSending, sessionKey])
+  }, [active.id, active.status, candidateSessionPath, composerSending, sessionKey, present])
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const resultRef = useRef<HTMLElement>(null)
@@ -305,7 +321,7 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
     return null
   }, [finalReport, renderedMessages])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = previousTargetRef.current
     const switched = previous?.key !== scrollTargetKey
     const finished = previous !== null && isLiveSpecialist(previous.status) && !isLiveSpecialist(active.status)
@@ -336,6 +352,19 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
     return () => cancelAnimationFrame(frame)
   }, [scrollTargetKey, renderedMessages, active.activity, active.status, finalReport, candidateSessionPath, matchedDiskTranscript, diskTranscript?.status])
 
+  // Opening run details and resizing a split both change the live transcript viewport.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    if (!present || !scroller || !isLiveSpecialist(active.status) || typeof ResizeObserver === 'undefined') return
+    const resize = new ResizeObserver(() => {
+      if (!pinnedToBottomRef.current) return
+      scroller.scrollTop = scroller.scrollHeight
+      positionedScrollTopRef.current = scroller.scrollTop
+    })
+    resize.observe(scroller)
+    return () => resize.disconnect()
+  }, [active.status, present])
+
   const failure = active.status === 'error'
     ? active.killReason ?? active.activity ?? [...rawTranscript].reverse().find((message) => message.errorMessage)?.errorMessage
     : active.killReason
@@ -356,6 +385,7 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
   return (
     <MarkdownScopeContext.Provider value="specialist">
       <div
+        ref={arrival}
         data-specialist-session-view={active.id}
         data-specialist-presentation={presentation}
         {...stylex.props(viewStyles.root)}
@@ -366,14 +396,16 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
               <summary title="Show run details">
                 <CaretRight size={12} aria-hidden="true" className={`specialist-header__caret ${stylex.props(agentsStyles.specialistHeaderCaret).className ?? ''}`} />
                 {activeEngine ? <NativeEngineLogo engine={activeEngine} size={13} /> : null}
-                <strong className={`specialist-header__agent ${stylex.props(agentsStyles.specialistHeaderAgent).className ?? ''}`}>{active.agent}</strong>
-                {active.taskId ? <span className={`specialist-header__handle mono ${stylex.props(agentsStyles.specialistHeaderHandle, activityStyles.mono).className ?? ''}`}>{active.taskId}</span> : null}
-                {turnsBadge ? <span className={`specialist-header__turns ${stylex.props(agentsStyles.specialistHeaderTurns).className ?? ''}`}>{turnsBadge}</span> : null}
+                <strong title={active.agent} className={`specialist-header__agent ${stylex.props(agentsStyles.specialistHeaderAgent).className ?? ''}`}>{active.agent}</strong>
+                {active.taskId ? <span title={active.taskId} className={`specialist-header__handle mono ${stylex.props(agentsStyles.specialistHeaderHandle, activityStyles.mono, viewStyles.handle).className ?? ''}`}>{active.taskId}</span> : null}
+                {turnsBadge ? <span className={`specialist-header__turns ${stylex.props(agentsStyles.specialistHeaderTurns, viewStyles.turns).className ?? ''}`}>{turnsBadge}</span> : null}
                 <span className={`run-state is-${active.status} ${stylex.props(agentsStyles.runState, specialistTone(active.status)).className ?? ''}`}>{activeStatus}</span>
               </summary>
               <div className={`specialist-header__body ${stylex.props(agentsStyles.specialistHeaderBody).className ?? ''}`}>
-                {detailBadges.length > 0 ? (
+                {detailBadges.length > 0 || active.taskId || turnsBadge ? (
                   <div className={`specialist-header__meta ${stylex.props(agentsStyles.specialistHeaderMeta).className ?? ''}`}>
+                    {active.taskId && <span {...stylex.props(activityStyles.mono, viewStyles.detailHandle)}>{active.taskId}</span>}
+                    {turnsBadge && <span {...stylex.props(viewStyles.detailTurns)}>{turnsBadge}</span>}
                     {detailBadges.map((badge) => <span key={badge} className={[badge === active.id ? 'mono' : undefined, stylex.props((badge === active.id) && activityStyles.mono).className].filter(Boolean).join(' ')}>{badge}</span>)}
                   </div>
                 ) : null}
@@ -413,112 +445,125 @@ export const SpecialistSessionView = memo(function SpecialistSessionView({
             ) : null}
           </div>
 
-          {presentation === 'hub' && isBrokenOut && (onFocusBrokenOut || onRedockToHub) ? (
-            <div {...stylex.props(viewStyles.brokenOutNotice)} data-specialist-broken-out-notice={active.id}>
-              <span>Open in its own dock tab</span>
-              <span {...stylex.props(viewStyles.brokenOutNoticeActions)}>
-                {onFocusBrokenOut ? (
-                  <ApexButton
-                    variant="quiet"
-                    compact
-                    label={`Focus ${active.agent} tab`}
-                    xstyle={viewStyles.actionButton}
-                    onClick={() => onFocusBrokenOut(active.id)}
-                  >
-                    Focus tab
-                  </ApexButton>
-                ) : null}
-                {onRedockToHub ? (
-                  <ApexButton
-                    variant="quiet"
-                    compact
-                    label={`Return ${active.agent} to Agents`}
-                    xstyle={viewStyles.actionButton}
-                    onClick={() => onRedockToHub(active.id)}
-                  >
-                    Return
-                  </ApexButton>
-                ) : null}
-              </span>
-            </div>
-          ) : null}
-
-          <SpecialistRecoveryBar key={String(active.nativeConfirmed)} specialist={active} parentSessionFile={sessionKey} models={models} onRetry={onSelect} transcript={matchedDiskTranscript} />
-          <SpecialistFiles key={active.id} messages={rawTranscript} cwd={active.cwd ? observedPath(active.cwd, cwd) : cwd} />
-          {failure ? <div className={`specialist-header__error ${stylex.props(agentsStyles.specialistHeaderError).className ?? ''}`}><WarningCircle size={12} /><span>{failure}</span></div> : null}
-          {isLiveSpecialist(active.status) && active.activity && !matchedDiskTranscript ? <div className={`specialist-header__activity ${stylex.props(agentsStyles.specialistHeaderActivity).className ?? ''}`} title="Activity from the parent's last recorded update"><span>Last observed</span><code>{active.activity}</code></div> : null}
-        </header>
-        <div
-          ref={scrollRef}
-          className={`inspector-scroll scroll-area specialists-panel__body ${stylex.props(baseStyles.scrollArea, inspectorStyles.inspectorScroll, agentsStyles.specialistsPanelBody).className ?? ''}`}
-          onScroll={() => {
-            const scroller = scrollRef.current
-            if (scroller) {
-              const positioned = positionedScrollTopRef.current
-              positionedScrollTopRef.current = null
-              if (positioned !== null && Math.abs(scroller.scrollTop - positioned) < 1) return
-              pinnedToBottomRef.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40
-              awaitingReportRef.current = false
-              setFollowing(pinnedToBottomRef.current)
-            }
-          }}
-        >
-          <div className={`specialist-transcript ${stylex.props(agentsStyles.specialistTranscript).className ?? ''}`} aria-label={`${active.agent} session transcript`}>
-            {renderedMessages.map((message) => {
-              if (message.role === 'user') {
-                const text = message.parts
-                  .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
-                  .map((part) => part.text)
-                  .join('\n')
-                if (!text) return null
-                return <WorkOrderTurn key={`${active.id}:${message.id}`} text={text} />
-              }
-              if (message.parts.every((part) => part.type === 'text' && !part.text.trim()) && !message.streaming && !message.errorMessage) return null
-              const isAssistant = message.role === 'assistant'
-              if (isAssistant) assistantTurnCount += 1
-              const reportIndex = report?.messageId === message.id ? report.partIndex : -1
-              const reportPart = message.parts[reportIndex]
-              const streaming = Boolean(message.streaming && isLiveSpecialist(active.status))
-              return (
-                <article key={message.id} className={`specialist-turn specialist-turn--assistant ${stylex.props(agentsStyles.specialistTurn, agentsStyles.specialistTurnAssistant).className ?? ''}`}>
-                  {isAssistant && assistantTurnCount > 1 ? <div className={`specialist-turn__divider ${stylex.props(agentsStyles.specialistTurnDivider).className ?? ''}`}><span>Turn {assistantTurnCount}</span></div> : null}
-                  {message.errorMessage ? <Banner status="error" role="alert" title={message.errorMessage} className="specialist-header__error" xstyle={agentsStyles.specialistHeaderError} /> : null}
-                  <MarkdownScopeContext.Provider value="specialist-assistant">
-                    <div className="specialist-turn__content">
-                      {renderNarrativeWithActivity(reportIndex < 0 ? message.parts : message.parts.slice(0, reportIndex), message.id, true, true, streaming, 'current-step')}
-                      {reportPart?.type === 'text' ? <section className={`specialist-result ${stylex.props(agentsStyles.specialistResult).className ?? ''}`} ref={resultRef}><h3>Result</h3><MarkdownText variant="report" text={reportPart.text} />{renderNarrativeWithActivity(message.parts.slice(reportIndex + 1), `${message.id}-after`, true, true, streaming, 'current-step')}</section> : null}
-                    </div>
-                  </MarkdownScopeContext.Provider>
-                  {streaming && !message.parts.length ? (
-                    <div className={`specialist-turn__working ${stylex.props(agentsStyles.specialistTurnWorking).className ?? ''}`}>
-                      Awaiting a recorded update…
-                    </div>
+          <Reveal instant={instant}>
+            {presentation === 'hub' && isBrokenOut && (onFocusBrokenOut || onRedockToHub) ? (
+              <div {...stylex.props(viewStyles.brokenOutNotice)} data-specialist-broken-out-notice={active.id}>
+                <span>Open in its own dock tab</span>
+                <span {...stylex.props(viewStyles.brokenOutNoticeActions)}>
+                  {onFocusBrokenOut ? (
+                    <ApexButton
+                      variant="quiet"
+                      compact
+                      label={`Focus ${active.agent} tab`}
+                      xstyle={viewStyles.actionButton}
+                      onClick={() => onFocusBrokenOut(active.id)}
+                    >
+                      Focus tab
+                    </ApexButton>
                   ) : null}
-                </article>
-              )
-            })}
-            {finalReport && !report ? <section className={`specialist-result ${stylex.props(agentsStyles.specialistResult).className ?? ''}`} ref={resultRef}><h3>Result</h3><MarkdownText variant="report" text={finalReport} /></section> : null}
-          </div>
-        </div>
-        {isLiveSpecialist(active.status) && !following ? (
-          <ApexButton
-            xstyle={[agentsStyles.specialistJump]}
-            compact
-            className="specialist-jump"
-            onClick={() => {
-              pinnedToBottomRef.current = true
-              setFollowing(true)
-              if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+                  {onRedockToHub ? (
+                    <ApexButton
+                      variant="quiet"
+                      compact
+                      label={`Return ${active.agent} to Agents`}
+                      xstyle={viewStyles.actionButton}
+                      onClick={() => onRedockToHub(active.id)}
+                    >
+                      Return
+                    </ApexButton>
+                  ) : null}
+                </span>
+              </div>
+            ) : null}
+          </Reveal>
+
+          <SpecialistRecoveryBar key={JSON.stringify([sessionKey, active.id, active.taskId, active.nativeConfirmed])} specialist={active} parentSessionFile={sessionKey} models={models} onRetry={onSelect} transcript={matchedDiskTranscript} />
+          <SpecialistFiles key={active.id} messages={rawTranscript} cwd={active.cwd ? observedPath(active.cwd, cwd) : cwd} />
+          <Reveal instant={instant}>
+            {failure ? <div className={`specialist-header__error ${stylex.props(agentsStyles.specialistHeaderError).className ?? ''}`}><WarningCircle size={12} /><span>{failure}</span></div> : null}
+          </Reveal>
+          <Reveal instant={instant}>
+            {isLiveSpecialist(active.status) && active.activity && !matchedDiskTranscript ? <div className={`specialist-header__activity ${stylex.props(agentsStyles.specialistHeaderActivity).className ?? ''}`} title="Activity from the parent's last recorded update"><span>Last observed</span><code>{active.activity}</code></div> : null}
+          </Reveal>
+        </header>
+        <div {...stylex.props(viewStyles.transcriptArea)}>
+          <div
+            ref={scrollRef}
+            className={`inspector-scroll scroll-area specialists-panel__body ${stylex.props(baseStyles.scrollArea, inspectorStyles.inspectorScroll, agentsStyles.specialistsPanelBody).className ?? ''}`}
+            onScroll={() => {
+              const scroller = scrollRef.current
+              if (scroller) {
+                const positioned = positionedScrollTopRef.current
+                positionedScrollTopRef.current = null
+                if (positioned !== null && Math.abs(scroller.scrollTop - positioned) < 1) return
+                pinnedToBottomRef.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40
+                awaitingReportRef.current = false
+                setFollowing(pinnedToBottomRef.current)
+              }
             }}
           >
-            Jump to latest
-          </ApexButton>
-        ) : null}
+            <div className={`specialist-transcript ${stylex.props(agentsStyles.specialistTranscript).className ?? ''}`} aria-label={`${active.agent} session transcript`}>
+              {renderedMessages.map((message) => {
+                if (message.role === 'user') {
+                  const text = message.parts
+                    .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
+                    .map((part) => part.text)
+                    .join('\n')
+                  if (!text) return null
+                  return <WorkOrderTurn key={`${active.id}:${message.id}`} text={text} />
+                }
+                if (message.parts.every((part) => part.type === 'text' && !part.text.trim()) && !message.streaming && !message.errorMessage) return null
+                const isAssistant = message.role === 'assistant'
+                if (isAssistant) assistantTurnCount += 1
+                const reportIndex = report?.messageId === message.id ? report.partIndex : -1
+                const reportPart = message.parts[reportIndex]
+                const streaming = Boolean(message.streaming && isLiveSpecialist(active.status))
+                return (
+                  <article key={message.id} className={`specialist-turn specialist-turn--assistant ${stylex.props(agentsStyles.specialistTurn, agentsStyles.specialistTurnAssistant).className ?? ''}`}>
+                    {isAssistant && assistantTurnCount > 1 ? <div className={`specialist-turn__divider ${stylex.props(agentsStyles.specialistTurnDivider).className ?? ''}`}><span>Turn {assistantTurnCount}</span></div> : null}
+                    {message.errorMessage ? <Banner status="error" role="alert" title={message.errorMessage} className="specialist-header__error" xstyle={agentsStyles.specialistHeaderError} /> : null}
+                    <MarkdownScopeContext.Provider value="specialist-assistant">
+                      <div className="specialist-turn__content">
+                        {renderNarrativeWithActivity(reportIndex < 0 ? message.parts : message.parts.slice(0, reportIndex), message.id, true, true, streaming, 'current-step')}
+                        {reportPart?.type === 'text' ? <section className={`specialist-result ${stylex.props(agentsStyles.specialistResult).className ?? ''}`} ref={resultRef}><h3>Result</h3><MarkdownText variant="report" text={reportPart.text} />{renderNarrativeWithActivity(message.parts.slice(reportIndex + 1), `${message.id}-after`, true, true, streaming, 'current-step')}</section> : null}
+                      </div>
+                    </MarkdownScopeContext.Provider>
+                    {streaming && !message.parts.length ? (
+                      <div className={`specialist-turn__working ${stylex.props(agentsStyles.specialistTurnWorking).className ?? ''}`}>
+                        Awaiting a recorded update…
+                      </div>
+                    ) : null}
+                  </article>
+                )
+              })}
+              {finalReport && !report ? <section className={`specialist-result ${stylex.props(agentsStyles.specialistResult).className ?? ''}`} ref={resultRef}><h3>Result</h3><MarkdownText variant="report" text={finalReport} /></section> : null}
+            </div>
+          </div>
+          <AnimatePresence initial={false}>
+            {isLiveSpecialist(active.status) && !following && (
+              <FloatingPanel key="jump" {...stylex.props(viewStyles.jump)}>
+                <ApexButton
+                  xstyle={[agentsStyles.specialistJump]}
+                  compact
+                  className="specialist-jump"
+                  onClick={() => {
+                    pinnedToBottomRef.current = true
+                    setFollowing(true)
+                    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+                  }}
+                >
+                  Jump to latest
+                </ApexButton>
+              </FloatingPanel>
+            )}
+          </AnimatePresence>
+        </div>
         {active.taskId &&
         active.sessionFile?.startsWith('native://') &&
         typeof window !== 'undefined' &&
         typeof window.apex?.specialists?.messageNativeTask === 'function' ? (
           <NativeSubAgentComposer
+            key={JSON.stringify([sessionKey, active.id, active.taskId])}
             taskId={active.taskId}
             agent={active.agent}
             live={isLiveSpecialist(active.status)}

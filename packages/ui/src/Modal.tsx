@@ -1,20 +1,26 @@
 import { styles as overlaysStyles } from './styles/overlays.stylex'
 import { Dialog } from '@astryxdesign/core/Dialog'
 import * as stylex from '@stylexjs/stylex'
-import { usePresence, useReducedMotion } from 'motion/react'
+import { usePresence } from 'motion/react'
+import { useInstantMotion } from './ContentMotion'
 import { X } from './icons'
 import { IconButton, focusableSelector, useAppShellOverlay } from './ui'
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 const modalIn = stylex.keyframes({
-  from: { opacity: 0, transform: 'translateY(4px) scale(0.985)' },
+  from: { opacity: 0, transform: 'translateY(6px) scale(0.965)' },
   to: { opacity: 1, transform: 'translateY(0) scale(1)' },
 })
 
 const modalOut = stylex.keyframes({
   from: { opacity: 1, transform: 'translateY(0) scale(1)' },
-  to: { opacity: 0, transform: 'translateY(2px) scale(0.985)' },
+  to: { opacity: 0, transform: 'translateY(3px) scale(0.975)' },
+})
+
+const backdropIn = stylex.keyframes({
+  from: { opacity: 0 },
+  to: { opacity: 1 },
 })
 
 const backdropOut = stylex.keyframes({
@@ -49,6 +55,9 @@ const styles = stylex.create({
     '::backdrop': {
       backgroundColor: 'rgba(6, 11, 18, 0.46)',
       backdropFilter: 'blur(4px)',
+      animationName: backdropIn,
+      animationDuration: '160ms',
+      animationTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
     },
   },
   anchored: {
@@ -89,6 +98,7 @@ const styles = stylex.create({
   modalDialogInstant: {
     animationName: 'none',
     animationDuration: '0ms',
+    '::backdrop': { animationName: 'none', animationDuration: '0ms' },
   },
   modalHeader: {
     flexShrink: 0,
@@ -153,10 +163,11 @@ function ensureDialogModalMethods(dialog: HTMLDialogElement | null): void {
 
 export const ModalContainerContext = createContext<HTMLElement | null>(null)
 
-export function Modal({ title, children, onClose, footer, anchor, xstyle }: {
+export function Modal({ title, children, onClose, footer, anchor, xstyle, purpose = 'info' }: {
   title: string
   children: ReactNode
   onClose(): void
+  purpose?: 'info' | 'form' | 'required'
   footer?: ReactNode
   anchor?: RefObject<HTMLElement | null>
   xstyle?: stylex.StyleXStyles
@@ -164,9 +175,7 @@ export function Modal({ title, children, onClose, footer, anchor, xstyle }: {
   const container = useContext(ModalContainerContext)
   const titleId = useId()
   const [isPresent, safeToRemove] = usePresence()
-  const instant = Boolean(useReducedMotion())
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
-    || Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT)
+  const instant = useInstantMotion()
   useAppShellOverlay(isPresent && !container)
   useEffect(() => {
     if (isPresent) return
@@ -219,7 +228,7 @@ export function Modal({ title, children, onClose, footer, anchor, xstyle }: {
       onOpenChange={(open) => {
         if (!open && isPresent) onClose()
       }}
-      purpose="info"
+      purpose={purpose}
       width={anchor ? ANCHORED_WIDTH : 500}
       padding={0}
       role="dialog"
@@ -229,7 +238,7 @@ export function Modal({ title, children, onClose, footer, anchor, xstyle }: {
     >
       <div className={`modal__header ${stylex.props(overlaysStyles.modalHeader, styles.modalHeader).className ?? ""}`} style={headerStylex.style}>
         <h2 id={titleId} className={titleStylex.className} style={titleStylex.style}>{title}</h2>
-        <IconButton label="Close" onClick={onClose}><X size={16} /></IconButton>
+        <IconButton label="Close" disabled={purpose === 'required'} onClick={onClose}><X size={16} /></IconButton>
       </div>
       <div className={`modal__body ${stylex.props(overlaysStyles.modalBody, styles.modalBody).className ?? ""}`} style={bodyStylex.style}>{children}</div>
       {footer ? <div className={`modal__footer ${stylex.props(overlaysStyles.modalFooter, styles.modalFooter).className ?? ""}`} style={footerStylex.style}>{footer}</div> : null}

@@ -493,7 +493,7 @@ export const styles = stylex.create({
     "borderBottomColor": "var(--border)",
   },
   "shortcutChoice": { "display": "flex !important", "flexDirection": "row !important", "rowGap": "4px", "columnGap": "4px", "flexGrow": 0, "flexShrink": 0, "flexBasis": "auto" },
-  "gooeypiMark": {
+  "apexMark": {
     "display": "inline-grid",
     "flexGrow": 0,
     "flexShrink": 0,

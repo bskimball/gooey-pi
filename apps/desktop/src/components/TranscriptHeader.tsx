@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { memo, type ReactNode, type RefObject } from 'react'
+import { Reveal, useInstantMotion } from './ContentMotion'
 import { TurnNavigator } from './transcript/turn-navigator'
 
 const styles = stylex.create({
@@ -17,16 +18,20 @@ const styles = stylex.create({
   currentTurn: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden' },
 })
 
-export const TranscriptHeader = memo(function TranscriptHeader({ scrollRef, active, loading, children }: {
+export const TranscriptHeader = memo(function TranscriptHeader({ scrollRef, active, loading, instant: instantProp, children }: {
   scrollRef: RefObject<HTMLDivElement | null>
   active: boolean
   loading?: boolean
+  instant?: boolean
   children?: ReactNode
 }) {
+  const instant = useInstantMotion() || Boolean(instantProp)
   return (
     <div {...stylex.props(styles.header)}>
       <div {...stylex.props(styles.inner)}>
-        <div {...stylex.props(styles.currentTurn)}>{!loading && <TurnNavigator scrollRef={scrollRef} active={active} inline />}</div>
+        <div {...stylex.props(styles.currentTurn)}>
+          <Reveal instant={instant}>{!loading && <TurnNavigator scrollRef={scrollRef} active={active} inline />}</Reveal>
+        </div>
         <div {...stylex.props(styles.actions)}>{children}</div>
       </div>
     </div>

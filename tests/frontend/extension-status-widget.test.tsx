@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import * as contentMotion from 'apex-ui/ContentMotion'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExtensionWidgetStrip } from '../../apps/desktop/src/components/ExtensionWidgetStrip'
@@ -146,6 +147,7 @@ describe('useExtensionUi generic status/widget tracking and cleanup', () => {
   })
   afterEach(() => {
     act(() => root.unmount())
+    vi.restoreAllMocks()
     container.remove()
   })
 
@@ -203,6 +205,21 @@ describe('useExtensionUi generic status/widget tracking and cleanup', () => {
     })
     expect(latest.extensionStatuses).toEqual([])
     expect(latest.extensionWidgets).toEqual([])
+  })
+
+  it('keeps the last widget inert through exit and restores it on rapid reversal', () => {
+    vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const render = (visible: boolean) => act(() => root.render(
+      <ExtensionWidgetStrip statuses={[]} widgets={visible ? [{ key: 'build', lines: ['Success'], placement: 'aboveEditor' }] : []} />,
+    ))
+    render(true)
+    const toggle = container.querySelector('button')!
+    render(false)
+    expect(toggle.isConnected).toBe(true)
+    expect(toggle.closest('[inert][aria-hidden="true"]')).not.toBeNull()
+    render(true)
+    expect(container.querySelector('button')).toBe(toggle)
+    expect(toggle.closest('[inert]')).toBeNull()
   })
 
   it('renders null when empty and renders zero-iframe collapsible strip when populated', () => {

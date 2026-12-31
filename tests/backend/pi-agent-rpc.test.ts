@@ -248,7 +248,7 @@ describe('read-only side conversations', () => {
     managers.push(manager)
     const gate = new RepositoryUseGate()
     manager.setWorkspaceUseProvider((cwd, owner, retire) => gate.beginWorkspaceUse(cwd, owner, retire))
-    manager.setRuntimeEnvironmentProvider(() => ({ APEX_EDITOR_EXTENSION_PATH: '/explicit-extension.ts', GOOEYPI_COMPUTER_USE_SKILL_PATH: '/explicit-skill' }))
+    manager.setRuntimeEnvironmentProvider(() => ({ APEX_EDITOR_EXTENSION_PATH: '/explicit-extension.ts', APEX_COMPUTER_USE_SKILL_PATH: '/explicit-skill' }))
     const storage = join(fake.cwd, 'side-metadata')
     let sides = new SideConversations(storage, sessions, manager, async (cwd) => cwd)
     manager.setReadOnlySessionProvider((path) => sides.isReadOnly(path))
@@ -309,7 +309,7 @@ describe('read-only side conversations', () => {
     await manager.stop(child.runtimeId)
     const resumedManager = new AgentRpcManager(fake.executable, async (cwd) => cwd, (path) => sessions.requireSessionPath(path))
     managers.push(resumedManager)
-    resumedManager.setRuntimeEnvironmentProvider(() => ({ APEX_EDITOR_EXTENSION_PATH: '/explicit-extension.ts', GOOEYPI_COMPUTER_USE_SKILL_PATH: '/explicit-skill' }))
+    resumedManager.setRuntimeEnvironmentProvider(() => ({ APEX_EDITOR_EXTENSION_PATH: '/explicit-extension.ts', APEX_COMPUTER_USE_SKILL_PATH: '/explicit-skill' }))
     resumedManager.subscribe((event) => events.push(event))
     sides = new SideConversations(storage, sessions, resumedManager, async (cwd) => cwd)
     resumedManager.setReadOnlySessionProvider((path) => sides.isReadOnly(path))
@@ -765,9 +765,9 @@ describe('pi RPC adapter argv', () => {
       APEX_SCHEDULE_EXTENSION_PATH: '/extensions/schedules.ts',
       APEX_BROWSER_EXTENSION_PATH: '/extensions/browser.ts',
       APEX_ASK_USER_EXTENSION_PATH: '/extensions/ask-user.ts',
-      GOOEYPI_COLLABORATION_EXTENSION_PATH: '/extensions/collaboration.ts',
-      GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: '/extensions/pi-fast-mode.ts',
-      GOOEYPI_COMPUTER_USE_SKILL_PATH: '/skills/computer-use.md',
+      APEX_COLLABORATION_EXTENSION_PATH: '/extensions/collaboration.ts',
+      APEX_PI_FAST_MODE_EXTENSION_PATH: '/extensions/pi-fast-mode.ts',
+      APEX_COMPUTER_USE_SKILL_PATH: '/skills/computer-use.md',
     } as NodeJS.ProcessEnv
     const args = PI_RPC_ADAPTER.buildStartArgs({ ...baseInput, environment })
     expect(args.slice(-12)).toEqual([
@@ -984,7 +984,7 @@ describe('pi RPC handshake', () => {
   it('releases the exact runtime environment after Pi termination', async () => {
     const fake = fakePiAgent()
     const manager = piManager(fake.executable)
-    const environment = { GOOEYPI_COLLABORATION_TOKEN: 'pi-runtime-token' }
+    const environment = { APEX_COLLABORATION_TOKEN: 'pi-runtime-token' }
     const ended = vi.fn()
     manager.setRuntimeEnvironmentProvider(() => environment)
     manager.setRuntimeEndListener(ended)
@@ -1068,8 +1068,8 @@ describe('pi RPC handshake', () => {
       APEX_SCHEDULE_EXTENSION_PATH: '/extensions/schedules.ts',
       APEX_BROWSER_EXTENSION_PATH: '/extensions/browser.ts',
       APEX_ASK_USER_EXTENSION_PATH: '/extensions/ask-user.ts',
-      GOOEYPI_COLLABORATION_EXTENSION_PATH: '/extensions/collaboration.ts',
-      GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: '/extensions/pi-fast-mode.ts',
+      APEX_COLLABORATION_EXTENSION_PATH: '/extensions/collaboration.ts',
+      APEX_PI_FAST_MODE_EXTENSION_PATH: '/extensions/pi-fast-mode.ts',
     }))
     const events: Array<Record<string, unknown>> = []
     manager.setEventSink(({ event }) => events.push(event))
@@ -1158,8 +1158,8 @@ describe('pi RPC command translation', () => {
     await manager.command(runtime.runtimeId, { type: 'set_service_tier', serviceTier: 'default' })
     expect(manager.list()[0]?.serviceTier).toBe('default')
     expect(events.filter((event) => event.type === 'fake_prompt').map((event) => event.message)).toEqual([
-      '/gooeypi-fast-mode priority',
-      '/gooeypi-fast-mode default',
+      '/apex-fast-mode priority',
+      '/apex-fast-mode default',
     ])
     expect(events.some((event) => event.type === 'fake_unknown_command')).toBe(false)
   })

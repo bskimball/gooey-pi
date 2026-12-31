@@ -61,7 +61,6 @@ export const styles = stylex.create({
     "height": { "default": null, "@media (max-width: 720px)": "var(--terminal-height, 46vh)" },
     "flexBasis": { "default": null, "@media (max-width: 720px)": "var(--terminal-height, 46vh)" },
   },
-  "terminalCwd": { "display": { "default": null, "@media (max-width: 720px)": "none" } },
   "pageContainer": {
     "paddingTop": { "default": null, "@media (max-width: 720px)": "25px" },
     "paddingRight": { "default": null, "@media (max-width: 720px)": "18px" },
@@ -80,7 +79,6 @@ export const styles = stylex.create({
   },
   "activityToolsRight": { "width": { "default": null, "@media (max-width: 720px)": "100%" } },
   "activityClearAll": { "minHeight": { "default": null, "@media (max-width: 720px)": "38px" } },
-  "projectItemActions": { "opacity": { "default": null, "@media (max-width: 720px)": 1 } },
   "pluginHeader": { "alignItems": { "default": null, "@media (max-width: 720px)": "flex-start" }, "flexDirection": { "default": null, "@media (max-width: 720px)": "column" } },
   "directoryTools": { "alignItems": { "default": null, "@media (max-width: 720px)": "stretch" }, "flexDirection": { "default": null, "@media (max-width: 720px)": "column" } },
   "voiceBridgeNotice": { "gridTemplateColumns": { "default": null, "@media (max-width: 720px)": "auto minmax(0, 1fr)" } },

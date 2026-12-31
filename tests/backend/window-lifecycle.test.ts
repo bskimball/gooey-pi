@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   app: {
+    commandLine: { hasSwitch: () => true },
     getAppPath: vi.fn(() => '/tmp/prime-work'),
     isPackaged: false,
     on: vi.fn(),

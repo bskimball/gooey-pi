@@ -190,9 +190,9 @@ describe('Apex live supervisor', () => {
 
 describe('side-by-side preview', () => {
   test('uses platform-specific profile locations', () => {
-    expect(resolveDefaultUserDataDir('win32', 'C:\\home', 'D:\\Roaming')).toBe('D:\\Roaming\\gooeypi')
-    expect(resolveDefaultUserDataDir('darwin', '/home')).toBe('/home/Library/Application Support/gooeypi')
-    expect(resolveDefaultUserDataDir('linux', '/home')).toBe('/home/.config/gooeypi')
+    expect(resolveDefaultUserDataDir('win32', 'C:\\home', 'D:\\Roaming')).toBe('D:\\Roaming\\apex')
+    expect(resolveDefaultUserDataDir('darwin', '/home')).toBe('/home/Library/Application Support/apex')
+    expect(resolveDefaultUserDataDir('linux', '/home')).toBe('/home/.config/apex')
   })
 
   test('copies only sanitized profile state without MCP hub credentials or schedules', () => {

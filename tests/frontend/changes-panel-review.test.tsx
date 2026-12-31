@@ -72,7 +72,11 @@ it('focuses find, highlights matches, steps forward and backward, then closes', 
   await enter('[role="search"] input', 'VALUE')
   expect(host.textContent).toContain('1 of 2')
   expect(pane.querySelector('[data-find-active]')?.textContent).toBe('value')
+  const scroll = vi.fn()
+  const next = pane.querySelectorAll('mark')[1]
+  Object.defineProperty(next, 'scrollIntoView', { value: scroll })
   await key('Enter')
+  expect(scroll).toHaveBeenCalledWith({ block: 'center', inline: 'nearest' })
   expect(host.textContent).toContain('2 of 2')
   await key('Enter', true)
   expect(host.textContent).toContain('1 of 2')
@@ -80,6 +84,27 @@ it('focuses find, highlights matches, steps forward and backward, then closes', 
   expect(pane.querySelector('[role="search"]')).toBeNull()
   await click('Find in diff')
   expect(pane.querySelector('[role="search"]')).toBeTruthy()
+})
+
+it('keeps the query without stealing focus from a selected file while its diff loads', async () => {
+  await click('Find in diff')
+  const field = host.querySelector<HTMLInputElement>('[role="search"] input')!
+  await enter('[role="search"] input', 'value')
+  let resolve!: (value: { text: string }) => void
+  git.diff.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  const second = host.querySelector<HTMLElement>('[title="two.ts"]')!.closest('button')!
+  await act(async () => {
+    second.focus()
+    second.click()
+  })
+  expect(host.querySelector('.diff-loading')).toBeTruthy()
+  expect(host.contains(field)).toBe(true)
+  await act(async () => resolve({ text: '@@ -1 +1 @@\n-old\n+new value' }))
+  expect(document.activeElement).toBe(second)
+  expect(field.value).toBe('value')
+  expect(host.querySelector('[role="search"] output')?.textContent).toBe('1 of 1')
+  await click('Find in diff')
+  expect(document.activeElement).toBe(field)
 })
 
 it('batches line and hunk evidence from two files into one Composer attachment', async () => {

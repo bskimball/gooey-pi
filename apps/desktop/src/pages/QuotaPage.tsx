@@ -3,9 +3,9 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { skipToken, useQuery } from '@tanstack/react-query'
 import { useMachine } from '@xstate/react'
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion } from 'motion/react'
 import { styles as pages } from 'apex-ui/styles/pages.stylex'
-import { useInstantMotion } from '@/components/ContentMotion'
+import { SurfaceSwap, useInstantMotion } from '@/components/ContentMotion'
 import { CountUp } from '@/components/react-bits/CountUp'
 import { ArrowsClockwise, Gauge, ShieldCheck } from '@/components/icons'
 import { ApexButton, EmptyState, Segmented, SelectControl } from '@/components/ui'
@@ -90,9 +90,7 @@ export function QuotaPage({ quota, onOpenExternal }: { quota: ApexApi['quota'] |
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
     return () => window.clearInterval(timer)
   }, [])
-  const instantMotion = useInstantMotion()
-  const reduced = useReducedMotion()
-  const instant = instantMotion || Boolean(reduced)
+  const instant = useInstantMotion()
   const { filter, inspected, metric } = state.context
   const overview = query.data
   const busy = state.matches('refreshing') || Boolean(overview?.refreshing)
@@ -140,21 +138,13 @@ export function QuotaPage({ quota, onOpenExternal }: { quota: ApexApi['quota'] |
                 <Segmented value={metric} options={modes} label="Chart metric" onChange={(value) => send({ type: 'METRIC', metric: value })} />
               </div>
               <div {...stylex.props(s.graph)}>
-                <AnimatePresence initial={false} mode="wait">
-                  <motion.div
-                    key={metric}
-                    initial={instant ? false : { opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={instant ? undefined : { opacity: 0 }}
-                    transition={{ duration: instant ? 0 : 0.09 }}
-                  >
-                    {metric === 'quota' ? (
-                      <PaceChart overview={overview} now={now} inspected={inspected} inspect={inspect} />
-                    ) : (
-                      <ActivityChart overview={overview} inspected={inspected} inspect={inspect} />
-                    )}
-                  </motion.div>
-                </AnimatePresence>
+                <SurfaceSwap contentKey={metric} instant={instant}>
+                  {metric === 'quota' ? (
+                    <PaceChart overview={overview} now={now} inspected={inspected} inspect={inspect} />
+                  ) : (
+                    <ActivityChart overview={overview} inspected={inspected} inspect={inspect} />
+                  )}
+                </SurfaceSwap>
               </div>
             </section>
             <section {...stylex.props(s.section)} aria-labelledby="provider-heading">

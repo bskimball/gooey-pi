@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DesignPanel } from '../../apps/desktop/src/components/inspector/design/DesignPanel'
 import { DesignPinTray } from '../../apps/desktop/src/components/DesignPinTray'
 import { InspectorWindowContext } from '../../apps/desktop/src/components/InspectorWindow'
@@ -366,6 +366,30 @@ describe('DesignPanel & DesignPinTray', () => {
       act(() => button('Mobile 390').click())
       expect(design.updateFrame).toHaveBeenLastCalledWith(file, { width: 390, height: 844, preset: 'mobile' })
     }
+  })
+
+  it('ignores shortcuts in another pane and while the design host is inert', () => {
+    const design = renderFloatingDesign()
+    const other = document.createElement('div')
+    document.body.append(other)
+    onTestFinished(() => other.remove())
+    const key = (target: HTMLElement, key: string, ctrlKey = false) => {
+      const event = new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true })
+      act(() => { target.dispatchEvent(event) })
+      expect(event.defaultPrevented).toBe(false)
+    }
+    key(other, 'z', true)
+    key(other, '-', true)
+    key(other, 'Escape')
+    container.setAttribute('inert', '')
+    key(document.body, 'Delete')
+    key(document.body, 'ArrowRight')
+    key(document.body, 'd', true)
+    key(document.body, 'r')
+    expect(design.deleteFrame).not.toHaveBeenCalled()
+    expect(design.duplicateFrame).not.toHaveBeenCalled()
+    expect(design.updateFrame).not.toHaveBeenCalled()
+    expect(button('Select').getAttribute('aria-pressed')).toBe('true')
   })
 
   it('switches modes, nudges, duplicates and deletes with keyboard shortcuts', () => {

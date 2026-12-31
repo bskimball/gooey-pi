@@ -58,6 +58,38 @@ it('imports a workspace, refreshes the catalog and allows unlinking only explici
   expect(container.textContent).not.toContain('Add folder')
 })
 
+it('searches nested branches, filters pinned projects and keeps each folder disclosure across searches', async () => {
+  const pinned = { ...project, pinned: true, repositories: [repos[0], { ...repos[1], branch: 'feature/sidebar' }] }
+  const other = { ...project, id: 'docs', name: 'Docs', path: '/docs', primaryFolder: '/docs', folders: ['/docs'], extraFolders: [], repositories: [] }
+  const onOpen = vi.fn()
+  await act(async () => root.render(<ProjectsPage projects={[other, pinned]} sortMode="alphabetical"
+    onOpen={onOpen} onAdd={vi.fn()} onRemove={vi.fn()} onTogglePin={vi.fn()}/>))
+  const names = () => [...container.querySelectorAll('.project-item')].map(row => row.querySelector('strong')?.textContent)
+  const input = container.querySelector<HTMLInputElement>('input')!
+  const filter = async (term: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(names()).toEqual(['Demo', 'Docs'])
+  await click('Folders (2)')
+  await click('Folders (1)')
+  await filter('  FEATURE/sidebar ')
+  expect(names()).toEqual(['Demo'])
+  expect(container.textContent).not.toContain('Repositories & folders')
+  await filter('docs')
+  await click('Pinned')
+  expect(container.textContent).toContain('No matching projects')
+  await click('Clear filters')
+  expect(names()).toEqual(['Demo', 'Docs'])
+  const toggles = container.querySelectorAll('[aria-expanded]')
+  expect([...toggles].map(toggle => toggle.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+  expect(document.getElementById(toggles[1].getAttribute('aria-controls')!)?.textContent).toContain('/docs')
+  await click('Pinned')
+  expect(names()).toEqual(['Demo'])
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Demo"]')!.click())
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(pinned)
+})
+
 it('routes diffs, stage and refresh to the selected repo without switching the session', async () => {
   const file = { path: 'server.ts', status: 'M', staged: false, additions: 1, deletions: 0 }
   const git = {

@@ -11,7 +11,8 @@ import { availableModels, rankedModelMatches, resolveModel, resolveReasoning } f
 import { normalizeSessionPath, requireSessionId } from './composite-harness'
 import { requireBoolean, requireExistingDirectory, requireInteger, requireString } from 'apex-core/validation'
 import { DEFAULT_NATIVE_ENGINE, isNativeSessionId, nativeEngineDescriptor, nativeEngineForModelKey, nativeEngineForProvider } from 'apex-core/native-engines'
-import { encodeGooeyPiAgentMessage, parseGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
+import { LEGACY_MESSAGE_PREFIX, normalizeSavedRouting } from 'apex-core/legacy-desktop'
+import { encodeApexAgentMessage, parseApexAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { createTranscriptReader, textFromContent } from 'apex-core/sessions/transcript'
 import * as Schema from 'effect/Schema'
 import { recentOperations, type CollaborationOperations } from './session-summary'
@@ -198,8 +199,8 @@ async function withDirectScanSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-const SESSION_ROUTING_BEGIN = '===== BEGIN GOOEYPI SESSION REFERENCES ====='
-const SESSION_ROUTING_END = '===== END GOOEYPI SESSION REFERENCES ====='
+const SESSION_ROUTING_BEGIN = '===== BEGIN APEX SESSION REFERENCES ====='
+const SESSION_ROUTING_END = '===== END APEX SESSION REFERENCES ====='
 
 const UNTRUSTED_PROMPT_BLOCKS: ReadonlyArray<readonly [string, string]> = [
   ['[Current Space context]', '[End Space context]'],
@@ -237,8 +238,8 @@ function hasReferencedSessionInMessages(messages: readonly TranscriptMessage[], 
       .join('\n')
     if (!text) continue
     if (text.trimStart().startsWith('Apex session watch batch ')) continue
-    if (text.includes('===== BEGIN GOOEYPI AGENT MESSAGE =====') || Boolean(parseGooeyPiAgentMessage(text))) continue
-    const stripped = stripUntrustedPromptBlocks(text)
+    if (text.includes('===== BEGIN APEX AGENT MESSAGE =====') || text.includes(`===== BEGIN ${LEGACY_MESSAGE_PREFIX} AGENT MESSAGE =====`) || Boolean(parseApexAgentMessage(text))) continue
+    const stripped = normalizeSavedRouting(stripUntrustedPromptBlocks(text))
     const begin = stripped.lastIndexOf(SESSION_ROUTING_BEGIN)
     if (begin < 0) continue
     const end = stripped.indexOf(SESSION_ROUTING_END, begin + SESSION_ROUTING_BEGIN.length)
@@ -274,7 +275,7 @@ async function hasExplicitUserSessionReference(source: CollaborationTarget, targ
 }
 
 async function hasDirectMessage({ service, session }: CollaborationTarget, sender: string) {
-  const matches = (value: string) => parseGooeyPiAgentMessage(value, { directReplyOnly: true })?.fromSessionId === sender
+  const matches = (value: string) => parseApexAgentMessage(value, { directReplyOnly: true })?.fromSessionId === sender
   if (session.harness === 'pi' && service.requireSessionPath) {
     // Pi strips signed metadata for display. Verify before projection, then require
     // the record to survive the bounded reader's active-branch selection.
@@ -370,14 +371,14 @@ export class AgentCollaborationBridge extends CapabilityBridge {
 
   protected environmentEntries(url: string, token: string): NodeJS.ProcessEnv {
     return {
-      GOOEYPI_COLLABORATION_URL: url,
-      GOOEYPI_COLLABORATION_TOKEN: token,
-      GOOEYPI_COLLABORATION_EXTENSION_PATH: this.options.extensionPath,
+      APEX_COLLABORATION_URL: url,
+      APEX_COLLABORATION_TOKEN: token,
+      APEX_COLLABORATION_EXTENSION_PATH: this.options.extensionPath,
     }
   }
 
   registerNativeClaim(cwd: string, coordinator: boolean): string | undefined {
-    const token = this.environmentFor({ cwd, harness: 'native' }).GOOEYPI_COLLABORATION_TOKEN
+    const token = this.environmentFor({ cwd, harness: 'native' }).APEX_COLLABORATION_TOKEN
     if (coordinator && token) this.nativeCoordinatorTokens.add(token)
     return token
   }
@@ -442,7 +443,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
   protected async dispatch(method: string, params: Record<string, unknown>, claim: CapabilityClaim, signal?: AbortSignal): Promise<unknown> {
     const source = await this.sourceFor(claim)
     if (source.globalCoordinator && ['send', 'steer', 'stop', 'create'].includes(method) && await this.options.handoffs?.coordinating(source.session.id)) {
-      throw new Error('The Chief is coordinating a reviewed handoff. Propose each assignment with gooeypi_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.')
+      throw new Error('The Chief is coordinating a reviewed handoff. Propose each assignment with apex_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.')
     }
     if (method === 'handoff_propose' || method === 'handoff_update' || method === 'handoff_list') {
       if (!this.options.handoffs) throw new Error('Handoffs are unavailable in this runtime.')
@@ -720,7 +721,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       if (this.claimForToken(claim.token) !== claim || claim.expiresAt <= Date.now()) throw new Error('Capability expired')
       const response = await manager.command(runtime.runtimeId, {
         type: 'prompt',
-        message: encodeGooeyPiAgentMessage({ fromSessionId: source.session.id, text: prompt }),
+        message: encodeApexAgentMessage({ fromSessionId: source.session.id, text: prompt }),
         streamingBehavior: streamingBehaviorForIntent('queue'),
       })
       if (response.success === false) throw new Error('The target rejected the prompt')
@@ -833,7 +834,7 @@ export class AgentCollaborationBridge extends CapabilityBridge {
       throw new Error('The runtime did not attach to the target session')
     }
     const before = target.replyOnly ? undefined : await this.snapshot(target)
-    const attribution = encodeGooeyPiAgentMessage({
+    const attribution = encodeApexAgentMessage({
       fromSessionId: source.session.id,
       text: message,
     })

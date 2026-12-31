@@ -119,18 +119,6 @@ export const browserPreviewMachine = setup({
 	}),
 	type: "parallel",
 	on: {
-		DID_NAVIGATE: {
-			actions: "syncNavigation",
-		},
-		SET_ADDRESS: {
-			actions: assign(({ event }) => ({ address: event.address })),
-		},
-		NAVIGATE: {
-			actions: assign(({ event }) => ({
-				address: event.url,
-				currentUrl: event.url,
-			})),
-		},
 		CLEAR_HISTORY: {
 			actions: assign({ history: [] }),
 		},
@@ -154,6 +142,20 @@ export const browserPreviewMachine = setup({
 			},
 		},
 		network: {
+			on: {
+				DID_NAVIGATE: {
+					actions: "syncNavigation",
+				},
+				SET_ADDRESS: {
+					actions: assign(({ event }) => ({ address: event.address })),
+				},
+				NAVIGATE: {
+					actions: assign(({ event }) => ({
+						address: event.url,
+						currentUrl: event.url,
+					})),
+				},
+			},
 			initial: "idle",
 			states: {
 				idle: {
@@ -183,6 +185,7 @@ export const browserPreviewMachine = setup({
 					on: {
 						TOGGLE_HISTORY: "closed",
 						CLOSE_HISTORY: "closed",
+						DID_NAVIGATE: "closed",
 						NAVIGATE: "closed",
 					},
 				},

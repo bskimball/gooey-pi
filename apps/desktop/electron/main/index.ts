@@ -1,3 +1,4 @@
+import { previousDesktopProfile } from "./desktop-profile";
 import { clearEphemeralSecrets, redactAgentPayload } from "./secrets";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -66,8 +67,8 @@ import { DesktopUiBridge } from "./desktop-ui-bridge";
 import { isNativeSessionFile } from "./native-harnesses/session-store";
 import { listNativeBundledSkillRecords, resolveEnabledNativeBundledSkills } from "./native-harnesses/bundled-skills";
 import {
-	configureGooeyPiAgentMessageSigning,
-	loadOrCreateGooeyPiAgentMessageKey,
+	configureApexAgentMessageSigning,
+	loadOrCreateApexAgentMessageKey,
 } from "apex-core/collaboration/message-envelope";
 import { installCrashGuards } from "./crash-guard";
 import { CuaDriverService } from "./cua-driver";
@@ -869,7 +870,7 @@ export function extensionRuntimeEnvironment(
 		APEX_ASK_USER_EXTENSION_PATH: askUserEnabled
 			? extensionPaths.askUser
 			: undefined,
-		GOOEYPI_MANAGES_ASK_USER: "1",
+		APEX_MANAGES_ASK_USER: "1",
 	};
 }
 
@@ -942,8 +943,8 @@ export function routeAllWindowsClosed(
 
 async function bootstrap(): Promise<void> {
 	const userDataPath = app.getPath("userData");
-	configureGooeyPiAgentMessageSigning(
-		loadOrCreateGooeyPiAgentMessageKey(
+	configureApexAgentMessageSigning(
+		loadOrCreateApexAgentMessageKey(
 			join(userDataPath, "agent-message-signing.key"),
 		),
 	);
@@ -1126,7 +1127,7 @@ async function bootstrap(): Promise<void> {
 		: join(resolveDesktopAppRoot(app.getAppPath()), "assets", "skills");
 	const scheduleSkillPath = join(bundledSkillsRoot, "apex-schedules");
 	const browserSkillPath = join(bundledSkillsRoot, "apex-browser");
-	const computerUseSkillPath = join(bundledSkillsRoot, "gooeypi-computer-use", "SKILL.md");
+	const computerUseSkillPath = join(bundledSkillsRoot, "apex-computer-use", "SKILL.md");
 	const extensionPathContext = {
 		isPackaged: app.isPackaged,
 		appPath: app.getAppPath(),
@@ -1150,7 +1151,7 @@ async function bootstrap(): Promise<void> {
 	const computerUseSkill = async () => {
 		const enabled = stateStore.getSettings().computerUseEnabled;
 		return {
-			id: "gooeypi-computer-use",
+			id: "apex-computer-use",
 			name: "Computer Use | TryCUA",
 			description:
 				"Drive native apps through a separately installed TryCUA driver. Install the driver before enabling.",
@@ -1200,7 +1201,7 @@ async function bootstrap(): Promise<void> {
 					enabled: stateStore.getSettings().browserEnabled,
 				},
 				{
-					id: "gooeypi-ask-user",
+					id: "apex-ask-user",
 					name: "Ask user",
 					description:
 						"Pi extension for asking focused multiple-choice questions in the Apex app.",
@@ -1567,7 +1568,7 @@ async function bootstrap(): Promise<void> {
 			[
 				"collaboration",
 				collaborationBridge,
-				environment.GOOEYPI_COLLABORATION_TOKEN,
+				environment.APEX_COLLABORATION_TOKEN,
 			],
 			["background jobs", jobsBridge, environment.APEX_BACKGROUND_JOBS_TOKEN],
 			["desktop ui", uiBridge, environment.APEX_DESKTOP_UI_TOKEN],
@@ -1616,7 +1617,7 @@ async function bootstrap(): Promise<void> {
 				stateStore.getSettings().browserEnabled,
 			),
 			...collaborationBridge.environmentFor({ ...scope, harness: "pi" }),
-			GOOEYPI_COORDINATOR_INSTRUCTIONS: space ? buildCoordinatorInstructions(space) : isCoordinator ? buildCoordinatorInstructions() : undefined,
+			APEX_COORDINATOR_INSTRUCTIONS: space ? buildCoordinatorInstructions(space) : isCoordinator ? buildCoordinatorInstructions() : undefined,
 			...jobsBridge.environmentFor(scope),
 			...uiBridge.environmentFor(scope),
 			APEX_DESKTOP_UI_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'desktopUi').filename, extensionPathContext),
@@ -1626,11 +1627,11 @@ async function bootstrap(): Promise<void> {
 			APEX_WIDGETS_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'widgets').filename, extensionPathContext),
 			...localMcpHubBridge.environmentFor(scope),
 			APEX_MCP_HUB_EXTENSION_PATH: resolveExtensionPath(extensionInjection('pi', 'mcpHub').filename, extensionPathContext),
-			GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: piFastModeExtensionPath,
-			GOOEYPI_CUA_DRIVER_PATH: stateStore.getSettings().computerUseEnabled
+			APEX_PI_FAST_MODE_EXTENSION_PATH: piFastModeExtensionPath,
+			APEX_CUA_DRIVER_PATH: stateStore.getSettings().computerUseEnabled
 				? (cuaDriver.executable() ?? undefined)
 				: undefined,
-			GOOEYPI_COMPUTER_USE_SKILL_PATH:
+			APEX_COMPUTER_USE_SKILL_PATH:
 				stateStore.getSettings().computerUseEnabled && cuaDriver.executable()
 					? computerUseSkillPath
 					: undefined,
@@ -1642,7 +1643,7 @@ async function bootstrap(): Promise<void> {
 			info.sessionFile,
 		);
 		collaborationBridge.bindSession(
-			environment.GOOEYPI_COLLABORATION_TOKEN,
+			environment.APEX_COLLABORATION_TOKEN,
 			info.sessionFile,
 			info.runtimeId,
 		);
@@ -1870,6 +1871,13 @@ async function runPackagedSmoke(
 	app.quit();
 }
 
+if (!app.commandLine.hasSwitch("user-data-dir")) {
+	const previous = previousDesktopProfile(app.getPath("appData"), app.getPath("userData"));
+	if (previous) {
+		app.setPath("userData", previous);
+		app.setPath("sessionData", previous);
+	}
+}
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 else

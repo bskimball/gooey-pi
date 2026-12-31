@@ -836,7 +836,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   it('does not admit a runtime when the handshake fails', async () => {
     const fake = fakeAgent("{ id: command.id, type: 'response', command: 'prompt', success: true }", "{ id: command.id, type: 'response', command: 'get_state', success: false, error: 'Unable to initialize session' }")
     const manager = managerFor(fake.executable)
-    const environment = { GOOEYPI_COLLABORATION_TOKEN: 'failed-start-token' }
+    const environment = { APEX_COLLABORATION_TOKEN: 'failed-start-token' }
     const ended = vi.fn()
     manager.setRuntimeEnvironmentProvider(() => environment)
     manager.setRuntimeEndListener(ended)

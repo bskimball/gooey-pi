@@ -9,8 +9,8 @@ Default to a **read-only audit** of the last 7 days. Use the requested number of
 
 ## Gather evidence
 
-1. Record the time window and project. Page through authorized sessions with `gooeypi_session_list` (advance `offset` by 100 until a short page). Inspect relevant recent sessions with `gooeypi_session_read({ target_session_id: "<UUID>" })`. Look for repeated corrections, retries, stalls and failed tools.
-2. Check `%APPDATA%\gooeypi\crash.log` and the adjacent `run-receipts/` directory. On other platforms, use the active Electron `userData` directory. Check `tmp/live-supervisor/supervisor.log` in the checkout if present.
+1. Record the time window and project. Page through authorized sessions with `apex_session_list` (advance `offset` by 100 until a short page). Inspect relevant recent sessions with `apex_session_read({ target_session_id: "<UUID>" })`. Look for repeated corrections, retries, stalls and failed tools.
+2. Check `%APPDATA%\apex\crash.log` and the adjacent `run-receipts/` directory. On other platforms, use the active Electron `userData` directory. Check `tmp/live-supervisor/supervisor.log` in the checkout if present.
 3. Filter entries to the window. Match timestamps and session IDs across sources. Count each incident once, even if retries produced multiple log entries. Use measured durations for latency claims. Note missing sources or truncated history.
 
 ## Classify and rank

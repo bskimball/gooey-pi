@@ -1,8 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useState, type Dispatch } from 'react'
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion } from 'motion/react'
 import type { TurnRecoveryEvent, TurnRecoveryFailure } from '@/app/turnRecoveryMachine'
-import { collapseMotionProps, useInstantMotion } from './ContentMotion'
+import { Reveal, useInstantMotion } from './ContentMotion'
 import { WarningCircle, X } from './icons'
 import { ApexButton, IconButton } from './ui'
 
@@ -55,8 +54,8 @@ interface Props {
 export const TurnRecoveryBar = memo(function TurnRecoveryBar({ failure, quotaResetAtMs, dispatch, onRetry, disabled }: Props) {
   const instant = useInstantMotion()
   const delivery = failure?.kind === 'not-delivered'
-  return <AnimatePresence initial={false}>
-    {failure && <motion.div key="failure" {...collapseMotionProps(instant)}>
+  return <Reveal instant={instant}>
+    {failure && (
       <div {...stylex.props(styles.strip)}>
         <WarningCircle size={16} />
         <div role="status" {...stylex.props(styles.detail)}>
@@ -78,6 +77,6 @@ export const TurnRecoveryBar = memo(function TurnRecoveryBar({ failure, quotaRes
           <IconButton size="small" label="Dismiss failure" onClick={() => dispatch({ type: 'DISMISS' })}><X size={14} /></IconButton>
         </div>
       </div>
-    </motion.div>}
-  </AnimatePresence>
+    )}
+  </Reveal>
 })

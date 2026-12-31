@@ -8,8 +8,12 @@ import type { DesignToolMode } from './DesignArtboardFrame'
 import { DESIGN_MAX_ZOOM, DESIGN_MIN_ZOOM, type DesignCanvasHandle } from './DesignCanvas'
 
 const styles = stylex.create({
-  dock: { pointerEvents: 'auto', paddingInline: 4, gap: 2 },
-  left: { left: 12, right: 'auto' },
+  controls: {
+    position: 'absolute', left: 8, right: 8, bottom: 12,
+    display: 'flex', alignItems: 'center', flexWrap: 'wrap-reverse', gap: 6,
+  },
+  dock: { position: 'relative', left: 'auto', right: 'auto', bottom: 'auto', maxWidth: '100%', pointerEvents: 'auto', paddingInline: 4, gap: 2, flexShrink: 0 },
+  zoomGroup: { marginInlineStart: 'auto' },
   mode: { paddingInline: 7, whiteSpace: 'nowrap' },
   label: { display: { default: 'inline', '@container (max-width: 425px)': 'none' } },
   active: { backgroundColor: 'var(--surface-selected)', color: 'var(--text)' },
@@ -35,9 +39,9 @@ interface Props {
 
 export function DesignFloatingHud({ whiteboard, mode, onMode, hasActiveFrame, pinCount, zoom, canvas }: Props) {
   return (
-    <>
+    <div {...stylex.props(styles.controls)}>
       {!whiteboard && (
-        <div role="group" aria-label="Design canvas mode" {...stylex.props(focus.capsule, focus.hud, styles.dock, styles.left)}>
+        <div role="group" aria-label="Design canvas mode" {...stylex.props(focus.capsule, focus.hud, styles.dock)}>
           {modes.map(([id, label, Icon, title]) => (
             <ApexButton
               key={id}
@@ -56,7 +60,7 @@ export function DesignFloatingHud({ whiteboard, mode, onMode, hasActiveFrame, pi
           ))}
         </div>
       )}
-      <div role="group" aria-label="Zoom controls" {...stylex.props(focus.capsule, focus.hud, styles.dock)}>
+      <div role="group" aria-label="Zoom controls" {...stylex.props(focus.capsule, focus.hud, styles.dock, styles.zoomGroup)}>
         <IconButton size="small" label="Zoom out" title="Zoom out (Ctrl/Cmd + -)" disabled={zoom <= DESIGN_MIN_ZOOM} xstyle={styles.zoom} onClick={() => canvas.current?.zoomOut()}>
           <Minus size={12} />
         </IconButton>
@@ -81,6 +85,6 @@ export function DesignFloatingHud({ whiteboard, mode, onMode, hasActiveFrame, pi
           <Plus size={12} />
         </IconButton>
       </div>
-    </>
+    </div>
   )
 }

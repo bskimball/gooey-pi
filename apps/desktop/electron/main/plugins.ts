@@ -41,7 +41,7 @@ interface PiMcpAdapterState {
 
 const MAX_ADAPTER_SETTINGS_BYTES = 4 * 1024 * 1024
 const PI_MCP_ADAPTER_SOURCE = 'npm:pi-mcp-adapter'
-const PI_MCP_ADMISSION_LOCK = '.gooeypi-pi-mcp-admission'
+const PI_MCP_ADMISSION_LOCK = '.apex-pi-mcp-admission'
 const EXACT_SEMANTIC_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 
 const MAX_CONCURRENT_PLUGIN_DISCOVERIES = 2
@@ -150,7 +150,7 @@ export class PluginService {
     const builtInSkills = await this.builtInSkills()
     const piMcpState = this.harness === 'pi' ? await this.piMcpAdapterState() : undefined
     const harnessCapabilities: SkillRecord[] = this.harness === 'pi' ? [{
-      id: 'gooeypi-pi-mcp',
+      id: 'apex-pi-mcp',
       name: 'Pi MCP Adapter',
       description: piMcpState
         ? `MCP support is installed through Pi’s pi-mcp-adapter extension package${piMcpState.enabled ? '.' : ' and is currently disabled.'}`
@@ -209,7 +209,7 @@ export class PluginService {
     const settingsPath = join(this.agentDir, 'settings.json')
     const install = async (): Promise<ProcessOutcome> => {
       // Keep app coordination separate from the CLI-owned settings lock.
-      const lockPath = `${settingsPath}.gooeypi`
+      const lockPath = `${settingsPath}.apex`
       const release = await acquireSettingsLock(lockPath)
       try {
         return await executePiPluginInstall(agentPath, source)
@@ -240,7 +240,7 @@ export class PluginService {
       : undefined
     const settingsPath = projectSettings?.path ?? join(this.agentDir, 'settings.json')
     return await this.queueSettingsMutation(async (): Promise<ProcessOutcome> => {
-      const lockPath = `${settingsPath}.gooeypi`
+      const lockPath = `${settingsPath}.apex`
       const release = await acquireSettingsLock(lockPath, projectSettings?.verify)
       try {
         return await executePiPluginInstall(agentPath, input.source, safeProjectPath)
@@ -254,7 +254,7 @@ export class PluginService {
     if (typeof enabledValue !== 'boolean') throw new TypeError('MCP support state must be a boolean')
     const settingsPath = join(this.agentDir, 'settings.json')
     return await this.queueSettingsMutation(() => this.withPiMcpAdmission(async () => {
-      const releaseSettings = await acquireSettingsLock(`${settingsPath}.gooeypi`)
+      const releaseSettings = await acquireSettingsLock(`${settingsPath}.apex`)
       try {
         const adapter = await this.piMcpAdapterState()
         if (enabledValue) {
@@ -300,7 +300,7 @@ export class PluginService {
     const settingsPath = typeof settingsTarget === 'string' ? settingsTarget : settingsTarget.path
     const verify = typeof settingsTarget === 'string' ? undefined : settingsTarget.verify
     return await this.queueSettingsMutation(() => this.withPiMcpAdmission(async () => {
-      const releaseSettings = await acquireSettingsLock(`${settingsPath}.gooeypi`, verify)
+      const releaseSettings = await acquireSettingsLock(`${settingsPath}.apex`, verify)
       try {
         const piAdmissionFailure = await this.piMcpAdmissionFailure()
         if (piAdmissionFailure) return piAdmissionFailure
@@ -333,7 +333,7 @@ export class PluginService {
     const settingsPath = typeof settingsTarget === 'string' ? settingsTarget : settingsTarget.path
     const verify = typeof settingsTarget === 'string' ? undefined : settingsTarget.verify
     return await this.queueSettingsMutation(() => this.withPiMcpAdmission(async () => {
-      const releaseSettings = await acquireSettingsLock(`${settingsPath}.gooeypi`, verify)
+      const releaseSettings = await acquireSettingsLock(`${settingsPath}.apex`, verify)
       try {
         const piAdmissionFailure = await this.piMcpAdmissionFailure()
         if (piAdmissionFailure) return piAdmissionFailure
@@ -364,7 +364,7 @@ export class PluginService {
     const settingsPath = projectSettings?.path ?? join(this.agentDir, input.kind === 'mcp' ? 'mcp.json' : 'settings.json')
     const agentName = HARNESSES.pi.agentName
     const mutate = async (): Promise<ProcessOutcome> => {
-      const releaseSettings = await acquireSettingsLock(`${settingsPath}.gooeypi`, projectSettings?.verify)
+      const releaseSettings = await acquireSettingsLock(`${settingsPath}.apex`, projectSettings?.verify)
       try {
         if (input.kind === 'mcp') {
           if (input.action !== 'remove') {

@@ -1,7 +1,7 @@
 import { sharedFrame } from './frame'
 import apexCrest from '../../apps/desktop/assets/icon.svg?inline'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { PiMark, PiWelcomeMark, GooeyPiMark } from '../../packages/ui/src/ui'
+import { PiMark, PiWelcomeMark, ApexMark } from '../../packages/ui/src/ui'
 import * as icons from '../../packages/ui/src/icons'
 
 function Marks() {
@@ -12,7 +12,7 @@ function Marks() {
           <h3>{size}px</h3>
           <PiMark size={size} />
           <PiWelcomeMark src={apexCrest} size={size} />
-          <GooeyPiMark size={size} />
+          <ApexMark size={size} />
         </div>
       ))}
     </section>

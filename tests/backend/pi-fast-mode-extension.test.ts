@@ -10,7 +10,7 @@ function loadExtension(): { provider: ProviderHandler; command: CommandHandler }
   const api: PiFastModeExtensionApi = {
     on: (_event, handler) => { provider = handler },
     registerCommand: (name, options) => {
-      expect(name).toBe('gooeypi-fast-mode')
+      expect(name).toBe('apex-fast-mode')
       command = options.handler
     },
   }

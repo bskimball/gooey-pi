@@ -642,6 +642,59 @@ describe('sidebar session notifications', () => {
     expect(row?.querySelector('.session-row .sr-only')?.textContent).toBe('Failed: ')
   })
 
+  it('keeps only one row or sort menu open and returns focus to its trigger on Escape', async () => {
+    await renderSidebar({ onSetProjectSortMode: noop })
+    await press(container.querySelector('[aria-label="Expand Project"]')!)
+    await press(container.querySelector('.project-row__more')!)
+    expect(container.querySelector('.project-row__menu')).not.toBeNull()
+    await rightClick(container.querySelector('.session-row')!)
+    expect(container.querySelector('.project-row__menu')).toBeNull()
+    expect(container.querySelector('.session-row__menu')).not.toBeNull()
+    const sort = container.querySelector<HTMLButtonElement>('.sidebar__sort-toggle')!
+    await press(sort)
+    expect(container.querySelector('.session-row__menu')).toBeNull()
+    const key = (element: Element, value: string) => act(async () => {
+      element.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }))
+    })
+    await key(sort, 'ArrowDown')
+    expect(document.activeElement?.textContent).toContain('Recent activity')
+    await key(document.activeElement!, 'ArrowDown')
+    expect(document.activeElement?.textContent).toContain('Alphabetical')
+    await key(document.activeElement!, 'Escape')
+    expect(container.querySelector('.sidebar__sort-menu')).toBeNull()
+    expect(document.activeElement).toBe(sort)
+  })
+
+  it('allows keyboard focus within the rename form and saves only when leaving the form', async () => {
+    const onRenameSession = vi.fn(async () => undefined)
+    await renderSidebar({ onRenameSession })
+    await press(container.querySelector('[aria-label="Expand Project"]')!)
+    const edit = async () => {
+      await press(container.querySelector('.session-row__more')!)
+      await press([...container.querySelectorAll('.session-row__menu button')].find(button => button.textContent?.includes('Rename'))!)
+      const input = container.querySelector<HTMLInputElement>('[aria-label="Rename session"]')!
+      await act(async () => {
+        input.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Edited title')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await edit()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Save session name"]')!.focus())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Cancel rename"]')!.focus())
+    expect(onRenameSession).not.toHaveBeenCalled()
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onRenameSession).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(container.querySelector('.session-row'))
+    await edit()
+    const search = container.querySelector<HTMLInputElement>('#session-search')!
+    await act(async () => search.focus())
+    expect(onRenameSession).toHaveBeenCalledExactlyOnceWith(session, 'Edited title')
+    expect(document.activeElement).toBe(search)
+  })
+
   it('renames a session inline from the session menu and cancels on Escape', async () => {
     const onRenameSession = vi.fn(async () => undefined)
     await renderSidebar({ activeProjectId: project.id, onRenameSession })

@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as contentMotion from 'apex-ui/ContentMotion'
 import { ExtensionUiModal } from '../../apps/desktop/src/components/ExtensionUiModal'
 import type { ExtensionUiRequest } from '../../apps/desktop/src/lib/extension-ui'
 
@@ -266,6 +267,21 @@ describe('inline extension questionnaire', () => {
       await clickButton([...container.querySelectorAll('button')].find((button) => button.textContent === 'Cancel')!)
       expect(onRespond).toHaveBeenCalledWith({ cancelled: true })
     } finally { vi.useRealTimers() }
+  })
+
+  it('keeps focus on the current question while the previous controls animate out', async () => {
+    vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    await act(async () => { root.render(<ExtensionUiModal request={request} presentation="inline" onRespond={vi.fn()} />) })
+    const first = container.querySelector<HTMLButtonElement>('[role="option"]')!
+    await clickButton(first)
+    expect(first.closest('[inert][aria-hidden="true"]')).not.toBeNull()
+    const next = container.querySelector<HTMLButtonElement>('[aria-label="Pick a language"] [role="option"]')!
+    expect(document.activeElement).toBe(next)
+    await clickButton(container.querySelector<HTMLButtonElement>('[aria-label="Minimize questions"]')!)
+    expect(next.closest('[inert]')).not.toBeNull()
+    await clickButton(container.querySelector<HTMLButtonElement>('[aria-label^="Expand questions"]')!)
+    expect(document.activeElement?.textContent).toContain('TypeScript')
+    expect(document.activeElement?.closest('[inert]')).toBeNull()
   })
 
   it('minimizes and expands an inline questionnaire without losing in-progress answers', async () => {

@@ -1,6 +1,6 @@
 {
-	"name": "gooeypi",
-	"version": "1.2.69",
+	"name": "apex",
+	"version": "1.2.70",
 	"private": true,
 	"workspaces": [
 		"apps/*",
@@ -8,9 +8,9 @@
 	],
 	"description": "A desktop workspace for Pi",
 	"main": "out/main/index.js",
-	"desktopName": "gooeypi.desktop",
+	"desktopName": "apex.desktop",
 	"author": {
-		"name": "GooeyPi contributors",
+		"name": "Apex contributors",
 		"email": "42459108+am-will@users.noreply.github.com"
 	},
 	"homepage": "https://github.com/am-will/gooey-pi",
@@ -130,7 +130,7 @@
 		"vitest": "^5.0.4"
 	},
 	"build": {
-		"appId": "app.gooeypi.desktop",
+		"appId": "app.apex.desktop",
 		"productName": "Apex",
 		"asar": {
 			"smartUnpack": false
@@ -263,8 +263,8 @@
 			"en-US"
 		],
 		"appx": {
-			"applicationId": "GooeyPi",
-			"identityName": "GooeyPi",
+			"applicationId": "Apex",
+			"identityName": "Apex",
 			"publisherDisplayName": "Apex",
 			"displayName": "Apex",
 			"backgroundColor": "#171716",

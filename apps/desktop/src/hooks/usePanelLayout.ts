@@ -1,8 +1,10 @@
+import { animate } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   RIGHT_DOCK_DEFAULT_MULTI_RATIO, RIGHT_DOCK_DEFAULT_SINGLE_RATIO, RIGHT_DOCK_MAIN_SESSION_MIN_PX,
   RIGHT_DOCK_MIN_COLUMN_PX, RIGHT_DOCK_MULTI_COL_MIN_PX,
 } from 'apex-core/right-dock-layout'
+import { useInstantMotion } from '@/components/ContentMotion'
 import type { ApexApi, InspectorTab, WorkspaceView } from '@/types/api'
 
 export const INSPECTOR_MIN = 280
@@ -53,6 +55,7 @@ export function inspectorBounds(row: number, drawer: boolean, browser: boolean, 
 }
 
 interface UsePanelLayoutOptions {
+  instant?: boolean
   onWindowMaximizedChange?: ApexApi['app']['onWindowMaximizedChange']
   sidebarOpen: boolean
   inspectorOpen: boolean
@@ -63,7 +66,7 @@ interface UsePanelLayoutOptions {
   view: WorkspaceView
 }
 
-export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspectorOpen, inspectorDetached = false, rightDockMultiColumn, inspectorTab, terminalOpen, view }: UsePanelLayoutOptions) {
+export function usePanelLayout({ instant = false, onWindowMaximizedChange, sidebarOpen, inspectorOpen, inspectorDetached = false, rightDockMultiColumn, inspectorTab, terminalOpen, view }: UsePanelLayoutOptions) {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => onWindowMaximizedChange?.(setMaximized), [onWindowMaximizedChange])
   const [viewport, setViewport] = useState(() => window.innerWidth)
@@ -138,11 +141,49 @@ export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspector
     ? { initial: Math.min(initial, rightDockMaxWidth), max: rightDockMaxWidth, expanded: rightDockMaxWidth }
     : inspectorBounds(room, compactLayout, browserSelected, maximized)
   useLayoutEffect(() => { setInspectorExpanded(false) }, [multi])
+  const inspectorWidth = inspectorExpanded ? bounds.expanded : clamp(preferred ?? bounds.initial, min, bounds.max)
+  const skipMotion = useInstantMotion() || instant
+  const resizeFrom = useRef<string | undefined>(undefined)
+  const rememberWidth = useCallback(() => {
+    resizeFrom.current = workspaceRowRef.current?.style.getPropertyValue('--inspector-width')
+  }, [])
   const setInspectorWidth = useCallback((width?: number) => {
+    if (width === undefined && (preferred !== undefined || inspectorExpanded)) rememberWidth()
     setInspectorExpanded(false)
     saveWidth(width)
-  }, [saveWidth])
-  const toggleInspectorExpanded = useCallback(() => setInspectorExpanded((value) => !value), [])
+  }, [saveWidth, preferred, inspectorExpanded, rememberWidth])
+  const toggleInspectorExpanded = useCallback(() => {
+    rememberWidth()
+    setInspectorExpanded((value) => !value)
+  }, [rememberWidth])
+
+  // Only expand, restore and reset tween. Pointer drags and window resizes stay 1:1.
+  useLayoutEffect(() => {
+    const row = workspaceRowRef.current
+    const from = resizeFrom.current
+    resizeFrom.current = undefined
+    const to = `${inspectorWidth}px`
+    if (skipMotion || !inspectorVisible || !row || !from || from === to || row.style.getPropertyValue('--inspector-width') !== to) return
+    let current = from
+    row.style.setProperty('--inspector-width', current)
+    const animation = animate(Number.parseFloat(from), inspectorWidth, {
+      duration: 0.2, ease: [0.23, 1, 0.32, 1],
+      onUpdate(value) {
+        current = `${value}px`
+        row.style.setProperty('--inspector-width', current)
+      },
+    })
+    const finish = () => {
+      animation.stop()
+      if (row.style.getPropertyValue('--inspector-width') === current) row.style.setProperty('--inspector-width', to)
+    }
+    row.addEventListener('pointerdown', finish, { capture: true, once: true })
+    return () => {
+      row.removeEventListener('pointerdown', finish, true)
+      finish()
+    }
+  }, [inspectorWidth, inspectorExpanded, preferred, inspectorVisible, skipMotion, view])
+
 
   useEffect(() => setTerminalHeight((value) => clamp(value, TERMINAL_MIN, terminalMax)), [terminalMax])
   useEffect(() => { window.localStorage.setItem('prime-work.terminal-height', String(terminalHeight)) }, [terminalHeight])
@@ -151,7 +192,7 @@ export function usePanelLayout({ onWindowMaximizedChange, sidebarOpen, inspector
     compactLayout, inspectorDetached, sidebarOverlay, sidebarVisible, setSidebarDrawerOpen, needsSidebarOverlay,
     sidebarWidth, setSidebarWidth, sidebarMax, inspectorVisible,
     canFitTwoColumns, rightDockMaxWidth,
-    inspectorWidth: inspectorExpanded ? bounds.expanded : clamp(preferred ?? bounds.initial, min, bounds.max),
+    inspectorWidth,
     setInspectorWidth,
     inspectorMin: min, inspectorDefaultWidth: bounds.initial,
     inspectorExpanded, setInspectorExpanded, toggleInspectorExpanded,

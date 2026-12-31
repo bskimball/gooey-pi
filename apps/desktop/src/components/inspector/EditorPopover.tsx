@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useContext, useEffect, useRef, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useInstantMotion } from '../ContentMotion'
 import { InspectorWindowContext } from '../InspectorWindow'
 import { styles } from './editorPanel.stylex'
@@ -9,17 +9,18 @@ interface PopoverProps {
   id: string
   label: string
   open: boolean
+  focusLive?: boolean
   onClose(): void
   xstyle: stylex.StyleXStyles
   children: ReactNode
 }
 
-function Card({ id, label, onClose, xstyle, children }: PopoverProps) {
+function Card({ id, label, focusLive, onClose, xstyle, children }: PopoverProps) {
   const { popup } = useContext(InspectorWindowContext)
   const card = useRef<HTMLDivElement>(null)
   const present = useIsPresent()
   const instant = useInstantMotion()
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = card.current
     if (!node || !present) return
     const doc = popup?.document ?? document
@@ -36,10 +37,10 @@ function Card({ id, label, onClose, xstyle, children }: PopoverProps) {
       event.preventDefault()
       event.stopPropagation()
       onClose()
-      opener?.focus?.()
+      opener?.focus?.({ preventScroll: true })
     }
-    const preferred = opener?.hasAttribute('data-live-files') ? node.querySelector<HTMLButtonElement>('[data-live-file]') : null
-    const first = preferred ?? node.querySelector<HTMLButtonElement>('button:not(:disabled)')
+    const preferred = focusLive ? node.querySelector<HTMLButtonElement>('[data-live-file]') : null
+    const first = preferred ?? node.querySelector<HTMLInputElement>('input:not(:disabled)') ?? node.querySelector<HTMLButtonElement>('button:not(:disabled)')
     first?.focus({ preventScroll: true })
     preferred?.scrollIntoView?.({ block: 'nearest' })
     doc.addEventListener('pointerdown', dismiss, true)
@@ -50,7 +51,7 @@ function Card({ id, label, onClose, xstyle, children }: PopoverProps) {
       doc.removeEventListener('click', dismiss, true)
       doc.removeEventListener('keydown', escape, true)
     }
-  }, [popup, present, onClose])
+  }, [popup, present, onClose, focusLive])
 
   return (
     <motion.div

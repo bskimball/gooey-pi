@@ -299,7 +299,6 @@ export const changesPanelMachine = setup({
       on: {
         DIFF_LOAD_START: {
           target: '.loading',
-          reenter: true,
           actions: assign(({ event }) => ({
             requestId: event.requestId,
           })),

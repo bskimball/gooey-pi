@@ -12,15 +12,9 @@
 .file-tree__row:focus-within .file-tree__item {
 	color: var(--text);
 }
-.file-tree__row:focus-within .file-tree__reveal {
-	opacity: 1;
-}
 @media (hover: hover) and (pointer: fine) {
 	.file-tree__row:hover .file-tree__item {
 		color: var(--text);
-	}
-	.file-tree__row:hover .file-tree__reveal {
-		opacity: 1;
 	}
 }
 @media (hover: none) {

@@ -9,8 +9,6 @@ import { contextDialLabel } from '@/lib/format-cost'
 
 const styles = stylex.create({
   popup: { position: 'fixed', zIndex: 310, overflowY: 'auto', borderRadius: 'var(--radius-lg)', boxShadow: 'var(--shadow-popover)' },
-  open: { '::after': { display: 'none' } },
-  instant: { '::after': { transition: 'none' } },
   dial: {
     position: 'relative',
     width: 26.4,
@@ -23,33 +21,6 @@ const styles = stylex.create({
     cursor: 'pointer',
     fontVariantNumeric: 'tabular-nums',
     '::before': { content: '""', position: 'absolute', inset: 2.65, borderRadius: 'inherit', backgroundColor: 'var(--surface-raised)' },
-    '::after': {
-      content: 'attr(data-tooltip)',
-      position: 'absolute',
-      zIndex: 60,
-      right: -10,
-      bottom: 38,
-      width: 'max-content',
-      maxWidth: 250,
-      paddingBlock: 5,
-      paddingInline: 7,
-      borderWidth: 1,
-      borderStyle: 'solid',
-      borderColor: 'var(--border)',
-      borderRadius: 'var(--radius-sm)',
-      color: 'var(--text)',
-      backgroundColor: 'var(--surface-raised)',
-      boxShadow: 'var(--shadow-popover)',
-      fontSize: 'var(--fs-micro)',
-      fontWeight: 400,
-      lineHeight: 1.35,
-      whiteSpace: 'nowrap',
-      opacity: { default: 0, ':hover': 1, ':focus-visible': 1 },
-      pointerEvents: 'none',
-      transform: { default: 'translateY(2px)', ':hover': 'translateY(0)', ':focus-visible': 'translateY(0)', '@media (prefers-reduced-motion: reduce)': 'none' },
-      transition: 'opacity 120ms ease-out, transform 120ms ease-out',
-      transitionDelay: { default: '0ms', ':hover': '200ms' },
-    },
   },
   fill: (percent: number, color: string) => ({ backgroundImage: `conic-gradient(${color} ${percent}%, var(--surface-selected) 0)` }),
   label: {
@@ -143,7 +114,7 @@ export function ContextUsageRing({
       window.removeEventListener('scroll', update, true)
     }
   }, [open])
-  const dialStyle = stylex.props(styles.dial, open && styles.open, instant && styles.instant, styles.fill(percent ?? 0, color), xstyle)
+  const dialStyle = stylex.props(styles.dial, styles.fill(percent ?? 0, color), xstyle)
   return (
     <>
       <motion.span
@@ -204,7 +175,7 @@ export function ContextUsageRing({
                 style={position}
                 initial={instant ? false : { opacity: 0, y: 4, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={instant ? undefined : { opacity: 0, y: 3 }}
+                exit={instant ? undefined : { opacity: 0, y: 3, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
                 transition={{ duration: instant ? 0 : 0.16, ease: [0.23, 1, 0.32, 1] }}
               >
                 <ContextMeter contextUsage={contextUsage} sessionUsage={sessionUsage} />

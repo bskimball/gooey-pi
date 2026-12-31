@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as contentMotion from '@/components/ContentMotion'
+import { NativeSubAgentComposer } from '@/components/inspector/NativeSubAgentComposer'
 import { SpecialistsPanel } from '@/components/inspector/SpecialistsPanel'
 import { SummaryAgentsSection } from '@/components/inspector/SummaryAgentsSection'
 import { SummaryPlan } from '@/components/inspector/SummaryPlan'
@@ -61,6 +62,49 @@ it('limits running effects to the tab engine and name and preserves the status a
   expect(name.className).not.toBe(shimmer)
   expect(waitingLogo.className).toBe(waitingTone)
   expect(logo.className).not.toBe(waitingTone)
+})
+
+it('keeps keyboard focus on the intended agent while an earlier pill exits', async () => {
+  vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+  const onSelect = vi.fn()
+  const observer: TranscriptMessage = { id: 'other', role: 'assistant', parts: [
+    { type: 'toolCall', name: 'task_start', args: { agent: 'Observer', prompt: 'Check the layout' } },
+    { type: 'toolResult', name: 'task_start', text: 'started task_3' },
+  ] }
+  const render = (parts: TranscriptMessage['parts']) => act(() => root.render(
+    <SpecialistsPanel messages={[{ ...messages[0], parts }, observer]} selectedId="task_1" onSelect={onSelect} />,
+  ))
+  render(messages[0].parts)
+  const removed = container.querySelector<HTMLButtonElement>('[role="tab"].is-waiting')!
+  const active = container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!
+  const last = container.querySelector<HTMLButtonElement>('[role="tab"][aria-label^="Observer"]')!
+  render(messages[0].parts.slice(0, 2))
+  expect(removed.getAttribute('aria-hidden')).toBe('true')
+  expect(removed.tabIndex).toBe(-1)
+  act(() => { active.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+  expect(document.activeElement).toBe(last)
+  expect(onSelect).toHaveBeenCalledWith(last.dataset.specialistPill)
+})
+
+it('does not refresh the next agent when an earlier send finishes', async () => {
+  let complete!: (result: { ok: boolean; status: string }) => void
+  const dispatch = vi.fn(() => new Promise<{ ok: boolean; status: string }>(done => { complete = done }))
+  const onSent = vi.fn()
+  const render = (id: string) => act(async () => root.render(
+    <NativeSubAgentComposer taskId={id} agent={id} live dispatch={dispatch} onSent={onSent} />,
+  ))
+  await render('first')
+  const input = container.querySelector('input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Check again')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+  expect(dispatch).toHaveBeenCalledWith('first', 'Check again')
+  await render('second')
+  await act(async () => complete({ ok: true, status: 'running' }))
+  expect(onSent).not.toHaveBeenCalled()
+  expect(container.querySelector('input')?.value).toBe('')
 })
 
 it('pulses only the running Overview ring and keeps all rings steady with reduced motion', async () => {

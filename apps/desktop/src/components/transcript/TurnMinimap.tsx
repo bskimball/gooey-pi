@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { splitAnnotationBlock } from '@/lib/browser-annotations'
 import { splitCapabilityRouting } from '@/lib/capability-mentions'
@@ -13,7 +13,7 @@ import { splitVsCodeContextBlock } from '@/lib/vscode-context'
 import { splitTerminalContextBlock } from '@/lib/terminal-context'
 import { isWatchBatchMessage } from '@/lib/watch-batch'
 import type { TranscriptMessage } from '@/types/api'
-import { prefersInstantMotion, useInstantMotion } from '../ContentMotion'
+import { fadeMotionProps, prefersInstantMotion, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { firstPromptAt, prompts } from './turn-navigator'
 import { styles } from './turn-minimap.stylex'
 
@@ -79,11 +79,14 @@ export const TurnMinimap = memo(function TurnMinimap({ messages, hiddenCount, pi
     })
     return result
   }, [messages, hiddenCount])
-  return turns.length < 2 ? null : <TickRail turns={turns} following={Boolean(live && pinned)} scrollRef={scrollRef} onRevealOlder={onRevealOlder} firstMessageId={messages[hiddenCount]?.id} />
+  return <AnimatePresence initial={false}>
+    {turns.length >= 2 && <TickRail turns={turns} following={Boolean(live && pinned)} scrollRef={scrollRef} onRevealOlder={onRevealOlder} firstMessageId={messages[hiddenCount]?.id} />}
+  </AnimatePresence>
 }, sameMinimap)
 
 function TickRail({ turns, following, scrollRef, onRevealOlder, firstMessageId }: Pick<Props, 'scrollRef' | 'onRevealOlder'> & { turns: Turn[]; following: boolean; firstMessageId?: string }) {
   const instant = useInstantMotion()
+  const present = useIsPresent()
   const railRef = useRef<HTMLDivElement>(null)
   const tooltipId = useId()
   const [current, setCurrent] = useState(following ? turns.length - 1 : 0)
@@ -168,7 +171,11 @@ function TickRail({ turns, following, scrollRef, onRevealOlder, firstMessageId }
   useLayoutEffect(positionPreview, [selected])
 
   return (
-    <nav aria-label="Conversation turns" className={`turn-minimap ${stylex.props(styles.nav).className}`}>
+    <motion.nav
+      inert={!present}
+      aria-hidden={!present || undefined}
+      {...fadeMotionProps(instant)}
+      aria-label="Conversation turns" className={`turn-minimap ${stylex.props(styles.nav).className}`}>
       <div
         {...stylex.props(styles.rail)}
         ref={railRef}
@@ -213,27 +220,31 @@ function TickRail({ turns, following, scrollRef, onRevealOlder, firstMessageId }
           </button>
         ))}
       </div>
-      <div {...stylex.props(styles.anchor)} style={{ top: previewTop ?? 0 }} hidden={previewTop === null}>
-        <AnimatePresence initial={false}>
-          {preview && (
+      <AnimatePresence initial={false}>
+        {preview && previewTop !== null && (
+          <motion.div {...stylex.props(styles.anchor)} initial={false} animate={{ top: previewTop }} transition={{ duration: instant ? 0 : 0.12, ease: [0.23, 1, 0.32, 1] }}>
             <motion.div
               id={tooltipId}
               role="tooltip"
               {...stylex.props(styles.preview)}
               initial={instant ? false : { opacity: 0, x: 3 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={instant ? undefined : { opacity: 0 }}
-              transition={{ duration: instant ? 0 : 0.12, ease: 'easeOut' }}
+              exit={instant ? undefined : { opacity: 0, transition: { duration: 0.09, ease: [0.2, 0, 0, 1] } }}
+              transition={{ duration: instant ? 0 : 0.12, ease: [0.23, 1, 0.32, 1] }}
             >
-              <span {...stylex.props(styles.count)}>
-                {preview.index + 1} / {turns.length}
-              </span>
-              <span {...stylex.props(styles.snippet)}>{preview.preview}</span>
-              {!preview.visible && <span {...stylex.props(styles.older)}>Older turn</span>}
+              <SurfaceSwap contentKey={preview.id} instant={instant}>
+                <div {...stylex.props(styles.details)}>
+                  <span {...stylex.props(styles.count)}>
+                    {preview.index + 1} / {turns.length}
+                  </span>
+                  <span {...stylex.props(styles.snippet)}>{preview.preview}</span>
+                  {!preview.visible && <span {...stylex.props(styles.older)}>Older turn</span>}
+                </div>
+              </SurfaceSwap>
             </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </nav>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.nav>
   )
 }

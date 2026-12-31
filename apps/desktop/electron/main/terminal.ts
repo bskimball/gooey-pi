@@ -84,7 +84,7 @@ function shellArguments(shell: string, command?: string): string[] {
   if (name === 'cmd.exe') return command === undefined ? ['/K'] : ['/D', '/S', '/C', command]
   if (name === 'powershell.exe' || name === 'pwsh.exe') {
     if (command === undefined) return ['-NoLogo']
-    const trackedCommand = `${command}\n$gooeyPiSuccess = $?\n$gooeyPiExitCode = $LASTEXITCODE\nif (-not $gooeyPiSuccess) {\n  if ($null -ne $gooeyPiExitCode -and $gooeyPiExitCode -ne 0) { exit $gooeyPiExitCode }\n  exit 1\n}\nexit 0`
+    const trackedCommand = `${command}\n$apexSuccess = $?\n$apexExitCode = $LASTEXITCODE\nif (-not $apexSuccess) {\n  if ($null -ne $apexExitCode -and $apexExitCode -ne 0) { exit $apexExitCode }\n  exit 1\n}\nexit 0`
     return ['-NoLogo', '-Command', trackedCommand]
   }
   return command === undefined ? [] : [command]

@@ -18,6 +18,8 @@ import { ApexButton, IconButton } from '@/components/ui'
 import { Copy, DotsThree, Trash } from '../../icons'
 import { InspectorWindowContext } from '../../InspectorWindow'
 import { trackFrameDrag } from './trackFrameDrag'
+import { AnimatePresence } from 'motion/react'
+import { FloatingPanel } from '../../ContentMotion'
 import { designStyles } from './design.stylex'
 
 export type DesignToolMode = 'select' | 'annotate' | 'preview'
@@ -516,107 +518,109 @@ export function DesignArtboardFrame({
           <IconButton size="small" label={`Frame actions for ${frame.file}`} xstyle={[designStyles.toolBtn, designStyles.frameMenu]} onClick={() => setMenuOpen((o) => !o)}>
             <DotsThree size={14} />
           </IconButton>
-          {menuOpen ? (
-            <div {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="Rename…"
-                xstyle={designStyles.menuItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onRenameFrame()
-                }}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="Duplicate"
-                xstyle={designStyles.menuItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onDuplicateFrame()
-                }}
-              >
-                <span {...stylex.props(designStyles.menuLabel)}>
-                  <Copy size={13} /> Duplicate
-                </span>
-              </Button>
-              <div {...stylex.props(designStyles.menuDivider)} />
-              {!bundle?.snapshotFile && <div {...stylex.props(designStyles.presetTitle)}>Resize preset</div>}
-              {!bundle?.snapshotFile && DESIGN_PRESETS.filter((p) => p.width && p.height).map((p) => (
+          <AnimatePresence initial={false}>
+            {menuOpen ? (
+              <FloatingPanel {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
                 <Button
-                  key={p.id}
                   variant="ghost"
                   size="sm"
                   role="menuitem"
-                  label={p.label}
-                  endContent={
-                    <span {...stylex.props(designStyles.menuMeta)}>
-                      {p.width}×{p.height}
-                    </span>
-                  }
-                  xstyle={[designStyles.menuItem, frame.preset === p.id && designStyles.menuItemActive]}
+                  label="Rename…"
+                  xstyle={designStyles.menuItem}
                   onClick={() => {
                     setMenuOpen(false)
-                    onApplyPreset(p.id)
+                    onRenameFrame()
                   }}
                 />
-              ))}
-              {!bundle?.snapshotFile && <div {...stylex.props(designStyles.menuDivider)} />}
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="Export Standalone HTML…"
-                xstyle={designStyles.menuItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onExportFrame('html')
-                }}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="Export PNG (2×)…"
-                xstyle={designStyles.menuItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onExportFrame('png', 2)
-                }}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="Export PDF…"
-                xstyle={designStyles.menuItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onExportFrame('pdf')
-                }}
-              />
-              <div {...stylex.props(designStyles.menuDivider)} />
-              <Button
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                label="Delete frame"
-                xstyle={[designStyles.menuItem, designStyles.menuItemDanger]}
-                onClick={() => {
-                  setMenuOpen(false)
-                  onDeleteFrame()
-                }}
-              >
-                <span {...stylex.props(designStyles.menuLabel)}>
-                  <Trash size={13} /> Delete frame
-                </span>
-              </Button>
-            </div>
-          ) : null}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  label="Duplicate"
+                  xstyle={designStyles.menuItem}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onDuplicateFrame()
+                  }}
+                >
+                  <span {...stylex.props(designStyles.menuLabel)}>
+                    <Copy size={13} /> Duplicate
+                  </span>
+                </Button>
+                <div {...stylex.props(designStyles.menuDivider)} />
+                {!bundle?.snapshotFile && <div {...stylex.props(designStyles.presetTitle)}>Resize preset</div>}
+                {!bundle?.snapshotFile && DESIGN_PRESETS.filter((p) => p.width && p.height).map((p) => (
+                  <Button
+                    key={p.id}
+                    variant="ghost"
+                    size="sm"
+                    role="menuitem"
+                    label={p.label}
+                    endContent={
+                      <span {...stylex.props(designStyles.menuMeta)}>
+                        {p.width}×{p.height}
+                      </span>
+                    }
+                    xstyle={[designStyles.menuItem, frame.preset === p.id && designStyles.menuItemActive]}
+                    onClick={() => {
+                      setMenuOpen(false)
+                      onApplyPreset(p.id)
+                    }}
+                  />
+                ))}
+                {!bundle?.snapshotFile && <div {...stylex.props(designStyles.menuDivider)} />}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  label="Export Standalone HTML…"
+                  xstyle={designStyles.menuItem}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onExportFrame('html')
+                  }}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  label="Export PNG (2×)…"
+                  xstyle={designStyles.menuItem}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onExportFrame('png', 2)
+                  }}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  label="Export PDF…"
+                  xstyle={designStyles.menuItem}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onExportFrame('pdf')
+                  }}
+                />
+                <div {...stylex.props(designStyles.menuDivider)} />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  label="Delete frame"
+                  xstyle={[designStyles.menuItem, designStyles.menuItemDanger]}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onDeleteFrame()
+                  }}
+                >
+                  <span {...stylex.props(designStyles.menuLabel)}>
+                    <Trash size={13} /> Delete frame
+                  </span>
+                </Button>
+              </FloatingPanel>
+            ) : null}
+          </AnimatePresence>
         </div>
       </div>
 

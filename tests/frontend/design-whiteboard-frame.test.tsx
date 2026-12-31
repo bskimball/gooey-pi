@@ -64,6 +64,16 @@ async function mountBoard() {
   return { viewport, render, base, live, fire, contexts, renders, save, snapshot, share, board }
 }
 
+it('leaves keyboard commands alone when a mounted whiteboard is hidden', async () => {
+  const { viewport } = await mountBoard()
+  viewport.setAttribute('inert', '')
+  for (const key of ['b', 'z']) {
+    const event = new KeyboardEvent('keydown', { key, ctrlKey: key === 'z', bubbles: true, cancelable: true })
+    act(() => { document.body.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(false)
+  }
+})
+
 it('batches pointer samples without rendering, commits on release and snapshots the committed canvas', async () => {
   const { viewport, base, fire, contexts, renders, save, snapshot, share, board } = await mountBoard()
   const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(2)

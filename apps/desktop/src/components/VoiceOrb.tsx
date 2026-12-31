@@ -1,3 +1,5 @@
+import { motion, useIsPresent } from 'motion/react'
+import { fadeMotionProps, useInstantMotion } from './ContentMotion'
 import * as stylex from '@stylexjs/stylex'
 import { styles as voiceStyles, voiceOrbMarker } from 'apex-ui/styles/voice.stylex';
 import { styles as orbStyles } from 'apex-ui/styles/voice-orb.stylex';
@@ -74,6 +76,8 @@ function realtimeErrorMessage(message: Record<string, unknown>): string {
 }
 
 export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPetControl = false, onPetControlFocused }: VoiceOrbProps) {
+  const present = useIsPresent()
+  const instant = useInstantMotion()
   const [snapshot, send, actor] = useMachine(voiceOrbMachine)
   const { muted, error, taskReceipt, taskOpened } = snapshot.context
   const orbState: OrbState = snapshot.matches('connecting') ? 'connecting'
@@ -100,6 +104,8 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
   }, [pet, send])
 
   useEffect(() => {
+    // Release media as soon as closing starts, including a close during lazy loading.
+    if (!present) return
     let active = true
     const peer = new RTCPeerConnection()
     const channel = peer.createDataChannel('oai-events')
@@ -152,6 +158,7 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
 
     channel.addEventListener('open', () => { if (active) send({ type: 'CHANNEL_OPEN' }) })
     channel.addEventListener('message', (event) => {
+      if (!active) return
       let payload: unknown
       try { payload = JSON.parse(String(event.data)) } catch { return }
       if (!payload || typeof payload !== 'object') return
@@ -182,17 +189,21 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
       }
     })
     peer.addEventListener('track', (event) => {
-      if (audioRef.current) audioRef.current.srcObject = event.streams[0] ?? new MediaStream([event.track])
+      if (active && audioRef.current) audioRef.current.srcObject = event.streams[0] ?? new MediaStream([event.track])
     })
 
     void (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
         if (!active) { for (const track of stream.getTracks()) track.stop(); return }
+        if (actor.getSnapshot().context.muted) {
+          for (const track of stream.getAudioTracks()) track.enabled = false
+        }
         streamRef.current = stream
         for (const track of stream.getTracks()) peer.addTrack(track, stream)
         const offer = await peer.createOffer()
         await peer.setLocalDescription(offer)
+        if (!active) return
         const answer = await voice.createRealtimeCall({ mode: 'conversation', sdp: offer.sdp ?? '', harness: harnessRef.current })
         if (!active) return
         await peer.setRemoteDescription({ type: 'answer', sdp: answer })
@@ -211,7 +222,7 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
       streamRef.current = null
       if (audioRef.current) audioRef.current.srcObject = null
     }
-  }, [actor, onTaskStarted, send, voice])
+  }, [actor, onTaskStarted, present, send, voice])
 
   const toggleMute = () => {
     const next = !muted
@@ -262,7 +273,7 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
         onVoiceControlFocused={onPetControlFocused}
       >
         {receipt}
-      </DesktopPet> : <aside className={[`voice-orb voice-orb--${orbState} ${muted ? 'is-muted' : ''}`, stylex.props(voiceStyles.voiceOrb, voiceOrbMarker).className].filter(Boolean).join(' ')} style={{ '--orb-x': `${position.x}px`, '--orb-y': `${position.y}px` } as CSSProperties} aria-label="Realtime voice session">
+      </DesktopPet> : <motion.aside inert={!present} aria-hidden={!present || undefined} {...fadeMotionProps(instant)} className={[`voice-orb voice-orb--${orbState} ${muted ? 'is-muted' : ''}`, stylex.props(voiceStyles.voiceOrb, voiceOrbMarker).className].filter(Boolean).join(' ')} style={{ '--orb-x': `${position.x}px`, '--orb-y': `${position.y}px` } as CSSProperties} aria-label="Realtime voice session">
         <div className={`voice-orb__drag ${stylex.props(voiceStyles.voiceOrbDrag).className ?? ""}`} onPointerDown={beginDrag} onPointerMove={drag} onPointerUp={endDrag} onPointerCancel={endDrag}>
           <div className={`voice-orb__halo ${stylex.props(voiceStyles.voiceOrbHalo, orbState === 'user-speaking' && orbStyles.userHalo, orbState === 'agent-speaking' && orbStyles.agentHalo).className ?? ""}`} aria-hidden="true" />
           <div className={`voice-orb__core ${stylex.props(voiceStyles.voiceOrbCore, orbState === 'user-speaking' && orbStyles.userCore, orbState === 'thinking' && orbStyles.thinkingCore, orbState === 'agent-speaking' && orbStyles.agentCore, orbState === 'error' && orbStyles.errorCore, muted && orbStyles.mutedCore).className ?? ""}`} aria-hidden="true">
@@ -276,7 +287,7 @@ export function VoiceOrb({ voice, harness, onClose, onTaskStarted, pet, focusPet
         </div>
         {error ? <p {...stylex.props(orbStyles.error)} role="alert">{error}</p> : null}
         {receipt}
-      </aside>}
+      </motion.aside>}
     </>
   )
 }

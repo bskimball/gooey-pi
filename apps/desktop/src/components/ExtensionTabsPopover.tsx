@@ -5,8 +5,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ExtensionTabControls } from '@/hooks/useAgentBrowserTabs'
 import type { AgentBrowserTabRecord } from '@/types/api'
-import { styles as composerStyles } from './composer.stylex'
-import { useInstantMotion } from './ContentMotion'
+import { PickerCaret, useInstantMotion } from './ContentMotion'
 import { TabActions, TabDot, TabStatus, selectionLabel, tabHost, tabState, tabTitle } from './ExtensionTabControls'
 import { Browsers, CaretDown, Crosshair, GlobeSimple, X } from './icons'
 import { ApexButton, IconButton } from './ui'
@@ -146,7 +145,7 @@ function ExtensionTabsSummary({ tabs, extension }: Props) {
         aria-controls={open ? id : undefined}
         aria-haspopup="dialog"
         onClick={event => setPosition(open ? null : panelPosition(event.currentTarget))}
-        endIcon={<span {...stylex.props(styles.line, !open && composerStyles.openCaret)}><CaretDown size={13} /></span>}
+        endIcon={<PickerCaret open={!open} instant={instant}><CaretDown size={13} /></PickerCaret>}
       >
         <span {...stylex.props(styles.line, styles.label)}>
           <span {...stylex.props(styles.browser)}>

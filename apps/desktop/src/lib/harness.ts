@@ -1,3 +1,4 @@
+import { LEGACY_DESKTOP_ID } from 'apex-core/legacy-desktop'
 import { APEX_THINKING_LEVELS, type HarnessId, type ApexThinkingLevel } from '@/types/api'
 
 /** Product name shown in window chrome and the brand switcher. */
@@ -29,11 +30,11 @@ export const PI_HYDRA_TIER_OPTIONS: ReadonlyArray<{ value: ActivePiHydraTier; la
   { value: 'max', label: 'Hydra: Max', detail: 'Frontier intelligence and coding routing' },
 ]
 
-const PI_BEHAVIOR_MODE_STORAGE_KEY = 'gooeypi:pi-behavior-mode'
-const PI_HYDRA_TIER_STORAGE_KEY = 'gooeypi:pi-hydra-tier'
-export const PI_BEHAVIOR_MODE_EVENT = 'gooeypi:pi-mode-change'
+const PI_BEHAVIOR_MODE_STORAGE_KEY = 'apex:pi-behavior-mode'
+const PI_HYDRA_TIER_STORAGE_KEY = 'apex:pi-hydra-tier'
+export const PI_BEHAVIOR_MODE_EVENT = 'apex:pi-mode-change'
 export const PI_HYDRA_STATUS_KEY = 'hydra'
-export const PI_HYDRA_TIER_EVENT = 'gooeypi:pi-hydra-tier-change'
+export const PI_HYDRA_TIER_EVENT = 'apex:pi-hydra-tier-change'
 let activePiBehaviorMode: PiBehaviorMode | undefined
 let activePiHydraTier: PiHydraTier | undefined
 
@@ -133,7 +134,7 @@ export function piModeFromCommand(command: string): PiBehaviorMode | undefined {
 export function readDefaultPiHydraTier(): ActivePiHydraTier {
   try {
     if (typeof window === 'undefined') return 'high'
-    const saved = window.localStorage?.getItem(PI_HYDRA_TIER_STORAGE_KEY)
+    const saved = window.localStorage?.getItem(PI_HYDRA_TIER_STORAGE_KEY) ?? window.localStorage?.getItem(LEGACY_DESKTOP_ID + ':pi-hydra-tier')
     if (isActivePiHydraTier(saved)) return saved
   } catch { /* ignore storage errors */ }
   return 'high'
@@ -160,7 +161,7 @@ export function savePiHydraTier(tier: PiHydraTier): void {
 export function readDefaultPiBehaviorMode(): PiBehaviorMode {
   try {
     if (typeof window === 'undefined') return 'apex'
-    const saved = window.localStorage?.getItem(PI_BEHAVIOR_MODE_STORAGE_KEY)
+    const saved = window.localStorage?.getItem(PI_BEHAVIOR_MODE_STORAGE_KEY) ?? window.localStorage?.getItem(LEGACY_DESKTOP_ID + ':pi-behavior-mode')
     if (isPiBehaviorMode(saved)) return saved
   } catch { /* ignore storage errors */ }
   return 'apex'
@@ -199,7 +200,7 @@ export interface PiFusionPair {
 
 /** Status key the Pi modes extension uses for the active Fusion pair (JSON statusText). */
 export const PI_FUSION_PAIR_STATUS_KEY = 'fusion-pair'
-export const PI_FUSION_PAIR_EVENT = 'gooeypi:pi-fusion-pair-change'
+export const PI_FUSION_PAIR_EVENT = 'apex:pi-fusion-pair-change'
 const MAX_FUSION_PAIR_STATUS_LENGTH = 2_000
 let activePiFusionPair: PiFusionPair | null = null
 

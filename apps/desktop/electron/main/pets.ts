@@ -70,10 +70,10 @@ export class PetService {
     const packages: PetPackage[] = []
     const builtInRoot = await stableDirectory(this.options.builtInRoot)
     if (builtInRoot) {
-      const gooeyDirectory = await stableDirectory(join(builtInRoot, 'gooey-pi'))
-      if (gooeyDirectory) {
-        const gooey = await readPackage(gooeyDirectory, 'gooey-pi', 'built-in')
-        if (gooey) packages.push(gooey)
+      const mascotDirectory = await stableDirectory(join(builtInRoot, 'apex'))
+      if (mascotDirectory) {
+        const mascot = await readPackage(mascotDirectory, 'apex', 'built-in')
+        if (mascot) packages.push(mascot)
       }
     }
 
@@ -108,7 +108,7 @@ export class PetService {
   }
 
   async sprite(selectionId: unknown): Promise<string | null> {
-    if (typeof selectionId !== 'string' || !/^(?:gooey-pi|codex\/[a-z0-9][a-z0-9._-]{0,63})$/i.test(selectionId)) throw new TypeError('Invalid pet id')
+    if (typeof selectionId !== 'string' || !/^(?:apex|codex\/[a-z0-9][a-z0-9._-]{0,63})$/i.test(selectionId)) throw new TypeError('Invalid pet id')
     const candidate = (await this.packages()).find((item) => item.definition.id === selectionId)
     if (!candidate) return null
     const value = await boundedFile(candidate.spritesheet, MAX_SPRITESHEET_BYTES)

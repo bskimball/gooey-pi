@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AssistantMessage, renderNarrativeWithActivity } from '../../apps/desktop/src/components/transcript/messages'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
+import * as contentMotion from '../../apps/desktop/src/components/ContentMotion'
 import { WorkTimeline } from '../../apps/desktop/src/components/transcript/timeline'
 import { applyApexEvent, replayApexEvents } from '../../apps/desktop/src/lib/events'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
@@ -148,6 +149,35 @@ describe('timeline part identity', () => {
     expect(details?.querySelector('[role="group"][aria-label="Error"] pre')?.textContent).toBe('changed result')
     expect(details?.querySelector('[aria-label="Output"]')).toBeNull()
     expect(container.querySelector('.activity-line--tool')?.classList.contains('is-error')).toBe(true)
+  })
+
+  it('keeps live tool lines mounted as the preview rolls and leaves scrolling on the details', () => {
+    const motion = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const draw = (text: string, streaming = true) => renderTimeline({
+      id: 'log', role: 'assistant', parts: [
+        { type: 'toolCall', id: 'cmd', name: 'bash', args: { command: 'npm test' } },
+        { type: 'toolResult', name: 'bash', text, streaming },
+      ],
+    })
+    try {
+      const lines = Array.from({ length: 10 }, (_, index) => 'line ' + index)
+      draw(lines.join('\n'))
+      const tail = container.querySelector<HTMLElement>('.activity-tool__tail')!
+      const second = tail.children[1]
+      const last = tail.lastElementChild
+      draw(lines.join('\n') + ' complete\nnext')
+      expect(tail.firstElementChild).toBe(second)
+      expect(tail.children[8]).toBe(last)
+      expect(tail.textContent).toBe(lines.slice(1).join('\n') + ' complete\nnext')
+      act(() => container.querySelector<HTMLButtonElement>('.activity-tool__summary')!.click())
+      const details = container.querySelector<HTMLElement>('.activity-tool__details')!
+      expect(details.style.overflow).toBe('')
+      draw('Finished', false)
+      expect(container.querySelector('.activity-tool__details')).toBe(details)
+      expect(details.querySelector('pre')?.textContent).toBe('Finished')
+    } finally {
+      motion.mockRestore()
+    }
   })
 
   it('folds back-to-back settled reads and searches into one row and keeps commands visible', () => {

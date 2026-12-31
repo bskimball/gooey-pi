@@ -3,6 +3,7 @@ import { type FormEvent, useEffect } from 'react'
 import { useMachine } from '@xstate/react'
 import { assign, fromPromise, setup } from 'xstate'
 import { TextInput } from '@astryxdesign/core/TextInput'
+import { MorphInline, Reveal, useInstantMotion } from '../ContentMotion'
 import { ApexButton } from '../ui'
 import { ArrowUp, CircleNotch, WarningCircle } from '../icons'
 
@@ -11,7 +12,6 @@ const subAgentComposerStyles = stylex.create({
     flexShrink: 0,
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
     paddingBlock: 8,
     paddingInline: 10,
     borderTopWidth: 1,
@@ -35,6 +35,8 @@ const subAgentComposerStyles = stylex.create({
     paddingInline: 10,
   },
   error: {
+    paddingBottom: 6,
+    overflowWrap: 'anywhere',
     display: 'flex',
     alignItems: 'center',
     gap: 5,
@@ -68,8 +70,9 @@ const nativeSubAgentComposerMachine = setup({
   actors: {
     sendToNativeTask: fromPromise(
       async ({
-        input,
+        input, signal,
       }: {
+        signal: AbortSignal
         input: {
           taskId: string
           message: string
@@ -81,7 +84,7 @@ const nativeSubAgentComposerMachine = setup({
         if (!res.ok) {
           throw new Error(res.error || 'Failed to send message.')
         }
-        input.onSent()
+        if (!signal.aborted) input.onSent()
         return res
       },
     ),
@@ -157,6 +160,7 @@ export function NativeSubAgentComposer({
   onSendingChange?: (sending: boolean) => void
 }) {
   const [snapshot, send] = useMachine(nativeSubAgentComposerMachine)
+  const instant = useInstantMotion()
   const sending = snapshot.matches('sending')
   const { draft, error } = snapshot.context
   const placeholder = live ? `Steer ${agent}…` : `Message ${agent}…`
@@ -187,12 +191,14 @@ export function NativeSubAgentComposer({
       {...stylex.props(subAgentComposerStyles.bar)}
       onSubmit={handleSubmit}
     >
-      {error ? (
-        <div role="alert" {...stylex.props(subAgentComposerStyles.error)}>
-          <WarningCircle size={12} aria-hidden="true" />
-          <span>{error}</span>
-        </div>
-      ) : null}
+      <Reveal instant={instant}>
+        {error ? (
+          <div role="alert" {...stylex.props(subAgentComposerStyles.error)}>
+            <WarningCircle size={12} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        ) : null}
+      </Reveal>
       <div {...stylex.props(subAgentComposerStyles.row)}>
         <TextInput
           size="sm"
@@ -221,7 +227,9 @@ export function NativeSubAgentComposer({
           compact
           disabled={sending || !draft.trim()}
           label={sending ? `Sending to ${agent}` : `Send to ${agent}`}
-          icon={sending ? <CircleNotch size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />}
+          icon={<MorphInline morphKey={sending ? 'sending' : 'ready'} instant={instant}>
+            {sending ? <CircleNotch size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />}
+          </MorphInline>}
           xstyle={subAgentComposerStyles.sendButton}
         >
           Send

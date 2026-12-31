@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
-import { motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import {
   useContext,
   useEffect,
@@ -429,9 +429,10 @@ export function TranscriptImage({
   source,
   alt,
   placeholder,
+  previewLabel = 'Expand image',
   xstyle,
   imageXstyle,
-}: PreviewStyles & { source?: string; alt: string; placeholder?: ReactNode }) {
+}: PreviewStyles & { source?: string; alt: string; placeholder?: ReactNode; previewLabel?: string }) {
   const [open, setOpen] = useState(false)
   const [failedSource, setFailedSource] = useState<string>()
   const slide = useContext(ImageSlideContext)
@@ -458,7 +459,7 @@ export function TranscriptImage({
         <button
           type="button"
           className={`image-part__preview ${stylex.props(transcriptStyles.imagePartPreview, xstyle).className}`}
-          aria-label="Expand image"
+          aria-label={previewLabel}
           onClick={slide?.expand ?? (() => setOpen(true))}
         >
           <img
@@ -473,7 +474,7 @@ export function TranscriptImage({
         fallback
       )}
       {slide?.expandedTarget && createPortal(expandedImage, slide.expandedTarget)}
-      {open && <ImageLightbox onClose={() => setOpen(false)}>{expandedImage}</ImageLightbox>}
+      <AnimatePresence initial={false}>{open && <ImageLightbox onClose={() => setOpen(false)}>{expandedImage}</ImageLightbox>}</AnimatePresence>
     </>
   )
 }
@@ -560,7 +561,7 @@ export function TranscriptVideo({
         fallback
       )}
       {slide?.expandedTarget && createPortal(expandedVideo, slide.expandedTarget)}
-      {open && <ImageLightbox onClose={() => setOpen(false)}>{expandedVideo}</ImageLightbox>}
+      <AnimatePresence initial={false}>{open && <ImageLightbox onClose={() => setOpen(false)}>{expandedVideo}</ImageLightbox>}</AnimatePresence>
     </>
   )
 }

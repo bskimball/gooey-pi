@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as overlaysStyles } from './styles/overlays.stylex'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { motion, useReducedMotion } from 'motion/react'
+import { Reveal, SurfaceSwap, useInstantMotion } from './ContentMotion'
 import { useEffect, useId, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import type { ExtensionUiRequest } from '@/lib/extension-ui'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
@@ -69,15 +69,14 @@ function useRemainingMs(deadline: number | undefined): number | undefined {
 }
 
 function focusQuestion(container: HTMLElement | null) {
-  const target = container?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+  const target = container?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]:not([inert] *)')
     ?? container?.querySelector<HTMLElement>('[aria-current="step"]')
     ?? container?.querySelector('button')
   target?.focus({ preventScroll: true })
 }
 
 export function ExtensionUiModal({ request, onRespond, platform = 'darwin', deadline, presentation = 'modal' }: ExtensionUiModalProps) {
-  const instant = Boolean(useReducedMotion())
-    || (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
+  const instant = useInstantMotion()
   const prefill = request.method === 'editor' ? request.prefill : undefined
   const questionnaireTimeout = request.method === 'questionnaire' ? request.timeout : undefined
   const fallbackDeadline = useMemo(
@@ -211,9 +210,9 @@ export function ExtensionUiModal({ request, onRespond, platform = 'darwin', dead
     inlineFocusIntent.current = null
     if (!questionnaire?.complete || minimized) return
     const container = questionnaireRef.current
-    if (!container || container.contains(document.activeElement)) return
+    if (!container || (container.contains(document.activeElement) && !document.activeElement?.closest('[inert]'))) return
     if (presentation === 'inline' && (intent?.requestId !== request.id || intent.index !== questionIndex
-      || (document.activeElement !== document.body && !container.parentElement?.contains(document.activeElement)))) return
+      || (document.activeElement !== document.body && !container.closest('section')?.contains(document.activeElement)))) return
     focusQuestion(container)
   }, [request.id, questionnaire?.complete, questionIndex, presentation, minimized])
 
@@ -226,7 +225,7 @@ export function ExtensionUiModal({ request, onRespond, platform = 'darwin', dead
       frame = requestAnimationFrame(() => {
         const panel = questionnaireRef.current
         focusQuestion(panel)
-        panel?.parentElement?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' })
+        panel?.closest('section')?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' })
       })
     }
     window.addEventListener(FOCUS_EXTENSION_UI_EVENT, focusPanel)
@@ -455,68 +454,70 @@ export function ExtensionUiModal({ request, onRespond, platform = 'darwin', dead
                   </IconButton>
                 ) : null}
               </div>
-              {inline ? <h2 className={`extension-questionnaire__inline-title ${sx(overlaysStyles.extensionQuestionnaireInlineTitle)}`}>{activeQuestion?.title ?? 'Review your answers'}</h2> : null}
-              {activeQuestion ? (
-                <div className="extension-questionnaire__question">
-                  {inline ? null : <h3 className={sx(overlaysStyles.extensionQuestionnaireInlineTitle)}>{activeQuestion.title}</h3>}
-                  <div className={`extension-question__options ${sx(overlaysStyles.extensionQuestionOptions)}`} role="listbox" aria-label={activeQuestion.title}>
-                    {activeQuestion.options.map((option, index) => {
-                      const isSelected = activeSelected === index
-                      return <button
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        className={`${isSelected ? 'is-selected' : ''} ${sx(overlaysStyles.extensionQuestionOption, isSelected && overlaysStyles.extensionQuestionOptionSelected)}`}
-                        key={`${option}-${index}`}
-                        onClick={() => commitQuestion(index)}
-                      >
-                        <span aria-hidden="true" className={`extension-question__option-index ${sx(overlaysStyles.extensionQuestionOptionIndex)}`}>{index + 1}</span>
-                        <span className={sx(overlaysStyles.extensionQuestionOptionLabel)}>{option}</span>
-                        {isSelected && <Check size={16} weight="bold" aria-hidden="true" className={sx(overlaysStyles.extensionQuestionOptionCheck)} />}
-                      </button>
+              <SurfaceSwap contentKey={activeQuestion ? 'question:' + activeQuestion.id : 'review'} instant={instant}>
+                {inline ? <h2 className={`extension-questionnaire__inline-title ${sx(overlaysStyles.extensionQuestionnaireInlineTitle)}`}>{activeQuestion?.title ?? 'Review your answers'}</h2> : null}
+                {activeQuestion ? (
+                  <div className="extension-questionnaire__question">
+                    {inline ? null : <h3 className={sx(overlaysStyles.extensionQuestionnaireInlineTitle)}>{activeQuestion.title}</h3>}
+                    <div className={`extension-question__options ${sx(overlaysStyles.extensionQuestionOptions)}`} role="listbox" aria-label={activeQuestion.title}>
+                      {activeQuestion.options.map((option, index) => {
+                        const isSelected = activeSelected === index
+                        return <button
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          className={`${isSelected ? 'is-selected' : ''} ${sx(overlaysStyles.extensionQuestionOption, isSelected && overlaysStyles.extensionQuestionOptionSelected)}`}
+                          key={`${option}-${index}`}
+                          onClick={() => commitQuestion(index)}
+                        >
+                          <span aria-hidden="true" className={`extension-question__option-index ${sx(overlaysStyles.extensionQuestionOptionIndex)}`}>{index + 1}</span>
+                          <span className={sx(overlaysStyles.extensionQuestionOptionLabel)}>{option}</span>
+                          {isSelected && <Check size={16} weight="bold" aria-hidden="true" className={sx(overlaysStyles.extensionQuestionOptionCheck)} />}
+                        </button>
+                      })}
+                    </div>
+                    <TextInput
+                      ref={(element) => { contextInputRefs.current[activeQuestion.id] = element }}
+                      label={writingAnswer ? 'Your answer' : 'Add context'}
+                      isOptional={!writingAnswer}
+                      size="sm"
+                      width="100%"
+                      value={wizardContext.contexts[activeQuestion.id] ?? ''}
+                      placeholder={writingAnswer ? 'Write your own answer' : 'Add a detail about your choice'}
+                      aria-label={writingAnswer ? 'Your answer' : 'Additional context'}
+                      containerClassName={`extension-questionnaire__context ${sx(overlaysStyles.extensionQuestionnaireContext)}`}
+                      onChange={(text) => dispatchWizard({ type: 'TYPE_CONTEXT', text })}
+                    />
+                  </div>
+                ) : (
+                  <div className={`extension-questionnaire__submit ${sx(overlaysStyles.extensionQuestionnaireSubmit)}`} role="group" aria-label="Review answers">
+                    {inline ? null : <h3 className={sx(overlaysStyles.extensionQuestionnaireInlineTitle)}>Review your answers</h3>}
+                    {questionnaire.questions.map((question) => {
+                      const answer = wizardContext.answeredByQuestion[question.id]
+                        ? questionnaireAnswer(question, wizardContext.selectedByQuestion[question.id] ?? 0, wizardContext.contexts, wizardContext.skippedByQuestion[question.id])
+                        : undefined
+                      return (
+                        <button
+                          type="button"
+                          key={question.id}
+                          className={sx(overlaysStyles.extensionQuestionnaireReviewRow)}
+                          onClick={() => navigateQuestion(question.index)}
+                        >
+                          <span aria-hidden="true" className={sx(overlaysStyles.extensionQuestionOptionIndex)}>{question.index + 1}</span>
+                          <span className={sx(overlaysStyles.extensionQuestionnaireReviewBody)}>
+                            <span className={sx(overlaysStyles.extensionQuestionnaireReviewQuestion)}>{question.title}</span>
+                            <span className={sx(overlaysStyles.extensionQuestionnaireReviewAnswer, !answer && overlaysStyles.extensionQuestionnaireReviewMissing, wizardContext.skippedByQuestion[question.id] && overlaysStyles.skippedBadge)}>
+                              {answer?.answer ?? 'Not answered'}
+                            </span>
+                            {answer && 'context' in answer && answer.context ? <span className={sx(overlaysStyles.extensionQuestionnaireReviewContext)}>{answer.context}</span> : null}
+                          </span>
+                          <span className={sx(overlaysStyles.extensionQuestionnaireReviewEdit)}>Edit</span>
+                        </button>
+                      )
                     })}
                   </div>
-                  <TextInput
-                    ref={(element) => { contextInputRefs.current[activeQuestion.id] = element }}
-                    label={writingAnswer ? 'Your answer' : 'Add context'}
-                    isOptional={!writingAnswer}
-                    size="sm"
-                    width="100%"
-                    value={wizardContext.contexts[activeQuestion.id] ?? ''}
-                    placeholder={writingAnswer ? 'Write your own answer' : 'Add a detail about your choice'}
-                    aria-label={writingAnswer ? 'Your answer' : 'Additional context'}
-                    containerClassName={`extension-questionnaire__context ${sx(overlaysStyles.extensionQuestionnaireContext)}`}
-                    onChange={(text) => dispatchWizard({ type: 'TYPE_CONTEXT', text })}
-                  />
-                </div>
-              ) : (
-                <div className={`extension-questionnaire__submit ${sx(overlaysStyles.extensionQuestionnaireSubmit)}`} role="group" aria-label="Review answers">
-                  {inline ? null : <h3 className={sx(overlaysStyles.extensionQuestionnaireInlineTitle)}>Review your answers</h3>}
-                  {questionnaire.questions.map((question) => {
-                    const answer = wizardContext.answeredByQuestion[question.id]
-                      ? questionnaireAnswer(question, wizardContext.selectedByQuestion[question.id] ?? 0, wizardContext.contexts, wizardContext.skippedByQuestion[question.id])
-                      : undefined
-                    return (
-                      <button
-                        type="button"
-                        key={question.id}
-                        className={sx(overlaysStyles.extensionQuestionnaireReviewRow)}
-                        onClick={() => navigateQuestion(question.index)}
-                      >
-                        <span aria-hidden="true" className={sx(overlaysStyles.extensionQuestionOptionIndex)}>{question.index + 1}</span>
-                        <span className={sx(overlaysStyles.extensionQuestionnaireReviewBody)}>
-                          <span className={sx(overlaysStyles.extensionQuestionnaireReviewQuestion)}>{question.title}</span>
-                          <span className={sx(overlaysStyles.extensionQuestionnaireReviewAnswer, !answer && overlaysStyles.extensionQuestionnaireReviewMissing, wizardContext.skippedByQuestion[question.id] && overlaysStyles.skippedBadge)}>
-                            {answer?.answer ?? 'Not answered'}
-                          </span>
-                          {answer && 'context' in answer && answer.context ? <span className={sx(overlaysStyles.extensionQuestionnaireReviewContext)}>{answer.context}</span> : null}
-                        </span>
-                        <span className={sx(overlaysStyles.extensionQuestionnaireReviewEdit)}>Edit</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
+                )}
+              </SurfaceSwap>
             </>
           )}
         </div>
@@ -531,52 +532,58 @@ export function ExtensionUiModal({ request, onRespond, platform = 'darwin', dead
     const minimizedTitle = !questionnaire?.complete
       ? request.title
       : activeQuestion?.title ?? `${questionnaire.questions.length} ${questionnaire.questions.length === 1 ? 'question' : 'questions'} ready to submit`
-    return <motion.section
+    return <section
       key={request.id}
       className={`extension-questionnaire-inline ${stylex.props(overlaysStyles.extensionQuestionnaireInline).className ?? ""}`}
       aria-label={request.title}
       onKeyDown={minimized ? undefined : handleQuestionnaireKeyDown}
-      initial={instant ? false : { opacity: 0, transform: 'translateY(16px)' }}
-      animate={{ opacity: 1, transform: 'translateY(0)' }}
-      transition={{ duration: instant ? 0 : 0.2, ease: [0.23, 1, 0.32, 1] }}
     >
-      {minimized ? (
-        <button
-          type="button"
-          className={`extension-questionnaire-inline__minimized ${sx(overlaysStyles.extensionQuestionnaireMinimized)}`}
-          autoFocus
-          aria-expanded={false}
-          aria-label={`Expand questions: ${minimizedTitle}`}
-          onClick={() => {
-            inlineFocusIntent.current = { requestId: request.id, index: questionIndex }
-            setMinimized(false)
-          }}
-        >
-          <span className={sx(overlaysStyles.extensionQuestionnaireMinimizedStep)}>
-            <ChatCircleDots size={15} aria-hidden="true" />
-            {minimizedStepLabel}
-          </span>
-          <span className={sx(overlaysStyles.extensionQuestionnaireMinimizedTitle)}>{minimizedTitle}</span>
-          {remainingSeconds !== undefined ? (
-            <span className={`extension-questionnaire__timer ${sx(overlaysStyles.extensionQuestionnaireTimer, remainingSeconds <= URGENT_SECONDS && overlaysStyles.extensionQuestionnaireTimerUrgent)}`} role="timer" aria-live="polite">
-              <Clock size={12} aria-hidden="true" />
-              <span className={sx(overlaysStyles.extensionQuestionnaireTimerLabel)}>Time remaining</span>
-              <strong className={sx(overlaysStyles.extensionQuestionnaireTimerValue)} aria-label={`${remainingSeconds} seconds remaining`}>
-                {formatCountdown(remainingSeconds)}
-              </strong>
-            </span>
-          ) : null}
-          <CaretDown size={13} aria-hidden="true" className={sx(overlaysStyles.extensionQuestionnaireExpandIcon)} />
-        </button>
-      ) : (
-        <>
-          {questionnaireContent}
-          <div className={`extension-questionnaire-inline__footer ${sx(overlaysStyles.extensionQuestionnaireInlineFooter)}`}>
-            {footer}
-          </div>
-        </>
-      )}
-    </motion.section>
+      <div className={sx(overlaysStyles.questionnaireLayer)}>
+        <Reveal instant={instant}>
+          {minimized && (
+            <button
+              type="button"
+              className={`extension-questionnaire-inline__minimized ${sx(overlaysStyles.extensionQuestionnaireMinimized)}`}
+              autoFocus
+              aria-expanded={false}
+              aria-label={`Expand questions: ${minimizedTitle}`}
+              onClick={() => {
+                inlineFocusIntent.current = { requestId: request.id, index: questionIndex }
+                setMinimized(false)
+              }}
+            >
+              <span className={sx(overlaysStyles.extensionQuestionnaireMinimizedStep)}>
+                <ChatCircleDots size={15} aria-hidden="true" />
+                {minimizedStepLabel}
+              </span>
+              <span className={sx(overlaysStyles.extensionQuestionnaireMinimizedTitle)}>{minimizedTitle}</span>
+              {remainingSeconds !== undefined ? (
+                <span className={`extension-questionnaire__timer ${sx(overlaysStyles.extensionQuestionnaireTimer, remainingSeconds <= URGENT_SECONDS && overlaysStyles.extensionQuestionnaireTimerUrgent)}`} role="timer" aria-live="polite">
+                  <Clock size={12} aria-hidden="true" />
+                  <span className={sx(overlaysStyles.extensionQuestionnaireTimerLabel)}>Time remaining</span>
+                  <strong className={sx(overlaysStyles.extensionQuestionnaireTimerValue)} aria-label={`${remainingSeconds} seconds remaining`}>
+                    {formatCountdown(remainingSeconds)}
+                  </strong>
+                </span>
+              ) : null}
+              <CaretDown size={13} aria-hidden="true" className={sx(overlaysStyles.extensionQuestionnaireExpandIcon)} />
+            </button>
+          )}
+        </Reveal>
+      </div>
+      <div className={sx(overlaysStyles.questionnaireLayer)}>
+        <Reveal instant={instant}>
+          {!minimized && (
+            <div className={sx(overlaysStyles.questionnaireExpanded)}>
+              {questionnaireContent}
+              <div className={`extension-questionnaire-inline__footer ${sx(overlaysStyles.extensionQuestionnaireInlineFooter)}`}>
+                {footer}
+              </div>
+            </div>
+          )}
+        </Reveal>
+      </div>
+    </section>
   }
 
   return (

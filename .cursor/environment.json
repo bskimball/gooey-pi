@@ -1,5 +1,5 @@
 {
-  "name": "GooeyPi",
+  "name": "Apex",
   "user": "ubuntu",
   "install": "bash .cursor/install.sh"
 }

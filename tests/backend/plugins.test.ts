@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LEGACY_DESKTOP_ID } from 'apex-core/legacy-desktop'
 import { PluginService, beginPluginDiscoveryShutdown } from '../../apps/desktop/electron/main/plugins'
 import { SkillPreferencesStore } from '../../apps/desktop/electron/main/plugins/skill-preferences'
 import { removeMcpDefinition, updateMcpSettings, updateMcpState } from '../../apps/desktop/electron/main/plugins/mcp'
@@ -48,7 +49,7 @@ describe('PluginService discovery', () => {
     const service = new PluginService(null, async (path) => resolve(path), {
       agentDir,
       builtInSkills: () => [{
-        id: 'gooeypi-ask-user', name: 'Ask user', description: '', kind: 'extension',
+        id: 'apex-ask-user', name: 'Ask user', description: '', kind: 'extension',
         location: 'system', enabled,
       }],
     })
@@ -246,7 +247,7 @@ describe('PluginService discovery', () => {
     writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({
       name: 'Pi Supabase',
       description: 'Connect Pi to Supabase.',
-      gooeypi: { mcpServers: ['supabase'] },
+      apex: { mcpServers: ['supabase'] },
     }))
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({
       packages: [packageRoot],
@@ -696,7 +697,7 @@ describe('PluginService MCP connections', () => {
     if (adapterState === 'disabled') {
       writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({
         packages: [{ source: 'npm:pi-mcp-adapter', extensions: [], skills: [], prompts: [], themes: [] }],
-        gooeypiDisabledPackages: { 'npm:pi-mcp-adapter': 'npm:pi-mcp-adapter' },
+        apexDisabledPackages: { 'npm:pi-mcp-adapter': 'npm:pi-mcp-adapter' },
       }))
     }
     const mcpPath = join(agentDir, 'mcp.json')
@@ -778,7 +779,7 @@ describe('PluginService MCP connections', () => {
           kind: 'package', action: 'disable', name: 'Pi MCP Adapter', source: 'npm:pi-mcp-adapter', scope: 'user',
         })
     await disableHolding
-    expect(existsSync(join(agentDir, '.gooeypi-pi-mcp-admission.lock'))).toBe(true)
+    expect(existsSync(join(agentDir, '.apex-pi-mcp-admission.lock'))).toBe(true)
     const writing = path === 'create'
       ? writerService.connectMcp({ name: 'new-server', scope: 'user', type: 'stdio', command: 'mcp-new' })
       : path === 'set'
@@ -808,7 +809,7 @@ describe('PluginService MCP connections', () => {
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ packages: [source] }))
     const service = new PluginService(null, async (value) => resolve(value), { agentDir, harness: 'pi' })
 
-    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'gooeypi-pi-mcp', enabled: false }))
+    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'apex-pi-mcp', enabled: false }))
     await expect(service.connectMcp({ name: 'files', scope: 'user', type: 'stdio', command: 'mcp-files' }))
       .resolves.toMatchObject({ ok: false, reason: 'blocked', output: expect.stringContaining('supported adapter first') })
     expect(existsSync(join(agentDir, 'mcp.json'))).toBe(false)
@@ -821,7 +822,7 @@ describe('PluginService MCP connections', () => {
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ packages: ['npm:pi-mcp-adapter@1.2.3-beta.1+build.2'] }))
     const service = new PluginService(null, async (value) => resolve(value), { agentDir, harness: 'pi' })
 
-    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'gooeypi-pi-mcp', enabled: true }))
+    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'apex-pi-mcp', enabled: true }))
     await expect(service.connectMcp({ name: 'files', scope: 'user', type: 'stdio', command: 'mcp-files' }))
       .resolves.toMatchObject({ ok: true })
   })
@@ -960,7 +961,7 @@ describe('PluginService MCP connections', () => {
     expect((await service.mutateCapability({ kind: 'package', action: 'enable', name: 'acme-tools', source: 'npm:acme-tools', scope: 'user' })).ok).toBe(true)
     settings = JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf8'))
     expect(settings.packages[0]).toEqual(original)
-    expect(settings.gooeypiDisabledPackages).toBeUndefined()
+    expect(settings.apexDisabledPackages).toBeUndefined()
   })
 
   it('connects a Pi stdio MCP server at project scope', async () => {
@@ -1260,7 +1261,7 @@ describe('PluginService Pi parity', () => {
     expect(catalog.skills).toContainEqual(expect.objectContaining({ name: 'user-tool', kind: 'extension', location: 'user', description: 'Pi extension' }))
     expect(catalog.skills).toContainEqual(expect.objectContaining({ name: 'project-tool', kind: 'extension', location: 'project', description: 'Pi extension' }))
     expect(catalog.skills).toContainEqual(expect.objectContaining({ name: 'installed-package', kind: 'package', description: 'installed-package capability package' }))
-    expect(catalog.skills).toContainEqual(expect.objectContaining({ id: 'gooeypi-pi-mcp', name: 'Pi MCP Adapter', enabled: false }))
+    expect(catalog.skills).toContainEqual(expect.objectContaining({ id: 'apex-pi-mcp', name: 'Pi MCP Adapter', enabled: false }))
     expect(catalog.skills).toContainEqual(expect.objectContaining({
       name: 'docs', kind: 'mcp', location: 'user',
       availability: { available: false, detail: expect.stringContaining('managed outside Apex') },
@@ -1388,25 +1389,45 @@ describe('PluginService Pi parity', () => {
     const settingsPath = join(agentDir, 'settings.json')
     writeFileSync(settingsPath, JSON.stringify({ packages: ['npm:pi-mcp-adapter'] }))
     writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { docs: { url: 'https://docs.example/mcp' } } }))
-    writeFileSync(executable, `#!/usr/bin/env node\nconst fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: process.argv.slice(2), nativeLock: fs.existsSync(${JSON.stringify(`${settingsPath}.lock`)}), gooeypiLock: fs.existsSync(${JSON.stringify(`${settingsPath}.gooeypi.lock`)}) })); process.stdout.write('ok\\n')\n`)
+    writeFileSync(executable, `#!/usr/bin/env node\nconst fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: process.argv.slice(2), nativeLock: fs.existsSync(${JSON.stringify(`${settingsPath}.lock`)}), apexLock: fs.existsSync(${JSON.stringify(`${settingsPath}.apex.lock`)}) })); process.stdout.write('ok\\n')\n`)
     chmodSync(executable, 0o755)
     const service = new PluginService(fixtureExecutable(executable), async (path) => resolve(path), { agentDir, harness: 'pi' })
 
-    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'gooeypi-pi-mcp', enabled: true, source: 'npm:pi-mcp-adapter' }))
+    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'apex-pi-mcp', enabled: true, source: 'npm:pi-mcp-adapter' }))
     expect((await service.setMcpSupport(false)).ok).toBe(true)
     let settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
     expect(settings.packages).toEqual([{ source: 'npm:pi-mcp-adapter', extensions: [], skills: [], prompts: [], themes: [] }])
-    expect(settings.gooeypiDisabledPackages).toEqual({ 'npm:pi-mcp-adapter': 'npm:pi-mcp-adapter' })
-    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'gooeypi-pi-mcp', enabled: false, source: 'npm:pi-mcp-adapter' }))
+    expect(settings.apexDisabledPackages).toEqual({ 'npm:pi-mcp-adapter': 'npm:pi-mcp-adapter' })
+    expect((await service.list()).skills).toContainEqual(expect.objectContaining({ id: 'apex-pi-mcp', enabled: false, source: 'npm:pi-mcp-adapter' }))
     expect(existsSync(capture)).toBe(false)
     expect(JSON.parse(readFileSync(join(agentDir, 'mcp.json'), 'utf8')).mcpServers.docs).toBeTruthy()
 
     expect((await service.setMcpSupport(true)).ok).toBe(true)
     settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
     expect(settings.packages).toEqual(['npm:pi-mcp-adapter'])
-    expect(settings.gooeypiDisabledPackages).toBeUndefined()
+    expect(settings.apexDisabledPackages).toBeUndefined()
     expect(existsSync(capture)).toBe(false)
     await expect(service.setMcpSupport('yes')).rejects.toThrow(/boolean/)
+  })
+
+  it('restores a previously disabled adapter without losing other Apex preferences', async () => {
+    const agentDir = temp()
+    const path = join(agentDir, 'settings.json')
+    const source = 'npm:pi-mcp-adapter'
+    const key = LEGACY_DESKTOP_ID + 'DisabledPackages'
+    const saved = { source, extensions: ['tools.ts'] }
+    const other = { 'npm:other': 'npm:other' }
+    writeFileSync(path, JSON.stringify({
+      packages: [{ source, extensions: [], skills: [], prompts: [], themes: [] }],
+      [key]: { [source]: saved },
+      apexDisabledPackages: other,
+    }))
+    const service = new PluginService(null, async (value) => resolve(value), { agentDir, harness: 'pi' })
+    expect((await service.setMcpSupport(true)).ok).toBe(true)
+    const settings = JSON.parse(readFileSync(path, 'utf8'))
+    expect(settings.packages).toEqual([saved])
+    expect(settings.apexDisabledPackages).toEqual(other)
+    expect(settings[key]).toBeUndefined()
   })
 
   it('runs the Pi remove command with a bounded argv result', async () => {

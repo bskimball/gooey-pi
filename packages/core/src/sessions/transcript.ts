@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { MessagePart, TranscriptMessage } from '../types/api'
-import { parseGooeyPiAgentMessage } from '../collaboration/message-envelope'
+import { parseApexAgentMessage } from '../collaboration/message-envelope'
 import { strictJsonLines } from '../jsonl'
 import { SESSION_FILE_RECORD_LIMIT_BYTES } from '../jsonl-limits'
 import { isRecord } from '../validation'
@@ -703,7 +703,7 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
     const message = isRecord(entry.message) ? entry.message : {}
     // Pi persists the model's system-prompt snapshot as a message; it is context, not conversation.
     if (message.role === 'system') continue
-    const collaborationMessage = message.role === 'user' ? parseGooeyPiAgentMessage(textFromContent(message.content)) : undefined
+    const collaborationMessage = message.role === 'user' ? parseApexAgentMessage(textFromContent(message.content)) : undefined
     if (collaborationMessage) {
       const rawTimestamp = typeof message.timestamp === 'string' || typeof message.timestamp === 'number' ? message.timestamp : typeof entry.timestamp === 'string' ? entry.timestamp : undefined
       transcript.push({

@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
-import { useInstantMotion } from '../ContentMotion'
+import { collapseMotionProps, fadeMotionProps, InlineReveal, MorphInline, Reveal, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { Brain, CaretRight } from '../icons'
 import type { MessagePart } from '@/types/api'
 import { StatusMark } from '../activity/StatusMark'
@@ -170,7 +170,7 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
     const observer = new ResizeObserver(follow)
     if (body.firstElementChild) observer.observe(body.firstElementChild)
     return () => observer.disconnect()
-  }, [open, live, parts, presentation])
+  }, [open, live, parts.length, presentation])
   const steps = stepIndices(parts, showReasoning, showTools, subagents.absorbed)
   const timeline = (slice: MessagePart[], foldPastThoughts = false) => <WorkTimeline parts={slice} showReasoning={showReasoning} showTools={showTools} streaming={foldPastThoughts ? live : streaming} subagents={subagents} foldPastThoughts={foldPastThoughts} />
   if (!steps.length) return timeline(parts)
@@ -196,51 +196,28 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
   const iconKey = summary.thoughtsOnly ? 'brain' : summaryKind
   const foldedImages = open ? [] : partImages(current === undefined ? parts : parts.slice(0, current))
 
-  return <div className={[`work-group ${state}${live ? ' is-live' : ''}`, stylex.props(transcriptStyles.workGroup).className].filter(Boolean).join(' ')}>
+  return <motion.div {...fadeMotionProps(instant)} className={[`work-group ${state}${live ? ' is-live' : ''}`, stylex.props(transcriptStyles.workGroup).className].filter(Boolean).join(' ')}>
     <AnimatePresence initial={false}>
       {summarized.length > 0 ? <motion.div
         key="summary"
-        style={{ overflow: 'hidden' }}
-        initial={instant ? false : { height: 0, opacity: 0 }}
-        animate={{ height: 'auto', opacity: 1 }}
-        exit={instant ? undefined : { height: 0, opacity: 0, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-        transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
+        {...collapseMotionProps(instant)}
       >
         <button type="button" className={`work-group__summary ${stylex.props(transcriptStyles.workGroupSummary).className ?? ""}`} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => { following.current = true; setOpen((value) => !value) }}>
           <span className={`activity-line__icon ${stylex.props(transcriptStyles.activityLineIcon).className ?? ""}`}>
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={iconKey}
-                style={{ display: 'inline-grid', placeItems: 'center' }}
-                initial={instant ? false : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={instant ? undefined : { opacity: 0, transition: { duration: 0.08, ease: [0.2, 0, 0, 1] } }}
-                transition={instant ? { duration: 0 } : { duration: 0.15, ease: [0.23, 1, 0.32, 1] }}
-              >
-                {summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind, Boolean(activeStep))}
-              </motion.span>
-            </AnimatePresence>
+            <MorphInline morphKey={iconKey} instant={instant}>
+              {summary.thoughtsOnly ? <Brain size={14} /> : toolIcon(summaryKind, Boolean(activeStep))}
+            </MorphInline>
           </span>
-          <span style={{ position: 'relative', display: 'grid', minWidth: 0, overflow: 'hidden' }}>
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={activeStep ? 'tool' : 'summary'}
-                className={`work-group__label ${stylex.props(transcriptStyles.workGroupLabel).className ?? ''}`}
-                title={label}
-                initial={instant ? false : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={instant ? undefined : { opacity: 0, transition: { duration: 0.07, ease: [0.2, 0, 0, 1] } }}
-                transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
-              >
-                {label}
-              </motion.span>
-            </AnimatePresence>
+          <span className={`work-group__label ${stylex.props(transcriptStyles.workGroupLabel).className ?? ''}`} title={label}>
+            <MorphInline morphKey={activeStep?.key ?? summary.label} instant={instant}>{label}</MorphInline>
           </span>
-          {summary.failures > 0 ? (
-            <span {...stylex.props(transcriptStyles.workGroupFailures)}>
-              <StatusMark state="failed" size={12} /> {summary.failures} failed
-            </span>
-          ) : null}
+          <InlineReveal instant={instant}>
+            {summary.failures > 0 ? (
+              <span {...stylex.props(transcriptStyles.workGroupFailures)}>
+                <StatusMark state="failed" size={12} /> {summary.failures} failed
+              </span>
+            ) : null}
+          </InlineReveal>
           <CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
         </button>
       </motion.div> : null}
@@ -248,11 +225,7 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
     <AnimatePresence initial={false}>
       {open ? <motion.div
         key="body"
-        style={{ overflow: 'hidden' }}
-        initial={instant ? false : { height: 0, opacity: 0 }}
-        animate={{ height: 'auto', opacity: 1 }}
-        exit={instant ? undefined : { height: 0, opacity: 0, transition: { duration: 0.13, ease: [0.2, 0, 0, 1] } }}
-        transition={instant ? { duration: 0 } : { duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+        {...collapseMotionProps(instant)}
       >
         <div ref={bodyRef} className={`work-group__body ${stylex.props(transcriptStyles.workGroupBody, presentation === 'summary' && transcriptStyles.workGroupHistory).className ?? ""}`} data-tool-history={presentation === 'summary' ? '' : undefined} id={bodyId} role="region" aria-label="Tool activity history" tabIndex={0} onScroll={(event) => {
           const body = event.currentTarget
@@ -260,21 +233,17 @@ export const WorkGroup = memo(function WorkGroup({ parts, showReasoning, showToo
         }}>{timeline(parts, presentation === 'current-step' && showTools && parts.some((part) => part.type === 'toolCall' || part.type === 'toolResult'))}</div>
       </motion.div> : null}
     </AnimatePresence>
-    <ImageParts images={foldedImages} />
+    <Reveal instant={instant}>{foldedImages.length > 0 && <ImageParts images={foldedImages} />}</Reveal>
     <AnimatePresence initial={false}>
       {!open && current !== undefined ? <motion.div
-        key={`current-${current}`}
+        key="current"
         className="work-group__current"
-        style={{ overflow: 'hidden' }}
-        initial={instant ? false : { height: 0, opacity: 0 }}
-        animate={{ height: 'auto', opacity: 1 }}
-        exit={instant ? undefined : { height: 0, opacity: 0, transition: { duration: 0.11, ease: [0.2, 0, 0, 1] } }}
-        transition={instant ? { duration: 0 } : { duration: 0.17, ease: [0.23, 1, 0.32, 1] }}
+        {...collapseMotionProps(instant)}
       >
-        {timeline(parts.slice(current))}
+        <SurfaceSwap contentKey={String(current)} instant={instant}>{timeline(parts.slice(current))}</SurfaceSwap>
       </motion.div> : null}
     </AnimatePresence>
-  </div>
+  </motion.div>
 }, sameWorkGroup)
 
 function sameWorkGroup(prev: WorkGroupProps, next: WorkGroupProps) {

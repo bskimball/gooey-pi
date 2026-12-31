@@ -238,6 +238,22 @@ button { border: 0; }
 button, select { cursor: default; }
 button:disabled { opacity: .38; pointer-events: none; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* Keep native disclosure semantics and let Chromium interpolate the intrinsic height. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduce-motion) details::details-content {
+    interpolate-size: allow-keywords;
+    opacity: 0;
+    block-size: 0;
+    overflow-y: clip;
+    transition: content-visibility 130ms allow-discrete, opacity 100ms cubic-bezier(.2, 0, 0, 1), block-size 130ms cubic-bezier(.2, 0, 0, 1);
+  }
+  :root:not(.reduce-motion) details[open]::details-content {
+    opacity: 1;
+    block-size: auto;
+    overflow-y: visible;
+    transition: overflow-y 0s 180ms allow-discrete, content-visibility 180ms allow-discrete, opacity 160ms var(--ease-out), block-size 180ms var(--ease-out);
+  }
+}
 input::placeholder, textarea::placeholder { color: var(--text-tertiary); }
 code, pre, .mono { font-family: "SFMono-Regular", "SF Mono", "Cascadia Code", Menlo, monospace; }
 code { font-size: .92em; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 1px 4px; }

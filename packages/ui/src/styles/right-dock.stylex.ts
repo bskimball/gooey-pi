@@ -46,7 +46,7 @@ export const styles = stylex.create({
     overflowX: 'hidden', overflowY: 'hidden', boxSizing: 'border-box',
   },
   hostItemVisible: { visibility: 'visible', pointerEvents: 'auto', zIndex: 1 },
-  hostItemHidden: { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 },
+  hostItemHidden: { pointerEvents: 'none', zIndex: 0 },
   hostItemBrowserFocus: { visibility: 'visible', pointerEvents: 'auto', zIndex: 40 },
 
   // Drop overlays sit strictly above the flat tool hosts so webviews never obscure previews.
@@ -106,7 +106,7 @@ export const styles = stylex.create({
     display: 'inline-flex',
     alignItems: 'center',
     flexGrow: 0,
-    flexShrink: 1,
+    flexShrink: 0,
     // Scroll before the icon, button padding and Close can spill into the neighboring slot.
     minWidth: '52px',
     maxWidth: '176px',
@@ -206,6 +206,7 @@ export const styles = stylex.create({
     backgroundColor: 'var(--apex)',
   },
   tabClose: {
+    flexShrink: 0,
     alignSelf: 'center',
     width: 18,
     height: 18,
@@ -226,7 +227,7 @@ export const styles = stylex.create({
     position: 'absolute',
     left: '4px',
     right: '4px',
-    bottom: '-1px',
+    bottom: 0,
     height: '2px',
     borderRadius: '2px',
     backgroundColor: 'var(--interaction-accent, var(--apex))',

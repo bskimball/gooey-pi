@@ -7,7 +7,8 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as filesPanelStyles } from 'apex-ui/styles/files-panel.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as overlaysStyles } from 'apex-ui/styles/overlays.stylex'
-import { AnimatePresence, useReducedMotion } from 'motion/react'
+import { InlineReveal, Reveal, useInstantMotion } from '../ContentMotion'
+import { AnimatePresence } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import { fetchProjectFiles, invalidateProjectFileIndex, isProjectFileIndexFresh } from '@/hooks/useProjectFileIndex'
@@ -26,7 +27,7 @@ import {
 } from '../icons'
 import { ApexButton, EmptyState, IconButton } from '../ui'
 import type { EditorActions, EditorActor } from './editorPanelMachine'
-import { FileTreeRow, getFileIcon } from './FileTreeRow'
+import { FileTreeRow, fileTreeRows, getFileIcon } from './FileTreeRow'
 import {
   CurrentFilePreview,
   FileCreateModal,
@@ -63,6 +64,7 @@ export {
 }
 
 const localStyles = stylex.create({
+  search: { flexGrow: 1, flexBasis: 0, minWidth: 0 },
   emptyActions: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -186,9 +188,8 @@ function ProjectFiles({
   const readOnly = Boolean(project.readOnly || project.inferred)
   const isMultiRoot = projectRoots.length > 1
 
-  const reduceMotion =
-    Boolean(useReducedMotion()) ||
-    (typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion'))
+  const reduceMotion = useInstantMotion()
+  const [keyboardTree, setKeyboardTree] = useState(false)
 
   const load = useStableCallback(async (options?: {
     force?: boolean
@@ -262,6 +263,7 @@ function ProjectFiles({
     if (!activeRoot || !activeEditorFileId) return
     const ids = ancestorDirectoryIds(activeRoot, activeEditorFileId.slice(activeRoot.length + 1), isMultiRoot)
     const nodes = flattenVisibleTree(treeRoots, new Set([...expandedIds, ...ids]), false)
+    setKeyboardTree(true)
     view.pendingFocus.current = activeEditorFileId
     send({ type: 'REVEAL', ids, limit: nodes.findIndex(node => node.id === activeEditorFileId) + 1 })
   }
@@ -487,11 +489,11 @@ function ProjectFiles({
           isLabelHidden
           value={query}
           onChange={(nextQuery) => send({ type: 'QUERY', query: nextQuery })}
-          placeholder="Filter project paths"
+          placeholder="Filter paths"
           startIcon={<MagnifyingGlass size={13} />}
           hasClear
           controlClassName="files-search__input"
-          containerStyle={{ flex: 1, minWidth: 0 }}
+          containerXstyle={localStyles.search}
         />
         {!readOnly ? (
           <>
@@ -513,22 +515,26 @@ function ProjectFiles({
             </IconButton>
           </>
         ) : null}
-        {activeRoot ? (
-          <IconButton size="small" label="Reveal active editor file" title="Reveal active file" onClick={revealActive}>
-            <Crosshair size={13} />
-          </IconButton>
-        ) : null}
-        {!isSearching && allDirIds.size > 0 ? (
-          expandedIds.size > 0 ? (
-            <IconButton size="small" label="Collapse all folders" onClick={collapseAll}>
-              <Folder size={13} />
+        <InlineReveal instant={reduceMotion}>
+          {activeRoot ? (
+            <IconButton size="small" label="Reveal active editor file" title="Reveal active file" onClick={revealActive}>
+              <Crosshair size={13} />
             </IconButton>
-          ) : (
-            <IconButton size="small" label="Expand all folders" onClick={expandAll}>
-              <FolderOpen size={13} />
-            </IconButton>
-          )
-        ) : null}
+          ) : null}
+        </InlineReveal>
+        <InlineReveal instant={reduceMotion}>
+          {!isSearching && allDirIds.size > 0 ? (
+            expandedIds.size > 0 ? (
+              <IconButton size="small" label="Collapse all folders" onClick={collapseAll}>
+                <Folder size={13} />
+              </IconButton>
+            ) : (
+              <IconButton size="small" label="Expand all folders" onClick={expandAll}>
+                <FolderOpen size={13} />
+              </IconButton>
+            )
+          ) : null}
+        </InlineReveal>
         <IconButton size="small" label="Refresh project files" onClick={() => void load({ refresh: true, force: true })}>
           <ArrowsClockwise
             className={[
@@ -553,21 +559,25 @@ function ProjectFiles({
         </div>
       ) : null}
 
-      {actionError ? (
-        <div {...stylex.props(localStyles.moveError)}>
-          <div {...stylex.props(localStyles.moveErrorBanner)}>
-            <Banner status="error" role="alert" title={actionError.message} />
+      <Reveal instant={reduceMotion}>
+        {actionError ? (
+          <div {...stylex.props(localStyles.moveError)}>
+            <div {...stylex.props(localStyles.moveErrorBanner)}>
+              <Banner status="error" role="alert" title={actionError.message} />
+            </div>
+            <IconButton size="small" label={`Dismiss ${actionError.operation} error`} onClick={() => send({ type: 'DISMISS_ACTION_ERROR' })}>
+              <X size={13} />
+            </IconButton>
           </div>
-          <IconButton size="small" label={`Dismiss ${actionError.operation} error`} onClick={() => send({ type: 'DISMISS_ACTION_ERROR' })}>
-            <X size={13} />
-          </IconButton>
-        </div>
-      ) : null}
+        ) : null}
+      </Reveal>
 
       <div
         role="tree"
         aria-label="Project files"
         ref={view.treeRef}
+        onPointerDownCapture={() => setKeyboardTree(false)}
+        onKeyDownCapture={() => setKeyboardTree(true)}
         onScroll={view.saveScroll}
         className={`file-tree scroll-area ${stylex.props(baseStyles.scrollArea, filesPanelStyles.fileTree).className ?? ''}`}
         onDragOver={drag.handleRootDragOver}
@@ -589,12 +599,16 @@ function ProjectFiles({
           </strong>
         </button>
 
-        {loading ? (
-          <div className="compact-state" role="status">
-            <EmptyState title="Loading project files…">{null}</EmptyState>
-          </div>
-        ) : null}
-        {error ? <Banner status="error" role="alert" title={`Unable to list project files: ${error}`} /> : null}
+        <Reveal instant={reduceMotion}>
+          {loading ? (
+            <div className="compact-state" role="status">
+              <EmptyState title="Loading project files…">{null}</EmptyState>
+            </div>
+          ) : null}
+        </Reveal>
+        <Reveal instant={reduceMotion}>
+          {error ? <Banner status="error" role="alert" title={`Unable to list project files: ${error}`} /> : null}
+        </Reveal>
         {!loading && !error && skipped > 0 ? (
           <p className={`file-tree__skipped ${stylex.props(filesPanelStyles.fileTreeSkipped).className ?? ''}`}>
             {skipped} {skipped === 1 ? 'folder' : 'folders'} could not be read and {skipped === 1 ? 'was' : 'were'}{' '}
@@ -603,16 +617,15 @@ function ProjectFiles({
         ) : null}
 
         {!loading && !error
-          ? displayedNodes.map((node) => (
+          ? fileTreeRows(displayedNodes, reduceMotion || keyboardTree || isSearching, node => (
               <FileTreeRow
-                key={node.id}
                 node={node}
                 harness={project.harness}
                 status={node.root === project.primaryFolder ? changed.get(node.path) : undefined}
                 isExpanded={isSearching || expandedIds.has(node.id)}
                 isSearching={isSearching}
                 readOnly={readOnly}
-                reduceMotion={reduceMotion}
+                reduceMotion={reduceMotion || keyboardTree}
                 managerName={managerName}
                 menuOpen={openMenuNodeId === node.id}
                 isDragging={dragSource?.id === node.id}
@@ -653,44 +666,48 @@ function ProjectFiles({
           </ApexButton>
         ) : null}
 
-        {!loading && !error && treeRoots.length > 0 && visibleNodes.length === 0 ? (
-          <div className="compact-state">
-            <EmptyState title={query.trim() ? `No files match “${query}”.` : 'No project files found.'}>
-              {null}
-            </EmptyState>
-          </div>
-        ) : null}
+        <Reveal instant={reduceMotion}>
+          {!loading && !error && treeRoots.length > 0 && visibleNodes.length === 0 ? (
+            <div className="compact-state">
+              <EmptyState title={query.trim() ? `No files match “${query}”.` : 'No project files found.'}>
+                {null}
+              </EmptyState>
+            </div>
+          ) : null}
+        </Reveal>
 
-        {!loading && !error && treeRoots.length === 0 ? (
-          <div className="compact-state">
-            <EmptyState
-              title="No project files found."
-              action={
-                !readOnly ? (
-                  <div {...stylex.props(localStyles.emptyActions)}>
-                    <ApexButton
-                      compact
-                      icon={<FilePlus size={13} />}
-                      onClick={() => openCreate('file', project.primaryFolder, '')}
-                    >
-                      New file
-                    </ApexButton>
-                    <ApexButton
-                      compact
-                      variant="quiet"
-                      icon={<FolderPlus size={13} />}
-                      onClick={() => openCreate('directory', project.primaryFolder, '')}
-                    >
-                      New folder
-                    </ApexButton>
-                  </div>
-                ) : undefined
-              }
-            >
-              {null}
-            </EmptyState>
-          </div>
-        ) : null}
+        <Reveal instant={reduceMotion}>
+          {!loading && !error && treeRoots.length === 0 ? (
+            <div className="compact-state">
+              <EmptyState
+                title="No project files found."
+                action={
+                  !readOnly ? (
+                    <div {...stylex.props(localStyles.emptyActions)}>
+                      <ApexButton
+                        compact
+                        icon={<FilePlus size={13} />}
+                        onClick={() => openCreate('file', project.primaryFolder, '')}
+                      >
+                        New file
+                      </ApexButton>
+                      <ApexButton
+                        compact
+                        variant="quiet"
+                        icon={<FolderPlus size={13} />}
+                        onClick={() => openCreate('directory', project.primaryFolder, '')}
+                      >
+                        New folder
+                      </ApexButton>
+                    </div>
+                  ) : undefined
+                }
+              >
+                {null}
+              </EmptyState>
+            </div>
+          ) : null}
+        </Reveal>
       </div>
     </div>
   )

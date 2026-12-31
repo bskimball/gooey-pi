@@ -63,7 +63,7 @@ const BUNDLED_NATIVE_SKILLS: readonly BundledNativeSkillSpec[] = [
 const PI_ONLY_BUNDLED_SKILLS: ReadonlySet<string> = new Set([
   'apex-browser',
   'apex-schedules',
-  'gooeypi-computer-use',
+  'apex-computer-use',
   'gui-automation',
 ])
 

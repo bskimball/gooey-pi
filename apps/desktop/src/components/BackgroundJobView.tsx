@@ -1,5 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
-import { styles as terminalStyles, contextStyles as terminalContext } from 'apex-ui/styles/terminal.stylex'
+import { motion } from 'motion/react'
+import { paneMotionProps } from './ContentMotion'
+import { styles as terminalStyles } from 'apex-ui/styles/terminal.stylex'
 import { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -13,6 +15,8 @@ interface BackgroundJobViewProps {
   job: BackgroundJob
   output: BackgroundJobOutput
   visible: boolean
+  selected: boolean
+  instant: boolean
   onOpenLink?(url: string, external: boolean): void
 }
 
@@ -24,7 +28,7 @@ function statusLine(job: BackgroundJob): string | undefined {
 }
 
 /** Read-only xterm mirror of an agent background job; the agent extension owns the process. */
-export function BackgroundJobView({ job, output, visible, onOpenLink }: BackgroundJobViewProps) {
+export function BackgroundJobView({ job, output, visible, selected, instant, onOpenLink }: BackgroundJobViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -98,5 +102,11 @@ export function BackgroundJobView({ job, output, visible, onOpenLink }: Backgrou
     requestAnimationFrame(() => { try { fitRef.current?.fit() } catch { /* tab is transitioning */ } })
   }, [visible])
 
-  return <div className={`terminal-surface ${stylex.props(terminalStyles.terminalSurface, !visible && terminalContext.hidden).className ?? ""}`} ref={containerRef} hidden={!visible}/>
+  return <motion.div
+    className={`terminal-surface ${stylex.props(terminalStyles.terminalSurface).className ?? ''}`}
+    ref={containerRef}
+    inert={!visible}
+    aria-hidden={!visible || undefined}
+    {...paneMotionProps(selected, instant)}
+  />
 }

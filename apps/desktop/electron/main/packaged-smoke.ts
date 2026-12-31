@@ -16,7 +16,7 @@ export const PACKAGED_RENDERER_URL = 'prime-work://app/index.html'
  * shipped builds; see docs/security.md.
  */
 export const PACKAGED_SMOKE_FLAG = '--packaged-smoke='
-export const PACKAGED_SMOKE_READY_EVENT = 'gooeypi-packaged-smoke-ready'
+export const PACKAGED_SMOKE_READY_EVENT = 'apex-packaged-smoke-ready'
 export const MAX_PACKAGED_SMOKE_MARKER_BYTES = 4 * 1024
 
 export interface PackagedSmokeMarker {

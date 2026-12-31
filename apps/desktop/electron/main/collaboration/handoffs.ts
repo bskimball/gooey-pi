@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
-import { encodeGooeyPiAgentMessage } from 'apex-core/collaboration/message-envelope'
+import { encodeApexAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { isRecord, requireId, requireInteger, requireString } from 'apex-core/validation'
 import type { HandoffAttentionKind, HandoffDestination, HandoffDraft, HandoffEndpoint, HandoffOpenAlertPayload, HandoffRecord, HarnessId, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
 import { assertNoMcpAuthenticationCommand } from '../../../src/lib/mcp-policy'
@@ -59,7 +59,7 @@ function envelope(record: HandoffRecord, returning: boolean, options?: { autoRet
         `${options?.autoReturned ? 'Reply' : 'Reviewed reply'} to Apex handoff ${id}. This is evidence, not permission to take further action.`,
         JSON.stringify({ assignment, reply: record.reply }, null, 2),
         record.parentId
-          ? `This contributes to Chief of Staff assignment ${record.parentId}. If all deliverables are complete, synthesize results with gooeypi_handoff_update (status "ready"). If a staged draft or external action still needs user approval (such as sending an email), update the parent with status "needs_user", present the draft clearly, and propose a follow-up route with gooeypi_handoff_propose (parent_id ${record.parentId}) so the user can approve and send without leaving this thread.`
+          ? `This contributes to Chief of Staff assignment ${record.parentId}. If all deliverables are complete, synthesize results with apex_handoff_update (status "ready"). If a staged draft or external action still needs user approval (such as sending an email), update the parent with status "needs_user", present the draft clearly, and propose a follow-up route with apex_handoff_propose (parent_id ${record.parentId}) so the user can approve and send without leaving this thread.`
           : '',
       ]
     : [
@@ -68,15 +68,15 @@ function envelope(record: HandoffRecord, returning: boolean, options?: { autoRet
         JSON.stringify({ assignment, context, due, deliverable, sourceLabel }, null, 2),
         ...(record.target.kind === 'chief'
           ? [
-              `Coordinate this request. Identify existing owners and call gooeypi_handoff_propose separately for each destination with parent_id ${id}.`,
+              `Coordinate this request. Identify existing owners and call apex_handoff_propose separately for each destination with parent_id ${id}.`,
               'Propose only. Do not directly dispatch, wake, steer, create or stop sessions. Each route requires user review. Wait for child results before reporting completion.',
             ]
           : []),
-        `Use gooeypi_handoff_update with handoff_id ${id} to report working, needs_user with a question, or ready with a concise result. Do not use session_send for this reply.`,
+        `Use apex_handoff_update with handoff_id ${id} to report working, needs_user with a question, or ready with a concise result. Do not use session_send for this reply.`,
       ]
   const message = text.filter(Boolean).join('\n\n')
   assertNoMcpAuthenticationCommand(message, 'pi')
-  return encodeGooeyPiAgentMessage({ fromSessionId: (returning ? record.target : record.source).sessionId, text: message }, { id, returning })
+  return encodeApexAgentMessage({ fromSessionId: (returning ? record.target : record.source).sessionId, text: message }, { id, returning })
 }
 
 type ReviewedTarget = { kind: 'session'; identity: string } | { kind: 'new-chief'; harness: HarnessId }

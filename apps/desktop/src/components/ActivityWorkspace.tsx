@@ -6,7 +6,7 @@ import { styles as responsiveLayoutStyles } from 'apex-ui/styles/responsive-layo
 import { useContext } from 'react'
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import { ArrowsInSimple, ArrowsOutSimple, SidebarRight } from './icons'
-import { AnimatePresence, motion } from 'motion/react'
+import { PanelScrim } from './PanelScrim'
 import { InspectorWindowButton, InspectorWindowContext } from './InspectorWindow'
 import { InspectorShell } from './InspectorShell'
 import { ResizeHandle } from './ResizeHandle'
@@ -35,7 +35,7 @@ export function ActivityWorkspace({ rowRef, inspectorVisible, instant = false, c
   const renderInspector = (content: ReactNode) => (
     <>
       <InspectorShell visible={inspectorVisible} instant={instant} overlay={compact && !popup} onClose={onClose} label="Space details">
-        {inspectorVisible && !popup ? <ResizeHandle orientation="vertical" inspector label="Resize inspector" value={width} min={INSPECTOR_MIN} max={maxWidth} defaultValue={defaultWidth} onChange={onWidthChange} onReset={() => onWidthChange()} /> : null}
+        {!popup ? <ResizeHandle orientation="vertical" inspector label="Resize inspector" value={width} min={INSPECTOR_MIN} max={maxWidth} defaultValue={defaultWidth} onChange={onWidthChange} onReset={() => onWidthChange()} /> : null}
         <div className={`inspector__tabs ${stylex.props(inspectorStyles.inspectorTabs, [responsiveStyles.inspectorTabs, responsiveLayoutStyles.inspectorTabs], styles.header).className ?? ''}`}>
           <strong>Space details</strong>
           <span className={`inspector__tab-spacer ${stylex.props(inspectorStyles.inspectorTabSpacer).className ?? ''}`} />
@@ -53,21 +53,7 @@ export function ActivityWorkspace({ rowRef, inspectorVisible, instant = false, c
         </div>
         <div className={`inspector__body ${stylex.props(inspectorStyles.inspectorBody).className ?? ''}`}>{content}</div>
       </InspectorShell>
-      <AnimatePresence initial={false}>
-        {inspectorVisible && compact && !popup ? (
-          <motion.button
-            key="inspector-scrim"
-            type="button"
-            className={`panel-scrim panel-scrim--inspector ${stylex.props(responsiveStyles.panelScrim, responsiveStyles.panelScrimInspector).className ?? ''}`}
-            aria-label="Close inspector"
-            onClick={onClose}
-            initial={instant ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={instant ? undefined : { opacity: 0, transition: { duration: 0.12, ease: [0.2, 0, 0, 1] } }}
-            transition={instant ? { duration: 0 } : { duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
-          />
-        ) : null}
-      </AnimatePresence>
+      <PanelScrim panel="inspector" visible={inspectorVisible && compact && !popup} instant={instant} onClose={onClose} />
     </>
   )
   return (

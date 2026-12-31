@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 
 export const styles = stylex.create({
   panel: {
+    containerType: 'inline-size',
     position: 'relative',
     display: 'flex',
     flexDirection: 'column',
@@ -34,7 +35,8 @@ export const styles = stylex.create({
     color: 'var(--text-tertiary)',
   },
   inline: { display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 },
-  dir: { overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 10 },
+  discard: { display: { default: null, '@container (max-width: 350px)': 'none' } },
+  dir: { display: { default: null, '@container (max-width: 350px)': 'none' }, overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 10 },
   filename: { color: 'var(--text)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' },
   meta: { fontFamily: 'var(--font-family-code)', fontSize: 10.5, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' },
   count: {
@@ -50,7 +52,7 @@ export const styles = stylex.create({
   icon: { width: 24, height: 24 },
   actions: { display: 'flex', flexShrink: 0, alignItems: 'center', marginLeft: 'auto', gap: 2 },
   action: { height: 23, minHeight: 22, paddingInline: 7, fontSize: 11.5, borderRadius: 6 },
-  viewport: { flexGrow: 1, minHeight: 0, overflow: 'hidden', position: 'relative', containerType: 'size' },
+  viewport: { zIndex: 0, flexGrow: 1, minHeight: 0, overflow: 'hidden', position: 'relative', containerType: 'size' },
   code: { height: '100%', overflow: 'hidden' },
   capsule: {
     position: 'absolute',
@@ -80,6 +82,8 @@ export const styles = stylex.create({
     boxShadow: 'none',
   },
   hud: { gap: { default: 5, '@container (max-width: 350px)': 2 }, bottom: 12, height: 28, maxWidth: 'calc(100% - 24px)', fontVariantNumeric: 'tabular-nums' },
+  typeLabel: { display: { default: 'inline', '@container (max-width: 365px)': 'none' } },
+  typeIcon: { display: { default: 'none', '@container (max-width: 365px)': 'inline-flex' } },
   hudButton: {
     height: 21,
     minHeight: 0,
@@ -117,6 +121,14 @@ export const styles = stylex.create({
     maxHeight: 'calc(100% - 48px)',
     transformOrigin: 'top left',
   },
+  liveSwitcher: {
+    left: 'auto',
+    right: 12,
+    top: 'auto',
+    bottom: 46,
+    maxHeight: 'calc(100% - 56px)',
+    transformOrigin: 'bottom right',
+  },
   problems: {
     right: 0,
     bottom: 34,
@@ -148,6 +160,7 @@ export const styles = stylex.create({
     textAlign: 'left',
     color: 'inherit',
   },
+  liveItem: { justifyContent: 'flex-start' },
   problemText: { whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: 11.5 },
   ask: { flexShrink: 0, paddingInline: 6, fontSize: 10.5, color: 'var(--apex)' },
   empty: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 },

@@ -60,6 +60,65 @@ describe('transcript rendering', () => {
     expect(render(messages, false, false)).not.toContain('1 failed')
   })
 
+  it('animates only appended messages and preserves a live reply through settlement', () => {
+    const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const saved: TranscriptMessage = { id: 'saved', role: 'user', parts: [{ type: 'text', text: 'Earlier prompt' }] }
+    const prompt: TranscriptMessage = { ...saved, id: 'prompt' }
+    const reply: TranscriptMessage = { id: 'new', role: 'assistant', parts: [], streaming: true }
+    const draw = (...messages: TranscriptMessage[]) => act(() => {
+      root.render(createElement(Transcript, { git, messages, onOpenChanges: noop, onSuggestion: noop }))
+    })
+    try {
+      draw(saved)
+      const history = container.querySelector('.message--user')!.parentElement!
+      expect(history.style.opacity).not.toBe('0')
+      draw(saved, prompt)
+      expect(container.querySelectorAll('.message--user')[1].parentElement!.style.opacity).toBe('0')
+      draw(saved, prompt, reply)
+      const article = container.querySelector('.message--assistant')!
+      const text = { ...reply, parts: [{ type: 'text' as const, text: 'First words' }] }
+      draw(saved, prompt, text)
+      const paragraph = article.querySelector('.prose > p')!
+      expect(paragraph.textContent).toBe('First words')
+      draw(saved, prompt, { ...text, streaming: false })
+      expect(container.querySelector('.message--assistant .prose > p')).toBe(paragraph)
+      expect(container.querySelector('.message--user')!.parentElement).toBe(history)
+      expect(history.style.opacity).not.toBe('0')
+      draw(saved, prompt)
+      expect(article.closest('[inert]')).not.toBeNull()
+    } finally {
+      act(() => root.unmount())
+      instant.mockRestore()
+    }
+  })
+
+  it('skips entrances on session load and never doubles live rows when saved IDs replace them', () => {
+    const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const message = (id: string): TranscriptMessage => ({ id, role: 'user', parts: [{ type: 'text', text: 'Prompt' }] })
+    const draw = (messages: TranscriptMessage[], loading = false) => act(() => {
+      root.render(createElement(Transcript, { git, loading, messages, active: true, onOpenChanges: noop, onSuggestion: noop }))
+    })
+    try {
+      draw([], true)
+      draw([message('first')])
+      expect(container.querySelector('.message--user')!.parentElement!.style.opacity).not.toBe('0')
+      draw([message('first'), message('temporary')])
+      const local = container.querySelectorAll('.message--user')[1].parentElement!
+      expect(local.style.opacity).toBe('0')
+      draw([message('first'), message('saved')])
+      expect(container.querySelectorAll('.message--user')).toHaveLength(2)
+      expect(container.contains(local)).toBe(false)
+      expect(container.querySelectorAll('.message--user')[1].parentElement!.style.opacity).not.toBe('0')
+    } finally {
+      act(() => root.unmount())
+      instant.mockRestore()
+    }
+  })
+
   it('keeps steering replies outside tool history through append, expand, and settlement', async () => {
     const messages: TranscriptMessage[] = [
       { id: 'prompt', role: 'user', parts: [{ type: 'text', text: 'Inspect the app' }] },
@@ -653,7 +712,7 @@ describe('transcript rendering', () => {
 
   it('hides model-only session UUID routing from the visible user transcript', () => {
     const html = render([{
-      id: 'session-reference', role: 'user', parts: [{ type: 'text', text: 'Coordinate with @API owner.\n\n===== BEGIN GOOEYPI SESSION REFERENCES =====\n- "@API owner": pi session UUID secret-uuid. Use gooeypi_session_read.\n===== END GOOEYPI SESSION REFERENCES =====' }],
+      id: 'session-reference', role: 'user', parts: [{ type: 'text', text: 'Coordinate with @API owner.\n\n===== BEGIN APEX SESSION REFERENCES =====\n- "@API owner": pi session UUID secret-uuid. Use apex_session_read.\n===== END APEX SESSION REFERENCES =====' }],
     }])
     expect(html).toContain('Coordinate with ')
     expect(html).toContain('>@API owner</button>.')
@@ -661,7 +720,7 @@ describe('transcript rendering', () => {
     expect(html).toContain('type="button"')
     expect(html).toContain('aria-label="Open session API owner"')
     expect(html).not.toContain('secret-uuid')
-    expect(html).not.toContain('GOOEYPI SESSION REFERENCES')
+    expect(html).not.toContain('APEX SESSION REFERENCES')
   })
 
   it('renders goal summaries as collapsed disclosures rather than system errors', () => {

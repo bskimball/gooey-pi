@@ -1,3 +1,5 @@
+import { CURRENT_DESKTOP_STATE_FILENAME, LEGACY_DESKTOP_STATE_FILENAME } from './desktop-profile'
+import { LEGACY_DESKTOP_SLUG } from 'apex-core/legacy-desktop'
 import { randomUUID } from 'node:crypto'
 import { isNativeSessionFile } from './native-harnesses/session-store'
 import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
@@ -107,8 +109,7 @@ function normalizeWatches(value: unknown, startup = false): SessionWatchRecord[]
   return result
 }
 
-export const CURRENT_DESKTOP_STATE_FILENAME = 'prime-work-state-v4.json'
-export const LEGACY_DESKTOP_STATE_FILENAME = 'prime-work-state.json'
+export { CURRENT_DESKTOP_STATE_FILENAME, LEGACY_DESKTOP_STATE_FILENAME }
 const CURRENT_DESKTOP_STATE_VERSION = 4 as const
 type SupportedDesktopStateVersion = 1 | 2 | 3 | typeof CURRENT_DESKTOP_STATE_VERSION
 
@@ -156,12 +157,13 @@ interface WindowsLegacyTombstone {
   reason: WindowsLegacyTombstoneReason
 }
 
-const WINDOWS_LEGACY_TOMBSTONE_KEY = 'gooeyPiV4Migration'
+const WINDOWS_LEGACY_TOMBSTONE_KEY = 'apexV4Migration'
+const previousTombstoneKey = LEGACY_DESKTOP_SLUG.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()) + 'V4Migration'
 
 function parseWindowsLegacyTombstone(value: unknown): WindowsLegacyTombstone | null {
   if (!isRecord(value) || value.version !== 3) return null
   if (!Array.isArray(value.projects) || value.projects.length !== 0 || !Array.isArray(value.schedules) || value.schedules.length !== 0) return null
-  const marker = value[WINDOWS_LEGACY_TOMBSTONE_KEY]
+  const marker = value[WINDOWS_LEGACY_TOMBSTONE_KEY] ?? value[previousTombstoneKey]
   if (!isRecord(marker) || marker.schemaVersion !== 1 || marker.currentStateFile !== CURRENT_DESKTOP_STATE_FILENAME) return null
   if (marker.status !== 'pending' && marker.status !== 'complete') return null
   if (marker.reason !== 'fresh' && marker.reason !== 'migration' && marker.reason !== 'quarantine') return null
@@ -429,7 +431,7 @@ function parseSettings(value: unknown): AppSettings {
     lastSelectedModels,
     activeHarness: value.activeHarness === 'native' ? 'native' : defaults.activeHarness,
     petEnabled: typeof value.petEnabled === 'boolean' ? value.petEnabled : defaults.petEnabled,
-    petId: boundedString(value.petId, 128) && /^[a-z0-9][a-z0-9._/-]{0,127}$/i.test(value.petId) ? value.petId : defaults.petId,
+    petId: value.petId === LEGACY_DESKTOP_SLUG ? 'apex' : boundedString(value.petId, 128) && /^[a-z0-9][a-z0-9._/-]{0,127}$/i.test(value.petId) ? value.petId : defaults.petId,
     petSize: Number.isInteger(value.petSize) && (value.petSize as number) >= 50 && (value.petSize as number) <= 125 ? (value.petSize as number) : defaults.petSize,
     voiceTranscriptionProvider:
       value.voiceTranscriptionProvider === 'openai-live' ||

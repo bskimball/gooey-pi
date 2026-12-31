@@ -32,7 +32,7 @@ export function supportsFastMode(model: PiFastModeContext['model']): boolean {
 export default function piWorkFastMode(pi: PiFastModeExtensionApi): void {
   let priority = false
 
-  pi.registerCommand('gooeypi-fast-mode', {
+  pi.registerCommand('apex-fast-mode', {
     description: 'Set Apex fast mode for this Pi runtime.',
     handler: (args) => {
       const tier = args.trim()

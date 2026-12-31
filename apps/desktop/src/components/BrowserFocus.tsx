@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo } from 'react'
 import * as Schema from 'effect/Schema'
 import { setup } from 'xstate'
@@ -9,7 +9,7 @@ import { CornersOut } from '@phosphor-icons/react/dist/csr/CornersOut'
 import { useStableCallback } from '@/hooks/useStableCallback'
 import { isOverlayOpen } from '@/lib/app-shortcuts'
 import type { TranscriptMessage } from '@/types/api'
-import { arrivalMotionProps, collapseMotionProps, useInstantMotion } from './ContentMotion'
+import { popMotionProps, collapseMotionProps, useInstantMotion } from './ContentMotion'
 import { CaretDown, ChatCircleText, CheckCircle, Minus, Pulse, WarningCircle } from './icons'
 import type { WebviewElement } from './inspector/browserPreviewMachine'
 import { ApexButton, IconButton } from './ui'
@@ -127,14 +127,14 @@ export const focusStyles = stylex.create({
     backgroundColor: 'var(--surface-raised)', boxShadow: '0 4px 24px #02151e38',
   },
   toolbar: {
-    height: { default: 43, '@container inspector (width < 380px)': 'auto' },
-    flexBasis: { default: 43, '@container inspector (width < 380px)': 'auto' },
-    flexWrap: { default: 'nowrap', '@container inspector (width < 380px)': 'wrap' },
-    paddingBlock: { default: 0, '@container inspector (width < 380px)': 4 },
+    height: { default: 43, '@container inspector (width < 426px)': 'auto' },
+    flexBasis: { default: 43, '@container inspector (width < 426px)': 'auto' },
+    flexWrap: { default: 'nowrap', '@container inspector (width < 426px)': 'wrap' },
+    paddingBlock: { default: 0, '@container inspector (width < 426px)': 4 },
   },
   address: {
-    order: { default: 0, '@container inspector (width < 380px)': -1 },
-    flexBasis: { default: '0%', '@container inspector (width < 380px)': '100%' },
+    order: { default: 0, '@container inspector (width < 426px)': -1 },
+    flexBasis: { default: '0%', '@container inspector (width < 426px)': '100%' },
   },
   toggle: {
     flexShrink: 0, color: 'var(--apex)', marginLeft: 3, minWidth: 28,
@@ -186,7 +186,7 @@ export function BrowserFocusBar({ messages, busy, open, send, name }: {
   const { text, error, prompt } = useMemo(() => latestReply(messages, open), [messages, open])
   const summary = open && text ? 'Latest reply' : busy ? name + ' is working…' : text ? text.split('\n', 1)[0] : 'Message ' + name
   return (
-    <motion.div {...arrivalMotionProps(instant, true)}>
+    <>
       <div {...stylex.props(focusStyles.bar)}>
         {text ? <ApexButton compact variant="quiet" aria-label="Latest reply" label="Latest reply"
           aria-expanded={open} xstyle={focusStyles.summary}
@@ -211,14 +211,15 @@ export function BrowserFocusBar({ messages, busy, open, send, name }: {
           </div>
         </motion.div>}
       </AnimatePresence>
-    </motion.div>
+    </>
   )
 }
 
 export function RestoreComposer({ restore }: { restore(): void }) {
   const instant = useInstantMotion()
+  const present = useIsPresent()
   return (
-    <motion.div {...stylex.props(focusStyles.mini)} {...arrivalMotionProps(instant, true)}>
+    <motion.div inert={!present} {...stylex.props(focusStyles.mini)} {...popMotionProps(instant)}>
       <ApexButton icon={<ChatCircleText size={18} />} onClick={restore}>Show composer</ApexButton>
     </motion.div>
   )

@@ -266,11 +266,11 @@ const barrierStarted = ${JSON.stringify(join(fixtureRoot, 'prompt-admission-barr
 const barrierAccepted = ${JSON.stringify(join(fixtureRoot, 'prompt-admission-barrier-accepted'))}
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const command = JSON.parse(line)
-  if (command.message?.includes('"reply_with":"gooeypi_handoff_update"')) {
+  if (command.message?.includes('"reply_with":"apex_handoff_update"')) {
     const metadata = JSON.parse(command.message.split('\\n')[1])
     setTimeout(async () => {
-      const reply = await fetch(process.env.GOOEYPI_COLLABORATION_URL, {
-        method: 'POST', headers: { Authorization: 'Bearer ' + process.env.GOOEYPI_COLLABORATION_TOKEN, 'Content-Type': 'application/json' },
+      const reply = await fetch(process.env.APEX_COLLABORATION_URL, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + process.env.APEX_COLLABORATION_TOKEN, 'Content-Type': 'application/json' },
         body: JSON.stringify({ method: 'handoff_update', params: { handoff_id: metadata.handoff_id, status: 'ready', reply: 'Forecast verified in Finance.' } }),
       })
       fs.writeFileSync(${JSON.stringify(join(fixtureRoot, 'handoff-response.json'))}, await reply.text())
@@ -1506,7 +1506,7 @@ test.describe('Prime Work desktop smoke', () => {
     await showPet.press('Space')
     await expect(showPet).not.toBeChecked()
     await expect(page.locator('.desktop-pet')).toHaveCount(0)
-    await expect.poll(() => JSON.parse(readFileSync(join(fixtureRoot, 'user-data', CURRENT_DESKTOP_STATE_FILENAME), 'utf8')).settings).toMatchObject({ petEnabled: false, petId: 'gooey-pi' })
+    await expect.poll(() => JSON.parse(readFileSync(join(fixtureRoot, 'user-data', CURRENT_DESKTOP_STATE_FILENAME), 'utf8')).settings).toMatchObject({ petEnabled: false, petId: 'apex' })
 
     await closeHermeticApp(app)
     app = undefined
@@ -1741,12 +1741,19 @@ test.describe('Prime Work desktop smoke', () => {
     await composer.press('Enter')
     await expect(dialog.getByRole('radio', { name: /Chief of Staff/ })).toBeChecked()
     await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
     await expect(composer).toHaveValue('@Chief of Staff: Coordinate the forecast review.')
+    await composer.click()
     await composer.fill('@Finance / Forecast model: Check the revised forecast.')
     await composer.press('Enter')
     await expect(dialog.getByRole('radio', { name: /Forecast model/ })).toBeChecked()
     await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(composer).toHaveValue('@Finance / Forecast model: Check the revised forecast.')
+    // Wait for the departing modal to release the composer before editing its draft.
+    await composer.click()
     await composer.fill('Check the revised forecast.')
+    await expect(composer).toHaveValue('Check the revised forecast.')
     await page.getByRole('button', { name: 'Add context', exact: true }).click()
     await page.getByRole('option', { name: /Hand off to/ }).click()
     await dialog.getByRole('radio', { name: /Forecast model/ }).click()
@@ -2269,7 +2276,7 @@ test.describe('Prime Work desktop smoke', () => {
     const sent = JSON.parse(readFileSync(marker, 'utf8')) as { message: string }
     expect(sent.message).toContain('Coordinate with @Ownership peer fixture about ownership')
     expect(sent.message).toContain('pi session UUID 019fdf24-cccc-7000-8000-000000000003')
-    expect(sent.message).toContain('===== BEGIN GOOEYPI SESSION REFERENCES =====')
+    expect(sent.message).toContain('===== BEGIN APEX SESSION REFERENCES =====')
     appendFileSync(fixtureSessionFile, `${JSON.stringify({
       type: 'message', id: 'fixture-session-reference', parentId: 'fixture-goal-summary', timestamp: new Date().toISOString(),
       message: { role: 'user', content: sent.message, timestamp: new Date().toISOString() },
@@ -2281,7 +2288,7 @@ test.describe('Prime Work desktop smoke', () => {
     const userMessage = page.locator('.message--user').filter({ hasText: 'Coordinate with @Ownership peer fixture about ownership' })
     await expect(userMessage).toBeVisible()
     await expect(userMessage).not.toContainText('019fdf24-cccc-7000-8000-000000000003')
-    await expect(userMessage).not.toContainText('GOOEYPI SESSION REFERENCES')
+    await expect(userMessage).not.toContainText('APEX SESSION REFERENCES')
     const linkedMention = userMessage.getByRole('button', { name: 'Open session Ownership peer fixture' })
     await expect(linkedMention).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     await expect(linkedMention).toHaveCSS('border-top-width', '0px')

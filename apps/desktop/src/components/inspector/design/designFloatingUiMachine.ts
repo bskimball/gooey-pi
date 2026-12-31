@@ -38,9 +38,11 @@ interface Geometry extends Bounds {
 }
 
 function constrain(box: typeof dock, bounds: Bounds) {
-  const right = Math.max(12, Math.min(box.right, bounds.width - box.width - 12))
+  if (!bounds.width || !bounds.height) return box
+  const width = Math.min(Math.max(MIN_WIDTH, box.width), Math.max(0, bounds.width - 24))
+  const right = Math.max(12, Math.min(box.right, bounds.width - width - 12))
   const top = Math.max(12, Math.min(box.top, bounds.height - bounds.paletteHeight - 52))
-  return { ...box, right, top }
+  return { width, right, top }
 }
 
 // Keep high-frequency pointer updates local to the palette, away from the artboard tree.
@@ -68,7 +70,7 @@ export const paletteGeometryMachine = setup({
         box: constrain(context.box, event),
       })),
     },
-    RESET: { target: '.idle', actions: assign({ box: dock }) },
+    RESET: { target: '.idle', actions: assign({ box: ({ context }) => constrain(dock, context) }) },
     END: '.idle',
     CANCEL: { target: '.idle', actions: assign({ box: ({ context }) => constrain({ width: context.origin.width, right: context.origin.right, top: context.origin.top }, context) }) },
   },
@@ -93,7 +95,7 @@ export const paletteGeometryMachine = setup({
             box: ({ context, event }) => {
               const { origin, box, width } = context
               const next = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width - box.right - 12, origin.width + origin.x - event.x))
-              return { ...box, width: next }
+              return constrain({ ...box, width: next }, context)
             },
           }),
         },

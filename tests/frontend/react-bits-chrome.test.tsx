@@ -8,7 +8,7 @@ import { AppRail } from '../../apps/desktop/src/components/AppRail'
 import { AppToast } from '../../apps/desktop/src/components/AppToast'
 import { SessionPeekPanel } from '../../apps/desktop/src/components/right-dock/SessionPeekPanel'
 import { SwipeToast } from '../../apps/desktop/src/components/react-bits/SwipeToast'
-import { WarmTooltip, WarmTooltipGroup } from '../../apps/desktop/src/components/react-bits/WarmTooltip'
+import { ControlTooltips, WarmTooltip, WarmTooltipGroup } from '../../apps/desktop/src/components/react-bits/WarmTooltip'
 import { ContextUsageRing } from '../../apps/desktop/src/components/ContextUsageRing'
 import { IconButton } from '../../apps/desktop/src/components/ui'
 
@@ -80,7 +80,7 @@ it('delays the first tooltip, opens a warm sibling immediately and cleans up the
     root.render(
       <WarmTooltipGroup>
         <WarmTooltip content="First">
-          <IconButton label="First" title="First">
+          <IconButton label="First">
             1
           </IconButton>
         </WarmTooltip>
@@ -112,6 +112,30 @@ it('delays the first tooltip, opens a warm sibling immediately and cleans up the
   expect(tip()?.textContent).toBe('First')
   act(() => root.render(null))
   expect(tip()).toBeNull()
+})
+
+it('uses a single hint for titled controls and releases it on press or removal', async () => {
+  await act(async () => root.render(<>
+    <ControlTooltips />
+    <IconButton label="Panel" title="Toggle panel (P)"><span>Icon</span></IconButton>
+  </>))
+  const button = container.querySelector('button')!
+  const icon = button.querySelector('span')!
+  const tip = () => document.querySelector('[role="tooltip"]')
+  pointer(icon, 'pointerover')
+  expect(button.title).toBe('')
+  advance(400)
+  expect(tip()?.textContent).toBe('Toggle panel (P)')
+  expect(button.getAttribute('aria-describedby')).toBe(tip()?.id)
+  pointer(icon, 'pointerdown')
+  expect(tip()).toBeNull()
+  expect(button.title).toBe('Toggle panel (P)')
+  expect(button.hasAttribute('aria-describedby')).toBe(false)
+  pointer(icon, 'pointerover')
+  expect(tip()?.textContent).toBe('Toggle panel (P)')
+  await act(async () => root.render(<ControlTooltips />))
+  expect(tip()).toBeNull()
+  expect(button.title).toBe('Toggle panel (P)')
 })
 
 it('preserves the meter and toggles session and context usage by click or keyboard', async () => {

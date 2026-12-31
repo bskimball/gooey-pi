@@ -291,7 +291,7 @@ export function useFileTreeView(
   }
 
   function focusIndex(index: number) {
-    const item = treeRef.current?.querySelectorAll<HTMLButtonElement>('[role="treeitem"]')[index]
+    const item = treeRef.current?.querySelectorAll<HTMLButtonElement>('[role="treeitem"]:not([inert] *)')[index]
     item?.focus({ preventScroll: true })
     item?.scrollIntoView?.({ block: 'nearest' })
   }

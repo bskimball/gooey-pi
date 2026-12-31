@@ -11,11 +11,11 @@ import { initialTransition, transition } from 'xstate'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const askUser: SkillRecord = {
-  id: 'gooeypi-ask-user', name: 'Ask user', description: 'Ask focused questions.',
+  id: 'apex-ask-user', name: 'Ask user', description: 'Ask focused questions.',
   kind: 'extension', location: 'system', enabled: true,
 }
 const computerUse: SkillRecord = {
-  id: 'gooeypi-computer-use', name: 'Computer Use | TryCUA', description: 'Native computer use.',
+  id: 'apex-computer-use', name: 'Computer Use | TryCUA', description: 'Native computer use.',
   kind: 'extension', location: 'system', enabled: false,
   availability: { available: false, detail: 'Install Cua Driver before enabling Computer Use.', actionUrl: 'https://cua.ai/docs/how-to-guides/driver/install' },
 }
@@ -242,7 +242,7 @@ describe('PluginsPage bundled capability controls', () => {
 
   it('only submits local stdio servers through the enabled Pi adapter', async () => {
     const connect = vi.fn(async () => ({ ok: true, output: 'saved server' }))
-    const adapter: SkillRecord = { id: 'gooeypi-pi-mcp', name: 'Pi MCP Adapter', description: 'Adapter enabled.', kind: 'extension', location: 'system', enabled: true }
+    const adapter: SkillRecord = { id: 'apex-pi-mcp', name: 'Pi MCP Adapter', description: 'Adapter enabled.', kind: 'extension', location: 'system', enabled: true }
     await act(async () => {
       root.render(<PluginsPage
         harness="pi" skills={[adapter]} warnings={[]} loading={false} activeProjectPath="/repo"
@@ -276,7 +276,7 @@ describe('PluginsPage bundled capability controls', () => {
     const setMcpSupport = vi.fn(async () => ({ ok: true, output: 'installed' }))
     const refresh = vi.fn(async () => undefined)
     const piMcp: SkillRecord = {
-      id: 'gooeypi-pi-mcp', name: 'Pi MCP Adapter', description: 'Install the adapter.',
+      id: 'apex-pi-mcp', name: 'Pi MCP Adapter', description: 'Install the adapter.',
       kind: 'extension', location: 'system', enabled: false, source: 'npm:pi-mcp-adapter',
     }
     await act(async () => {
@@ -342,7 +342,7 @@ describe('PluginsPage bundled capability controls', () => {
   it('keeps existing local Pi MCP entries non-actionable while the adapter is disabled', async () => {
     const setMcpEnabled = vi.fn(async () => ({ ok: true, output: '' }))
     const adapter: SkillRecord = {
-      id: 'gooeypi-pi-mcp', name: 'Pi MCP Adapter', description: 'Adapter disabled.',
+      id: 'apex-pi-mcp', name: 'Pi MCP Adapter', description: 'Adapter disabled.',
       kind: 'extension', location: 'system', enabled: false,
     }
     const files: SkillRecord = {
@@ -390,7 +390,7 @@ describe('PluginsPage bundled capability controls', () => {
       },
     }
     const adapter: SkillRecord = {
-      id: 'gooeypi-pi-mcp', name: 'Pi MCP Adapter', description: 'Adapter enabled.',
+      id: 'apex-pi-mcp', name: 'Pi MCP Adapter', description: 'Adapter enabled.',
       kind: 'extension', location: 'system', enabled: true, source: 'npm:pi-mcp-adapter',
     }
 

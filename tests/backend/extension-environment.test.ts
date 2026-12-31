@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   app: {
+    commandLine: { hasSwitch: () => true },
     getAppPath: vi.fn(() => '/tmp/prime-work'),
     isPackaged: false,
     on: vi.fn(),
@@ -48,7 +49,7 @@ describe('Pi capability extension environment', () => {
     expect(environment.APEX_SCHEDULE_EXTENSION_PATH).toBe('/app/extensions/apex-schedules.ts')
     expect(environment.APEX_BROWSER_EXTENSION_PATH).toBe('/app/extensions/apex-browser.ts')
     expect(environment.APEX_ASK_USER_EXTENSION_PATH).toBe('/app/extensions/apex-ask-user.ts')
-    expect(environment.GOOEYPI_MANAGES_ASK_USER).toBe('1')
+    expect(environment.APEX_MANAGES_ASK_USER).toBe('1')
     // The Prime-only --skill inputs never reach an extension-based harness.
     expect(environment.APEX_SCHEDULE_SKILL_PATH).toBeUndefined()
     expect(environment.APEX_BROWSER_SKILL_PATH).toBeUndefined()
@@ -81,7 +82,7 @@ describe('Pi capability extension environment', () => {
   it('injects the Pi fast-mode compatibility extension', () => {
     const environment = {
       ...extensionRuntimeEnvironment(scheduleBridgeEnvironment, () => browserBridgeEnvironment, extensionPaths),
-      GOOEYPI_PI_FAST_MODE_EXTENSION_PATH: '/app/extensions/pi-work-fast-mode.ts',
+      APEX_PI_FAST_MODE_EXTENSION_PATH: '/app/extensions/pi-work-fast-mode.ts',
     }
     expect(PI_RPC_ADAPTER.buildStartArgs({ cwd: '/work', environment })).toContain('/app/extensions/pi-work-fast-mode.ts')
     expect(PI_RPC_ADAPTER.buildStartArgs({ cwd: '/work', environment: { ...environment, APEX_VISUAL_PREVIEW_EXTENSION_PATH: '/app/extensions/apex-visual-previews.ts' } })).toContain('/app/extensions/apex-visual-previews.ts')
@@ -89,7 +90,7 @@ describe('Pi capability extension environment', () => {
 
   it('keeps standalone copies suppressed while omitting the bundled tool when disabled', () => {
     const environment = extensionRuntimeEnvironment(scheduleBridgeEnvironment, () => browserBridgeEnvironment, extensionPaths, false)
-    expect(environment.GOOEYPI_MANAGES_ASK_USER).toBe('1')
+    expect(environment.APEX_MANAGES_ASK_USER).toBe('1')
     expect(environment.APEX_ASK_USER_EXTENSION_PATH).toBeUndefined()
     for (const adapter of [PI_RPC_ADAPTER]) {
       expect(adapter.buildStartArgs({ cwd: '/work', environment })).not.toContain(extensionPaths.askUser)
@@ -111,9 +112,9 @@ describe('Pi capability extension environment', () => {
   it.each([
     ['pi', PI_RPC_ADAPTER],
   ] as const)('injects session collaboration into %s without accepting an unsafe path', (_harness, adapter) => {
-    const args = adapter.buildStartArgs({ cwd: '/work', environment: { GOOEYPI_COLLABORATION_EXTENSION_PATH: '/app/extensions/apex-collaboration.ts' } })
+    const args = adapter.buildStartArgs({ cwd: '/work', environment: { APEX_COLLABORATION_EXTENSION_PATH: '/app/extensions/apex-collaboration.ts' } })
     expect(args.slice(-2)).toEqual(['--extension', '/app/extensions/apex-collaboration.ts'])
-    const unsafe = adapter.buildStartArgs({ cwd: '/work', environment: { GOOEYPI_COLLABORATION_EXTENSION_PATH: '--session-injection' } })
+    const unsafe = adapter.buildStartArgs({ cwd: '/work', environment: { APEX_COLLABORATION_EXTENSION_PATH: '--session-injection' } })
     expect(unsafe).not.toContain('--session-injection')
   })
 })

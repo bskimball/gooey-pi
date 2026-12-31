@@ -63,7 +63,7 @@ function expectLegacyRetired(path: string): void {
   if (process.platform === 'win32') {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
       version: 3, projects: [], schedules: [],
-      gooeyPiV4Migration: { status: 'complete' },
+      apexV4Migration: { status: 'complete' },
     })
     expect(new JsonStateStore(path).snapshot().projects).toEqual([])
   } else {

@@ -5,6 +5,7 @@ import { useStableCallback } from '@/hooks/useStableCallback'
 import { EXCERPT_LIMIT, useTaskWorkflowContext } from '@/lib/task-context'
 import type { EditorDiagnostic, EditorDiagnosticsResult } from '@/types/api'
 import { arrivalMotionProps, useInstantMotion } from '../ContentMotion'
+import { Sparkle } from '../icons'
 import { ApexButton } from '../ui'
 import type { EditorSelection } from './CodeEditor'
 import { EditorPopover } from './EditorPopover'
@@ -153,6 +154,7 @@ export const EditorHud = memo(function EditorHud({
   ...problems
 }: HudProps) {
   const instant = useInstantMotion()
+  const typeLabel = autocompleteEnabled ? modelShortName : 'Type-ahead off'
   const { line, column, fromLine, toLine, selectedText } = selection
   const live = fromLine === toLine ? `Live in Composer · L${fromLine}` : `Live in Composer · L${fromLine}–L${toLine}`
   return (
@@ -197,11 +199,14 @@ export const EditorHud = memo(function EditorHud({
           variant="quiet"
           xstyle={styles.hudButton}
           aria-pressed={autocompleteEnabled}
+          aria-label={autocompleteEnabled ? `Type-ahead on (${modelShortName})` : typeLabel}
+          disabled={!onToggleEditorAutocomplete}
           title={autocompleteTitle}
           icon={autocompleteEnabled && <span {...stylex.props(styles.dot)} />}
           onClick={() => onToggleEditorAutocomplete?.(!autocompleteEnabled)}
         >
-          {autocompleteEnabled ? modelShortName : 'Type-ahead off'}
+          <span {...stylex.props(styles.typeIcon)}><Sparkle size={12} aria-hidden="true" /></span>
+          <span {...stylex.props(styles.typeLabel)}>{typeLabel}</span>
         </ApexButton>
         <span {...stylex.props(styles.separator)} />
         <ApexButton

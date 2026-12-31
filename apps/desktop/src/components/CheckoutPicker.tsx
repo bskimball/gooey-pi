@@ -1,8 +1,10 @@
-import { LayerDepthProvider, layerAnimations, useLayer, useLayerDismissal } from '@astryxdesign/core/Layer'
+import { AnimatePresence } from 'motion/react'
+import { LayerDepthProvider, useLayer, useLayerDismissal } from '@astryxdesign/core/Layer'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
 import { CaretDown, Check, FolderSimpleStar } from './icons'
+import { FloatingPanel, MorphInline, PickerCaret, useInstantMotion } from './ContentMotion'
 import { ApexButton } from './ui'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CheckoutAction, CheckoutCatalog } from '@/types/api'
@@ -70,6 +72,7 @@ const styles = stylex.create({
     gap: 6,
   },
   triggerText: {
+    position: 'relative',
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -79,6 +82,7 @@ const styles = stylex.create({
     flexShrink: 0,
   },
   menu: {
+    transformOrigin: 'var(--_astryx-layer-enter-origin, top left)',
     boxSizing: 'border-box',
     width: 'min(360px, calc(100vw - 32px))',
     maxHeight: 'min(380px, calc(100dvh - 36px))',
@@ -244,6 +248,7 @@ export function CheckoutPickerFields({ catalog, fallbackLabel, loading = false, 
   const [snapshot, send, actor] = controller
   const [menuVisible, setMenuVisible] = useState(true)
   const busy = snapshot.matches({ open: 'busy' })
+  const instant = useInstantMotion()
   const open = snapshot.matches('open') && menuVisible && Boolean(catalog)
   const creating = busy && snapshot.context.busyKind === 'create'
   const branch = snapshot.context.branch
@@ -263,7 +268,6 @@ export function CheckoutPickerFields({ catalog, fallbackLabel, loading = false, 
   const layer = useLayer({
     mode: 'context',
     lightDismiss: true,
-    lazyMount: true,
     onHide: () => dismissMenu(false),
   })
 
@@ -327,7 +331,7 @@ export function CheckoutPickerFields({ catalog, fallbackLabel, loading = false, 
   const label = checkoutLabel(catalog, fallbackLabel)
   const rootStylex = stylex.props(styles.root)
   const triggerTextStylex = stylex.props(styles.triggerText)
-  const menuStylex = stylex.props(styles.menu, layerAnimations.below)
+  const menuStylex = stylex.props(styles.menu)
 
   return (
     <div
@@ -343,7 +347,7 @@ export function CheckoutPickerFields({ catalog, fallbackLabel, loading = false, 
     >
       <ApexButton
         compact
-        endIcon={<CaretDown className="worktree-picker__chevron" size={11} aria-hidden="true" />}
+        endIcon={<PickerCaret open={open} instant={instant}><CaretDown className="worktree-picker__chevron" size={11} aria-hidden="true" /></PickerCaret>}
         label={`Checkout: ${label}`}
         type="button"
         ref={attachTriggerRef}
@@ -368,117 +372,119 @@ export function CheckoutPickerFields({ catalog, fallbackLabel, loading = false, 
             className={`worktree-picker__label ${triggerTextStylex.className ?? ''}`.trim()}
             style={triggerTextStylex.style}
           >
-            {label}
+            <MorphInline morphKey={label} instant={instant}>{label}</MorphInline>
           </span>
         </span>
       </ApexButton>
       {layer.render(
-        open && catalog ? (
-          <LayerDepthProvider>
-            <div
-              ref={menuRef}
-              className={`worktree-picker__menu ${menuStylex.className ?? ''}`.trim()}
-              style={menuStylex.style}
-              id={menuId}
-              role="menu"
-              aria-label={strategy === 'worktree' ? 'Git worktrees' : 'Git branches'}
-            >
-              <div {...stylex.props(styles.heading)}>Checkouts</div>
-              <div {...stylex.props(styles.options)}>
-                {loading ? (
-                  <span {...stylex.props(styles.empty)}>Loading…</span>
-                ) : catalog.checkouts.length === 0 ? (
-                  <span {...stylex.props(styles.empty)}>No checkouts found</span>
-                ) : catalog.strategy === 'worktree' ? (
-                  catalog.checkouts.map((worktree) => {
-                    const selected = worktree.path === catalog.activePath
-                    const optionStylex = stylex.props(styles.option, selected && styles.optionActive)
-                    return (
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        className={`worktree-picker__option ${selected ? 'is-active' : ''} ${optionStylex.className ?? ''}`.trim()}
-                        style={optionStylex.style}
-                        key={worktree.path}
-                        onClick={() => {
-                          if (selected) send({ type: 'CLOSE' })
-                          else void runAction({ strategy: 'worktree', operation: 'open', path: worktree.path }, 'SWITCH')
-                        }}
-                      >
-                        <span {...stylex.props(styles.check)}>{selected ? <Check size={13} /> : null}</span>
-                        <span {...stylex.props(styles.optionCopy)}>
-                          <strong {...stylex.props(styles.optionTitle)}>{worktree.branch ?? worktree.name}</strong>
-                          <span {...stylex.props(styles.optionMeta)} title={worktree.path}>{worktree.path}</span>
-                        </span>
-                      </button>
-                    )
-                  })
-                ) : (
-                  catalog.checkouts.map((localBranch) => {
-                    const optionStylex = stylex.props(styles.option, localBranch.current && styles.optionActive)
-                    return (
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={localBranch.current}
-                        className={`worktree-picker__option ${localBranch.current ? 'is-active' : ''} ${optionStylex.className ?? ''}`.trim()}
-                        style={optionStylex.style}
-                        key={localBranch.name}
-                        onClick={() => {
-                          if (localBranch.current) send({ type: 'CLOSE' })
-                          else void runAction({ strategy: 'branch', operation: 'switch', branch: localBranch.name }, 'SWITCH')
-                        }}
-                      >
-                        <span {...stylex.props(styles.check)}>{localBranch.current ? <Check size={13} /> : null}</span>
-                        <span {...stylex.props(styles.optionCopy)}>
-                          <strong {...stylex.props(styles.optionTitle)}>{localBranch.name}</strong>
-                          <span {...stylex.props(styles.optionMeta)}>
-                            {localBranch.current ? 'Current branch' : 'Local branch'}
-                          </span>
-                        </span>
-                      </button>
-                    )
-                  })
-                )}
-              </div>
-              <form
-                {...stylex.props(styles.createForm)}
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  create()
-                }}
+        <LayerDepthProvider>
+          <AnimatePresence initial={false}>
+            {open && catalog ? (
+              <FloatingPanel
+                ref={menuRef}
+                className={`worktree-picker__menu ${menuStylex.className ?? ''}`.trim()}
+                style={menuStylex.style}
+                id={menuId}
+                role="menu"
+                aria-label={strategy === 'worktree' ? 'Git worktrees' : 'Git branches'}
               >
-                <label htmlFor={`${menuId}-branch`} {...stylex.props(styles.createLabel)}>
-                  Create {strategy}
-                </label>
-                <div {...stylex.props(styles.createRow)}>
-                  <TextInput
-                    id={`${menuId}-branch`}
-                    size="sm"
-                    label={`Create ${strategy}`}
-                    isLabelHidden
-                    value={branch}
-                    placeholder="New branch name"
-                    onChange={(nextValue) => send({ type: 'SET_BRANCH', branch: nextValue })}
-                    containerXstyle={styles.createField}
-                    controlXstyle={styles.createControl}
-                  />
-                  <ApexButton
-                    type="submit"
-                    variant="primary"
-                    compact
-                    xstyle={styles.createSubmit}
-                    disabled={!branch.trim() || busy}
-                  >
-                    {creating ? 'Creating…' : 'Create'}
-                  </ApexButton>
+                <div {...stylex.props(styles.heading)}>Checkouts</div>
+                <div {...stylex.props(styles.options)}>
+                  {loading ? (
+                    <span {...stylex.props(styles.empty)}>Loading…</span>
+                  ) : catalog.checkouts.length === 0 ? (
+                    <span {...stylex.props(styles.empty)}>No checkouts found</span>
+                  ) : catalog.strategy === 'worktree' ? (
+                    catalog.checkouts.map((worktree) => {
+                      const selected = worktree.path === catalog.activePath
+                      const optionStylex = stylex.props(styles.option, selected && styles.optionActive)
+                      return (
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={`worktree-picker__option ${selected ? 'is-active' : ''} ${optionStylex.className ?? ''}`.trim()}
+                          style={optionStylex.style}
+                          key={worktree.path}
+                          onClick={() => {
+                            if (selected) send({ type: 'CLOSE' })
+                            else void runAction({ strategy: 'worktree', operation: 'open', path: worktree.path }, 'SWITCH')
+                          }}
+                        >
+                          <span {...stylex.props(styles.check)}>{selected ? <Check size={13} /> : null}</span>
+                          <span {...stylex.props(styles.optionCopy)}>
+                            <strong {...stylex.props(styles.optionTitle)}>{worktree.branch ?? worktree.name}</strong>
+                            <span {...stylex.props(styles.optionMeta)} title={worktree.path}>{worktree.path}</span>
+                          </span>
+                        </button>
+                      )
+                    })
+                  ) : (
+                    catalog.checkouts.map((localBranch) => {
+                      const optionStylex = stylex.props(styles.option, localBranch.current && styles.optionActive)
+                      return (
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={localBranch.current}
+                          className={`worktree-picker__option ${localBranch.current ? 'is-active' : ''} ${optionStylex.className ?? ''}`.trim()}
+                          style={optionStylex.style}
+                          key={localBranch.name}
+                          onClick={() => {
+                            if (localBranch.current) send({ type: 'CLOSE' })
+                            else void runAction({ strategy: 'branch', operation: 'switch', branch: localBranch.name }, 'SWITCH')
+                          }}
+                        >
+                          <span {...stylex.props(styles.check)}>{localBranch.current ? <Check size={13} /> : null}</span>
+                          <span {...stylex.props(styles.optionCopy)}>
+                            <strong {...stylex.props(styles.optionTitle)}>{localBranch.name}</strong>
+                            <span {...stylex.props(styles.optionMeta)}>
+                              {localBranch.current ? 'Current branch' : 'Local branch'}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })
+                  )}
                 </div>
-                {error ? <span role="alert" {...stylex.props(styles.createError)}>{error}</span> : null}
-              </form>
-            </div>
-          </LayerDepthProvider>
-        ) : null,
+                <form
+                  {...stylex.props(styles.createForm)}
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    create()
+                  }}
+                >
+                  <label htmlFor={`${menuId}-branch`} {...stylex.props(styles.createLabel)}>
+                    Create {strategy}
+                  </label>
+                  <div {...stylex.props(styles.createRow)}>
+                    <TextInput
+                      id={`${menuId}-branch`}
+                      size="sm"
+                      label={`Create ${strategy}`}
+                      isLabelHidden
+                      value={branch}
+                      placeholder="New branch name"
+                      onChange={(nextValue) => send({ type: 'SET_BRANCH', branch: nextValue })}
+                      containerXstyle={styles.createField}
+                      controlXstyle={styles.createControl}
+                    />
+                    <ApexButton
+                      type="submit"
+                      variant="primary"
+                      compact
+                      xstyle={styles.createSubmit}
+                      disabled={!branch.trim() || busy}
+                    >
+                      {creating ? 'Creating…' : 'Create'}
+                    </ApexButton>
+                  </div>
+                  {error ? <span role="alert" {...stylex.props(styles.createError)}>{error}</span> : null}
+                </form>
+              </FloatingPanel>
+            ) : null}
+          </AnimatePresence>
+        </LayerDepthProvider>,
         { placement: 'below', alignment: 'start', offset: 6 },
       )}
     </div>

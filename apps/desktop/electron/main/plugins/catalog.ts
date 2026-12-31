@@ -1,3 +1,4 @@
+import { LEGACY_DESKTOP_ID } from 'apex-core/legacy-desktop'
 import { createHash } from 'node:crypto'
 import type { Dir } from 'node:fs'
 import { lstat, opendir, realpath } from 'node:fs/promises'
@@ -95,9 +96,10 @@ async function packageMetadata(sourceValue: string, settingsPath: string): Promi
     const description = typeof value.description === 'string' && value.description.trim()
       ? value.description.trim().slice(0, 500)
       : `${name} capability package`
-    const gooeypi = isRecord(value.gooeypi) ? value.gooeypi : undefined
-    const associatedMcpServers = Array.isArray(gooeypi?.mcpServers)
-      ? gooeypi.mcpServers.filter((server): server is string => typeof server === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(server)).slice(0, 32)
+    const metadata = value.apex ?? value[LEGACY_DESKTOP_ID]
+    const apex = isRecord(metadata) ? metadata : undefined
+    const associatedMcpServers = Array.isArray(apex?.mcpServers)
+      ? apex.mcpServers.filter((server): server is string => typeof server === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(server)).slice(0, 32)
       : undefined
     return { name, description, ...(associatedMcpServers?.length ? { associatedMcpServers } : {}) }
   } catch {

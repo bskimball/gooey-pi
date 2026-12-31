@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from 'react'
+import { AnimatePresence } from 'motion/react'
+import * as contentMotion from 'apex-ui/ContentMotion'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRail } from '../../apps/desktop/src/components/AppRail'
@@ -46,6 +48,7 @@ describe('realtime voice surface', () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     localStorage.clear()
   })
@@ -95,6 +98,32 @@ describe('realtime voice surface', () => {
     await act(async () => mute.click())
     expect(track.enabled).toBe(false)
     expect(container.querySelector('[aria-label="Unmute realtime voice"]')).not.toBeNull()
+  })
+
+  it('disconnects voice and ignores late events while the closing pet is still fading', async () => {
+    vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const pets = { list: vi.fn(async () => []), sprite: vi.fn() } as unknown as ApexApi['pets']
+    const voice = { createRealtimeCall: vi.fn(async () => 'answer'), executeTool: vi.fn() } as unknown as ApexApi['voice']
+    const surface = (open: boolean) => <AnimatePresence initial={false}>
+      {open && <VoiceOrb voice={voice} harness="pi" onClose={vi.fn()} onTaskStarted={vi.fn()} pet={{ pets, petId: 'orb', agentBusy: false, reduceMotion: false }} />}
+    </AnimatePresence>
+    await act(async () => root.render(surface(true)))
+    const peer = FakePeer.latest
+    expect(track.stop).not.toHaveBeenCalled()
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Mute realtime voice"]')!.click())
+    act(() => root.render(surface(false)))
+    expect(container.querySelector('.desktop-pet[inert]')).not.toBeNull()
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(peer.close).toHaveBeenCalledOnce()
+    expect(peer.channel.close).toHaveBeenCalledOnce()
+    track.enabled = true // A new getUserMedia stream starts enabled.
+    await act(async () => root.render(surface(true)))
+    expect(FakePeer.latest).not.toBe(peer)
+    expect(container.querySelector('[aria-label="Unmute realtime voice"]')).not.toBeNull()
+    expect(track.enabled).toBe(false)
+    expect(container.querySelector('.desktop-pet')?.hasAttribute('inert')).toBe(false)
+    act(() => peer.dispatchEvent(Object.assign(new Event('track'), { streams: [{ id: 'old-stream' }] })))
+    expect(container.querySelector('audio')?.srcObject).toBeNull()
   })
 
   it('places realtime status and controls on the selected desktop pet', async () => {

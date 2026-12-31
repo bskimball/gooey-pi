@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { APEX_THINKING_LABELS, type ApexModelDescriptor, type ApexProviderDescriptor, type ApexThinkingLevel, type HarnessId, type RuntimeInfo } from '@/types/api'
 import { fusionModelIdentity, PI_BEHAVIOR_MODE_OPTIONS, PI_HYDRA_TIER_OPTIONS, type PiBehaviorMode, type PiFusionModelChoice, type PiFusionPair, type PiHydraTier } from '@/lib/harness'
 import { isNativeModelKey } from '@/lib/native-engine'
-import { useInstantMotion } from './ContentMotion'
+import { FloatingPanel, PickerCaret, useInstantMotion } from './ContentMotion'
 import { ModelPicker } from './ModelPicker'
 import { CaretDown, Check, Gauge, Lightning, SlidersHorizontal, Warning } from './icons'
 
@@ -133,6 +133,7 @@ const styles = stylex.create({
     whiteSpace: 'nowrap',
   },
   popover: {
+    transformOrigin: 'bottom left',
     position: 'absolute',
     zIndex: 60,
     left: 0,
@@ -531,7 +532,7 @@ export function ActiveConfigOverview({
             </span>
           )}
           {!directPicker && <span {...stylex.props(styles.model)}>{modelSummary}</span>}
-          {dock && <CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} />}
+          {dock && <PickerCaret open={open} instant={skipMotion}><CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} /></PickerCaret>}
         </button>
       )}
       {directPicker && (
@@ -569,66 +570,64 @@ export function ActiveConfigOverview({
           >
             <Gauge size={16} aria-hidden="true" {...stylex.props(styles.effortIcon)} />
             <span {...stylex.props(styles.model, styles.effortLabel)}>{THINKING_LABELS[effort]}</span>
-            {canChooseEffort && <CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} />}
+            {canChooseEffort && <PickerCaret open={effortOpen} instant={skipMotion}><CaretDown size={11} aria-hidden="true" {...stylex.props(styles.dockCaret)} /></PickerCaret>}
           </button>
-          {effortOpen && canChooseEffort && (
-            <div
-              id={effortListId}
-              role="listbox"
-              aria-label="Reasoning effort"
-              {...stylex.props(styles.popover, styles.effortList)}
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== effortRef.current) setMenu(null)
-              }}
-            >
-              {reasoningLevels.map((level, index) => (
-                <button
-                  key={level}
-                  type="button"
-                  role="option"
-                  aria-selected={level === effort}
-                  autoFocus={index === Math.max(0, reasoningLevels.indexOf(effort))}
-                  tabIndex={-1}
-                  {...stylex.props(styles.effortOption)}
-                  onClick={() => {
-                    if (level !== effort) onEffortChange(level)
-                    setMenu(null)
-                    effortRef.current?.focus()
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Tab' && event.shiftKey) {
-                      event.preventDefault()
+          <AnimatePresence initial={false}>
+            {effortOpen && canChooseEffort && (
+              <FloatingPanel
+                id={effortListId}
+                role="listbox"
+                aria-label="Reasoning effort"
+                {...stylex.props(styles.popover, styles.effortList)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== effortRef.current) setMenu(null)
+                }}
+              >
+                {reasoningLevels.map((level, index) => (
+                  <button
+                    key={level}
+                    type="button"
+                    role="option"
+                    aria-selected={level === effort}
+                    autoFocus={index === Math.max(0, reasoningLevels.indexOf(effort))}
+                    tabIndex={-1}
+                    {...stylex.props(styles.effortOption)}
+                    onClick={() => {
+                      if (level !== effort) onEffortChange(level)
                       setMenu(null)
                       effortRef.current?.focus()
-                      return
-                    }
-                    const count = reasoningLevels.length
-                    const next =
-                      event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : event.key === 'ArrowUp' ? (index + count - 1) % count : event.key === 'ArrowDown' ? (index + 1) % count : undefined
-                    if (next === undefined) return
-                    event.preventDefault()
-                    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
-                  }}
-                >
-                  {THINKING_LABELS[level]}
-                  {level === effort && <Check size={14} aria-hidden="true" />}
-                </button>
-              ))}
-            </div>
-          )}
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Tab' && event.shiftKey) {
+                        event.preventDefault()
+                        setMenu(null)
+                        effortRef.current?.focus()
+                        return
+                      }
+                      const count = reasoningLevels.length
+                      const next =
+                        event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : event.key === 'ArrowUp' ? (index + count - 1) % count : event.key === 'ArrowDown' ? (index + 1) % count : undefined
+                      if (next === undefined) return
+                      event.preventDefault()
+                      event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+                    }}
+                  >
+                    {THINKING_LABELS[level]}
+                    {level === effort && <Check size={14} aria-hidden="true" />}
+                  </button>
+                ))}
+              </FloatingPanel>
+            )}
+          </AnimatePresence>
         </>
       )}
       <AnimatePresence initial={false}>
         {open ? (
-          <motion.div
+          <FloatingPanel
             id={popoverId}
             role="dialog"
             aria-label="Active mode and models"
             className={`active-config-overview__popover ${stylex.props(styles.popover).className ?? ''}`}
-            style={{ transformOrigin: 'bottom left' }}
-            initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: 4 }}
-            animate={{ opacity: 1, scale: 1, y: 0, transition: skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] } }}
-            exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: 3, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
           >
             <div {...stylex.props(styles.header)}>
               <span {...stylex.props(styles.heading)}>Active setup</span>
@@ -721,7 +720,7 @@ export function ActiveConfigOverview({
                 </div>
               ) : null}
             </div>
-          </motion.div>
+          </FloatingPanel>
         ) : null}
       </AnimatePresence>
     </div>

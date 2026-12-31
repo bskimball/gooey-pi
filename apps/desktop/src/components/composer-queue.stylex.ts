@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 export const rowMarker = stylex.defineMarker()
 export const styles = stylex.create({
+  region: { display: 'flow-root' },
   root: {
     display: 'grid',
     gap: 5,
@@ -41,13 +42,14 @@ export const styles = stylex.create({
     gap: 6,
     paddingBlock: 3,
     paddingInline: 5,
-    borderTopWidth: { default: 1, ':first-child': 0 },
+    borderTopWidth: 0,
     borderTopStyle: 'solid',
     borderTopColor: 'var(--border-subtle)',
     color: 'var(--text-secondary)',
     fontSize: 'var(--fs-meta)',
     backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
   },
+  divider: { borderTopWidth: 1 },
   text: { minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   actions: {
     display: 'inline-flex',

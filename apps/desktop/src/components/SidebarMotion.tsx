@@ -6,18 +6,22 @@ import { collapseMotionProps } from './ContentMotion'
 import { navigateRowMenu, placeSidebarMenu } from './sidebar-navigation'
 
 const ROW_ENTER_EASE = [0.23, 1, 0.32, 1] as const
-const ROW_EXIT_EASE = [0.23, 1, 0.32, 1] as const
+const ROW_EXIT_EASE = [0.2, 0, 0, 1] as const
 export const SIDEBAR_SELECTION_TRANSITION = { duration: 0.2, ease: [0.32, 0.72, 0, 1] } as const
 
-export function SidebarRowMenu({ kind, label, instant, children }: { kind: 'project' | 'session'; label: string; instant: boolean; children: ReactNode }) {
+export function SidebarRowMenu({ kind, label, instant, children, id }: { id: string; kind: 'project' | 'session' | 'sort'; label: string; instant: boolean; children: ReactNode }) {
   const present = useIsPresent()
-  const menuStyle = kind === 'project' ? sidebarStyles.projectRowMenu : sidebarStyles.sessionRowMenu
+  if (!present && instant) return null
+  const menuStyle = kind === 'sort' ? sidebarStyles.sidebarSortMenu : kind === 'project' ? sidebarStyles.projectRowMenu : sidebarStyles.sessionRowMenu
+  const menuClass = kind === 'sort' ? 'sidebar__sort-menu' : `${kind}-row__menu`
   return (
     <motion.div
+      id={present ? id : undefined}
       ref={placeSidebarMenu}
+      aria-hidden={!present || undefined}
       inert={!present}
-      className={`${kind}-row__menu ${stylex.props(menuStyle).className ?? ''}`}
-      role={kind === 'project' ? 'menu' : 'group'}
+      className={`${menuClass} ${stylex.props(menuStyle).className ?? ''}`}
+      role={kind === 'session' ? 'group' : 'menu'}
       aria-label={label}
       onKeyDown={navigateRowMenu}
       initial={instant ? false : { opacity: 0, scale: 0.96 }}
@@ -40,7 +44,7 @@ export function sidebarRowMotion(skipMotion: boolean, menuOpen = false) {
       transitionEnd: { overflow: 'visible' },
     },
     exit: {
-      height: 0, opacity: 0, overflow: 'hidden', pointerEvents: 'none',
+      height: 0, opacity: 0, overflow: 'hidden',
       transition: {
         opacity: { duration: 0.09, ease: [0.2, 0, 0, 1] },
         height: { duration: 0.14, delay: 0.03, ease: [0.2, 0, 0, 1] },
@@ -55,11 +59,13 @@ export function sidebarRowMotion(skipMotion: boolean, menuOpen = false) {
 }
 
 /** Keep exiting controls inert until their visual exit finishes. */
-export function SidebarPresenceRow({ skipMotion, index, menuOpen = false, children }: { skipMotion: boolean; index?: number; menuOpen?: boolean; children: ReactNode }) {
+export function SidebarPresenceRow({ skipMotion, index, menuOpen = false, children, className }: { className?: string; skipMotion: boolean; index?: number; menuOpen?: boolean; children: ReactNode }) {
   const isPresent = useIsPresent()
   return (
     <motion.div
+      className={className}
       inert={!isPresent}
+      aria-hidden={!isPresent || undefined}
       layout={skipMotion || index === undefined ? false : 'position'}
       layoutDependency={index}
       {...sidebarRowMotion(skipMotion, menuOpen)}

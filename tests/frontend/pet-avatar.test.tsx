@@ -8,10 +8,10 @@ import type { PetDefinition, ApexApi } from '../../apps/desktop/src/types/api'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const pet: PetDefinition = {
-  id: 'gooey-pi',
-  petId: 'gooey-pi',
+  id: 'apex',
+  petId: 'apex',
   displayName: 'Apex',
-  description: 'Gooey.',
+  description: 'Apex mascot.',
   source: 'built-in',
   kind: 'spritesheet',
 }

@@ -1,4 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
+import { motion } from 'motion/react'
+import { useInstantMotion } from './ContentMotion'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as markdownStyles } from 'apex-ui/styles/markdown.stylex'
 import { Children, cloneElement, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react'
@@ -33,7 +35,7 @@ interface MarkdownTextProps {
 
 export const MarkdownScopeContext = createContext<'default' | 'specialist' | 'specialist-assistant'>('default')
 
-const MarkdownRenderContext = createContext<{ streaming: boolean; unclosedFenceStartLine: number | null; variant: NonNullable<MarkdownTextProps['variant']>; specialist: boolean; assistant: boolean }>({ streaming: false, unclosedFenceStartLine: null, variant: 'body', specialist: false, assistant: false })
+const MarkdownRenderContext = createContext<{ streaming: boolean; streamed?: boolean; instant?: boolean; revealFrom?: number; unclosedFenceStartLine: number | null; variant: NonNullable<MarkdownTextProps['variant']>; specialist: boolean; assistant: boolean }>({ streaming: false, unclosedFenceStartLine: null, variant: 'body', specialist: false, assistant: false })
 
 async function openMarkdownLink(event: MouseEvent<HTMLAnchorElement>, href: string): Promise<string | null> {
   event.preventDefault()
@@ -240,7 +242,7 @@ function useMarkdownStyles(Tag: MarkdownBlockTag, node?: ExtraProps['node']): st
     (Tag === 'td' || Tag === 'th') && node?.data && 'tableColSize' in node.data && node.data.tableColSize === 'wide' && markdownStyles.wideCell,
     Tag === 'th' && markdownStyles.headerCell,
     Tag === 'hr' && markdownStyles.rule,
-    rendering.streaming && (Tag === 'p' || heading) && markdownStyles.streamingText,
+    rendering.streamed && (Tag === 'p' || heading) && markdownStyles.streamingText,
     reasoning && block && Tag !== 'table' && markdownStyles.reasoningBlock,
     reasoning && anyHeading && markdownStyles.reasoningHeading,
     reasoning && Tag === 'strong' && markdownStyles.reasoningStrong,
@@ -251,15 +253,49 @@ function useMarkdownStyles(Tag: MarkdownBlockTag, node?: ExtraProps['node']): st
     rendering.specialist && (Tag === 'pre' || Tag === 'table') && markdownStyles.specialistScroll,
     node?.data && 'proseFirst' in node.data && node.data.proseFirst === true && markdownStyles.firstBlock,
     node?.data && 'proseLast' in node.data && node.data.proseLast === true && markdownStyles.lastBlock,
-    rendering.streaming && rendering.variant === 'body' && node?.data && 'proseCursor' in node.data && node.data.proseCursor === true && markdownStyles.cursor,
+    rendering.streaming && rendering.variant === 'body' && node?.data && 'proseCursor' in node.data && node.data.proseCursor === true && [markdownStyles.cursor, !rendering.instant && markdownStyles.cursorMotion],
   ]
 }
 
-function MarkdownBlock({ as: Tag, node, className, ...props }: HTMLAttributes<HTMLElement> & ExtraProps & { as: MarkdownBlockTag }) {
+const graphemes = new Intl.Segmenter()
+
+// Keep the already-rendered prefix and Markdown elements in place. Only plain text
+// at the current parse boundary gets a transient span, never one span per token.
+function revealAppend(children: ReactNode, node: ExtraProps['node'], from: number) {
+  const reveal = (child: ReactNode, index: number) => {
+    if (typeof child !== 'string') return child
+    const leaf = node?.children[index]
+    const start = leaf?.position?.start.offset
+    const end = leaf?.position?.end.offset
+    if (leaf?.type !== 'text' || start == null || end == null || end <= from || end - start !== child.length || leaf.value !== child) return child
+    const cut = Math.max(0, from - start)
+    const suffix = child.slice(cut)
+    // Leave joined glyphs intact when a chunk begins inside a grapheme.
+    if (!suffix.trim() || (cut > 0 && graphemes.segment(child).containing(cut)?.index !== cut)) return child
+    return (
+      <Fragment key={index}>
+        {child.slice(0, cut)}
+        <motion.span
+          key={from}
+          initial={{ opacity: 0.24 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.14, ease: [0.23, 1, 0.32, 1] }}
+        >{suffix}</motion.span>
+      </Fragment>
+    )
+  }
+  return Array.isArray(children) ? children.map(reveal) : reveal(children, 0)
+}
+
+function MarkdownBlock({ as: Tag, node, className, children, ...props }: HTMLAttributes<HTMLElement> & ExtraProps & { as: MarkdownBlockTag }) {
   const applied = stylex.props(useMarkdownStyles(Tag, node))
+  const { revealFrom } = useContext(MarkdownRenderContext)
   const direction = Tag === 'pre' ? 'ltr' : 'auto'
   const preserveDirection = Tag === 'table' || Tag === 'hr' || Tag === 'strong'
-  return <Tag {...props} className={[className, applied.className].filter(Boolean).join(' ')} dir={preserveDirection ? undefined : direction} />
+  return <Tag {...props} className={[className, applied.className].filter(Boolean).join(' ')} dir={preserveDirection ? undefined : direction}>
+    {revealFrom !== undefined && (Tag === 'p' || Tag === 'li' || Tag === 'strong' || /^h[1-6]$/.test(Tag))
+      ? revealAppend(children, node, revealFrom) : children}
+  </Tag>
 }
 
 function MarkdownTable({ node, className, ...props }: ComponentProps<'table'> & ExtraProps) {
@@ -421,7 +457,7 @@ const FrozenMarkdownBlock = memo(function FrozenMarkdownBlock({ block, isFirst }
 /** Render model-authored Markdown without enabling raw HTML or remote images. */
 export const MarkdownText = memo(function MarkdownText({ text, streaming = false, variant = 'body' }: MarkdownTextProps) {
   const parseStateRef = useRef<StreamingParseState | null>(null)
-  const [committedBoundary, setCommittedBoundary] = useState(text.length)
+  const [commit, setCommit] = useState<{ source: string; from?: number }>({ source: text })
   const [wasStreaming, setWasStreaming] = useState(streaming)
 
   useEffect(() => {
@@ -430,14 +466,17 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
     // The initial render already parsed the full text. Count it toward the throttle.
     if (!streaming || !current) {
       parseStateRef.current = { boundary: text.length, lastParseAt: Date.now() }
-      setCommittedBoundary(text.length)
+      setCommit(previous => previous.source === text && previous.from === undefined ? previous : { source: text })
       return
     }
     const decide = (): number | undefined => {
       const result = advanceStreamingParse(current, text.length, Date.now())
       if (result.state !== current) {
         parseStateRef.current = result.state
-        setCommittedBoundary(result.state.boundary)
+        setCommit(({ source }) => ({
+          source: text,
+          from: text.length > source.length && text.startsWith(source) ? source.length : undefined,
+        }))
       }
       return result.delayMs
     }
@@ -447,14 +486,15 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
     return () => window.clearTimeout(timer)
   }, [streaming, text])
 
-  const boundary = streaming ? Math.min(committedBoundary, text.length) : text.length
+  const boundary = streaming ? Math.min(commit.source.length, text.length) : text.length
   const committedText = boundary === text.length ? text : text.slice(0, boundary)
-  return <CommittedMarkdown text={committedText} streaming={streaming} variant={variant} wasStreaming={wasStreaming} />
+  return <CommittedMarkdown text={committedText} streaming={streaming} variant={variant} wasStreaming={wasStreaming} revealFrom={streaming && committedText === commit.source ? commit.from : undefined} />
 })
 
 // Between parses, skip both the Markdown transforms and reconciliation of all frozen blocks.
-const CommittedMarkdown = memo(function CommittedMarkdown({ text, streaming, variant, wasStreaming }: Required<MarkdownTextProps> & { wasStreaming: boolean }) {
+const CommittedMarkdown = memo(function CommittedMarkdown({ text, streaming, variant, wasStreaming, revealFrom }: Required<MarkdownTextProps> & { wasStreaming: boolean; revealFrom?: number }) {
   const scope = useContext(MarkdownScopeContext)
+  const instant = useInstantMotion()
   const parsedText = streaming ? stabilizeStreamingMarkdown(text) : text
   const splitBlocks = useMemo(
     () => (streaming || wasStreaming ? splitStreamingMarkdownBlocks(parsedText) : null),
@@ -463,13 +503,16 @@ const CommittedMarkdown = memo(function CommittedMarkdown({ text, streaming, var
   const hasFrozenBlocks = Boolean(splitBlocks && splitBlocks.frozen.length > 0)
   const activeText = hasFrozenBlocks ? splitBlocks!.active : parsedText
   const unclosedFenceStartLine = streaming ? unclosedTrailingFenceStartLine(activeText) : null
+  // A completed paragraph keeps its wrapping when the stream finishes. Only the
+  // active block subscribes to the cursor and the latest batch of text.
   const frozenRendering = useMemo(
-    () => ({ streaming, unclosedFenceStartLine: null as number | null, variant, specialist: scope !== 'default', assistant: scope === 'specialist-assistant' }),
-    [streaming, variant, scope],
+    () => ({ streaming: false, streamed: wasStreaming, unclosedFenceStartLine: null, variant, specialist: scope !== 'default', assistant: scope === 'specialist-assistant' }),
+    [wasStreaming, variant, scope],
   )
+  const localStart = instant || revealFrom === undefined ? undefined : Math.max(0, revealFrom - (parsedText.length - activeText.length))
   const rendering = useMemo(
-    () => (unclosedFenceStartLine === null ? frozenRendering : { ...frozenRendering, unclosedFenceStartLine }),
-    [frozenRendering, unclosedFenceStartLine],
+    () => streaming ? { ...frozenRendering, streaming, instant, unclosedFenceStartLine, revealFrom: localStart } : frozenRendering,
+    [frozenRendering, streaming, instant, unclosedFenceStartLine, localStart],
   )
   // Keep the committed Markdown subtree intact between parses. Rendering the
   // unparsed suffix as a sibling block makes punctuation and partial words

@@ -71,7 +71,7 @@ describe('ApexNativeMcpBridge', () => {
     bridge.bindTenantRuntime(tenant.tenantKey, 'runtime', toNativeSessionFile('codex-app-server', 'chief'))
     return async (name: string, args: Record<string, unknown>, error: unknown) => {
       invokeDirect.mockRejectedValueOnce(error)
-      return rpc(tenant, 'tools/call', { name: `gooeypi_${name}`, arguments: args })
+      return rpc(tenant, 'tools/call', { name: `apex_${name}`, arguments: args })
     }
   }
 
@@ -80,7 +80,7 @@ describe('ApexNativeMcpBridge', () => {
   it('surfaces actionable collaboration, watch and handoff errors through MCP', async () => {
     const call = await collaborationTenant()
     const cases: [string, Record<string, unknown>, Error][] = [
-      ['session_send', send, new Error('The Chief is coordinating a reviewed handoff. Propose each assignment with gooeypi_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.')],
+      ['session_send', send, new Error('The Chief is coordinating a reviewed handoff. Propose each assignment with apex_handoff_propose. Direct dispatch resumes when the handoff is ready or closed.')],
       ['session_send', send, new Error('The target session was not found in this working directory')],
       ['session_wait', { target_session_ids: ['peer', 'peer'] }, new TypeError('Duplicate wait targets are not allowed')],
       ['session_watch', { target_session_ids: ['peer'] }, new Error('Watch target outside Space project')],

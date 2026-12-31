@@ -205,6 +205,45 @@ describe('live Inspector Editor selection', () => {
     ...overrides,
   })
 
+  it('keeps Escape scoped to the focused preview or composer menu', () => {
+    render(selected('one\ntwo'))
+    const chip = button('VS Code · src/App.tsx:L12–L13')
+    act(() => chip.click())
+    click('Add context')
+    const input = container.querySelector('textarea')!
+    const escape = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    act(() => {
+      input.focus()
+      escape()
+    })
+    expect(document.activeElement).toBe(input)
+    expect(container.querySelector('.composer-menu')).toBeNull()
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
+    act(() => {
+      container.querySelector<HTMLElement>('[role="region"][aria-label="VS Code context"]')!.focus()
+      escape()
+    })
+    expect(document.activeElement).toBe(chip)
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('switches between editor and VS Code previews without losing attachments', () => {
+    render(selected('one\ntwo'), undefined, editorSel())
+    const editor = button('Editor · src/index.ts:L4–L6')
+    const vscode = button('VS Code · src/App.tsx:L12–L13')
+    act(() => editor.click())
+    expect(container.querySelector('pre')?.textContent).toBe(editorSel().text)
+    act(() => vscode.click())
+    expect(container.querySelectorAll('pre')).toHaveLength(1)
+    expect(container.querySelector('pre')?.textContent).toBe('one\ntwo')
+    expect(editor.getAttribute('aria-expanded')).toBe('false')
+    expect(vscode.getAttribute('aria-expanded')).toBe('true')
+    click('2 open files')
+    expect(container.querySelector('pre')).toBeNull()
+    expect(vscode.getAttribute('aria-expanded')).toBe('false')
+    expect(button('2 open files').getAttribute('aria-expanded')).toBe('true')
+  })
+
   it('displays the live Editor chip automatically, expands its preview, and includes it on submit', async () => {
     render(null, undefined, null)
     expect(container.textContent).not.toContain('Editor ·')

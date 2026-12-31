@@ -161,7 +161,7 @@ describe('HarnessDiscoveryService', () => {
   })
 
   it('reports missing and non-executable configured candidates', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gooeypi-discovery-'))
+    const dir = mkdtempSync(join(tmpdir(), 'apex-discovery-'))
     const missing = join(dir, 'missing-pi')
     const nonExecutable = join(dir, 'pi')
     writeFileSync(nonExecutable, '#!/bin/sh\nexit 0\n')
@@ -235,7 +235,7 @@ describe('HarnessDiscoveryService', () => {
   })
 
   it('keeps the meaningful last stderr line in a probe failure', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gooeypi-probe-'))
+    const dir = mkdtempSync(join(tmpdir(), 'apex-probe-'))
     const executable = process.execPath
     const script = join(dir, 'probe.cjs')
     writeFileSync(script, 'process.stderr.write("warning noise\\n(node:123) ExperimentalWarning: noisy\\nTypeError: webidl.util.markAsUncloneable is not a function\\n"); process.exit(1)')

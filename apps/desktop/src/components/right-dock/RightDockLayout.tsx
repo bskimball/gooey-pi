@@ -1,3 +1,6 @@
+import { AnimatePresence } from 'motion/react'
+import { useInstantMotion } from '../ContentMotion'
+import { RightDockHost } from './RightDockHost'
 import * as stylex from '@stylexjs/stylex'
 import {
   MAX_DOCK_COLUMNS,
@@ -68,6 +71,7 @@ export interface RightDockLayoutProps {
   dockVisible?: boolean
   instant?: boolean
   renderTab(tab: RightDockTabId, ctx: RightDockTabRenderContext): ReactNode
+  renderTabWindow?(tab: RightDockTabId): ReactNode
   onSelectTab(tab: RightDockTabId, paneId: string): void
   onCloseTab(tab: RightDockTabId, paneId: string): void
   onCloseOtherTabs(paneId: string, keepTab: RightDockTabId): void
@@ -151,6 +155,7 @@ export const RightDockLayout = memo(function RightDockLayout({
   dockVisible = true,
   instant = false,
   renderTab,
+  renderTabWindow,
   onSelectTab,
   onCloseTab,
   onCloseOtherTabs,
@@ -168,6 +173,7 @@ export const RightDockLayout = memo(function RightDockLayout({
   onDetachTab,
   onRedockSpecialistToHub,
 }: RightDockLayoutProps) {
+  const skip = useInstantMotion() || instant
   const rootRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const columnRefs = useRef<Map<string, HTMLDivElement>>(new Map())
@@ -214,12 +220,12 @@ export const RightDockLayout = memo(function RightDockLayout({
   // Fixed canonical order from RIGHT_DOCK_TAB_IDS followed by sorted dynamic specialist tabs
   // guarantees React NEVER reorders already-mounted tool hosts across layout changes.
   const tabsToRender = useMemo(() => {
-    const staticTabs = RIGHT_DOCK_TAB_IDS.filter((tab) => mountedTabs.has(tab) && !detachedSet.has(tab))
+    const staticTabs = RIGHT_DOCK_TAB_IDS.filter((tab) => mountedTabs.has(tab))
     const dynamicTabs = [...mountedTabs]
-      .filter((tab) => isSpecialistDockTabId(tab) && !detachedSet.has(tab))
+      .filter((tab) => isSpecialistDockTabId(tab))
       .sort()
     return [...staticTabs, ...dynamicTabs]
-  }, [mountedTabs, detachedSet])
+  }, [mountedTabs])
 
   const activeTabToPane = useMemo(() => {
     const map = new Map<RightDockTabId, RightDockPane>()
@@ -537,7 +543,7 @@ export const RightDockLayout = memo(function RightDockLayout({
           browserActive={browserActive}
           draggingTab={draggedTab}
           tabDropIndicatorX={tabDropIndicatorX}
-          instant={instant}
+          instant={skip}
           headerRef={(node) => {
             if (node) headerNodesRef.current.set(pane.id, node)
             else headerNodesRef.current.delete(pane.id)
@@ -668,62 +674,34 @@ export const RightDockLayout = memo(function RightDockLayout({
         data-right-dock-hosts="true"
         {...stylex.props(styles.hostsLayer)}
       >
-        {tabsToRender.map((tabId) => {
-          const activePane = activeTabToPane.get(tabId) ?? null
-          const isBrowserFocusHost = browserFocusActive && tabId === 'browser'
-          const isVisible =
-            dockVisible && (isBrowserFocusHost || (!browserFocusActive && activePane !== null))
-          const measuredRect = activePane ? (bodyRects[activePane.id] ?? null) : null
-          const fallbackRect = lastRectByTabRef.current[tabId] ?? FALLBACK_HIDDEN_RECT
-          const hostStyle = isBrowserFocusHost
-            ? { top: 0, left: 0, width: '100%', height: '100%' }
-            : isVisible && measuredRect
-              ? {
-                  top: measuredRect.top,
-                  left: measuredRect.left,
-                  width: measuredRect.width,
-                  height: measuredRect.height,
-                }
-              : {
-                  top: fallbackRect.top,
-                  left: fallbackRect.left,
-                  width: fallbackRect.width,
-                  height: fallbackRect.height,
-                }
-
-          return (
-            <div
-              key={tabId}
-              id={`right-dock-panel-${tabId}`}
-              data-right-dock-host={tabId}
-              data-right-dock-host-visible={isVisible ? 'true' : 'false'}
-              role={isVisible ? 'tabpanel' : undefined}
-              aria-labelledby={
-                isVisible && activePane && !isBrowserFocusHost
-                  ? `right-dock-tab-${activePane.id}-${tabId}`
-                  : undefined
-              }
-              aria-hidden={!isVisible || undefined}
-              inert={!isVisible}
-              {...stylex.props(
-                styles.hostItem,
-                isBrowserFocusHost
-                  ? styles.hostItemBrowserFocus
-                  : isVisible
-                    ? styles.hostItemVisible
-                    : styles.hostItemHidden,
-              )}
-              style={hostStyle}
-            >
-              {renderTab(tabId, {
-                visible: isVisible,
-                paneId: activePane?.id ?? null,
-                rect: isVisible ? measuredRect : null,
-                browserFocusActive: isBrowserFocusHost,
-              })}
-            </div>
-          )
-        })}
+        <AnimatePresence initial={false} custom={skip}>
+          {tabsToRender.map((tab) => {
+            const pane = activeTabToPane.get(tab)
+            const focused = browserFocusActive && tab === 'browser'
+            const selected = focused || (!browserFocusActive && Boolean(pane))
+            const rect = pane ? bodyRects[pane.id] : undefined
+            const visible = dockVisible && selected
+            const detached = detachedSet.has(tab)
+            return (
+              <RightDockHost
+                key={tab}
+                tab={tab}
+                paneId={pane?.id}
+                rect={(selected && rect) || lastRectByTabRef.current[tab] || FALLBACK_HIDDEN_RECT}
+                focused={focused}
+                selected={selected}
+                visible={visible}
+                instant={skip}
+                detached={detached}
+                tabWindow={renderTabWindow?.(tab)}
+              >
+                {!detached && renderTab(tab, {
+                  visible, paneId: pane?.id ?? null, rect: visible ? rect ?? null : null, browserFocusActive: focused,
+                })}
+              </RightDockHost>
+            )
+          })}
+        </AnimatePresence>
       </div>
 
       {/* Drop-zone overlays sit strictly above flat tool hosts so webviews cannot cover previews */}
@@ -739,7 +717,7 @@ export const RightDockLayout = memo(function RightDockLayout({
               variant="dock-edge"
               disabled={dropTarget.disabled}
               disabledReason={dropTarget.disabledReason}
-              instant={instant}
+              instant={skip}
             />
           </div>
         </div>
@@ -754,7 +732,7 @@ export const RightDockLayout = memo(function RightDockLayout({
               zone={dropTarget.zone}
               disabled={dropTarget.disabled}
               disabledReason={dropTarget.disabledReason}
-              instant={instant}
+              instant={skip}
             />
           </div>
         </div>
@@ -776,7 +754,7 @@ export const RightDockLayout = memo(function RightDockLayout({
         disabled={(dropTarget?.kind === 'pane' || dropTarget?.kind === 'dock-edge') && dropTarget.disabled}
         dropHint={dropHintForTarget(dropTarget)}
         isDetach={dropTarget?.kind === 'detach-window'}
-        instant={instant}
+        instant={skip}
       />
     </div>
   )

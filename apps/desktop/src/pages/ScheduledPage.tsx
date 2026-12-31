@@ -396,8 +396,8 @@ export function ScheduledPage({
   }
   const closeEditor = () => {
     if (saving) return
-    if (JSON.stringify(form) !== baseline && !window.confirm('Discard your unsaved schedule changes?')) return
-    send({ type: 'CLOSE_EDITOR' })
+    if (JSON.stringify(form) !== baseline) send({ type: 'REQUEST_DISCARD' })
+    else send({ type: 'CLOSE_EDITOR' })
   }
   const setProject = (projectId: string) => {
     const project = projectMap.get(projectId)
@@ -457,10 +457,13 @@ export function ScheduledPage({
       send({ type: 'ROW_ACTION_ERROR', error: errorMessage(reason) })
     }
   }
-  const deleteSchedule = (item: AutomationScheduleRecord) => {
-    if (!window.confirm(`Delete “${item.title}”? Run history for this schedule will no longer be available here.`)) return
-    void perform(`delete:${item.id}`, () => onDelete(item.id), 'Schedule deleted.', true)
-  }
+  const discard = snapshot.matches({ confirmation: 'discard' })
+  const deleteId = snapshot.context.deleteId
+  const deletion = deleteId ? schedules.find(item => item.id === deleteId) : undefined
+  const cancelConfirmation = () => send({ type: 'CANCEL_CONFIRMATION' })
+  useEffect(() => {
+    if (deleteId && !deletion) send({ type: 'CANCEL_CONFIRMATION' })
+  }, [deleteId, deletion, send])
 
   const editorModal = editorOpen ? (
     <Modal key={`schedule-editor:${editorMode}`} title={editorMode === 'create' ? 'Create schedule' : 'Edit schedule'} onClose={closeEditor} footer={(
@@ -594,7 +597,7 @@ export function ScheduledPage({
           <ApexButton variant="primary" disabled={busy || selected.status === 'completed'} icon={<Play size={13} />} onClick={() => void perform(`run:${selected.id}`, () => onRunNow(selected.id), 'Run queued.')}>{action === `run:${selected.id}` ? 'Queuing…' : 'Run now'}</ApexButton>
           <ApexButton disabled={busy} icon={<PencilSimple size={13} />} onClick={() => openEdit(selected)}>Edit</ApexButton>
           {selected.status === 'active' || selected.status === 'blocked' ? <ApexButton disabled={busy} icon={<Pause size={13} />} onClick={() => void perform(`pause:${selected.id}`, () => onPause(selected.id), 'Schedule paused.')}>{action === `pause:${selected.id}` ? 'Pausing…' : 'Pause'}</ApexButton> : selected.status === 'paused' ? <ApexButton disabled={busy} icon={<ArrowClockwise size={13} />} onClick={() => void perform(`resume:${selected.id}`, () => onResume(selected.id), 'Schedule resumed.')}>{action === `resume:${selected.id}` ? 'Resuming…' : 'Resume'}</ApexButton> : null}
-          <ApexButton variant="danger" className="schedule-delete" disabled={busy} icon={<Trash size={13} />} onClick={() => deleteSchedule(selected)}>Delete</ApexButton>
+          <ApexButton variant="danger" className="schedule-delete" disabled={busy} icon={<Trash size={13} />} onClick={() => send({ type: 'REQUEST_DELETE', id: selected.id })}>Delete</ApexButton>
         </div>
         {error ? <Banner xstyle={[inspectorStyles.pageInlineError]} status="error" role="alert" className="page-inline-error" title={`Schedule catalog unavailable: ${error}`} /> : null}
         {actionError ? <Banner xstyle={[inspectorStyles.pageInlineError]} status="error" role="alert" className="page-inline-error" title={actionError} /> : null}
@@ -649,7 +652,27 @@ export function ScheduledPage({
   return (
     <motion.div layoutScroll className={`page scroll-area ${stylex.props(baseStyles.scrollArea, pagesStyles.page).className ?? ""}`}>
       <SurfaceSwap contentKey={selected ? `detail:${selected.id}` : 'ledger'} instant={instant}>{viewContent}</SurfaceSwap>
-      <AnimatePresence initial={false}>{editorModal}</AnimatePresence>
+      <AnimatePresence initial={false}>
+        {editorModal}
+        {discard && (
+          <Modal key="discard" title="Discard schedule changes?" onClose={cancelConfirmation} footer={<>
+            <ApexButton variant="quiet" onClick={cancelConfirmation}>Keep editing</ApexButton>
+            <ApexButton variant="danger" onClick={() => send({ type: 'CLOSE_EDITOR' })}>Discard changes</ApexButton>
+          </>}>
+            Your unsaved changes will be lost.
+          </Modal>
+        )}
+        {deletion && (
+          <Modal key={`delete:${deletion.id}`} title={`Delete “${deletion.title}”?`} onClose={cancelConfirmation} footer={<>
+            <ApexButton variant="quiet" onClick={cancelConfirmation}>Cancel</ApexButton>
+            <ApexButton variant="danger" disabled={rowRunning} onClick={() => {
+              void perform(`delete:${deletion.id}`, () => onDelete(deletion.id), 'Schedule deleted.', true)
+            }}>Delete schedule</ApexButton>
+          </>}>
+            Run history for this schedule will no longer be available here.
+          </Modal>
+        )}
+      </AnimatePresence>
     </motion.div>
   )
 }

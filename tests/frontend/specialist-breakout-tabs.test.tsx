@@ -198,6 +198,7 @@ describe('sub-agent break-out UI affordances', () => {
         },
       ],
     ])
+    const onSelectTab = vi.fn()
     const onAddTab = vi.fn()
     const onSplitWithTab = vi.fn()
 
@@ -214,7 +215,7 @@ describe('sub-agent break-out UI affordances', () => {
         canCloseTab: () => true,
         specialistTabs,
         instant: true,
-        onSelectTab: vi.fn(),
+        onSelectTab,
         onCloseTab: vi.fn(),
         onCloseOtherTabs: vi.fn(),
         onAddTab,
@@ -228,6 +229,20 @@ describe('sub-agent break-out UI affordances', () => {
     expect(renderedTab).not.toBeNull()
     expect(renderedTab!.textContent).toContain('Security Auditor')
     expect(renderedTab!.getAttribute('data-specialist-status')).toBe('running')
+
+    const hub = view.container.querySelector<HTMLButtonElement>('[data-dock-tab="specialists"]')!
+    const strip = hub.closest<HTMLElement>('[role="tablist"]')!
+    act(() => {
+      hub.focus()
+      hub.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(onSelectTab).toHaveBeenCalledWith(secTab)
+    expect(document.activeElement).toBe(renderedTab)
+    Object.defineProperties(strip, { clientWidth: { value: 230 }, scrollWidth: { value: 480 } })
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaY: 65, bubbles: true }))
+    expect(strip.scrollLeft).toBe(65)
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaY: 65, ctrlKey: true, bubbles: true }))
+    expect(strip.scrollLeft).toBe(65)
 
     const addBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Add tool tab"]')
     expect(addBtn).not.toBeNull()

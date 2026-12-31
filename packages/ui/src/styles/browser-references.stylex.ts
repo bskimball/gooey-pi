@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 export const styles = stylex.create({
   "browserSelectionTray": { "minWidth": 0, "paddingTop": "8px", "paddingRight": "8px", "paddingBottom": "4px", "paddingLeft": "8px" },
   "browserSelectionTrayHeading": { "display": "flex", "alignItems": "center", "justifyContent": "space-between", "marginBottom": "5px", "color": "var(--text-tertiary)", "fontSize": "var(--fs-micro)" },
-  "browserSelectionTrayItems": { "display": "flex", "rowGap": "8px", "columnGap": "8px", "maxHeight": "220px", "paddingBottom": "4px", "overflowX": "auto", "overflowY": "auto" },
+  "browserSelectionTrayItems": { "position": "relative", "display": "flex", "rowGap": "8px", "columnGap": "8px", "maxHeight": "220px", "paddingBottom": "4px", "overflowX": "auto", "overflowY": "auto" },
   "browserSelectionCard": {
     "minWidth": 0,
     "flexGrow": 0,

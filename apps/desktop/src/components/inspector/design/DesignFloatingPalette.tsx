@@ -58,6 +58,7 @@ const tools = [
 ] as const
 
 interface Props extends Omit<DesignInspectorSidebarProps, 'activeTab' | 'onTabChange'> {
+  hideRail: boolean
   state: SnapshotFrom<typeof designFloatingUiMachine>
   send: ActorRefFrom<typeof designFloatingUiMachine>['send']
 }
@@ -81,10 +82,10 @@ const PaletteBody = memo(function PaletteBody(props: DesignInspectorSidebarProps
 
 function measure(node: HTMLDivElement) {
   const layer = node.parentElement!.getBoundingClientRect()
-  return { width: layer.width, height: layer.height, paletteHeight: node.offsetHeight }
+  return { width: Math.round(layer.width), height: Math.round(layer.height), paletteHeight: node.offsetHeight }
 }
 
-export function DesignFloatingPalette({ state, send, ...sidebar }: Props) {
+export function DesignFloatingPalette({ state, send, hideRail, ...sidebar }: Props) {
   const { popup } = useContext(InspectorWindowContext)
   const ownerWindow = popup && !popup.closed ? popup : window
   const instant = useInstantMotion()
@@ -144,7 +145,8 @@ export function DesignFloatingPalette({ state, send, ...sidebar }: Props) {
     transition: { duration: instant ? 0 : 0.15, ease: [0.23, 1, 0.32, 1] as const },
     exit: instant ? undefined : { opacity: 0, scale: 0.98, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] as const } },
   }
-  const surface = rail ? (
+  const maxWidth = geometry.context.width ? Math.min(MAX_WIDTH, Math.max(0, geometry.context.width - geometry.context.box.right - 12)) : MAX_WIDTH
+  const surface = rail && hideRail ? null : rail ? (
     <motion.div key="rail" role="group" aria-label="Inspector tools" {...stylex.props(focus.card, styles.glass, styles.rail)} {...transition}>
       {tools.map(([tab, label, Icon]) => (
         <IconButton key={tab} size="small" label={label} xstyle={styles.tool} onClick={() => send({ type: 'OPEN', tab })}>
@@ -185,8 +187,8 @@ export function DesignFloatingPalette({ state, send, ...sidebar }: Props) {
           move({ type: 'END' })
         }}
         aria-orientation="vertical"
-        aria-valuemin={MIN_WIDTH}
-        aria-valuemax={MAX_WIDTH}
+        aria-valuemin={Math.min(MIN_WIDTH, maxWidth)}
+        aria-valuemax={maxWidth}
         aria-valuenow={geometry.context.box.width}
         {...stylex.props(styles.resize)}
         onPointerDown={(e) => start(e, 'RESIZE')}

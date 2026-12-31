@@ -1,4 +1,6 @@
-import { memo, lazy, Suspense, type ReactNode } from 'react'
+import { memo, lazy, Suspense, useId, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { popMotionProps, useInstantMotion } from './ContentMotion'
 import * as stylex from '@stylexjs/stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as railStyles } from 'apex-ui/styles/rail.stylex'
@@ -13,6 +15,7 @@ import { IconButton, PiMark } from './ui'
 const WindowsAppMenu = lazy(() => import('./WindowsAppMenu'))
 
 interface AppRailProps {
+  instant?: boolean
   view: WorkspaceView
   activeHarness?: HarnessId
   activityAlertCount?: number
@@ -24,7 +27,9 @@ interface AppRailProps {
   liveHarnessSlot?: ReactNode
 }
 
-export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, onNavigate, platform = 'darwin', sidebarOpen = false, onToggleSidebar, liveHarnessSlot }: AppRailProps) {
+export const AppRail = memo(function AppRail({ instant = false, view, activeHarness = 'pi', activityAlertCount = 0, activityAlertUrgent = false, onNavigate, platform = 'darwin', sidebarOpen = false, onToggleSidebar, liveHarnessSlot }: AppRailProps) {
+  const marker = useId()
+  const skip = useInstantMotion() || instant
   const { t } = useI18n()
   const handoffAttentionCount = useHandoffAttentionCount()
   const totalActivityCount = activityAlertCount + handoffAttentionCount
@@ -47,19 +52,30 @@ export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activ
           title={title}
           aria-description={alerts ? activityLabel : undefined}
           aria-current={current ? 'page' : undefined}
-          xstyle={[railStyles.button, current && railStyles.current]}
+          xstyle={[railStyles.button, current && railStyles.destination]}
           className={current ? 'is-active' : ''}
           onClick={() => onNavigate(target)}
         >
-          {icon}
-          {alerts && (
-            <span
-              className={`nav-count ${totalActivityUrgent ? 'nav-count--urgent' : ''} ${stylex.props(railStyles.badge, totalActivityUrgent && railStyles.urgent).className ?? ''}`}
-              aria-label={activityLabel}
-            >
-              <span {...stylex.props(baseStyles.srOnly)}>{totalActivityCount > 99 ? '99+' : totalActivityCount}</span>
-            </span>
+          {current && (
+            <motion.span
+              aria-hidden="true"
+              layoutId={skip ? undefined : marker}
+              transition={{ layout: { duration: skip ? 0 : 0.24, ease: [0.23, 1, 0.32, 1] } }}
+              {...stylex.props(railStyles.indicator)}
+            />
           )}
+          {icon}
+          <AnimatePresence initial={false}>
+            {alerts && (
+              <motion.span
+                {...popMotionProps(skip)}
+                className={`nav-count ${totalActivityUrgent ? 'nav-count--urgent' : ''} ${stylex.props(railStyles.badge, totalActivityUrgent && railStyles.urgent).className ?? ''}`}
+                aria-label={activityLabel}
+              >
+                <span {...stylex.props(baseStyles.srOnly)}>{totalActivityCount > 99 ? '99+' : totalActivityCount}</span>
+              </motion.span>
+            )}
+          </AnimatePresence>
         </IconButton>
       </WarmTooltip>
     )
@@ -67,7 +83,7 @@ export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activ
 
   return (
     <WarmTooltipGroup>
-      <nav aria-label="App controls" className={`app-rail drag-region ${stylex.props(baseStyles.dragRegion, railStyles.rail, platform === 'darwin' && railStyles.macRail).className ?? ''}`}>
+      <motion.nav layoutScroll aria-label="App controls" className={`app-rail drag-region ${stylex.props(baseStyles.dragRegion, railStyles.rail, platform === 'darwin' && railStyles.macRail).className ?? ''}`}>
         <div className={`app-rail__top no-drag ${stylex.props(baseStyles.noDrag, railStyles.group).className ?? ''}`}>
           {platform === 'win32' ? (
             <Suspense fallback={<PiMark size={28} />}>
@@ -102,7 +118,7 @@ export const AppRail = memo(function AppRail({ view, activeHarness = 'pi', activ
           ) : null}
           {destination('settings', `${t('nav.settings')} (${shortcutLabel(platform, ['Primary', ','])})`, <Gear size={18} />)}
         </div>
-      </nav>
+      </motion.nav>
     </WarmTooltipGroup>
   )
 })

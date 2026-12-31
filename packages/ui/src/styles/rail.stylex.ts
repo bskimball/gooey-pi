@@ -13,6 +13,19 @@ export const styles = stylex.create({
   group: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, flexShrink: 0 },
   bottom: { marginTop: 'auto' },
   button: { position: 'relative', width: 38, height: 38, borderRadius: 10, flexShrink: 0 },
+  destination: {
+    color: 'var(--interaction-accent, var(--apex))',
+    isolation: 'isolate',
+    backgroundColor: 'transparent',
+  },
+  indicator: {
+    position: 'absolute', inset: 0, borderRadius: 10, zIndex: -1, pointerEvents: 'none',
+    backgroundColor: 'var(--surface-selected)',
+    '::before': {
+      content: '""', position: 'absolute', left: -6, top: 9, bottom: 9, width: 3,
+      backgroundColor: 'var(--interaction-accent, var(--apex))', borderRadius: '0 2px 2px 0',
+    },
+  },
   current: {
     color: 'var(--interaction-accent, var(--apex))',
     backgroundColor: 'var(--surface-selected)',

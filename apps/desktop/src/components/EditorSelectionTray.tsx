@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence } from 'motion/react'
 import { useEffect, useMemo, useState } from 'react'
 import {
   EDITOR_SELECTION_MAX_CHARS,
@@ -7,7 +7,7 @@ import {
   singleLineExcerpt,
   type EditorSelectionContext,
 } from '@/lib/editor-context'
-import { arrivalMotionProps, collapseMotionProps, useInstantMotion } from './ContentMotion'
+import { PickerCaret, TrayItem, useInstantMotion } from './ContentMotion'
 import { styles as composer } from './composer.stylex'
 import { CaretDown, FileCode, X } from './icons'
 import { ApexButton, IconButton } from './ui'
@@ -27,32 +27,27 @@ export function useEditorSelectionContext(editorSelection?: EditorSelectionConte
   }, [editorSelection])
 
   const [dismissed, setDismissed] = useState<string>()
-  const [previewOpen, setPreviewOpen] = useState(false)
 
   useEffect(() => {
     if (dismissed !== live?.signature) setDismissed(undefined)
   }, [dismissed, live?.signature])
 
-  useEffect(() => {
-    if (!live) setPreviewOpen(false)
-  }, [live])
-
   if (!live || dismissed === live.signature) return undefined
 
   return {
     ...live,
-    previewOpen,
-    togglePreview: () => setPreviewOpen((open) => !open),
-    dismiss: () => {
-      setPreviewOpen(false)
-      setDismissed(live.signature)
-    },
+    dismiss: () => setDismissed(live.signature),
   }
 }
 
-type EditorSelectionTrayState = NonNullable<ReturnType<typeof useEditorSelectionContext>>
+export type EditorSelectionTrayState = NonNullable<ReturnType<typeof useEditorSelectionContext>>
 
-export function EditorSelectionTray({ tray }: { tray?: EditorSelectionTrayState }) {
+export function EditorSelectionTray({ tray, open, onToggle, onDismiss }: {
+  tray?: EditorSelectionTrayState
+  open: boolean
+  onToggle(): void
+  onDismiss(): void
+}) {
   const instant = useInstantMotion()
   const selection = tray?.selection
   const count = selection ? Math.max(1, selection.endLine - selection.startLine + 1) : 0
@@ -61,9 +56,9 @@ export function EditorSelectionTray({ tray }: { tray?: EditorSelectionTrayState 
   const title = excerpt ? `${label} — ${excerpt}` : label
 
   return (
-    <AnimatePresence initial={false}>
+    <AnimatePresence initial={false} mode="popLayout">
       {tray && selection && (
-        <motion.div key="editor-selection-chip" {...arrivalMotionProps(instant, true)} {...stylex.props(styles.row)}>
+        <TrayItem key="editor-selection-chip" {...stylex.props(styles.row)}>
           <div {...stylex.props(composer.attachment, composer.terminalAttachment, styles.chip)}>
             <ApexButton
               variant="quiet"
@@ -72,53 +67,41 @@ export function EditorSelectionTray({ tray }: { tray?: EditorSelectionTrayState 
               icon={<FileCode size={12} />}
               title={title}
               aria-label={label}
-              aria-expanded={tray.previewOpen}
-              onClick={tray.togglePreview}
-              endIcon={
-                <CaretDown
-                  size={11}
-                  {...stylex.props(composer.fixedIcon, tray.previewOpen && composer.openCaret)}
-                />
-              }
+              aria-expanded={open}
+              onClick={onToggle}
+              endIcon={<PickerCaret open={open} instant={instant}><CaretDown size={11} /></PickerCaret>}
             >
-              <span {...stylex.props(styles.label)}>{label}</span>
-              <small {...stylex.props(composer.terminalSelected)}>
-                {count} {count === 1 ? 'line' : 'lines'}
-              </small>
+              <span {...stylex.props(composer.chipText)}>
+                <span {...stylex.props(styles.label)}>{label}</span>
+                <small {...stylex.props(composer.terminalSelected)}>
+                  {count} {count === 1 ? 'line' : 'lines'}
+                </small>
+              </span>
             </ApexButton>
             <IconButton
               size="small"
               xstyle={composer.terminalClear}
               label="Dismiss editor selection"
-              onClick={tray.dismiss}
+              onClick={onDismiss}
             >
               <X size={12} />
             </IconButton>
           </div>
-        </motion.div>
+        </TrayItem>
       )}
     </AnimatePresence>
   )
 }
 
-export function EditorSelectionPreview({ tray }: { tray?: EditorSelectionTrayState }) {
-  const instant = useInstantMotion()
-  const selection = tray?.selection
-
+export function EditorSelectionPreview({ selection }: { selection: EditorSelectionContext }) {
   return (
-    <AnimatePresence initial={false}>
-      {tray?.previewOpen && selection && (
-        <motion.div key="editor-selection-preview" {...collapseMotionProps(instant)}>
-          <div {...stylex.props(styles.panel)} role="region" aria-label="Editor selection">
-            {(selection.truncated || selection.text.length > EDITOR_SELECTION_MAX_CHARS) && (
-              <small {...stylex.props(composer.terminalTruncated)}>Selection truncated</small>
-            )}
-            <pre {...stylex.props(composer.terminalText)}>
-              {selection.text.slice(0, EDITOR_SELECTION_MAX_CHARS)}
-            </pre>
-          </div>
-        </motion.div>
+    <div {...stylex.props(styles.panel)} role="region" aria-label="Editor selection" tabIndex={0}>
+      {(selection.truncated || selection.text.length > EDITOR_SELECTION_MAX_CHARS) && (
+        <small {...stylex.props(composer.terminalTruncated)}>Selection truncated</small>
       )}
-    </AnimatePresence>
+      <pre {...stylex.props(composer.terminalText)}>
+        {selection.text.slice(0, EDITOR_SELECTION_MAX_CHARS)}
+      </pre>
+    </div>
   )
 }

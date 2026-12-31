@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApexEventEnvelope, ApexModelCatalog, HarnessId, RuntimeInfo, SessionRecord } from 'apex-core/types/api'
 import { replayApexEvents } from '../../apps/desktop/src/lib/events/reduce'
-import { configureGooeyPiAgentMessageSigning } from 'apex-core/collaboration/message-envelope'
+import { configureApexAgentMessageSigning } from 'apex-core/collaboration/message-envelope'
 import type { AgentRpcManager } from '../../apps/desktop/electron/main/agent-rpc'
 import { AgentCollaborationBridge } from '../../apps/desktop/electron/main/collaboration/agent-bridge'
 import { createCompositeAgentManager, createCompositeSessionService, createNativeCollaborationAdapter, createNativeSessionService } from '../../apps/desktop/electron/main/collaboration/composite-harness'
@@ -20,7 +20,7 @@ import { ProjectService } from '../../apps/desktop/electron/main/projects'
 import type { SessionService } from '../../apps/desktop/electron/main/sessions'
 import { GLOBAL_COORDINATOR_KEY, JsonStateStore, NATIVE_GLOBAL_COORDINATOR_KEY } from '../../apps/desktop/electron/main/store'
 
-configureGooeyPiAgentMessageSigning(Buffer.alloc(32, 7))
+configureApexAgentMessageSigning(Buffer.alloc(32, 7))
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -354,7 +354,7 @@ async function rpc(auth: McpAuth, method: string, params = {}) {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   })
 }
-const call = async (auth: McpAuth, name: string, args = {}) => (await rpc(auth, 'tools/call', { name: `gooeypi_${name}`, arguments: args })).json()
+const call = async (auth: McpAuth, name: string, args = {}) => (await rpc(auth, 'tools/call', { name: `apex_${name}`, arguments: args })).json()
 
 it('binds Native Chief collaboration tools to the real thread and rejects child, forged and revoked claims', async () => {
   const { cwd, store, native, coordinator, openCodex, piSessions, piAgents, piPeer, otherPeer, projects, sessions } = await fixture()

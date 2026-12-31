@@ -1,9 +1,52 @@
-import type { KeyboardEvent } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+
+type MenuKey = 'sort' | `project:${string}` | `session:${string}`
+
+const triggerSelector = '.project-row__more, .session-row__more, .sidebar__sort-toggle'
+
+/** The sidebar has one open menu. Keep only its own trigger and panel inside the dismissal boundary. */
+export function useSidebarMenu() {
+  const [active, setActive] = useState<MenuKey>()
+  const panelId = useId()
+
+  useEffect(() => {
+    if (!active) return
+    const panel = document.getElementById(panelId)
+    const trigger = panel?.parentElement?.querySelector<HTMLButtonElement>(triggerSelector)
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !panel?.contains(event.target) && !trigger?.contains(event.target)) {
+        setActive(undefined)
+      }
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      setActive(undefined)
+      trigger?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('focusin', outside, true)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('focusin', outside, true)
+      document.removeEventListener('keydown', escape, true)
+    }
+  }, [active, panelId])
+
+  return {
+    active,
+    panelId,
+    open: setActive,
+    close: () => setActive(undefined),
+    toggle: (key: MenuKey) => setActive(current => current === key ? undefined : key),
+  }
+}
 
 /** Position the menu relative to its row, not the window. Scrolling the sidebar
  * to fit a popover would move the trigger away from the pointer. */
 export function placeSidebarMenu(menu: HTMLDivElement | null) {
-  const row = menu?.parentElement
+  const row = menu?.closest('.sidebar__section-heading') ?? menu?.parentElement
   const viewport = row?.closest('.sidebar__scroll')
   if (!menu || !row || !viewport) return
   const bounds = viewport.getBoundingClientRect()
@@ -13,16 +56,16 @@ export function placeSidebarMenu(menu: HTMLDivElement | null) {
   const flip = below < menu.offsetHeight && above > below
   menu.toggleAttribute('data-above', flip)
   menu.style.maxHeight = `${Math.max(0, flip ? above : below)}px`
-  const trigger = row.querySelector('.project-row__more, .session-row__more')
-  if (trigger?.matches(':focus-visible')) menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
+  const trigger = row.querySelector(triggerSelector)
+  if (trigger?.matches(':focus-visible')) {
+    const selected = menu.querySelector<HTMLButtonElement>('button[aria-checked="true"]')
+    const first = selected ?? menu.querySelector<HTMLButtonElement>('button:enabled')
+    first?.focus({ preventScroll: true })
+  }
 }
 
-export function navigateRowMenu(event: KeyboardEvent<HTMLDivElement>) {
+export function navigateRowMenu(event: ReactKeyboardEvent<HTMLDivElement>) {
   const menu = event.currentTarget
-  if (event.key === 'Escape') {
-    menu.parentElement?.querySelector<HTMLButtonElement>('.project-row__more, .session-row__more')?.focus()
-    return
-  }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
   const items = [...menu.querySelectorAll<HTMLButtonElement>('button:enabled')]
   if (!items.length) return
@@ -35,12 +78,22 @@ export function navigateRowMenu(event: KeyboardEvent<HTMLDivElement>) {
 
 /** Move actual focus through primary row actions, skipping secondary controls and
  * disappearing Motion rows. Tab still reaches the full set of per-row actions. */
-export function navigateSidebar(event: KeyboardEvent<HTMLElement>, search: HTMLInputElement | null, clear: () => void) {
+export function navigateSidebar(event: ReactKeyboardEvent<HTMLElement>, search: HTMLInputElement | null, clear: () => void) {
   if (!search || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const fromSearch = event.target === search
   const target = event.target instanceof HTMLButtonElement ? event.target : null
-  if (!fromSearch && !target?.hasAttribute('data-sidebar-item')) return
   const { key } = event
+  if (target?.matches(triggerSelector) && (key === 'ArrowDown' || key === 'ArrowUp')) {
+    event.preventDefault()
+    const panelId = target.getAttribute('aria-controls')
+    if (!panelId) target.click()
+    else {
+      const items = document.getElementById(panelId)?.querySelectorAll<HTMLButtonElement>('button:enabled')
+      if (items?.length) items[key === 'ArrowDown' ? 0 : items.length - 1].focus()
+    }
+    return
+  }
+  if (!fromSearch && !target?.hasAttribute('data-sidebar-item')) return
   if (key === 'Escape' && search.value) {
     event.preventDefault()
     clear()

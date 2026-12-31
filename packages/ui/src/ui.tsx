@@ -864,10 +864,10 @@ export function PiWelcomeMark({ src, size = 88 }: { src: string; size?: number }
   return <img className={`pi-welcome-mark ${stylex.props(logosStyles.mark).className ?? ''}`} src={src} width={size} height={size} alt="Apex wave crest" draggable={false} />
 }
 
-export function GooeyPiMark({ size = 24 }: { size?: number }) {
+export function ApexMark({ size = 24 }: { size?: number }) {
   return (
-    <span className={`gooeypi-mark ${stylex.props(settingsStyles.gooeypiMark).className ?? ""}`} style={{ width: size, height: size }} role="img" aria-label="Apex">
-      <img src="/gooeypi-mascot.png" alt="" aria-hidden="true" {...stylex.props(logosStyles.gooeyImage)} />
+    <span className={`apex-mark ${stylex.props(settingsStyles.apexMark).className ?? ""}`} style={{ width: size, height: size }} role="img" aria-label="Apex">
+      <img src="/apex-mascot.png" alt="" aria-hidden="true" {...stylex.props(logosStyles.apexImage)} />
     </span>
   )
 }

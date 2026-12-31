@@ -7,7 +7,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
   Archive, At, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, Eye, FolderPlus,
-  FunnelSimple, Lightning, MagnifyingGlass, NotePencil, PushPin, Robot, SidebarLeft, Trash, X,
+  FunnelSimple, Lightning, MagnifyingGlass, NotePencil, Robot, SidebarLeft, Trash, X,
 } from './icons'
 import { type ReactNode, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useIsPresent, type Variants } from 'motion/react'
@@ -15,16 +15,17 @@ import { PROJECT_SORT_MODES, type HarnessId, type ProjectRecord, type ProjectSor
 import { formatRelative } from '@/lib/data'
 import { HARNESS_PRODUCT_NAMES } from '@/lib/harness'
 import { compareByLastUserMessage, sessionGroup, sessionNeedsAttention, sidebarLibrary } from '@/lib/session-discovery'
-import { navigateSidebar } from './sidebar-navigation'
+import { navigateSidebar, useSidebarMenu } from './sidebar-navigation'
 import { useI18n, type MessageKey } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { isSessionRunning, isSessionWaiting } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
 import type { SessionLive } from '@/app/sessionLiveMachine'
 import { ApexButton, EmptyState, IconButton, Modal, useFocusTrap } from './ui'
-import { prefersInstantMotion, useInstantMotion } from './ContentMotion'
-import { ProjectSessionList, SidebarPresenceRow, SidebarRowMenu, SidebarSelectionMark, SIDEBAR_SELECTION_TRANSITION } from './SidebarMotion'
-import { SessionDraftBadge, SessionStatusGlyph, SidebarAttentionGroups, WorkingDot } from './SidebarAttention'
+import { InlineReveal, MorphInline, PickerCaret, popMotionProps, prefersInstantMotion, useInstantMotion } from './ContentMotion'
+import { ProjectSessionList, SidebarPresenceRow, SidebarRowMenu, SidebarSelectionMark } from './SidebarMotion'
+import { SidebarProjectRow } from './SidebarProjectRow'
+import { SessionDraftBadge, SessionStatusGlyph, SidebarAttentionGroups } from './SidebarAttention'
 import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { SidebarSubagents, sidebarSubagentRows } from './SidebarSubagents'
 
@@ -46,6 +47,7 @@ const sidebarLayoutStyles = stylex.create({
     transition: 'opacity 120ms ease-out',
     right: '57px',
   },
+  headingLabel: { position: 'relative' },
   projectToggle: {
     display: 'flex', alignItems: 'center', gap: 7, width: '100%', minHeight: 32,
     paddingInline: 8, borderRadius: 'var(--radius-sm)', borderWidth: 0,
@@ -54,7 +56,8 @@ const sidebarLayoutStyles = stylex.create({
     backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
     cursor: 'pointer',
   },
-  expanded: { transform: 'rotate(180deg)' },
+  drafts: { flexShrink: 0, paddingInline: 6, fontSize: 'var(--fs-meta)' },
+  draftSearch: { flexBasis: 0 },
   count: { fontVariantNumeric: 'tabular-nums', letterSpacing: 0 },
   dockedFrame: { height: '100%', flexGrow: 0, flexShrink: 0, minWidth: 0, minHeight: 0 },
   overlayFrame: { display: 'contents' },
@@ -219,7 +222,8 @@ async function copySessionUuid(id: string): Promise<void> {
 }
 
 const SIDEBAR_WIDTH_VAR = 'var(--sidebar-width, 252px)'
-const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.32, 0.72, 0, 1] } as const
+const SIDEBAR_DOCK_TRANSITION = { duration: 0.22, ease: [0.23, 1, 0.32, 1] } as const
+const SIDEBAR_EXIT_TRANSITION = { duration: 0.17, ease: [0.2, 0, 0, 1] } as const
 const SIDEBAR_OPACITY_TRANSITION = { duration: 0.14, ease: [0.23, 1, 0.32, 1] } as const
 
 function SidebarView({ projects, sessions, loading = false, activeProjectId, activeSessionId, activeView, activeHarness = 'pi', sessionControls, clearedAttention = {}, liveBySession = NO_LIVE, specialistRosters = NO_ROSTERS, openSpecialistId = null, onOpenSpecialist, onSelectProject, onSelectSession, onPeekSession, onMentionSession, onNewSession, onAddProject, onRemoveProject, projectSortMode = 'recent', onSetProjectSortMode = () => undefined, onTogglePinProject = () => undefined, onClose, onRenameSession, onArchiveSession, runtimeOwners, onOpenSessionInHarness, finishedSessions, taskActionPending, sideConversations, onOpenSideConversation, overlay = false, instant = false, platform = 'darwin' }: SidebarProps) {
@@ -236,7 +240,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
         overflow: 'hidden',
         transition: snap || overlay
           ? { duration: 0 }
-          : { width: SIDEBAR_DOCK_TRANSITION, overflow: { duration: 0 } },
+          : { width: SIDEBAR_EXIT_TRANSITION, overflow: { duration: 0 } },
       }
     },
   }), [overlay, skipMotion])
@@ -248,7 +252,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
         opacity: 0,
         transition: snap
           ? { duration: 0 }
-          : { x: SIDEBAR_DOCK_TRANSITION, opacity: SIDEBAR_OPACITY_TRANSITION },
+          : { x: SIDEBAR_EXIT_TRANSITION, opacity: SIDEBAR_EXIT_TRANSITION },
       }
     },
   }), [skipMotion])
@@ -276,17 +280,15 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
     saveCollapsedProjects(next)
     setCollapsed(next)
   }
-  const [projectMenu, setProjectMenu] = useState<string | null>(null)
-  const [projectSortMenuOpen, setProjectSortMenuOpen] = useState(false)
-  const [sessionMenu, setSessionMenu] = useState<string | null>(null)
+  const menu = useSidebarMenu()
   const [renameTarget, setRenameTarget] = useState<SessionRecord | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const renameInputRef = useRef<HTMLInputElement>(null)
-  const renameActionRef = useRef(false)
+  const renamedRow = useRef<HTMLDivElement | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<SessionRecord | null>(null)
   const [removeTarget, setRemoveTarget] = useState<ProjectRecord | null>(null)
   const sidebarRef = useFocusTrap<HTMLElement>(overlay && isPresent, () => {
-    if (projectMenu || sessionMenu || projectSortMenuOpen || archiveTarget || renameTarget) return
+    if (menu.active || archiveTarget || renameTarget || removeTarget) return
     if (query) clearSearch()
     else onClose()
   })
@@ -311,6 +313,11 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
     })
     return () => window.cancelAnimationFrame(frame)
   }, [renameTarget?.id])
+  useLayoutEffect(() => {
+    if (renameTarget || !renamedRow.current) return
+    renamedRow.current.querySelector<HTMLButtonElement>('.session-row')?.focus({ preventScroll: true })
+    renamedRow.current = null
+  }, [renameTarget])
   const commitInlineRename = () => {
     if (!renameTarget) return
     const target = renameTarget
@@ -322,33 +329,12 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
     setRenameTarget(null)
   }
   const openSession = (session: SessionRecord, projectId?: string) => {
-    setSessionMenu(null)
+    menu.close()
     if (query) clearSearch()
     if (projectId) revealProject(projectId)
     onSelectSession(session)
   }
   const sidebarShortcut = shortcutLabel(platform, ['Primary', 'B'])
-  useEffect(() => {
-    if (!projectMenu) return
-    const dismiss = (event: PointerEvent) => { if (!(event.target instanceof Element) || !event.target.closest('.project-group')) setProjectMenu(null) }
-    const dismissOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setProjectMenu(null) } }
-    document.addEventListener('pointerdown', dismiss, true); document.addEventListener('keydown', dismissOnEscape, true)
-    return () => { document.removeEventListener('pointerdown', dismiss, true); document.removeEventListener('keydown', dismissOnEscape, true) }
-  }, [projectMenu])
-  useEffect(() => {
-    if (!projectSortMenuOpen) return
-    const dismiss = (event: PointerEvent) => { if (!(event.target instanceof Element) || !event.target.closest('.sidebar__sort-menu, .sidebar__sort-toggle')) setProjectSortMenuOpen(false) }
-    const dismissOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setProjectSortMenuOpen(false) } }
-    document.addEventListener('pointerdown', dismiss, true); document.addEventListener('keydown', dismissOnEscape, true)
-    return () => { document.removeEventListener('pointerdown', dismiss, true); document.removeEventListener('keydown', dismissOnEscape, true) }
-  }, [projectSortMenuOpen])
-  useEffect(() => {
-    if (!sessionMenu) return
-    const dismiss = (event: PointerEvent) => { if (!(event.target instanceof Element) || !event.target.closest('.session-row-wrap')) setSessionMenu(null) }
-    const dismissOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setSessionMenu(null) } }
-    document.addEventListener('pointerdown', dismiss, true); document.addEventListener('keydown', dismissOnEscape, true)
-    return () => { document.removeEventListener('pointerdown', dismiss, true); document.removeEventListener('keydown', dismissOnEscape, true) }
-  }, [sessionMenu])
   useEffect(() => {
     if (!archiveTarget) return
     const dismiss = (event: PointerEvent) => {
@@ -415,256 +401,300 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
           <MagnifyingGlass size={13} />
           <TextInput id="session-search" ref={searchRef} value={query}
             size="sm" label="Search projects and sessions" isLabelHidden
-            containerXstyle={sidebarLayoutStyles.searchField} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
+            containerXstyle={[sidebarLayoutStyles.searchField, sidebarLayoutStyles.draftSearch]} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
             onChange={(value) => { setQuery(value); setSearchLimits({}) }}
             placeholder="Search projects or chats" aria-label="Search projects and sessions"
             aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
-          <ApexButton compact variant={draftsOnly ? 'secondary' : 'quiet'} aria-pressed={draftsOnly} onClick={() => setDraftsOnly(value => !value)}>Drafts</ApexButton>
-          {query ? <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton> : null}
+          <ApexButton compact xstyle={sidebarLayoutStyles.drafts} variant={draftsOnly ? 'secondary' : 'quiet'} aria-pressed={draftsOnly} onClick={() => setDraftsOnly(value => !value)}>Drafts</ApexButton>
+          <InlineReveal instant={skipMotion}>
+            {query && <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton>}
+          </InlineReveal>
         </div>
       </div>
 
       <motion.div ref={scrollRef} layoutScroll className={`sidebar__scroll scroll-area ${stylex.props(baseStyles.scrollArea, sidebarStyles.sidebarScroll).className ?? ""}`}>
-        {filtering ? null : (
-          <SidebarAttentionGroups
-            draftScopes={draftScopes}
-            instant={instant}
-            attention={attentionSessions}
-            running={runningSessions}
-            liveBySession={liveBySession}
-            specialistRosters={specialistRosters}
-            projects={projects}
-            activeSessionId={activeSessionId}
-            activeView={activeView}
-            onOpenSession={openSession}
-            onPeekSession={onPeekSession}
-          />
-        )}
+        <SidebarAttentionGroups
+          draftScopes={draftScopes}
+          attention={filtering ? [] : attentionSessions}
+          running={filtering ? [] : runningSessions}
+          liveBySession={liveBySession}
+          specialistRosters={specialistRosters}
+          projects={projects}
+          activeSessionId={activeSessionId}
+          activeView={activeView}
+          onOpenSession={openSession}
+          onPeekSession={onPeekSession}
+        />
         <div className={`sidebar__section-heading ${stylex.props(sidebarStyles.sidebarSectionHeading).className ?? ""}`}>
-          <span>{filtering ? 'Results' : 'Projects'}</span>
-          {filtering ? <span role="status" aria-label="Search results" {...stylex.props(sidebarLayoutStyles.count)}>{resultCount}</span> : null}
-          <span className={`sidebar__section-heading-actions ${stylex.props(sidebarStyles.sidebarSectionHeadingActions).className ?? ""}`}>{!filtering ? <IconButton size="small" label="Collapse all projects" onClick={() => { setProjectMenu(null); setCollapsed(Object.fromEntries(projects.map((project) => [project.id, true]))) }}><CaretRight size={13} /></IconButton> : null}<IconButton xstyle={[(projectSortMode !== 'recent') && sidebarStyles.sidebarSortToggleIsSorted]} size="small" className={`sidebar__sort-toggle ${projectSortMode !== 'recent' ? 'is-sorted' : ''}`} aria-haspopup="menu" aria-expanded={projectSortMenuOpen} label={t('projects.sort')} onClick={() => setProjectSortMenuOpen((open) => !open)}><FunnelSimple size={13} /></IconButton><IconButton size="small" label="Add project" onClick={onAddProject}><FolderPlus size={13} /></IconButton><AnimatePresence initial={false}>{projectSortMenuOpen ? <motion.div key="sort-menu" className={`sidebar__sort-menu ${stylex.props(sidebarStyles.sidebarSortMenu).className ?? ""}`} role="menu" aria-label={t('projects.sort.menu')} style={{ transformOrigin: 'top right' }} initial={skipMotion ? false : { opacity: 0, scale: 0.96, y: -2 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={skipMotion ? undefined : { opacity: 0, scale: 0.96, y: -2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }} transition={skipMotion ? { duration: 0 } : { duration: 0.14, ease: [0.23, 1, 0.32, 1] }}><div className={`sidebar-menu__label ${stylex.props(sidebarStyles.sidebarMenuLabel).className ?? ""}`} aria-hidden="true">{t('projects.sort.menu')}</div>{PROJECT_SORT_MODES.map((mode) => <button key={mode} type="button" role="menuitemradio" aria-checked={projectSortMode === mode} className={projectSortMode === mode ? 'is-active' : ''} onClick={() => { setProjectSortMenuOpen(false); onSetProjectSortMode(mode) }}>{t(PROJECT_SORT_LABEL_KEYS[mode])}{projectSortMode === mode ? <Check size={12} aria-hidden="true" /> : null}</button>)}</motion.div> : null}</AnimatePresence></span></div>
-        {loading ? <div className="compact-state" role="status"><EmptyState title="Loading sessions…">{null}</EmptyState></div> : null}
-        {!loading && resultCount === 0 ? <div className="compact-state"><EmptyState title={filtering ? 'No matching projects or sessions' : 'No projects yet'}>{null}</EmptyState></div> : null}
+          <span {...stylex.props(sidebarLayoutStyles.headingLabel)}><MorphInline morphKey={filtering ? 'results' : 'projects'} instant={skipMotion}>{filtering ? 'Results' : 'Projects'}</MorphInline></span>
+          <InlineReveal instant={skipMotion}>
+            {filtering ? <span role="status" aria-label="Search results" {...stylex.props(sidebarLayoutStyles.count)}>{resultCount}</span> : null}
+          </InlineReveal>
+          <span className={`sidebar__section-heading-actions ${stylex.props(sidebarStyles.sidebarSectionHeadingActions).className ?? ''}`}>
+            <InlineReveal instant={skipMotion}>
+              {!filtering && <IconButton size="small" label="Collapse all projects" onClick={() => {
+                menu.close()
+                setCollapsed(Object.fromEntries(projects.map((project) => [project.id, true])))
+              }}><CaretRight size={13} /></IconButton>}
+            </InlineReveal>
+            <IconButton xstyle={[projectSortMode !== 'recent' && sidebarStyles.sidebarSortToggleIsSorted]}
+              size="small" className={`sidebar__sort-toggle ${projectSortMode !== 'recent' ? 'is-sorted' : ''}`}
+              aria-haspopup="menu" aria-expanded={menu.active === 'sort'} aria-controls={menu.active === 'sort' ? menu.panelId : undefined}
+              label={t('projects.sort')} onClick={() => menu.toggle('sort')}><FunnelSimple size={13} /></IconButton>
+            <IconButton size="small" label="Add project" onClick={onAddProject}><FolderPlus size={14} /></IconButton>
+            <AnimatePresence initial={false}>
+              {menu.active === 'sort' && (
+                <SidebarRowMenu id={menu.panelId} key="sort-menu" kind="sort" label={t('projects.sort.menu')} instant={skipMotion}>
+                  <div className={`sidebar-menu__label ${stylex.props(sidebarStyles.sidebarMenuLabel).className ?? ''}`} aria-hidden="true">{t('projects.sort.menu')}</div>
+                  {PROJECT_SORT_MODES.map((mode) => (
+                    <button key={mode} type="button" role="menuitemradio" aria-checked={projectSortMode === mode}
+                      className={projectSortMode === mode ? 'is-active' : ''} onClick={(event) => {
+                        event.currentTarget.closest('.sidebar__section-heading')?.querySelector<HTMLButtonElement>('.sidebar__sort-toggle')?.focus({ preventScroll: true })
+                        menu.close()
+                        onSetProjectSortMode(mode)
+                      }}>
+                      {t(PROJECT_SORT_LABEL_KEYS[mode])}{projectSortMode === mode && <Check size={12} aria-hidden="true" />}
+                    </button>
+                  ))}
+                </SidebarRowMenu>
+              )}
+            </AnimatePresence>
+          </span>
+        </div>
+        <AnimatePresence initial={false} mode="popLayout">
+          {loading || resultCount === 0 ? (
+            <motion.div key={loading ? 'loading' : filtering ? 'no-matches' : 'empty'} className="compact-state" role={loading ? 'status' : undefined} {...popMotionProps(skipMotion)}>
+              {loading ? <EmptyState title="Loading sessions…">{null}</EmptyState> : <EmptyState title={filtering ? 'No matching projects or sessions' : 'No projects yet'}>{null}</EmptyState>}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
         {sections.map((section) => (
           <section key={section.id} className="sidebar__project-section" aria-label={section.label} data-matches={section.id === 'session-matches' || undefined}>
             {sections.length > 1 ? <h2 className={`sidebar__group-heading ${stylex.props(sidebarStyles.sidebarGroupHeading).className ?? ""}`}>{section.label}</h2> : null}
-            {section.projects.map((project, projectIndex) => {
-              const allSessions = sessionsByProject.get(project.id) ?? []
-              const projectSessions = filtering ? matchingSessions.get(project.id) ?? [] : allSessions
-              const isCollapsed = filtering ? section.id === 'project-matches' : collapsed[project.id] ?? true
-              const limit = (filtering ? searchLimits : sessionLimits)[project.id] ?? SIDEBAR_SESSION_LIMIT
-              const visibleSessions = filtering ? projectSessions.slice(0, limit) : boundedSidebarSessions(projectSessions, {
-                limit,
-                include: (session) => session.id === activeSessionId || isRunning(session) || needsAttention(session),
-              })
-              const remaining = projectSessions.length - visibleSessions.length
-              const running = allSessions.some((session) => isRunning(session))
-              const attentionCount = allSessions.filter(needsAttention).length
-              const rowId = `${section.id}:${project.id}`
-              return (
-                <motion.div layout={skipEnter || filtering ? false : 'position'} layoutDependency={projectIndex} transition={{ layout: SIDEBAR_SELECTION_TRANSITION }} className={`project-group ${stylex.props(sidebarStyles.projectGroup).className ?? ""}`} key={project.id}>
-                  <div
-                    className={[`project-row ${activeProjectId === project.id && activeView === 'session' ? 'is-selected' : ''} ${projectMenu === rowId ? 'is-menu-open' : ''}`, stylex.props(sidebarStyles.projectRow, (projectMenu === rowId) && sidebarStyles.projectRowIsMenuOpen).className].filter(Boolean).join(' ')}
-                    onContextMenu={(event) => { event.preventDefault(); setProjectMenu(rowId) }}
-                  >
-                    {!filtering ? <button className={`project-row__collapse ${stylex.props(sidebarStyles.projectRowCollapse).className ?? ""}`} type="button" aria-expanded={!isCollapsed} aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${project.name}`} title={`${isCollapsed ? 'Expand' : 'Collapse'} ${project.name}`} onClick={() => { setProjectMenu(null); setCollapsed((value) => ({ ...value, [project.id]: !isCollapsed })) }}>
-                      <CaretDown size={12} />
-                    </button> : null}
-                    <button data-sidebar-item={section.id === 'session-matches' ? undefined : 'project'} className={`project-row__main ${stylex.props(sidebarStyles.projectRowMain).className ?? ""}`} type="button" onClick={() => { setProjectMenu(null); if (query) clearSearch(); revealProject(project.id); onSelectProject(project) }} title={project.path}>
-                      <span>{project.name}</span>
-                    </button>
-                    <IconButton size="small" className="project-row__more row-action" xstyle={sidebarStyles.rowAction} label={`Manage project ${project.name}`} aria-haspopup="menu" aria-expanded={projectMenu === rowId} onClick={() => setProjectMenu((current) => current === rowId ? null : rowId)}><DotsThree size={14} /></IconButton>
-                    <IconButton xstyle={[sidebarStyles.rowAction, sidebarStyles.projectRowNewSession]} size="small" className="project-row__new-session row-action" label={`New session in ${project.name}`} onClick={() => { setProjectMenu(null); onNewSession(project) }}><NotePencil size={13} /></IconButton>
-                    {running ? <span className={`project-working ${stylex.props(sidebarStyles.projectWorking).className ?? ""}`} role="img" aria-label="Agent working" title="Agent working"><WorkingDot /></span> : null}
-                    {attentionCount ? <span className={`project-attention ${stylex.props(sidebarStyles.projectAttention).className ?? ""}`} role="img" aria-label={`${attentionCount} sessions need attention`} title={`${attentionCount} sessions need attention`}>{attentionCount}</span> : null}
-                    {project.pinned ? <PushPin className={`project-row__pin ${stylex.props(sidebarStyles.projectRowPin).className ?? ""}`} size={11} /> : null}
-                    <AnimatePresence initial={false}>{projectMenu === rowId ? <SidebarRowMenu key="project-menu" kind="project" label={`Project options for ${project.name}`} instant={skipEnter}>
-                      {!project.inferred ? <button type="button" role="menuitem" onClick={() => { setProjectMenu(null); onTogglePinProject(project) }}><PushPin size={12} /> {t(project.pinned ? 'projects.unpin' : 'projects.pin')}</button> : null}
-                      <button type="button" role="menuitem" className="is-danger" onClick={() => { setProjectMenu(null); setRemoveTarget(project) }}><Trash size={12} /> Remove project</button>
-                    </SidebarRowMenu> : null}</AnimatePresence>
-                  </div>
-                  <AnimatePresence initial={false}>
-                    {!isCollapsed ? (
-                      <ProjectSessionList key="session-list" instant={skipEnter}>
-                        <AnimatePresence initial={false}>
-                          {visibleSessions.map((session, index) => {
-                            const isSelected = activeSessionId === session.id && activeView === 'session'
-                            const hasAttn = needsAttention(session)
-                            const sessionSpecialists = specialistRosters[session.filePath]
-                            const sessionRunning = isRunning(session)
-                            const effectiveStatus = sessionRunning ? 'running' : liveBySession[session.filePath]?.pendingQuestion ? 'waiting' : session.status
-                            const hasSubagents = Boolean(sessionSpecialists?.length && onOpenSpecialist && sidebarSubagentRows(sessionSpecialists, isSelected).shown.length > 0)
-                            const subagentsCollapsed = Boolean(collapsedSubagents[session.id])
-                            const draftScope = `${project.id}:${session.id}`
-                            const hasDraft = draftScopes.has(draftScope)
-                            const menuOpen = sessionMenu === session.id
-                            return (
-                              <SidebarPresenceRow key={session.id} index={index} skipMotion={skipMotion || Boolean(filtering)} menuOpen={menuOpen}>
-                                <div className={[`session-row-wrap session-row-wrap--${effectiveStatus} ${hasAttn ? 'has-attention' : ''} ${isSelected ? 'is-selected' : ''} ${menuOpen ? 'is-menu-open' : ''}`, stylex.props(sidebarStyles.sessionRowWrap, menuOpen && sidebarStyles.sessionRowWrapIsMenuOpen, isSelected && sidebarStyles.sessionRowWrapIsSelected).className].filter(Boolean).join(' ')}>
-                                  {isSelected ? <SidebarSelectionMark scope={`${selectionScope}-${section.id}-session`} instant={skipEnter} /> : null}
-                                  {hasSubagents ? (
-                                    <button
-                                      type="button"
-                                      className={`session-row__collapse ${stylex.props(sidebarStyles.sessionRowCollapse).className ?? ""}`}
-                                      aria-expanded={!subagentsCollapsed}
-                                      aria-label={`${subagentsCollapsed ? 'Expand' : 'Collapse'} sub-agents for ${session.title}`}
-                                      title={`${subagentsCollapsed ? 'Expand' : 'Collapse'} sub-agents`}
-                                      onClick={() => setCollapsedSubagents((prev) => ({ ...prev, [session.id]: !subagentsCollapsed }))}
-                                    >
-                                      <CaretDown size={11} />
-                                    </button>
-                                  ) : null}
-                                  {renameTarget?.id === session.id ? (
-                                    <form
-                                      className={`session-row__rename ${stylex.props(sidebarLayoutStyles.inlineRenameForm).className ?? ""}`}
-                                      onSubmit={(event) => {
-                                        event.preventDefault()
-                                        commitInlineRename()
-                                      }}
-                                    >
-                                      <TextInput
-                                        ref={renameInputRef}
-                                        label="Rename session" isLabelHidden size="sm"
-                                        aria-label="Rename session"
-                                        containerXstyle={sidebarLayoutStyles.searchField}
-                                        controlClassName="session-row__rename-input text-input--embedded"
-                                        controlXstyle={sidebarLayoutStyles.inlineRenameInput}
-                                        value={renameValue}
-                                        {...{ maxLength: 200 }}
-                                        onChange={(value) => setRenameValue(value.slice(0, 200))}
-                                        onKeyDown={(event) => {
-                                          if (event.key === 'Escape') {
-                                            event.preventDefault()
-                                            cancelInlineRename()
-                                          }
-                                        }}
-                                        onBlur={() => {
-                                          if (renameActionRef.current) {
-                                            renameActionRef.current = false
-                                            return
-                                          }
+            <AnimatePresence initial={false}>
+              {section.projects.map((project, projectIndex) => {
+                const allSessions = sessionsByProject.get(project.id) ?? []
+                const projectSessions = filtering ? matchingSessions.get(project.id) ?? [] : allSessions
+                const isCollapsed = filtering ? section.id === 'project-matches' : collapsed[project.id] ?? true
+                const limit = (filtering ? searchLimits : sessionLimits)[project.id] ?? SIDEBAR_SESSION_LIMIT
+                const visibleSessions = filtering ? projectSessions.slice(0, limit) : boundedSidebarSessions(projectSessions, {
+                  limit,
+                  include: (session) => session.id === activeSessionId || isRunning(session) || needsAttention(session),
+                })
+                const remaining = projectSessions.length - visibleSessions.length
+                const running = allSessions.some((session) => isRunning(session))
+                const attentionCount = allSessions.filter(needsAttention).length
+                const rowId = `project:${section.id}:${project.id}` as const
+                return (
+                  <SidebarPresenceRow index={projectIndex} menuOpen={menu.active === rowId} skipMotion={skipMotion || filtering} className={`project-group ${stylex.props(sidebarStyles.projectGroup).className ?? ""}`} key={project.id}>
+                    <SidebarProjectRow
+                      project={project} rowId={rowId} menu={menu}
+                      current={activeProjectId === project.id && activeView === 'session'}
+                      collapsed={isCollapsed} running={running} attentionCount={attentionCount}
+                      matches={section.id === 'session-matches'}
+                      onToggle={filtering ? undefined : () => {
+                        menu.close()
+                        setCollapsed(value => ({ ...value, [project.id]: !isCollapsed }))
+                      }}
+                      onSelect={() => { menu.close(); if (query) clearSearch(); revealProject(project.id); onSelectProject(project) }}
+                      onNew={() => { menu.close(); onNewSession(project) }}
+                      onPin={() => { menu.close(); onTogglePinProject(project) }}
+                      onRemove={() => { menu.close(); setRemoveTarget(project) }}
+                    />
+                    <AnimatePresence initial={false}>
+                      {!isCollapsed ? (
+                        <ProjectSessionList key="session-list" instant={skipMotion}>
+                          <AnimatePresence initial={false}>
+                            {visibleSessions.map((session, index) => {
+                              const isSelected = activeSessionId === session.id && activeView === 'session'
+                              const hasAttn = needsAttention(session)
+                              const sessionSpecialists = specialistRosters[session.filePath]
+                              const sessionRunning = isRunning(session)
+                              const effectiveStatus = sessionRunning ? 'running' : liveBySession[session.filePath]?.pendingQuestion ? 'waiting' : session.status
+                              const hasSubagents = Boolean(sessionSpecialists?.length && onOpenSpecialist && sidebarSubagentRows(sessionSpecialists, isSelected).shown.length > 0)
+                              const subagentsCollapsed = Boolean(collapsedSubagents[session.id])
+                              const draftScope = `${project.id}:${session.id}`
+                              const hasDraft = draftScopes.has(draftScope)
+                              const sessionKey = `session:${session.id}` as const
+                              const menuOpen = menu.active === sessionKey
+                              return (
+                                <SidebarPresenceRow key={session.id} index={index} skipMotion={skipMotion || Boolean(filtering)} menuOpen={menuOpen}>
+                                  <div className={[`session-row-wrap session-row-wrap--${effectiveStatus} ${hasAttn ? 'has-attention' : ''} ${isSelected ? 'is-selected' : ''} ${menuOpen ? 'is-menu-open' : ''}`, stylex.props(sidebarStyles.sessionRowWrap, menuOpen && sidebarStyles.sessionRowWrapIsMenuOpen, isSelected && sidebarStyles.sessionRowWrapIsSelected).className].filter(Boolean).join(' ')}>
+                                    {isSelected ? <SidebarSelectionMark scope={`${selectionScope}-${section.id}-session`} instant={skipMotion} /> : null}
+                                    {hasSubagents ? (
+                                      <button
+                                        type="button"
+                                        className={`session-row__collapse ${stylex.props(sidebarStyles.sessionRowCollapse).className ?? ""}`}
+                                        aria-expanded={!subagentsCollapsed}
+                                        aria-label={`${subagentsCollapsed ? 'Expand' : 'Collapse'} sub-agents for ${session.title}`}
+                                        title={`${subagentsCollapsed ? 'Expand' : 'Collapse'} sub-agents`}
+                                        onClick={() => setCollapsedSubagents((prev) => ({ ...prev, [session.id]: !subagentsCollapsed }))}
+                                      >
+                                        <CaretDown size={11} />
+                                      </button>
+                                    ) : null}
+                                    {renameTarget?.id === session.id ? (
+                                      <motion.form
+                                        initial={skipMotion ? false : { opacity: 0, x: -4 }}
+                                        animate={{ opacity: 1, x: 0 }}
+                                        transition={{ duration: skipMotion ? 0 : 0.15, ease: [0.23, 1, 0.32, 1] }}
+                                        onBlur={(event) => {
+                                          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
                                           commitInlineRename()
                                         }}
-                                      />
-                                      <IconButton
-                                        type="submit" size="small" label="Save session name"
-                                        disabled={!renameValue.trim()}
-                                        xstyle={sidebarLayoutStyles.inlineRenameAction}
-                                        onMouseDown={() => { renameActionRef.current = true }}
+                                        onKeyDown={(event) => {
+                                          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+                                          event.preventDefault()
+                                          event.stopPropagation()
+                                          renamedRow.current = event.currentTarget.closest('.session-row-wrap')
+                                          cancelInlineRename()
+                                        }}
+                                        className={`session-row__rename ${stylex.props(sidebarLayoutStyles.inlineRenameForm).className ?? ""}`}
+                                        onSubmit={(event) => {
+                                          event.preventDefault()
+                                          renamedRow.current = event.currentTarget.closest('.session-row-wrap')
+                                          commitInlineRename()
+                                        }}
                                       >
-                                        <Check size={12} />
-                                      </IconButton>
-                                      <IconButton
-                                        size="small" label="Cancel rename"
-                                        xstyle={sidebarLayoutStyles.inlineRenameAction}
-                                        onMouseDown={() => { renameActionRef.current = true }}
-                                        onClick={cancelInlineRename}
-                                      >
-                                        <X size={12} />
-                                      </IconButton>
-                                    </form>
-                                  ) : (
-                                    <>
-                                      <button type="button" data-sidebar-item="session" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={(event) => event.altKey && onPeekSession ? onPeekSession(session) : openSession(session, project.id)}
-                                        onAuxClick={(event) => { if (event.button === 1 && onPeekSession) { event.preventDefault(); onPeekSession(session) } }} onContextMenu={(event) => { event.preventDefault(); setSessionMenu(session.id) }}>
-                                        <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[effectiveStatus]}: </span>
-                                        <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}><SessionDraftBadge visible={hasDraft} instant={skipEnter} />{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
-                                        <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
-                                      </button>
-                                      {onPeekSession ? (
-                                        <span className={`session-row__action session-row__action--peek ${stylex.props(sidebarLayoutStyles.sessionRowPeek).className ?? ''}`}>
-                                          <IconButton
-                                            size="small"
-                                            className="session-row__peek"
-                                            xstyle={[sidebarStyles.rowIconButton]}
-                                            label={`Peek ${session.title} in Right Dock`}
-                                            title="Open in Session Peek tab (Alt+Click)"
+                                        <TextInput
+                                          ref={renameInputRef}
+                                          label="Rename session" isLabelHidden size="sm"
+                                          aria-label="Rename session"
+                                          containerXstyle={sidebarLayoutStyles.searchField}
+                                          controlClassName="session-row__rename-input text-input--embedded"
+                                          controlXstyle={sidebarLayoutStyles.inlineRenameInput}
+                                          value={renameValue}
+                                          {...{ maxLength: 200 }}
+                                          onChange={(value) => setRenameValue(value.slice(0, 200))}
+                                        />
+                                        <IconButton
+                                          type="submit" size="small" label="Save session name"
+                                          disabled={!renameValue.trim()}
+                                          xstyle={sidebarLayoutStyles.inlineRenameAction}
+                                          onMouseDown={event => event.preventDefault()}
+                                        >
+                                          <Check size={12} />
+                                        </IconButton>
+                                        <IconButton
+                                          size="small" label="Cancel rename"
+                                          xstyle={sidebarLayoutStyles.inlineRenameAction}
+                                          onMouseDown={event => event.preventDefault()}
+                                          onClick={event => {
+                                            renamedRow.current = event.currentTarget.closest('.session-row-wrap')
+                                            cancelInlineRename()
+                                          }}
+                                        >
+                                          <X size={12} />
+                                        </IconButton>
+                                      </motion.form>
+                                    ) : (
+                                      <>
+                                        <button type="button" data-sidebar-item="session" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={(event) => event.altKey && onPeekSession ? onPeekSession(session) : openSession(session, project.id)}
+                                          onAuxClick={(event) => { if (event.button === 1 && onPeekSession) { event.preventDefault(); onPeekSession(session) } }} onContextMenu={(event) => { event.preventDefault(); menu.open(sessionKey) }}>
+                                          <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[effectiveStatus]}: </span>
+                                          <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}><SessionDraftBadge visible={hasDraft} instant={skipMotion} />{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
+                                          <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
+                                        </button>
+                                        {onPeekSession ? (
+                                          <span className={`session-row__action session-row__action--peek ${stylex.props(sidebarLayoutStyles.sessionRowPeek).className ?? ''}`}>
+                                            <IconButton
+                                              size="small"
+                                              className="session-row__peek"
+                                              xstyle={[sidebarStyles.rowIconButton]}
+                                              label={`Peek ${session.title} in Right Dock`}
+                                              title="Open in Session Peek tab (Alt+Click)"
+                                              onClick={() => {
+                                                menu.close()
+                                                onPeekSession(session)
+                                              }}
+                                            >
+                                              <Eye size={13} />
+                                            </IconButton>
+                                          </span>
+                                        ) : null}
+                                        <span className={`session-row__action session-row__action--archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.sessionRowArchive).className ?? ''}`}>
+                                          <IconButton size="small"
+                                            className={`session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''}`}
+                                            xstyle={[sidebarStyles.rowIconButton, archiveTarget?.id === session.id && sidebarStyles.sessionRowArchiveIsConfirming]}
+                                            label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
+                                            data-archive-confirming={archiveTarget?.id === session.id}
                                             onClick={() => {
-                                              setSessionMenu(null)
-                                              onPeekSession(session)
+                                              menu.close()
+                                              if (archiveTarget?.id !== session.id) { setArchiveTarget(session); return }
+                                              setArchiveTarget(null)
+                                              void onArchiveSession(session)
                                             }}
-                                          >
-                                            <Eye size={13} />
+                                          ><MorphInline instant={skipMotion} morphKey={archiveTarget?.id === session.id ? "confirm" : "archive"}>{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</MorphInline></IconButton>
+                                        </span>
+                                        <span className={`session-row__action session-row__action--more ${stylex.props(sidebarStyles.sessionRowMore).className ?? ''}`}>
+                                          <IconButton size="small" className="session-row__more" xstyle={[sidebarStyles.rowIconButton]}
+                                            aria-expanded={menuOpen} aria-controls={menuOpen ? menu.panelId : undefined} label={`Session options for ${session.title}`}
+                                            onClick={() => menu.toggle(sessionKey)}>
+                                            <DotsThree size={13} />
                                           </IconButton>
                                         </span>
-                                      ) : null}
-                                      <span className={`session-row__action session-row__action--archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''} ${stylex.props(sidebarStyles.sessionRowArchive).className ?? ''}`}>
-                                        <IconButton size="small"
-                                          className={`session-row__archive ${archiveTarget?.id === session.id ? 'is-confirming' : ''}`}
-                                          xstyle={[sidebarStyles.rowIconButton, archiveTarget?.id === session.id && sidebarStyles.sessionRowArchiveIsConfirming]}
-                                          label={archiveTarget?.id === session.id ? `Confirm archive ${session.title}` : `Archive ${session.title}`}
-                                          data-archive-confirming={archiveTarget?.id === session.id}
-                                          onClick={() => {
-                                            setSessionMenu(null)
-                                            if (archiveTarget?.id !== session.id) { setArchiveTarget(session); return }
-                                            setArchiveTarget(null)
-                                            void onArchiveSession(session)
-                                          }}
-                                        >{archiveTarget?.id === session.id ? <Check size={13} /> : <Archive size={13}/>}</IconButton>
-                                      </span>
-                                      <span className={`session-row__action session-row__action--more ${stylex.props(sidebarStyles.sessionRowMore).className ?? ''}`}>
-                                        <IconButton size="small" className="session-row__more" xstyle={[sidebarStyles.rowIconButton]}
-                                          aria-expanded={menuOpen} label={`Session options for ${session.title}`}
-                                          onClick={() => setSessionMenu((current) => current === session.id ? null : session.id)}>
-                                          <DotsThree size={13} />
-                                        </IconButton>
-                                      </span>
-                                      <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu key="session-menu" kind="session" label="Session options" instant={skipEnter}>
-                                        {hasDraft && <ApexButton variant="quiet" compact icon={<Trash size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
-                                          onClick={() => { setSessionMenu(null); discardComposerDraft(draftScope) }}>Discard draft</ApexButton>}
-                                        {onPeekSession && <ApexButton variant="quiet" compact icon={<Eye size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
-                                          onClick={() => { setSessionMenu(null); onPeekSession(session) }}>Peek in Right Dock</ApexButton>}
-                                        <button type="button" onClick={() => { void copySessionUuid(session.id); setSessionMenu(null) }}><Copy size={12}/> Copy session UUID</button>
-                                        {onMentionSession && activeView === 'session' && activeSessionId !== session.id && !session.archived && session.depth === 0 ? (
-                                          <ApexButton variant="quiet" compact icon={<At size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
-                                            onClick={() => { setSessionMenu(null); onMentionSession(session) }}>
-                                            Mention in current chat
-                                          </ApexButton>
-                                        ) : null}
-                                        <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); setSessionMenu(null) }}><NotePencil size={12}/> Rename</button>
-                                        {onOpenSessionInHarness && session.role !== 'coordinator' ? (() => {
-                                          const sourceHarness: HarnessId = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
-                                          const targetHarness: HarnessId = sourceHarness === 'native' ? 'pi' : 'native'
-                                          return (
-                                            <ApexButton
-                                              variant="quiet"
-                                              compact
-                                              icon={targetHarness === 'native' ? <Lightning size={12} /> : <Robot size={12} />}
-                                              xstyle={sidebarLayoutStyles.menuActionButton}
-                                              onClick={() => { setSessionMenu(null); onOpenSessionInHarness(session, targetHarness) }}
-                                            >
-                                              {targetHarness === 'native' ? 'Open in Native' : 'Open in Pi'}
+                                        <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu id={menu.panelId} key="session-menu" kind="session" label="Session options" instant={skipMotion}>
+                                          {hasDraft && <ApexButton variant="quiet" compact icon={<Trash size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
+                                            onClick={() => { menu.close(); discardComposerDraft(draftScope) }}>Discard draft</ApexButton>}
+                                          {onPeekSession && <ApexButton variant="quiet" compact icon={<Eye size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
+                                            onClick={() => { menu.close(); onPeekSession(session) }}>Peek in Right Dock</ApexButton>}
+                                          <button type="button" onClick={() => { void copySessionUuid(session.id); menu.close() }}><Copy size={12}/> Copy session UUID</button>
+                                          {onMentionSession && activeView === 'session' && activeSessionId !== session.id && !session.archived && session.depth === 0 ? (
+                                            <ApexButton variant="quiet" compact icon={<At size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
+                                              onClick={() => { menu.close(); onMentionSession(session) }}>
+                                              Mention in current chat
                                             </ApexButton>
-                                          )
-                                        })() : null}
-                                        {activeSessionId === session.id && onOpenSideConversation ? sideConversations?.map((side, index) => <button key={side.sessionFile} type="button" disabled={taskActionPending} onClick={() => { setSessionMenu(null); onOpenSideConversation(side.sessionFile) }}><ChatCircleDots size={12} /> Open side conversation {index + 1}</button>) : null}
-                                      </SidebarRowMenu> : null}</AnimatePresence>
-                                    </>
-                                  )}
-                                </div>
-                                {sessionSpecialists?.length && onOpenSpecialist ? <SidebarSubagents session={session} specialists={sessionSpecialists} selected={isSelected} collapsed={subagentsCollapsed} openSpecialistId={isSelected ? openSpecialistId : null} onOpen={onOpenSpecialist} /> : null}
-                              </SidebarPresenceRow>
-                            )
-                          })}
-                          {projectSessions.length === 0 ? <SidebarPresenceRow key={`empty:${project.id}`} skipMotion={skipMotion}><button type="button" title={`New session in ${project.name}`} className={`session-row session-row--empty ${stylex.props(sidebarStyles.sessionRow, sidebarStyles.sessionRowEmpty).className ?? ""}`} onClick={() => { setProjectMenu(null); onNewSession(project) }}><NotePencil size={12} /> New session</button></SidebarPresenceRow> : null}
-                        </AnimatePresence>
-                        {remaining > 0 ? <button type="button" data-sidebar-item="" className={`session-row session-row--empty ${stylex.props(sidebarStyles.sessionRow, sidebarStyles.sessionRowEmpty).className ?? ""}`} onClick={() => (filtering ? setSearchLimits : setSessionLimits)((limits) => ({ ...limits, [project.id]: limit + SIDEBAR_SESSION_LIMIT }))}>{filtering ? `Show more matches (${remaining} remaining)` : `Show older sessions (${remaining})`}</button> : null}
-                      </ProjectSessionList>
-                    ) : null}
-                  </AnimatePresence>
-                </motion.div>
-              )
-            })}
+                                          ) : null}
+                                          <button type="button" onClick={() => { setRenameTarget(session); setRenameValue(session.title); menu.close() }}><NotePencil size={12}/> Rename</button>
+                                          {onOpenSessionInHarness && session.role !== 'coordinator' ? (() => {
+                                            const sourceHarness: HarnessId = session.harness ?? (session.filePath.startsWith('native://') ? 'native' : 'pi')
+                                            const targetHarness: HarnessId = sourceHarness === 'native' ? 'pi' : 'native'
+                                            return (
+                                              <ApexButton
+                                                variant="quiet"
+                                                compact
+                                                icon={targetHarness === 'native' ? <Lightning size={12} /> : <Robot size={12} />}
+                                                xstyle={sidebarLayoutStyles.menuActionButton}
+                                                onClick={() => { menu.close(); onOpenSessionInHarness(session, targetHarness) }}
+                                              >
+                                                {targetHarness === 'native' ? 'Open in Native' : 'Open in Pi'}
+                                              </ApexButton>
+                                            )
+                                          })() : null}
+                                          {activeSessionId === session.id && onOpenSideConversation ? sideConversations?.map((side, index) => <button key={side.sessionFile} type="button" disabled={taskActionPending} onClick={() => { menu.close(); onOpenSideConversation(side.sessionFile) }}><ChatCircleDots size={12} /> Open side conversation {index + 1}</button>) : null}
+                                        </SidebarRowMenu> : null}</AnimatePresence>
+                                      </>
+                                    )}
+                                  </div>
+                                  {sessionSpecialists?.length && onOpenSpecialist ? <SidebarSubagents session={session} specialists={sessionSpecialists} selected={isSelected} collapsed={subagentsCollapsed} openSpecialistId={isSelected ? openSpecialistId : null} onOpen={onOpenSpecialist} /> : null}
+                                </SidebarPresenceRow>
+                              )
+                            })}
+                            {projectSessions.length === 0 ? <SidebarPresenceRow key={`empty:${project.id}`} skipMotion={skipMotion}><button type="button" title={`New session in ${project.name}`} className={`session-row session-row--empty ${stylex.props(sidebarStyles.sessionRow, sidebarStyles.sessionRowEmpty).className ?? ""}`} onClick={() => { menu.close(); onNewSession(project) }}><NotePencil size={12} /> New session</button></SidebarPresenceRow> : null}
+                          </AnimatePresence>
+                          <AnimatePresence initial={false}>
+                            {remaining > 0 ? <SidebarPresenceRow key="older-sessions" skipMotion={skipMotion}><button type="button" data-sidebar-item="" className={`session-row session-row--empty ${stylex.props(sidebarStyles.sessionRow, sidebarStyles.sessionRowEmpty).className ?? ""}`} onClick={() => (filtering ? setSearchLimits : setSessionLimits)((limits) => ({ ...limits, [project.id]: limit + SIDEBAR_SESSION_LIMIT }))}>{filtering ? `Show more matches (${remaining} remaining)` : `Show older sessions (${remaining})`}</button></SidebarPresenceRow> : null}
+                          </AnimatePresence>
+                        </ProjectSessionList>
+                      ) : null}
+                    </AnimatePresence>
+                  </SidebarPresenceRow>
+                )
+              })}
+            </AnimatePresence>
           </section>
         ))}
-        {extraProjects > 0 ? (
-          <button type="button" data-sidebar-item="" {...stylex.props(sidebarLayoutStyles.projectToggle)}
-            aria-expanded={expandedProjects} onClick={() => setExpandedProjects((value) => !value)}>
-            <CaretDown size={13} {...stylex.props(expandedProjects && sidebarLayoutStyles.expanded)} />
-            {expandedProjects ? 'Show fewer projects' : `Show ${extraProjects} more project${extraProjects === 1 ? '' : 's'}`}
-          </button>
-        ) : null}
+        <AnimatePresence initial={false}>
+          {extraProjects > 0 ? (
+            <SidebarPresenceRow key="more-projects" skipMotion={skipMotion}>
+              <button type="button" data-sidebar-item="" {...stylex.props(sidebarLayoutStyles.projectToggle)}
+                aria-expanded={expandedProjects} onClick={() => setExpandedProjects((value) => !value)}>
+                <PickerCaret open={expandedProjects} instant={skipMotion}><CaretDown size={13} /></PickerCaret>
+                <MorphInline instant={skipMotion} morphKey={String(expandedProjects)}>{expandedProjects ? 'Show fewer projects' : `Show ${extraProjects} more project${extraProjects === 1 ? '' : 's'}`}</MorphInline>
+              </button>
+            </SidebarPresenceRow>
+          ) : null}
+        </AnimatePresence>
       </motion.div>
 
       <AnimatePresence initial={false}>

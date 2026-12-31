@@ -17,7 +17,7 @@ import { SettingsToggle } from './SettingsToggle'
 
 const BUILT_INS: PetDefinition[] = [
   { id: 'orb', petId: 'orb', displayName: 'Orb', description: 'A fluid voice orb that shifts with Apex activity.', source: 'built-in', kind: 'orb' },
-  { id: 'gooey-pi', petId: 'gooey-pi', displayName: 'Apex', description: 'A friendly purple jelly pet shaped like the mathematical pi symbol.', source: 'built-in', kind: 'spritesheet' },
+  { id: 'apex', petId: 'apex', displayName: 'Apex', description: 'A friendly purple jelly pet shaped like the mathematical pi symbol.', source: 'built-in', kind: 'spritesheet' },
 ]
 
 export function PetsSettings({ settings, onUpdate, pets }: SettingsSectionProps & { pets: ApexApi['pets'] | null }) {
@@ -69,7 +69,7 @@ export function PetsSettings({ settings, onUpdate, pets }: SettingsSectionProps 
               onClick={() => { void onUpdate({ petId: pet.id, petEnabled: true }) }}
             >
               <span className={`pet-choice__art ${stylex.props(petsStyles.petChoiceArt).className ?? ""}`}>
-                {pet.id === 'gooey-pi' ? <img {...stylex.props(petContext.choiceImage)} src="/gooeypi-mascot.png" alt="" /> : pet.kind === 'orb' ? <PetAvatar pet={pet} pets={pets} size={48} reduceMotion={settings.reduceMotion} /> : <PawPrint size={24} />}
+                {pet.id === 'apex' ? <img {...stylex.props(petContext.choiceImage)} src="/apex-mascot.png" alt="" /> : pet.kind === 'orb' ? <PetAvatar pet={pet} pets={pets} size={48} reduceMotion={settings.reduceMotion} /> : <PawPrint size={24} />}
               </span>
               <span {...stylex.props(petContext.choiceCopy)}><strong {...stylex.props(petContext.choiceName)}>{pet.displayName}</strong><small {...stylex.props(petContext.choiceSource)}>{pet.source === 'built-in' ? 'Built into Apex' : 'Codex pet'}</small></span>
             </button>

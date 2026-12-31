@@ -1,4 +1,4 @@
-import bundledSprite from '../../apps/desktop/assets/pets/gooey-pi/spritesheet.webp?url'
+import bundledSprite from '../../apps/desktop/assets/pets/apex/spritesheet.webp?url'
 import type { ApexApi, ApexModelCatalog, AppMeta, PetDefinition, AutomationScheduleRecord } from '../../packages/core/src/types/api'
 import { SAMPLE_PROJECTS, SAMPLE_SESSIONS, SAMPLE_SKILLS, SAMPLE_SCHEDULES, SAMPLE_TRANSCRIPT } from '../../apps/desktop/src/lib/data'
 

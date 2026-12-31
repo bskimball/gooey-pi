@@ -2,7 +2,8 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { createElement, memo, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useInstantMotion } from "./ContentMotion";
+import { motion } from "motion/react";
+import { paneMotionProps, useInstantMotion } from "./ContentMotion";
 import { InspectorWindowContext } from "./InspectorWindow";
 import type { StampedPointerEvent } from "@/hooks/useAgentBrowserTabs";
 import { type AgentBrowserTabRecord, BROWSER_PARTITION } from "@/types/api";
@@ -37,6 +38,7 @@ type AgentWebviewElement = HTMLElement & {
 };
 
 interface AgentBrowserLayerProps {
+	instant?: boolean;
 	tabs: AgentBrowserTabRecord[];
 	visibleTabId: string | null;
 	interactive?: boolean;
@@ -95,6 +97,7 @@ export const AgentBrowserLayer = memo(function AgentBrowserLayer(props: AgentBro
 });
 
 function GuestLayer({
+	instant: instantProp,
 	tabs,
 	visibleTabId,
 	interactive = true,
@@ -102,8 +105,13 @@ function GuestLayer({
 	pointerEvent,
 	onAttach,
 }: AgentBrowserLayerProps) {
-	const style = rect
-		? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, clipPath: agentSlotClipPath(rect), pointerEvents: interactive ? undefined : 'none' as const }
+	const instant = useInstantMotion() || Boolean(instantProp);
+	// Hold the last slot through the guest fade without reparenting its webview.
+	const previous = useRef(rect);
+	useLayoutEffect(() => { if (rect) previous.current = rect }, [rect]);
+	const bounds = rect ?? previous.current;
+	const style = bounds
+		? { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height, clipPath: agentSlotClipPath(bounds), pointerEvents: rect && interactive ? undefined : 'none' as const }
 		: undefined;
 	return (
 		<div
@@ -117,6 +125,7 @@ function GuestLayer({
 				.filter((tab) => tab.backend !== "extension")
 				.map((tab) => (
 					<AgentTabView
+						instant={instant}
 						key={tab.tabId}
 						tabId={tab.tabId}
 						visible={rect !== null && tab.tabId === visibleTabId}
@@ -131,6 +140,7 @@ function GuestLayer({
 }
 
 interface AgentTabViewProps {
+	instant: boolean;
 	tabId: string;
 	visible: boolean;
 	pointerEvent: StampedPointerEvent | null;
@@ -236,6 +246,7 @@ export function AgentCursorOverlay({
 }
 
 const AgentTabView = memo(function AgentTabView({
+	instant,
 	tabId,
 	visible,
 	pointerEvent,
@@ -268,7 +279,7 @@ const AgentTabView = memo(function AgentTabView({
 	// src stays about:blank permanently: the main process drives all navigation,
 	// and rewriting src on re-render would reload the guest.
 	return (
-		<div className={[`agent-browser-tab ${visible ? "is-visible" : ""}`, stylex.props(inspectorStyles.agentBrowserTab, visible && inspectorStyles.agentBrowserTabIsVisible).className].filter(Boolean).join(' ')}>
+		<motion.div inert={!visible} aria-hidden={!visible || undefined} {...paneMotionProps(visible, instant)} className={[`agent-browser-tab ${visible ? "is-visible" : ""}`, stylex.props(inspectorStyles.agentBrowserTab, visible && inspectorStyles.agentBrowserTabIsVisible).className].filter(Boolean).join(' ')}>
 			{createElement("webview" as never, {
 				ref: (node: AgentWebviewElement | null) => {
 					viewRef.current = node;
@@ -279,6 +290,6 @@ const AgentTabView = memo(function AgentTabView({
 				webpreferences: "contextIsolation=yes,sandbox=yes,nodeIntegration=no",
 			})}
 			<AgentCursorOverlay pointerEvent={pointerEvent} />
-		</div>
+		</motion.div>
 	);
 });

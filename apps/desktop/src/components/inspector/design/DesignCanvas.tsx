@@ -21,6 +21,8 @@ import { InspectorWindowContext } from '../../InspectorWindow'
 import { trackFrameDrag } from './trackFrameDrag'
 import { DesignArtboardFrame, type DesignFrameHandle, type DesignToolMode } from './DesignArtboardFrame'
 import { imageTarget, projectPin } from './imageAnnotations'
+import { AnimatePresence } from 'motion/react'
+import { FloatingPanel } from '../../ContentMotion'
 import { designStyles } from './design.stylex'
 
 export const DESIGN_MIN_ZOOM = 0.1
@@ -225,16 +227,24 @@ export function DesignCanvas({
     onZoomChangeRef.current(roundedZoom)
     setPan({ x: Math.round(cx), y: Math.round(cy) })
   }, [])
-  const fitAll = useCallback(() => fitFrames(workspace.frames), [fitFrames, workspace.frames])
+  const fitOnResize = useRef(true)
+  const fitAll = useCallback(() => {
+    fitOnResize.current = true
+    fitFrames(workspace.frames)
+  }, [fitFrames, workspace.frames])
   const fitFrame = useCallback(
     (file: string | null) => {
       const frame = workspace.frames.find((f) => f.file === file)
-      if (frame) fitFrames([frame])
+      if (frame) {
+        fitOnResize.current = false
+        fitFrames([frame])
+      }
     },
     [fitFrames, workspace.frames],
   )
 
   const zoomAroundPoint = useCallback((nextZoomRaw: number, clientX: number, clientY: number) => {
+    fitOnResize.current = false
     const currentZoom = zoomRef.current || 1
     const nextZoom = clampZoom(nextZoomRaw)
     if (nextZoom === currentZoom) return
@@ -272,13 +282,27 @@ export function DesignCanvas({
     [zoomAroundPoint],
   )
 
-  // Auto-fit when switching workspace
-  const fittedSlugRef = useRef<string | null>(null)
+  // The dock can still be opening when the first frame mounts. Follow its size
+  // until the user chooses a different view, without resetting their pan or zoom.
+  const latestFit = useRef(fitAll)
+  latestFit.current = fitAll
   useEffect(() => {
-    if (fittedSlugRef.current === workspace.slug) return
-    fittedSlugRef.current = workspace.slug
-    requestAnimationFrame(() => fitAll())
-  }, [workspace.slug, fitAll])
+    const viewport = viewportRef.current
+    if (!viewport) return
+    fitOnResize.current = true
+    const fit = () => {
+      if (fitOnResize.current) latestFit.current()
+    }
+    if (typeof ResizeObserver === 'undefined') {
+      const id = requestAnimationFrame(fit)
+      return () => cancelAnimationFrame(id)
+    }
+    const observer = new ResizeObserver(() => {
+      if (viewport.clientWidth && viewport.clientHeight) fit()
+    })
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [workspace.slug, popup])
 
   // New frames are placed to the right and can be entirely outside the viewport.
   const priorFrames = useRef(workspace.frames)
@@ -331,6 +355,7 @@ export function DesignCanvas({
       } else {
         if (isEditableTarget(e.target)) return
         e.preventDefault()
+        fitOnResize.current = false
         const unitScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1
         setPan((prev) => ({
           x: Math.round(prev.x - e.deltaX * unitScale),
@@ -345,7 +370,7 @@ export function DesignCanvas({
   // Space-to-pan modifier
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !isEditableTarget(e.target)) {
+      if (e.code === 'Space' && !isEditableTarget(e.target) && !viewportRef.current?.closest('[inert]')) {
         setSpaceDown(true)
       }
     }
@@ -380,6 +405,7 @@ export function DesignCanvas({
     const startY = e.clientY
     const origPan = { ...pan }
     const onMove = (ev: PointerEvent) => {
+      fitOnResize.current = false
       setPan({ x: Math.round(origPan.x + ev.clientX - startX), y: Math.round(origPan.y + ev.clientY - startY) })
     }
     const onUp = () => {
@@ -502,52 +528,54 @@ export function DesignCanvas({
                     >
                       <DotsThree size={14} />
                     </IconButton>
-                    {imageMenuFile === frame.file ? (
-                      <div {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          role="menuitem"
-                          label="Rename…"
-                          xstyle={designStyles.menuItem}
-                          onClick={() => {
-                            setImageMenuFile(null)
-                            onRenameFrame(frame.file)
-                          }}
-                        />
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          role="menuitem"
-                          label="Duplicate"
-                          xstyle={designStyles.menuItem}
-                          onClick={() => {
-                            setImageMenuFile(null)
-                            onDuplicateFrame(frame.file)
-                          }}
-                        >
-                          <span {...stylex.props(designStyles.menuLabel)}>
-                            <Copy size={13} /> Duplicate
-                          </span>
-                        </Button>
-                        <div {...stylex.props(designStyles.menuDivider)} />
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          role="menuitem"
-                          label="Delete frame"
-                          xstyle={[designStyles.menuItem, designStyles.menuItemDanger]}
-                          onClick={() => {
-                            setImageMenuFile(null)
-                            onDeleteFrame(frame.file)
-                          }}
-                        >
-                          <span {...stylex.props(designStyles.menuLabel)}>
-                            <Trash size={13} /> Delete frame
-                          </span>
-                        </Button>
-                      </div>
-                    ) : null}
+                    <AnimatePresence initial={false}>
+                      {imageMenuFile === frame.file ? (
+                        <FloatingPanel {...stylex.props(designStyles.menuPopover, designStyles.menuPopoverRight)} role="menu">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            role="menuitem"
+                            label="Rename…"
+                            xstyle={designStyles.menuItem}
+                            onClick={() => {
+                              setImageMenuFile(null)
+                              onRenameFrame(frame.file)
+                            }}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            role="menuitem"
+                            label="Duplicate"
+                            xstyle={designStyles.menuItem}
+                            onClick={() => {
+                              setImageMenuFile(null)
+                              onDuplicateFrame(frame.file)
+                            }}
+                          >
+                            <span {...stylex.props(designStyles.menuLabel)}>
+                              <Copy size={13} /> Duplicate
+                            </span>
+                          </Button>
+                          <div {...stylex.props(designStyles.menuDivider)} />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            role="menuitem"
+                            label="Delete frame"
+                            xstyle={[designStyles.menuItem, designStyles.menuItemDanger]}
+                            onClick={() => {
+                              setImageMenuFile(null)
+                              onDeleteFrame(frame.file)
+                            }}
+                          >
+                            <span {...stylex.props(designStyles.menuLabel)}>
+                              <Trash size={13} /> Delete frame
+                            </span>
+                          </Button>
+                        </FloatingPanel>
+                      ) : null}
+                    </AnimatePresence>
                   </div>
                 </div>
                 <div

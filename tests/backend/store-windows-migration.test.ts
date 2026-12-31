@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { open, rename, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +11,8 @@ import {
   StateMigrationError,
 } from '../../apps/desktop/electron/main/store'
 import type { JsonStateStoreFileSystem } from '../../apps/desktop/electron/main/store'
+import { previousDesktopProfile } from '../../apps/desktop/electron/main/desktop-profile'
+import { LEGACY_DESKTOP_ID, LEGACY_DESKTOP_SLUG } from 'apex-core/legacy-desktop'
 
 const directories: string[] = []
 
@@ -19,7 +21,7 @@ afterEach(() => {
 })
 
 function makeDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'gooeypi-windows-state-'))
+  const directory = mkdtempSync(join(tmpdir(), 'apex-windows-state-'))
   directories.push(directory)
   return directory
 }
@@ -68,15 +70,15 @@ function expectCompletedTombstone(path: string): { backupFile: string | null; re
     version: number
     projects: unknown[]
     schedules: unknown[]
-    gooeyPiV4Migration: { status: string; backupFile: string | null; reason: string }
+    apexV4Migration: { status: string; backupFile: string | null; reason: string }
   }
   expect(tombstone).toMatchObject({
     version: 3,
     projects: [],
     schedules: [],
-    gooeyPiV4Migration: { status: 'complete' },
+    apexV4Migration: { status: 'complete' },
   })
-  return tombstone.gooeyPiV4Migration
+  return tombstone.apexV4Migration
 }
 
 function expectReleasedLegacyReaderHasNoAuthority(path: string): void {
@@ -84,6 +86,20 @@ function expectReleasedLegacyReaderHasNoAuthority(path: string): void {
   expect(legacyReader.snapshot().projects).toEqual([])
   expect(legacyReader.snapshot().schedules).toEqual([])
 }
+
+it('only reuses the prior profile when the default Apex profile has no saved state', () => {
+  const root = makeDirectory()
+  const previous = join(root, LEGACY_DESKTOP_ID)
+  const current = join(root, 'apex')
+  mkdirSync(previous)
+  expect(previousDesktopProfile(root, current)).toBeUndefined()
+  writeFileSync(join(previous, LEGACY_DESKTOP_STATE_FILENAME), legacyState())
+  expect(previousDesktopProfile(root, current)).toBe(previous)
+  expect(previousDesktopProfile(root, join(root, 'custom'))).toBeUndefined()
+  mkdirSync(current)
+  writeFileSync(join(current, CURRENT_DESKTOP_STATE_FILENAME), '{}')
+  expect(previousDesktopProfile(root, current)).toBeUndefined()
+})
 
 describe('Windows desktop-state compatibility protocol', () => {
   it('publishes a fresh v4 state without attempting directory fsync or legacy retirement', async () => {
@@ -169,7 +185,7 @@ describe('Windows desktop-state compatibility protocol', () => {
     expect(readFileSync(join(directory, tombstone.backupFile!), 'utf8')).toBe(recreatedLegacy)
   })
 
-  it('recovers a pending tombstone from its byte-exact backup after v4 publication fails', async () => {
+  it.each(['current', 'previous'])('recovers a pending %s tombstone from its byte-exact backup after v4 publication fails', async (format) => {
     const directory = makeDirectory()
     const currentPath = join(directory, CURRENT_DESKTOP_STATE_FILENAME)
     const legacyPath = join(directory, LEGACY_DESKTOP_STATE_FILENAME)
@@ -190,23 +206,28 @@ describe('Windows desktop-state compatibility protocol', () => {
     const pending = JSON.parse(readFileSync(legacyPath, 'utf8')) as {
       projects: unknown[]
       schedules: unknown[]
-      gooeyPiV4Migration: { status: string; backupFile: string }
+      apexV4Migration: { status: string; backupFile: string }
     }
     expect(pending).toMatchObject({
       projects: [],
       schedules: [],
-      gooeyPiV4Migration: { status: 'pending' },
+      apexV4Migration: { status: 'pending' },
     })
     await expect(readiness).rejects.toMatchObject({
-      backupStatePath: join(directory, pending.gooeyPiV4Migration.backupFile),
+      backupStatePath: join(directory, pending.apexV4Migration.backupFile),
     })
-    expect(readFileSync(join(directory, pending.gooeyPiV4Migration.backupFile), 'utf8')).toBe(originalLegacy)
+    expect(readFileSync(join(directory, pending.apexV4Migration.backupFile), 'utf8')).toBe(originalLegacy)
 
+    if (format === 'previous') {
+      const key = LEGACY_DESKTOP_SLUG.replace('-p', 'P') + 'V4Migration'
+      const { apexV4Migration, ...record } = pending
+      writeFileSync(legacyPath, JSON.stringify({ ...record, [key]: apexV4Migration }))
+    }
     const retried = new JsonStateStore(currentPath, windowsFileSystem(directory, []), legacyPath, 'win32')
     await retried.ready()
     expect(retried.snapshot().projects).toMatchObject([{ id: 'legacy-project', harness: 'prime' }])
     expect(expectCompletedTombstone(legacyPath)).toMatchObject({
-      backupFile: pending.gooeyPiV4Migration.backupFile,
+      backupFile: pending.apexV4Migration.backupFile,
       reason: 'migration',
     })
   })
@@ -230,9 +251,9 @@ describe('Windows desktop-state compatibility protocol', () => {
     }, legacyPath, 'win32')
     await expect(interrupted.ready()).rejects.toBeInstanceOf(StateMigrationError)
     const pending = JSON.parse(readFileSync(legacyPath, 'utf8')) as {
-      gooeyPiV4Migration: { status: string; backupFile: string }
+      apexV4Migration: { status: string; backupFile: string }
     }
-    const missingBackupPath = join(directory, pending.gooeyPiV4Migration.backupFile)
+    const missingBackupPath = join(directory, pending.apexV4Migration.backupFile)
     rmSync(missingBackupPath)
 
     const restarted = new JsonStateStore(currentPath, windowsFileSystem(directory, []), legacyPath, 'win32')
@@ -241,7 +262,7 @@ describe('Windows desktop-state compatibility protocol', () => {
     await expect(readiness).rejects.toBeInstanceOf(StateMigrationError)
     await expect(readiness).rejects.toThrow(/pending migration.*backup.*missing/i)
     await expect(readiness).rejects.toMatchObject({ backupStatePath: undefined })
-    expect(JSON.parse(readFileSync(legacyPath, 'utf8')).gooeyPiV4Migration.status).toBe('pending')
+    expect(JSON.parse(readFileSync(legacyPath, 'utf8')).apexV4Migration.status).toBe('pending')
   })
 
   it('recovers a validated pending migration after a corrupt current file is backed up', async () => {
@@ -260,7 +281,7 @@ describe('Windows desktop-state compatibility protocol', () => {
     }, legacyPath, 'win32')
     await expect(interrupted.ready()).rejects.toBeInstanceOf(StateMigrationError)
     const pending = JSON.parse(readFileSync(legacyPath, 'utf8')) as {
-      gooeyPiV4Migration: { backupFile: string }
+      apexV4Migration: { backupFile: string }
     }
     writeFileSync(currentPath, '{corrupt-v4')
 
@@ -268,9 +289,9 @@ describe('Windows desktop-state compatibility protocol', () => {
     await recovered.ready()
 
     expect(recovered.snapshot().projects).toMatchObject([{ id: 'legacy-project', harness: 'prime' }])
-    expect(readFileSync(join(directory, pending.gooeyPiV4Migration.backupFile), 'utf8')).toBe(originalLegacy)
+    expect(readFileSync(join(directory, pending.apexV4Migration.backupFile), 'utf8')).toBe(originalLegacy)
     expect(expectCompletedTombstone(legacyPath)).toMatchObject({
-      backupFile: pending.gooeyPiV4Migration.backupFile,
+      backupFile: pending.apexV4Migration.backupFile,
       reason: 'migration',
     })
   })

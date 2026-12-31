@@ -8,7 +8,7 @@ import { InteractiveChatProvider } from '../../apps/desktop/src/components/Inter
 import { TranscriptImage, ImageParts } from '../../apps/desktop/src/components/transcript/TranscriptImage'
 import { UserMessage } from '../../apps/desktop/src/components/transcript/messages'
 import appIcon from '../../apps/desktop/assets/icon.iconset/icon_256x256.png?inline'
-import mascot from '../../apps/desktop/public/gooeypi-mascot.png?inline'
+import mascot from '../../apps/desktop/public/apex-mascot.png?inline'
 import { image, imageUrl } from './data'
 import { installChatFixture, withoutHost } from './fixtures'
 

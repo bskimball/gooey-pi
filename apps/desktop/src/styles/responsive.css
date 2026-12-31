@@ -37,7 +37,6 @@
   .work-disclosure__button { min-height: 44px; }
   .composer__controls > .icon-button { width: 32px; height: 32px; }
   .terminal-toolbar .icon-button { width: 32px; height: 32px; }
-  .terminal-actions .icon-button:nth-of-type(-n+2) { display: none; }
   .page-header .button { align-self: flex-start; min-height: 38px; }
   .page-tools--activity .segmented { align-self: flex-start; }
   .activity-status { display: none; }

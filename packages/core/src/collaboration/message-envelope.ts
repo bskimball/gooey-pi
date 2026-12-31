@@ -1,16 +1,21 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { LEGACY_DESKTOP_ID, LEGACY_MESSAGE_PREFIX } from '../legacy-desktop'
 import type { StoredHarnessId } from '../pi-harness'
 import { isRecord } from '../validation'
 
-const BEGIN = '===== BEGIN GOOEYPI AGENT MESSAGE ====='
-const END = '===== END GOOEYPI AGENT MESSAGE ====='
+const BEGIN = '===== BEGIN APEX AGENT MESSAGE ====='
+const END = '===== END APEX AGENT MESSAGE ====='
+const LEGACY_BEGIN = BEGIN.replace('APEX', LEGACY_MESSAGE_PREFIX)
+const LEGACY_END = END.replace('APEX', LEGACY_MESSAGE_PREFIX)
+const LEGACY_SEND = `${LEGACY_DESKTOP_ID}_session_send` as const
+const LEGACY_HANDOFF = `${LEGACY_DESKTOP_ID}_handoff_update` as const
 const HISTORICAL_HARNESSES = new Set<StoredHarnessId>(['pi', 'prime', 'omp'])
 const KEY_BYTES = 32
 let signingKey: Buffer | undefined
 
-export interface GooeyPiAgentMessage {
+export interface ApexAgentMessage {
   fromSessionId: string
   /** Legacy display metadata is parsed for saved v1 messages, never emitted in new model-facing envelopes. */
   fromTitle?: string
@@ -39,7 +44,7 @@ interface SignedMetadataV2 {
 interface SignedMetadataV3 {
   version: 3
   from_session_id: string
-  reply_with: 'gooeypi_session_send'
+  reply_with: 'apex_session_send' | typeof LEGACY_SEND
   nonce: string
   sent_at: string
 }
@@ -48,7 +53,7 @@ interface SignedHandoff {
   version: 4
   from_session_id: string
   handoff_id: string
-  reply_with: 'gooeypi_handoff_update' | 'none'
+  reply_with: 'apex_handoff_update' | typeof LEGACY_HANDOFF | 'none'
   nonce: string
   sent_at: string
 }
@@ -61,7 +66,7 @@ function signature(metadata: SignedMetadata, text: string): Buffer {
 }
 
 /** Loads the app-local signing key, creating it with owner-only permissions on first use. */
-export function loadOrCreateGooeyPiAgentMessageKey(path: string): Buffer {
+export function loadOrCreateApexAgentMessageKey(path: string): Buffer {
   const readExisting = (): Buffer => {
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.size !== KEY_BYTES) throw new Error('The Apex agent-message signing key is invalid')
@@ -86,23 +91,23 @@ export function loadOrCreateGooeyPiAgentMessageKey(path: string): Buffer {
   return created
 }
 
-export function configureGooeyPiAgentMessageSigning(key: Uint8Array): void {
+export function configureApexAgentMessageSigning(key: Uint8Array): void {
   if (key.byteLength !== KEY_BYTES) throw new Error('The Apex agent-message signing key must be 32 bytes')
   signingKey = Buffer.from(key)
 }
 
-export function encodeGooeyPiAgentMessage(message: Pick<GooeyPiAgentMessage, 'fromSessionId' | 'text'>, handoff?: { id: string; returning: boolean }): string {
+export function encodeApexAgentMessage(message: Pick<ApexAgentMessage, 'fromSessionId' | 'text'>, handoff?: { id: string; returning: boolean }): string {
   const unsigned: SignedMetadataV3 | SignedHandoff = handoff ? {
     version: 4,
     from_session_id: message.fromSessionId,
     handoff_id: handoff.id,
-    reply_with: handoff.returning ? 'none' : 'gooeypi_handoff_update',
+    reply_with: handoff.returning ? 'none' : 'apex_handoff_update',
     nonce: randomUUID(),
     sent_at: new Date().toISOString(),
   } : {
     version: 3,
     from_session_id: message.fromSessionId,
-    reply_with: 'gooeypi_session_send',
+    reply_with: 'apex_session_send',
     nonce: randomUUID(),
     sent_at: new Date().toISOString(),
   }
@@ -111,13 +116,16 @@ export function encodeGooeyPiAgentMessage(message: Pick<GooeyPiAgentMessage, 'fr
 }
 
 /** Recognizes only the exact app-owned envelope shape at the start of a user record. */
-export function parseGooeyPiAgentMessage(value: string, options?: { directReplyOnly: boolean }): GooeyPiAgentMessage | undefined {
-  if (!value.startsWith(`${BEGIN}\n`)) return undefined
-  const metadataEnd = value.indexOf(`\n${END}\n`, BEGIN.length + 1)
+export function parseApexAgentMessage(value: string, options?: { directReplyOnly: boolean }): ApexAgentMessage | undefined {
+  const legacy = value.startsWith(LEGACY_BEGIN + '\n')
+  const begin = legacy ? LEGACY_BEGIN : BEGIN
+  const end = legacy ? LEGACY_END : END
+  if (!legacy && !value.startsWith(BEGIN + '\n')) return undefined
+  const metadataEnd = value.indexOf(`\n${end}\n`, begin.length + 1)
   if (metadataEnd < 0) return undefined
   let metadata: unknown
   try {
-    metadata = JSON.parse(value.slice(BEGIN.length + 1, metadataEnd))
+    metadata = JSON.parse(value.slice(begin.length + 1, metadataEnd))
   } catch {
     return undefined
   }
@@ -130,12 +138,11 @@ export function parseGooeyPiAgentMessage(value: string, options?: { directReplyO
   const encodedSignature = metadata.signature
   if (typeof fromSessionId !== 'string' || fromSessionId.length < 1 || fromSessionId.length > 128) return undefined
   if (metadata.version === 2 && replyWith !== 'session_send') return undefined
-  if (metadata.version === 3 && replyWith !== 'gooeypi_session_send') return undefined
   if (metadata.version === 1 && replyWith !== undefined && replyWith !== 'session_send') return undefined
   if (typeof nonce !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(nonce)) return undefined
   if (typeof sentAt !== 'string' || sentAt.length > 64 || !Number.isFinite(Date.parse(sentAt))) return undefined
   if (typeof encodedSignature !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(encodedSignature)) return undefined
-  const text = value.slice(metadataEnd + END.length + 2).replace(/^\n/, '')
+  const text = value.slice(metadataEnd + end.length + 2).replace(/^\n/, '')
   if (!text) return undefined
   if (!signingKey) return undefined
   let fromTitle: string | undefined
@@ -156,13 +163,15 @@ export function parseGooeyPiAgentMessage(value: string, options?: { directReplyO
       sent_at: sentAt,
     }
   } else if (metadata.version === 4) {
-    if (replyWith !== 'gooeypi_handoff_update' && replyWith !== 'none') return undefined
+    if (replyWith !== (legacy ? LEGACY_HANDOFF : 'apex_handoff_update') && replyWith !== 'none') return undefined
     if (typeof metadata.handoff_id !== 'string' || !metadata.handoff_id || metadata.handoff_id.length > 128) return undefined
     unsigned = { version: 4, from_session_id: fromSessionId, handoff_id: metadata.handoff_id, reply_with: replyWith, nonce, sent_at: sentAt }
   } else if (metadata.version === 2) {
     unsigned = { version: 2, from_session_id: fromSessionId, reply_with: 'session_send', nonce, sent_at: sentAt }
   } else {
-    unsigned = { version: 3, from_session_id: fromSessionId, reply_with: 'gooeypi_session_send', nonce, sent_at: sentAt }
+    const send = legacy ? LEGACY_SEND : 'apex_session_send'
+    if (replyWith !== send) return undefined
+    unsigned = { version: 3, from_session_id: fromSessionId, reply_with: send, nonce, sent_at: sentAt }
   }
   const actual = Buffer.from(encodedSignature, 'base64url')
   const expected = signature(unsigned, text)

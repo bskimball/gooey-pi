@@ -2,7 +2,8 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as annotationContextStyles } from 'apex-ui/styles/annotation-source-context.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as annotationSourceStyles } from 'apex-ui/styles/annotation-source.stylex'
-import { useCallback, useEffect, useState } from 'react'
+import { motion, useIsPresent } from 'motion/react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useMachine } from '@xstate/react'
 import type { BrowserAnnotationElement, BrowserSourceResult } from '@/types/api'
 import { MAX_COMMENT_LENGTH } from '@/lib/browser-annotations'
@@ -10,6 +11,7 @@ import { shortcutLabel } from '@/lib/platform-shortcuts'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { ChatCircleText, X } from '../icons'
+import { fadeMotionProps, popMotionProps, Reveal, useInstantMotion } from '../ContentMotion'
 import { ApexButton, IconButton } from '../ui'
 import { annotationSourceMachine } from './browserAnnotationMachine'
 
@@ -26,7 +28,18 @@ interface Props {
 }
 
 export function BrowserAnnotationPopover({ element, cwd, index, platform, text, onTextChange, onCancel, onSave, onRequestSend }: Props) {
-  const [returnFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  const instant = useInstantMotion()
+  const present = useIsPresent()
+  const field = useRef<HTMLTextAreaElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!present) return
+    const trigger = document.activeElement
+    if (trigger instanceof HTMLElement && trigger !== document.body && !trigger.closest('[inert]')) {
+      returnFocus.current = trigger
+    }
+    field.current?.focus({ preventScroll: true })
+  }, [present])
   const [snapshot, send] = useMachine(annotationSourceMachine)
   const { source, error } = snapshot.context
   const opening = snapshot.matches('opening')
@@ -54,8 +67,9 @@ export function BrowserAnnotationPopover({ element, cwd, index, platform, text, 
   const save = () => source.kind !== 'checking' && text.trim().length > 0 && onSave(source)
 
   return (
-    <div className={`annotation-layer ${stylex.props(inspectorStyles.annotationLayer).className ?? ""}`}>
-      <div
+    <motion.div inert={!present} aria-hidden={!present || undefined} {...fadeMotionProps(instant)} className={`annotation-layer ${stylex.props(inspectorStyles.annotationLayer).className ?? ""}`}>
+      <motion.div
+        {...popMotionProps(instant)}
         className={`annotation-popover ${stylex.props(inspectorStyles.annotationPopover, annotationContextStyles.popoverWithSource).className ?? ""}`}
         role="dialog"
         aria-label="Comment on selected element"
@@ -63,8 +77,13 @@ export function BrowserAnnotationPopover({ element, cwd, index, platform, text, 
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
+            const trigger = returnFocus.current
             onCancel()
-            requestAnimationFrame(() => { if (returnFocus?.isConnected) returnFocus.focus() })
+            requestAnimationFrame(() => {
+              // Chromium can keep focus on the inert field until the next paint.
+              if (field.current && !field.current.closest('[inert]')) return
+              if (trigger?.isConnected && (document.activeElement === document.body || document.activeElement === field.current)) trigger.focus()
+            })
           }
         }}
       >
@@ -112,13 +131,15 @@ export function BrowserAnnotationPopover({ element, cwd, index, platform, text, 
               </ApexButton>
             </>
           ) : null}
-          {error ? <Banner status="error" role="alert" title={error} className="annotation-notice" /> : null}
+          <Reveal instant={instant}>
+            {error ? <Banner status="error" role="alert" title={error} className="annotation-notice" /> : null}
+          </Reveal>
         </section>
         <TextArea
           label="Element comment"
           isLabelHidden
           aria-label="Element comment"
-          hasAutoFocus
+          ref={field}
           maxLength={MAX_COMMENT_LENGTH}
           value={text}
           onChange={(value) => onTextChange(value)}
@@ -146,7 +167,7 @@ export function BrowserAnnotationPopover({ element, cwd, index, platform, text, 
             Add comment
           </ApexButton>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   )
 }

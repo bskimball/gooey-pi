@@ -18,6 +18,7 @@ const styles = stylex.create({
   actions: { display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 },
   right: { left: 'auto', right: 10, width: 'min(210px, calc(100% - 20px))', transformOrigin: 'top right' },
   glass: { backgroundColor: 'color-mix(in srgb, var(--surface-raised) 94%, transparent)', backdropFilter: 'blur(14px)' },
+  prefix: { display: { default: 'inline', '@container (max-width: 500px)': 'none' }, flexShrink: 0 },
   name: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
 })
 
@@ -190,7 +191,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
       send({ type: 'CLOSE' })
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || header.current?.closest('[inert]')) return
       event.preventDefault()
       event.stopImmediatePropagation()
       header.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus()
@@ -221,7 +222,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
       </ApexButton>
     )
   }
-  const popover = menu !== 'closed' && (
+  const popover = menu !== 'closed' && menu !== 'capturing' && (
     <Popover key={menu} right={menu === 'export'} form={menu === 'create'}>
       {menu === 'workspaces' && <WorkspacePicker design={design} onRevealPath={onRevealPath} onDeleteWorkspace={onDeleteWorkspace} close={close} />}
       {menu === 'create' && <NewWorkspaceForm onClose={close} onCreate={(name) => void design.createWorkspace({ name })} />}
@@ -257,7 +258,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
         onClick={() => send({ type: 'WORKSPACES' })}
       >
         <span {...stylex.props(focus.inline)}>
-          <span {...stylex.props(focus.dir, focus.meta)}>Design /</span>
+          <span {...stylex.props(styles.prefix, focus.meta)}>Design /</span>
           <span {...stylex.props(focus.filename)}>{active?.name || 'Workspaces'}</span>
           {active && <span {...stylex.props(focus.count)}>{active.frames.length}</span>}
         </span>
@@ -277,13 +278,14 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
           variant="quiet"
           icon={<ArrowLineDown size={13} />}
           disabled={!file}
+          label="Export"
           title="Export active HTML artboard"
           xstyle={focus.action}
           aria-haspopup="menu"
           aria-expanded={menu === 'export'}
           onClick={() => send({ type: 'EXPORT' })}
         >
-          Export
+          <span {...stylex.props(focus.typeLabel)}>Export</span>
         </ApexButton>
         <IconButton
           size="small"
@@ -296,7 +298,7 @@ export function DesignHeader({ design, onRevealPath, onDeleteWorkspace, paletteO
           <SlidersHorizontal size={14} />
         </IconButton>
       </div>
-      {menu !== 'capturing' && (instant ? popover : <AnimatePresence initial={false}>{popover}</AnimatePresence>)}
+      {instant ? popover : <AnimatePresence initial={false}>{popover}</AnimatePresence>}
     </div>
   )
 }

@@ -6,7 +6,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion } from 'motion/react'
 import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CaretRight, Check, Command, Copy, Crosshair, PencilSimple, X } from '../icons'
-import { collapseMotionProps, useInstantMotion } from '../ContentMotion'
+import { Collapse, collapseMotionProps, fadeMotionProps, MorphInline, Reveal, useInstantMotion } from '../ContentMotion'
 import type { GitStatus, HarnessId, MessagePart, TranscriptMessage } from '@/types/api'
 import { parseAnnotationReferences, splitAnnotationBlock } from '@/lib/browser-annotations'
 import { BrowserReferenceCards } from './BrowserReferenceCards'
@@ -89,6 +89,7 @@ interface NarrativeBubbleOptions {
 }
 
 const chatStyles = stylex.create({
+  turn: { display: 'inline-flex', alignItems: 'center', gap: 4, position: 'relative' },
   group: {
     display: 'flex',
     flexDirection: 'column',
@@ -219,7 +220,7 @@ export function renderNarrativeWithActivity(
     if (!splitBubble && current?.activity === activity && current.pinned === pinned) current.parts.push(part)
     else groups.push({ activity, pinned, parts: [part] })
   })
-  return groups.map((group, index) => {
+  const sections = groups.map((group, index) => {
     const live = streaming && index === groups.length - 1 && group.parts.at(-1) === tail
     if (group.activity && !group.pinned && condensed) {
       return <WorkGroup key={`${keyPrefix}-activity-${index}`} presentation={condensed === 'current-step' ? 'current-step' : 'summary'} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} live={live} subagents={subagents} turnFailed={turnFailed} />
@@ -227,22 +228,28 @@ export function renderNarrativeWithActivity(
     // Models often emit bare newlines between tool calls; rendering them leaves an empty gap between work rows.
     if (!group.activity && group.parts.every((part) => part.type === 'text' && !part.text.trim())) return null
     if (group.activity) {
-      return <WorkTimeline key={`${keyPrefix}-activity-${index}`} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} subagents={subagents} />
+      return <WorkTimeline section key={`${keyPrefix}-activity-${index}`} parts={group.parts} showReasoning={showReasoning} showTools={showTools} streaming={streaming} subagents={subagents} />
     }
     if (chatBubbles) {
       return (
-        <div key={`${keyPrefix}-narrative-${index}`} className={`message__bubble-group ${stylex.props(chatStyles.group).className ?? ''}`}>
+        <NarrativeSection key={`${keyPrefix}-narrative-${index}`} className={`message__bubble-group ${stylex.props(chatStyles.group).className ?? ''}`}>
           <div className={`message__bubble ${stylex.props(chatStyles.paper).className ?? ''}`}>
             <ChiefMark />
             <ChatBubbleTail />
             {renderNarrative(group.parts, `${keyPrefix}-${index}`, live, source)}
           </div>
           <MessageActions message={chatBubbles.message} text={streaming ? '' : partsText(group.parts)} chat shortName={chatBubbles.shortName} />
-        </div>
+        </NarrativeSection>
       )
     }
-    return <div key={`${keyPrefix}-narrative-${index}`}>{renderNarrative(group.parts, `${keyPrefix}-${index}`, live, source)}</div>
+    return <NarrativeSection key={`${keyPrefix}-narrative-${index}`}>{renderNarrative(group.parts, `${keyPrefix}-${index}`, live, source)}</NarrativeSection>
   })
+  return <AnimatePresence initial={false}>{sections}</AnimatePresence>
+}
+
+function NarrativeSection({ className, children }: { className?: string; children: ReactNode }) {
+  const instant = useInstantMotion()
+  return <motion.div className={className} {...fadeMotionProps(instant)}>{children}</motion.div>
 }
 
 function messageText(message: TranscriptMessage): string {
@@ -255,6 +262,7 @@ function messageText(message: TranscriptMessage): string {
 function CopyMessageButton({ message, text, className }: { message: TranscriptMessage; text: string; className?: string }) {
   const [copied, setCopied] = useState(false)
   const resetTimerRef = useRef<number | null>(null)
+  const instant = useInstantMotion()
   const role = message.role === 'assistant' ? 'assistant' : message.role === 'agent' ? 'agent' : 'user'
 
   useEffect(
@@ -278,9 +286,9 @@ function CopyMessageButton({ message, text, className }: { message: TranscriptMe
   }
 
   return (
-    <button type="button" className={className} disabled={!text} aria-label={`${copied ? 'Copied' : 'Copy'} ${role} message`} onClick={() => void copyMessage()}>
+    <motion.button {...fadeMotionProps(instant)} type="button" className={className} disabled={!text} aria-label={`${copied ? 'Copied' : 'Copy'} ${role} message`} onClick={() => void copyMessage()}>
       {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}
-    </button>
+    </motion.button>
   )
 }
 
@@ -298,7 +306,9 @@ function MessageActions({ message, text = messageText(message), chat, shortName,
     <div className={`message-actions ${stylex.props(transcriptStyles.messageActions).className ?? ''}`}>
       {shortName ? <strong {...stylex.props(chatStyles.speaker)}>{shortName}</strong> : null}
       {date && Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{chatTime.format(date)}</time> : null}
-      {text ? <CopyMessageButton message={message} text={text} /> : null}
+      <AnimatePresence initial={false}>
+        {text ? <CopyMessageButton message={message} text={text} /> : null}
+      </AnimatePresence>
       {children}
     </div>
   ) : null
@@ -332,6 +342,7 @@ function extractTrailingDeliveryFooter(parts: MessagePart[]): { parts: MessagePa
 
 export const AssistantMessage = memo(
   function AssistantMessage({ message, live = Boolean(message.streaming), harness = 'pi', shortName = HARNESS_SHORT_NAMES[harness], showReasoning, showTools, git, onOpenChanges, variant = 'thread' }: { message: TranscriptMessage; /** The session's running turn, even before `streaming` is set; the same article settles in place. */ live?: boolean; harness?: HarnessId; shortName?: string; showReasoning: boolean; showTools: boolean; git?: GitStatus; onOpenChanges?(): void; variant?: 'thread' | 'chat' }) {
+    const instant = useInstantMotion()
     const cleanParts = sanitizeAssistantParts(message.parts)
     const counts = live ? undefined : workCounts(cleanParts)
     const hasVisibleActivity = cleanParts.some(
@@ -348,25 +359,33 @@ export const AssistantMessage = memo(
     return (
       <article className={`message message--assistant${live ? ' message--streaming' : ''} ${stylex.props(transcriptStyles.message, transcriptStyles.messageAssistant).className ?? ""}`}>
         <div className={`message__content ${stylex.props(transcriptStyles.messageContent).className ?? ""}`}>
-          {message.errorMessage ? <div className={`activity-line activity-line--result is-error ${stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineResult, transcriptStyles.activityLineResultIsError).className ?? ""}`} role="alert">{message.errorMessage}</div> : null}
+          <Reveal instant={instant}>
+            {message.errorMessage ? <div className={`activity-line activity-line--result is-error ${stylex.props(transcriptStyles.activityLine, transcriptStyles.activityLineResult, transcriptStyles.activityLineResultIsError).className ?? ""}`} role="alert">{message.errorMessage}</div> : null}
+          </Reveal>
           <WorkDisclosure running={running}>
             {renderNarrativeWithActivity(displayParts, 'turn', showReasoning, showTools, live, true, `Assistant response ${message.id}`, chatBubbles, Boolean(message.errorMessage))}
           </WorkDisclosure>
-          {deliveryFooter ? <DeliveryReceiptCard footer={deliveryFooter} /> : null}
+          <Reveal instant={instant}>
+            {deliveryFooter ? <DeliveryReceiptCard footer={deliveryFooter} /> : null}
+          </Reveal>
           {/* Receipts already present on mount (loaded history) stay put; one inserted when a live turn settles grows in. */}
-          <AnimatePresence mode="wait" initial={false}>
-          {showReceipt ? (
-            <TurnReceipt
-              key="receipt"
-              duration={workedDuration(message)}
-              failed={Boolean(message.errorMessage)}
-              agents={counts.agents}
-              tools={counts.tools}
-              git={git}
-              onReviewChanges={onOpenChanges}
-              copy={copyableText ? <CopyMessageButton className={`turn-receipt__action turn-receipt__copy ${stylex.props(transcriptStyles.turnReceiptAction, transcriptStyles.turnReceiptCopy).className ?? ""}`} message={message} text={copyableText} /> : undefined}
-            />
-          ) : !live && variant !== 'chat' ? <MessageActions key="actions" message={message} text={copyableText} /> : null}
+          <AnimatePresence initial={false}>
+            {showReceipt ? (
+              <TurnReceipt
+                key="receipt"
+                duration={workedDuration(message)}
+                failed={Boolean(message.errorMessage)}
+                agents={counts.agents}
+                tools={counts.tools}
+                git={git}
+                onReviewChanges={onOpenChanges}
+                copy={copyableText ? <CopyMessageButton className={`turn-receipt__action turn-receipt__copy ${stylex.props(transcriptStyles.turnReceiptAction, transcriptStyles.turnReceiptCopy).className ?? ""}`} message={message} text={copyableText} /> : undefined}
+              />
+            ) : copyableText ? (
+              <Collapse key="actions" instant={instant}>
+                <MessageActions message={message} text={copyableText} />
+              </Collapse>
+            ) : null}
           </AnimatePresence>
         </div>
       </article>
@@ -507,6 +526,7 @@ export function RecentExchange({ prompt, reply }: { prompt?: TranscriptMessage; 
 }
 
 export const UserMessage = memo(function UserMessage({ message, variant = 'thread', turnSince, turnRunning = false, turnFailed = false, onOpenSessionReference }: { message: TranscriptMessage; variant?: 'thread' | 'chat'; turnSince?: string | number; turnRunning?: boolean; turnFailed?: boolean; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
+  const instant = useInstantMotion()
   const saveShortcut = useContext(SaveShortcutContext)
   const copyableText = promptText(message)
   const turnState = turnRunning ? 'running' : turnFailed ? 'failed' : undefined
@@ -523,19 +543,27 @@ export const UserMessage = memo(function UserMessage({ message, variant = 'threa
         {variant === 'chat' ? <ChatBubbleTail /> : null}
         {visibleParts.map((part, index) => (part.type === 'text' ? <UserText key={index} text={part.text} images={images} onOpenSessionReference={onOpenSessionReference} /> : part.type === 'image' ? imageRunAt(visibleParts, index, part.partId ?? `user-${index}`) : null))}
       </div>
-      {turnState ? (
-        <span className={[`message__turn-status is-${turnState}`, stylex.props(transcriptStyles.messageTurnStatus, turnState === 'running' ? transcriptStyles.messageTurnStatusRunning : transcriptStyles.messageTurnStatusFailed).className].filter(Boolean).join(' ')}>
-          <span aria-hidden="true">
-            {turnState === 'running' ? (
-              <><WorkingDot /> Running <LiveElapsed since={turnSince} /></>
-            ) : (
-              <><X size={11} /> Turn failed</>
-            )}
+      <AnimatePresence initial={false}>
+        {turnState ? (
+          <span className={[`message__turn-status is-${turnState}`, stylex.props(transcriptStyles.messageTurnStatus, turnState === 'running' ? transcriptStyles.messageTurnStatusRunning : transcriptStyles.messageTurnStatusFailed).className].filter(Boolean).join(' ')}>
+            <motion.span {...stylex.props(chatStyles.turn)} {...fadeMotionProps(instant)} aria-hidden="true">
+              <MorphInline instant={instant} morphKey={turnState}>
+                {turnState === 'running' ? (
+                  <><WorkingDot /> Running <LiveElapsed since={turnSince} /></>
+                ) : (
+                  <><X size={11} /> Turn failed</>
+                )}
+              </MorphInline>
+            </motion.span>
+            <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{turnState === 'running' ? 'Turn running' : 'Turn failed'}</span>
           </span>
-          <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{turnState === 'running' ? 'Turn running' : 'Turn failed'}</span>
-        </span>
-      ) : null}
-      {message.steerState ? <div className={[`message__steer-state is-${message.steerState}`, stylex.props(transcriptStyles.messageSteerState, ((message.steerState === "read")) && transcriptStyles.messageSteerStateIsRead).className].filter(Boolean).join(' ')} role="status">{message.steerState === 'accepted' ? 'Accepted — waiting for the next safe steering point' : 'Read by agent'}</div> : null}
+        ) : null}
+      </AnimatePresence>
+      <AnimatePresence initial={false}>
+        {message.steerState ? <motion.div {...collapseMotionProps(instant)} className={[`message__steer-state is-${message.steerState}`, stylex.props(transcriptStyles.messageSteerState, ((message.steerState === "read")) && transcriptStyles.messageSteerStateIsRead).className].filter(Boolean).join(' ')} role="status">
+          <MorphInline instant={instant} morphKey={message.steerState}>{message.steerState === 'accepted' ? 'Accepted — waiting for the next safe steering point' : 'Read by agent'}</MorphInline>
+        </motion.div> : null}
+      </AnimatePresence>
       <MessageActions message={message} text={copyableText} chat={variant === 'chat'}>
         {saveShortcut && copyableText.trim() ? (
           <ApexButton compact variant="quiet" icon={<Command size={12} />} onClick={() => saveShortcut(copyableText)}>Save as shortcut</ApexButton>

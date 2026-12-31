@@ -1,7 +1,9 @@
-import { LayerDepthProvider, layerAnimations, useLayer, useLayerDismissal } from '@astryxdesign/core/Layer'
+import { AnimatePresence } from 'motion/react'
+import { LayerDepthProvider, useLayer, useLayerDismissal } from '@astryxdesign/core/Layer'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
 import { Brain, CaretDown, Check, MagnifyingGlass, SlidersHorizontal, X } from './icons'
+import { FloatingPanel, MorphInline, PickerCaret, useInstantMotion } from './ContentMotion'
 import { ApexButton } from './ui'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { ApexModelDescriptor, ApexProviderDescriptor } from '@/types/api'
@@ -92,6 +94,7 @@ const styles = stylex.create({
     gap: 6,
   },
   triggerText: {
+    position: 'relative',
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -101,6 +104,7 @@ const styles = stylex.create({
     flexShrink: 0,
   },
   popover: {
+    transformOrigin: 'var(--_astryx-layer-enter-origin, top left)',
     boxSizing: 'border-box',
     width: 'min(420px, calc(100vw - 32px))',
     maxHeight: 'min(420px, calc(100dvh - 36px))',
@@ -339,8 +343,8 @@ export const ModelPicker = memo(function ModelPicker({
   const layer = useLayer({
     mode: 'context',
     lightDismiss: true,
-    lazyMount: true,
   })
+  const instant = useInstantMotion()
   const open = layer.isOpen && !disabled
   const dock = Boolean(onOpenSettings)
   const [offset, setOffset] = useState(6)
@@ -467,7 +471,7 @@ export const ModelPicker = memo(function ModelPicker({
   const displayName = `${label === 'Model' ? '' : `${label}: `}${selected?.name ?? unavailableLabel}`
   const accessibleLabel = `${dock ? 'Choose model' : label}: ${selected?.name ?? unavailableLabel}`
   const rootStylex = stylex.props(styles.root, dock && styles.dockRoot)
-  const popoverStylex = stylex.props(styles.popover, dock && styles.dockPanel, dock ? layerAnimations.above : layerAnimations.below)
+  const popoverStylex = stylex.props(styles.popover, dock && styles.dockPanel)
   const providersStylex = stylex.props(styles.providers)
   const resultsStylex = stylex.props(styles.results)
 
@@ -485,7 +489,7 @@ export const ModelPicker = memo(function ModelPicker({
     >
       <ApexButton
         compact
-        endIcon={<CaretDown size={11} aria-hidden="true" />}
+        endIcon={<PickerCaret open={open} instant={instant}><CaretDown size={11} aria-hidden="true" /></PickerCaret>}
         label={accessibleLabel}
         ref={attachTriggerRef}
         type="button"
@@ -510,168 +514,170 @@ export const ModelPicker = memo(function ModelPicker({
       >
         <span {...stylex.props(styles.triggerLead)}>
           {!dock && <Brain size={14} {...stylex.props(styles.triggerIcon)} aria-hidden="true" />}
-          <span {...stylex.props(styles.triggerText)}>{displayName}</span>
+          <span {...stylex.props(styles.triggerText)}><MorphInline morphKey={displayName} instant={instant}>{displayName}</MorphInline></span>
         </span>
       </ApexButton>
       {layer.render(
-        open ? (
-          <LayerDepthProvider>
-            <div
-              ref={popoverRef}
-              className={`model-picker__popover ${popoverStylex.className ?? ''}`.trim()}
-              style={popoverStylex.style}
-              onBlur={(event) => {
-                // Tabbing past the filters must dismiss like the native select did.
-                // A null relatedTarget means focus left the document entirely (app
-                // switch), which keeps the popover and the typed query alive.
-                const next = event.relatedTarget
-                if (!(next instanceof Node)) return
-                if (rootRef.current?.contains(next) || popoverRef.current?.contains(next)) return
-                // Pressing a non-focusable part of the popover (the provider-row
-                // scrollbar) moves focus to the nearest focusable ancestor, e.g. the
-                // enclosing modal <dialog>. That is not a tab-out, so keep the picker
-                // open and hand focus back to the search field for arrow-key nav.
-                if (next.contains(event.currentTarget)) {
-                  searchRef.current?.focus({ preventScroll: true })
-                  return
-                }
-                close()
-              }}
-            >
-              {dock && (
-                <div {...stylex.props(styles.heading)}>
-                  Model
-                  <button type="button" aria-label="Close model picker" onClick={() => close(true)} {...stylex.props(styles.close)}><X size={15} /></button>
-                </div>
-              )}
-              <div {...stylex.props(styles.searchRow)}>
-                <TextInput
-                  ref={searchRef}
-                  type="search"
-                  size="sm"
-                  label="Search models"
-                  isLabelHidden
-                  aria-label="Search models"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="true"
-                  aria-controls={listId}
-                  aria-activedescendant={activeKey ? `${listId}-${activeKey}` : undefined}
-                  placeholder="Search models"
-                  startIcon={<MagnifyingGlass size={14} aria-hidden="true" />}
-                  value={query}
-                  onChange={setQuery}
-                  onKeyDown={onSearchKeyDown}
-                  containerXstyle={styles.searchField}
-                  controlXstyle={styles.searchControl}
-                  controlClassName="text-input--embedded"
-                />
-                <span {...stylex.props(styles.count)} aria-live="polite">
-                  <span aria-hidden="true">{resultCount}</span>
-                  <span {...stylex.props(styles.srOnly)}>{resultCount} {resultCount === 1 ? 'model' : 'models'} listed</span>
-                </span>
-              </div>
-              <div
-                className={`model-picker__providers ${providersStylex.className ?? ''}`.trim()}
-                style={providersStylex.style}
-                role="group"
-                aria-label="Filter models by provider"
+        <LayerDepthProvider>
+          <AnimatePresence initial={false}>
+            {open ? (
+              <FloatingPanel
+                ref={popoverRef}
+                className={`model-picker__popover ${popoverStylex.className ?? ''}`.trim()}
+                style={popoverStylex.style}
+                onBlur={(event) => {
+                  // Tabbing past the filters must dismiss like the native select did.
+                  // A null relatedTarget means focus left the document entirely (app
+                  // switch), which keeps the popover and the typed query alive.
+                  const next = event.relatedTarget
+                  if (!(next instanceof Node)) return
+                  if (rootRef.current?.contains(next) || popoverRef.current?.contains(next)) return
+                  // Pressing a non-focusable part of the popover (the provider-row
+                  // scrollbar) moves focus to the nearest focusable ancestor, e.g. the
+                  // enclosing modal <dialog>. That is not a tab-out, so keep the picker
+                  // open and hand focus back to the search field for arrow-key nav.
+                  if (next.contains(event.currentTarget)) {
+                    searchRef.current?.focus({ preventScroll: true })
+                    return
+                  }
+                  close()
+                }}
               >
-                <ApexButton
-                  variant="quiet"
-                  compact
-                  className={providerFilter === null ? 'is-active' : ''}
-                  xstyle={[styles.providerChip, providerFilter === null && styles.providerChipActive]}
-                  aria-pressed={providerFilter === null}
-                  onClick={() => setProviderFilter(null)}
-                >
-                  All
-                </ApexButton>
-                {groups.map(({ provider }) => {
-                  const isActiveFilter = providerFilter === provider.id
-                  return (
-                    <ApexButton
-                      variant="quiet"
-                      compact
-                      key={provider.id}
-                      className={isActiveFilter ? 'is-active' : ''}
-                      xstyle={[styles.providerChip, isActiveFilter && styles.providerChipActive]}
-                      aria-pressed={isActiveFilter}
-                      onClick={() => setProviderFilter(provider.id)}
-                    >
-                      {provider.name}
-                    </ApexButton>
-                  )
-                })}
-              </div>
-              <div
-                className={`model-picker__results ${resultsStylex.className ?? ''}`.trim()}
-                style={resultsStylex.style}
-                id={listId}
-                role="listbox"
-                aria-label="Models"
-              >
-                {visibleGroups.map(({ provider, models }) => {
-                  const headingStylex = stylex.props(styles.groupHeading)
-                  return (
-                    <div role="group" aria-label={provider.name} key={provider.id}>
-                      <div
-                        className={`model-picker__group-heading ${headingStylex.className ?? ''}`.trim()}
-                        style={headingStylex.style}
-                      >
-                        <span {...stylex.props(styles.groupHeadingTitle)}>{provider.name}</span>
-                        <small {...stylex.props(styles.groupHeadingMeta)}>
-                          {provider.configured ? `${models.length} model${models.length === 1 ? '' : 's'}` : 'Not connected'}
-                        </small>
-                      </div>
-                      {models.map((candidate) => {
-                        const isSelected = candidate.key === value
-                        const isActive = candidate.key === activeKey
-                        const optionStylex = stylex.props(
-                          styles.option,
-                          isActive && styles.optionActive,
-                          isSelected && styles.optionSelected,
-                          !candidate.available && styles.optionUnavailable,
-                        )
-                        return (
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            role="option"
-                            id={`${listId}-${candidate.key}`}
-                            key={candidate.key}
-                            aria-selected={isSelected}
-                            aria-disabled={!candidate.available}
-                            className={`model-picker__option${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''} ${optionStylex.className ?? ''}`.trim()}
-                            style={optionStylex.style}
-                            onMouseMove={() => { if (candidate.available) setActiveKey(candidate.key) }}
-                            onClick={() => choose(candidate)}
-                          >
-                            <span {...stylex.props(styles.check)}>{isSelected ? <Check size={13} /> : null}</span>
-                            <span {...stylex.props(styles.identity)}>
-                              <strong {...stylex.props(styles.identityName)}>{candidate.name}</strong>
-                              {!dock && candidate.id !== candidate.name ? <small {...stylex.props(styles.identityId)}>{candidate.id}</small> : null}
-                            </span>
-                            {!candidate.available ? <span {...stylex.props(styles.availability)}>Connect</span> : null}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )
-                })}
-                {!resultCount ? (
-                  <div {...stylex.props(styles.empty)}>
-                    {query.trim() ? 'No models match this search.' : 'No models for this provider.'}
+                {dock && (
+                  <div {...stylex.props(styles.heading)}>
+                    Model
+                    <button type="button" aria-label="Close model picker" onClick={() => close(true)} {...stylex.props(styles.close)}><X size={15} /></button>
                   </div>
-                ) : null}
+                )}
+                <div {...stylex.props(styles.searchRow)}>
+                  <TextInput
+                    ref={searchRef}
+                    type="search"
+                    size="sm"
+                    label="Search models"
+                    isLabelHidden
+                    aria-label="Search models"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="true"
+                    aria-controls={listId}
+                    aria-activedescendant={activeKey ? `${listId}-${activeKey}` : undefined}
+                    placeholder="Search models"
+                    startIcon={<MagnifyingGlass size={14} aria-hidden="true" />}
+                    value={query}
+                    onChange={setQuery}
+                    onKeyDown={onSearchKeyDown}
+                    containerXstyle={styles.searchField}
+                    controlXstyle={styles.searchControl}
+                    controlClassName="text-input--embedded"
+                  />
+                  <span {...stylex.props(styles.count)} aria-live="polite">
+                    <span aria-hidden="true">{resultCount}</span>
+                    <span {...stylex.props(styles.srOnly)}>{resultCount} {resultCount === 1 ? 'model' : 'models'} listed</span>
+                  </span>
+                </div>
+                <div
+                  className={`model-picker__providers ${providersStylex.className ?? ''}`.trim()}
+                  style={providersStylex.style}
+                  role="group"
+                  aria-label="Filter models by provider"
+                >
+                  <ApexButton
+                    variant="quiet"
+                    compact
+                    className={providerFilter === null ? 'is-active' : ''}
+                    xstyle={[styles.providerChip, providerFilter === null && styles.providerChipActive]}
+                    aria-pressed={providerFilter === null}
+                    onClick={() => setProviderFilter(null)}
+                  >
+                    All
+                  </ApexButton>
+                  {groups.map(({ provider }) => {
+                    const isActiveFilter = providerFilter === provider.id
+                    return (
+                      <ApexButton
+                        variant="quiet"
+                        compact
+                        key={provider.id}
+                        className={isActiveFilter ? 'is-active' : ''}
+                        xstyle={[styles.providerChip, isActiveFilter && styles.providerChipActive]}
+                        aria-pressed={isActiveFilter}
+                        onClick={() => setProviderFilter(provider.id)}
+                      >
+                        {provider.name}
+                      </ApexButton>
+                    )
+                  })}
+                </div>
+                <div
+                  className={`model-picker__results ${resultsStylex.className ?? ''}`.trim()}
+                  style={resultsStylex.style}
+                  id={listId}
+                  role="listbox"
+                  aria-label="Models"
+                >
+                  {visibleGroups.map(({ provider, models }) => {
+                    const headingStylex = stylex.props(styles.groupHeading)
+                    return (
+                      <div role="group" aria-label={provider.name} key={provider.id}>
+                        <div
+                          className={`model-picker__group-heading ${headingStylex.className ?? ''}`.trim()}
+                          style={headingStylex.style}
+                        >
+                          <span {...stylex.props(styles.groupHeadingTitle)}>{provider.name}</span>
+                          <small {...stylex.props(styles.groupHeadingMeta)}>
+                            {provider.configured ? `${models.length} model${models.length === 1 ? '' : 's'}` : 'Not connected'}
+                          </small>
+                        </div>
+                        {models.map((candidate) => {
+                          const isSelected = candidate.key === value
+                          const isActive = candidate.key === activeKey
+                          const optionStylex = stylex.props(
+                            styles.option,
+                            isActive && styles.optionActive,
+                            isSelected && styles.optionSelected,
+                            !candidate.available && styles.optionUnavailable,
+                          )
+                          return (
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              role="option"
+                              id={`${listId}-${candidate.key}`}
+                              key={candidate.key}
+                              aria-selected={isSelected}
+                              aria-disabled={!candidate.available}
+                              className={`model-picker__option${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''} ${optionStylex.className ?? ''}`.trim()}
+                              style={optionStylex.style}
+                              onMouseMove={() => { if (candidate.available) setActiveKey(candidate.key) }}
+                              onClick={() => choose(candidate)}
+                            >
+                              <span {...stylex.props(styles.check)}>{isSelected ? <Check size={13} /> : null}</span>
+                              <span {...stylex.props(styles.identity)}>
+                                <strong {...stylex.props(styles.identityName)}>{candidate.name}</strong>
+                                {!dock && candidate.id !== candidate.name ? <small {...stylex.props(styles.identityId)}>{candidate.id}</small> : null}
+                              </span>
+                              {!candidate.available ? <span {...stylex.props(styles.availability)}>Connect</span> : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )
+                  })}
+                  {!resultCount ? (
+                    <div {...stylex.props(styles.empty)}>
+                      {query.trim() ? 'No models match this search.' : 'No models for this provider.'}
+                    </div>
+                  ) : null}
               </div>
               {onOpenSettings && (
                 <ApexButton compact variant="quiet" icon={<SlidersHorizontal size={16} />} xstyle={styles.settings}
                   onClick={() => { close(); onOpenSettings() }}>All chat settings</ApexButton>
               )}
-            </div>
-          </LayerDepthProvider>
-        ) : null,
+            </FloatingPanel>
+          ) : null}
+          </AnimatePresence>
+        </LayerDepthProvider>,
         { placement: dock ? 'above' : 'below', alignment: 'start', offset },
       )}
     </div>

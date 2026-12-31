@@ -1,9 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
-import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
 import { styles as inspectorStyles } from 'apex-ui/styles/inspector.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { lazy, memo, type ReactNode, type Ref, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { useInstantMotion } from '../ContentMotion'
+import { PanelScrim } from '../PanelScrim'
 import { useActorRef } from '@xstate/react'
 import { pathToFileUrl } from '@/lib/desktop-actions'
 import { extractPiSpecialistSessions, type PiSpecialistSession } from '@/lib/specialist-records'
@@ -60,7 +60,7 @@ export interface RightDockWorkspaceProps extends Omit<InspectorProps, 'resizeHan
 
 const shellStyles = stylex.create({
   slot: { display: 'contents' },
-  scrim: { position: 'absolute', inset: 0, width: '100%', height: '100%', borderRadius: 0 },
+  terminals: { position: 'relative', flexGrow: 1, minHeight: 0, height: '100%' },
   missingSpecialist: {
     paddingBlock: 24,
     paddingInline: 18,
@@ -172,7 +172,9 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
   const filesViewState = useRef(new Map<string, FilesPanelViewState>())
   const targets = useRef(new Map<RightDockTabId, HTMLDivElement>())
   const [shellViewport, setShellViewport] = useState<HTMLDivElement | null>(null)
-  const [shellSliding, setShellSliding] = useState(false)
+  // Keep the guest visible from the first closing render, before Motion starts its driver.
+  const [settledVisibility, setSettledVisibility] = useState<boolean | null>(dockedVisible)
+  const shellSliding = !useInstantMotion() && !instantShell && settledVisibility !== dockedVisible
   const mountedTabs = new Set([...visibleTabs, ...dock.detachedTabs])
   const hasBrowser = mountedTabs.has('browser')
   const hasDesign = dock.allOpenTabs.includes('design')
@@ -270,21 +272,21 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
     switch (tab) {
       case 'terminal':
         return (
-          <>
+          <div {...stylex.props(shellStyles.terminals)}>
             {terminals.map(({ id, ...panel }) => (
               <Suspense key={id} fallback={panel.visible ? <div role="status">Loading terminal...</div> : null}>
-                <TerminalDrawer presentation="pane" instant {...panel} />
+                <TerminalDrawer presentation="pane" instant={instantShell} {...panel} />
               </Suspense>
             ))}
-            {!terminals.some((panel) => panel.visible) && (
+            {(dock.detachedTabs.includes('terminal') || (dockedVisible && visibleTabs.includes('terminal'))) && !terminals.some((panel) => panel.visible) && (
               <ApexButton variant="quiet" onClick={() => onTabChange('terminal')}>
                 Open terminal
               </ApexButton>
             )}
-          </>
+          </div>
         )
       case 'peek':
-        return peek ? <SessionPeekPanel {...peek} /> : null
+        return peek ? <SessionPeekPanel instant={instantShell} {...peek} /> : null
       case 'summary':
         return (
           <div className={`inspector-scroll scroll-area ${stylex.props(baseStyles.scrollArea, inspectorStyles.inspectorScroll).className ?? ''}`}>
@@ -360,6 +362,7 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
       case 'editor':
         return (
           <EditorPanel
+            instantTabs={instantShell}
             actor={editor}
             project={project}
             harness={editorHarness}
@@ -377,7 +380,13 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
           />
         )
       case 'design':
-        return design ? <DesignPanel design={design} onRevealPath={onRevealPath} /> : null
+        return design ? (
+          <DesignPanel
+            design={design}
+            visible={Boolean(detachedPopups.design) || (dockedVisible && visibleTabs.includes('design'))}
+            onRevealPath={onRevealPath}
+          />
+        ) : null
       case 'widgets':
         return widgets ? (
           <Suspense fallback={null}>
@@ -387,10 +396,10 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
       case 'browser':
         return (
           <BrowserPanel
+            instant={instantShell}
             browserFocus={browserDetached ? undefined : browserFocus}
             visible={browserDetached || (dockedVisible && browserSelected)}
             sliding={!browserDetached && browserSelected && shellSliding}
-            slideViewport={null}
             shellViewport={browserDetached || overlay ? undefined : shellViewport}
             key={`${browserGeneration}:${project?.id ?? 'none'}:${cwd ?? ''}`}
             cwd={cwd}
@@ -426,9 +435,9 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
         label="Session inspector"
         instant={instantShell}
         viewportRef={setShellViewport}
-        onMotionStart={() => setShellSliding(true)}
+        onMotionStart={() => setSettledVisibility(null)}
         onMotionComplete={() => {
-          setShellSliding(false)
+          setSettledVisibility(dockedVisible)
           onShellMotionComplete?.()
         }}
       >
@@ -453,6 +462,24 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
               }}
             />
           )}
+          renderTabWindow={(tab) => {
+            const { label, Icon } = getRightDockTabMeta(tab, specialistTabs)
+            return (
+              <InspectorTabWindow
+                tab={tab}
+                label={label}
+                icon={<Icon size={16} />}
+                count={counts[tab]}
+                browserActive={tab === 'browser' && browserActive}
+                popup={detachedPopups[tab] ?? null}
+                getDockTarget={() => targets.current.get(tab) ?? null}
+                dockKey={0}
+                onDock={() => onDockTab(tab)}
+              >
+                {renderTabPanel(tab)}
+              </InspectorTabWindow>
+            )
+          }}
           onSelectTab={onTabChange}
           onAddTab={onTabChange}
           onCloseTab={onCloseTab}
@@ -498,38 +525,7 @@ export const RightDockWorkspace = memo(function RightDockWorkspace(props: RightD
           onRedockSpecialistToHub={onRedockSpecialistToHub}
         />
       </InspectorShell>
-      {[...mountedTabs].map((tab) => {
-        const { label, Icon } = getRightDockTabMeta(tab, specialistTabs)
-        return (
-          <InspectorTabWindow
-            key={tab}
-            tab={tab}
-            label={label}
-            icon={<Icon size={16} />}
-            count={counts[tab]}
-            browserActive={tab === 'browser' && browserActive}
-            popup={detachedPopups[tab] ?? null}
-            getDockTarget={() => targets.current.get(tab) ?? null}
-            dockKey={0}
-            onDock={() => onDockTab(tab)}
-          >
-            {renderTabPanel(tab)}
-          </InspectorTabWindow>
-        )
-      })}
-      <AnimatePresence initial={false}>
-        {overlay && dockedVisible && (
-          <motion.div
-            initial={instantShell ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: instantShell ? 0 : 0.14, ease: [0.2, 0, 0, 1] }}
-            {...stylex.props(responsiveStyles.panelScrim, responsiveStyles.panelScrimInspector)}
-          >
-            <ApexButton variant="quiet" label="Close inspector" xstyle={shellStyles.scrim} onClick={onClose} />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <PanelScrim panel="inspector" visible={overlay && dockedVisible} instant={instantShell} onClose={onClose} />
     </InspectorWindowContext>
   )
 })

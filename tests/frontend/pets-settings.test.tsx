@@ -25,7 +25,7 @@ describe('PetsSettings', () => {
     const pets = {
       list: vi.fn(async () => [
         { id: 'orb', petId: 'orb', displayName: 'Orb', description: 'Orb.', source: 'built-in', kind: 'orb' } as PetDefinition,
-        { id: 'gooey-pi', petId: 'gooey-pi', displayName: 'Apex', description: 'Gooey.', source: 'built-in', kind: 'spritesheet' } as PetDefinition,
+        { id: 'apex', petId: 'apex', displayName: 'Apex', description: 'Apex mascot.', source: 'built-in', kind: 'spritesheet' } as PetDefinition,
         rocky,
       ]),
       sprite: vi.fn(async () => 'data:image/webp;base64,UklGRgQAAABXRUJQ'),

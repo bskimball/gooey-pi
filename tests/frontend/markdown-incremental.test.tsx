@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { splitStreamingMarkdownBlocks } from '../../apps/desktop/src/components/markdown-blocks'
+import * as contentMotion from '../../apps/desktop/src/components/ContentMotion'
 import { MarkdownText, STREAMING_PARSE_INTERVAL_MS } from '../../apps/desktop/src/components/MarkdownText'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
 import { tokenizeSyntaxText } from '../../apps/desktop/src/lib/syntax-text'
@@ -190,6 +191,43 @@ describe('MarkdownText incremental streaming rendering', () => {
     expect(container.querySelector('.prose')).toBe(prose)
     expect(container.querySelectorAll('.prose > p')).toHaveLength(2)
     expect(container.querySelectorAll('.prose > p')[1]?.textContent).toBe('Active start with more streamed tokens.')
+  })
+
+  it('fades only the committed append and leaves frozen blocks, replacements and reduced motion alone', () => {
+    const instant = vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const render = (tail: string, streaming = true) => act(() => {
+      root.render(<MarkdownText streaming={streaming} text={'First paragraph.\n\n' + tail} />)
+    })
+    const tick = () => act(() => vi.advanceTimersByTime(STREAMING_PARSE_INTERVAL_MS))
+    try {
+      render('Check **status**')
+      const frozen = container.querySelector('.prose > p')
+      const active = container.querySelector('.prose > p:last-child')!
+      expect(active.querySelector('span')).toBeNull()
+      render('Check **status** and')
+      render('Check **status** and logs')
+      expect(active.textContent).toBe('Check status')
+      tick()
+      expect(active.querySelector('span')?.textContent).toBe(' and logs')
+      expect(active.querySelector('strong')?.textContent).toBe('status')
+      render('Check **status** and logs again')
+      tick()
+      expect(active.querySelectorAll('span')).toHaveLength(1)
+      expect(active.querySelector('span')?.textContent).toBe(' again')
+      render('A different answer replaces the stream')
+      tick()
+      expect(active.querySelector('span')).toBeNull()
+      instant.mockReturnValue(true)
+      render('A different answer replaces the stream instantly')
+      tick()
+      expect(active.querySelector('span')).toBeNull()
+      render('A different answer replaces the stream instantly.', false)
+      expect(container.querySelector('.prose > p:last-child')).toBe(active)
+      expect(active.textContent).toBe('A different answer replaces the stream instantly.')
+      expect(container.querySelector('.prose > p')).toBe(frozen)
+    } finally {
+      instant.mockRestore()
+    }
   })
 
   it('resolves reference links cleanly while streaming by falling back to single-block parsing', () => {

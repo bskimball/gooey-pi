@@ -1,10 +1,4 @@
 import * as stylex from '@stylexjs/stylex';
-const disclosureInAnimation = stylex.keyframes({
-  from: {
-    opacity: "0",
-    transform: "translateY(-3px)"
-  }
-});
 const engineGlow = stylex.keyframes({
   "50%": {
     color: "color-mix(in srgb, var(--apex) 30%, var(--text))",
@@ -56,6 +50,7 @@ export const styles = stylex.create({
   /** Separates live agents from finished ones in the tab strip. */
   "specialistTabDivider": { "width": "1px", "height": "16px", "flexGrow": 0, "flexShrink": 0, "flexBasis": "auto", "marginTop": 0, "marginRight": "8px", "marginBottom": 0, "marginLeft": "8px", "backgroundColor": "var(--border)" },
   "specialistTabstripItem": {
+    maxWidth: "calc(100% - 10px)",
     "height": "28px",
     "flexGrow": 0,
     "flexShrink": 0,
@@ -179,14 +174,14 @@ export const styles = stylex.create({
       "default": "0 0 0 1.5px var(--canvas)",
       "@media (hover: hover) and (pointer: fine)": {
         "default": null,
-        ":hover": "0 3px 8px color-mix(in srgb, var(--color-shadow, rgba(0, 0, 0, 0.2)) 70%, transparent), 0 0 0 1.5px var(--canvas)"
+        ":hover": "0 2px 5px color-mix(in srgb, var(--color-shadow, rgba(0, 0, 0, 0.2)) 70%, transparent), 0 0 0 1.5px var(--canvas)"
       },
-      ":focus-visible": "0 3px 8px color-mix(in srgb, var(--color-shadow, rgba(0, 0, 0, 0.2)) 70%, transparent), 0 0 0 1.5px var(--canvas)"
+      ":focus-visible": "0 2px 5px color-mix(in srgb, var(--color-shadow, rgba(0, 0, 0, 0.2)) 70%, transparent), 0 0 0 1.5px var(--canvas)"
     },
     "fontSize": "var(--fs-meta)",
     "whiteSpace": "nowrap",
     "cursor": "pointer",
-    "transition": "color var(--fast), background-color var(--fast), border-color var(--fast), box-shadow 160ms var(--ease-out), margin-left 160ms var(--ease-out), scale 160ms var(--ease-out)",
+    "transition": "color var(--fast), background-color var(--fast), border-color var(--fast), box-shadow 160ms var(--ease-out), scale 160ms var(--ease-out)",
     "scale": {
       "default": "1",
       "@media (hover: hover) and (pointer: fine)": {
@@ -418,14 +413,6 @@ export const styles = stylex.create({
     "backgroundAttachment": "scroll",
     "backgroundOrigin": "padding-box",
     "backgroundClip": "border-box",
-    "animationName": disclosureInAnimation,
-    "animationDuration": "180ms",
-    "animationDelay": "0s",
-    "animationTimingFunction": "var(--ease-out)",
-    "animationIterationCount": "1",
-    "animationDirection": "normal",
-    "animationFillMode": "both",
-    "animationPlayState": "running"
   },
   "specialistHeaderMeta": {
     "display": "flex",
@@ -671,11 +658,6 @@ export const styles = stylex.create({
     "backgroundClip": "border-box"
   },
   "specialistJump": {
-    "position": "absolute",
-    "zIndex": 4,
-    "left": "50%",
-    "bottom": "12px",
-    "transform": "translateX(-50%)",
     "minHeight": "28px",
     "paddingTop": 0,
     "paddingRight": "12px",

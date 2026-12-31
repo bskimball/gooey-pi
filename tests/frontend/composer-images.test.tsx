@@ -381,6 +381,73 @@ describe('Composer image ingestion', () => {
     expect(container.querySelector('.composer-menu')).toBeNull()
   })
 
+  it('previews an image without sending it and returns focus after removal', async () => {
+    const onSend = renderComposer()
+    await pasteFiles([pastedPng(), pngFile('second.png')], 'draft')
+    const preview = container.querySelector<HTMLButtonElement>('button[aria-label="Preview pasted.png"]')!
+    await act(async () => {
+      preview.focus()
+      preview.click()
+    })
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    await act(nextFrame)
+    expect(document.querySelector('.image-lightbox__image')?.getAttribute('alt')).toBe('pasted.png')
+    await act(async () => {
+      const close = document.querySelector<HTMLButtonElement>('[aria-label="Close expanded image"]')!
+      expect(document.activeElement).toBe(close)
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await act(nextFrame)
+    expect(document.querySelector('.image-lightbox__image')).toBeNull()
+    expect(document.activeElement).toBe(preview)
+    const remove = container.querySelector<HTMLButtonElement>('button[aria-label="Remove pasted.png"]')!
+    act(() => {
+      remove.focus()
+      remove.click()
+    })
+    const input = container.querySelector('textarea')!
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('draft')
+    expect(container.querySelector('.composer-attachment')?.textContent).toContain('second.png')
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('dismisses the add menu on Tab without consuming the focus movement', () => {
+    renderComposer()
+    const input = container.querySelector('textarea')!
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add context"]')!.click())
+    act(() => input.focus())
+    expect(container.querySelector('.composer-menu')).not.toBeNull()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { input.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(false)
+    expect(container.querySelector('.composer-menu')).toBeNull()
+  })
+
+  it('clears nested drag feedback when a drag is cancelled or finishes elsewhere', () => {
+    renderComposer()
+    const target = container.querySelector('textarea')!
+    for (const type of ['dragend', 'drop', 'blur']) {
+      act(() => {
+        dispatchDrag('dragenter', target, [pastedPng()])
+        dispatchDrag('dragenter', target, [pastedPng()])
+      })
+      expect(container.querySelector('.composer-drop-feedback')).not.toBeNull()
+      act(() => { window.dispatchEvent(new Event(type)) })
+      expect(container.querySelector('.composer-drop-feedback')).toBeNull()
+      expect(container.querySelector('.composer-attachment')).toBeNull()
+    }
+  })
+
+  it('does not offer or ingest dropped files while the composer is disabled', async () => {
+    renderComposer(vi.fn(), true, false, undefined, { disabled: true })
+    const input = container.querySelector('textarea')!
+    act(() => { dispatchDrag('dragenter', input, [pastedPng()]) })
+    expect(container.querySelector('.composer-drop-feedback')).toBeNull()
+    await dropFiles([pastedPng()])
+    expect(container.querySelector('.composer-attachment')).toBeNull()
+  })
+
   it('attaches dropped images and keeps nested drag feedback stable', async () => {
     renderComposer()
     const composer = container.querySelector('.composer') as HTMLElement

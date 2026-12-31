@@ -50,7 +50,7 @@ export const voiceOrbMachine = setup({
         return {}
       }
       const nextSequence = context.clientEventSequence + 1
-      const eventId = `gooeypi-response-${Date.now().toString(36)}-${nextSequence}`
+      const eventId = `apex-response-${Date.now().toString(36)}-${nextSequence}`
       if (!context.sendContinuation(eventId)) return {}
       return {
         continuationPending: false,

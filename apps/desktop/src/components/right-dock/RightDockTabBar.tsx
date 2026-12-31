@@ -1,4 +1,6 @@
+import { scrollTabStrip, useHorizontalTabStrip } from '../useHorizontalTabStrip'
 import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
+import { TransientMenu } from '../TransientMenu'
 import { Popover } from '@astryxdesign/core/Popover'
 import * as stylex from '@stylexjs/stylex'
 import type { RightDockPane, RightDockTabId } from 'apex-core/right-dock-layout'
@@ -139,6 +141,7 @@ export interface RightDockTabBarProps {
 }
 
 function DockTabSlot({
+  ref,
   tab,
   hasBadge,
   children,
@@ -147,6 +150,7 @@ function DockTabSlot({
   onMiddleClose,
   onContextMenu,
 }: {
+  ref?: Ref<HTMLDivElement>
   tab: RightDockTabId
   hasBadge: boolean
   children: ReactNode
@@ -159,6 +163,7 @@ function DockTabSlot({
   if (!present && instant) return null
   return (
     <motion.div
+      ref={ref}
       {...stylex.props(styles.tabSlot, hasBadge && styles.tabSlotWithBadge, dockTabMarker)}
       data-dock-tab-slot={present ? tab : undefined}
       role="presentation"
@@ -171,6 +176,10 @@ function DockTabSlot({
       exit={instant ? undefined : { opacity: 0, scale: 0.95, transition: TAB_EXIT_TRANSITION }}
       transition={instant ? { duration: 0 } : TAB_TRANSITION}
       onContextMenu={onContextMenu}
+      onMouseDown={event => {
+        // Chromium can start autoscroll instead of dispatching auxclick on a scrollable strip.
+        if (event.button === 1 && onMiddleClose) event.preventDefault()
+      }}
       onAuxClick={(event) => {
         if (event.button !== 1 || !onMiddleClose) return
         event.preventDefault()
@@ -221,8 +230,8 @@ export const RightDockTabBar = memo(function RightDockTabBar({
   const reducedMotion = useInstantMotion()
   const instant = instantProp || reducedMotion
   const indicatorId = useId()
-  const tabListRef = useRef<HTMLDivElement>(null)
-  const tabOrder = pane.tabs.join(',')
+  const tabOrder = JSON.stringify(pane.tabs)
+  const tabListRef = useHorizontalTabStrip(pane.activeTab, tabOrder)
 
   const pointerInput = useRef(false)
   const restoreFocus = useRef(false)
@@ -239,21 +248,18 @@ export const RightDockTabBar = memo(function RightDockTabBar({
   useLayoutEffect(() => {
     const list = tabListRef.current
     const selected = list?.querySelector<HTMLButtonElement>('[data-dock-tab-slot] [aria-selected="true"]')
-    if (list && list.scrollWidth > list.clientWidth) {
-      selected?.closest('[data-dock-tab-slot]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    }
     if (!restoreFocus.current) return
     restoreFocus.current = false
     if (pointerInput.current) selected?.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
     else selected?.focus()
-  }, [tabOrder, pane.activeTab])
+  }, [tabOrder, pane.activeTab, tabListRef])
 
   const [addPopoverOpen, setAddPopoverOpen] = useState(false)
   const [overflowOpen, setOverflowOpen] = useState(false)
-  const [contextTab, setContextTab] = useState<RightDockTabId | null>(null)
+  const [contextTab, setContextTab] = useState<{ id: RightDockTabId; openedAt: number } | null>(null)
 
   useEffect(() => {
-    if (contextTab && !pane.tabs.includes(contextTab)) {
+    if (contextTab && !pane.tabs.includes(contextTab.id)) {
       setContextTab(null)
     }
   }, [contextTab, pane.tabs])
@@ -282,10 +288,8 @@ export const RightDockTabBar = memo(function RightDockTabBar({
     const nextTab = pane.tabs[nextIndex]
     if (!nextTab) return
     onSelectTab(nextTab)
-    const nextButton = tabListRef.current?.querySelector<HTMLButtonElement>(
-      `#right-dock-tab-${pane.id}-${nextTab}`,
-    )
-    nextButton?.focus()
+    const buttons = tabListRef.current?.querySelectorAll<HTMLButtonElement>('[data-dock-tab-slot] [data-dock-tab]')
+    if (buttons) Array.from(buttons).find(button => button.dataset.dockTab === nextTab)?.focus()
   }
 
   const overflowItems: DropdownMenuOption[] = [
@@ -345,8 +349,10 @@ export const RightDockTabBar = memo(function RightDockTabBar({
       onPointerDown={onFocusPane}
     >
       <div {...stylex.props(styles.tabCluster)}>
-        <div
+        <motion.div
+          layoutScroll
           ref={tabListRef}
+          onWheel={scrollTabStrip}
           role="tablist"
           aria-label="Dock pane tabs"
           {...stylex.props(styles.tabList)}
@@ -447,11 +453,14 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                   hasBadge={Boolean(count) || (tabId === 'browser' && browserActive && !selected)}
                   instant={instant}
                   layoutDependency={layoutDependency}
-                  onMiddleClose={closable ? () => onCloseTab(tabId) : undefined}
+                  onMiddleClose={closable ? () => {
+                    restoreFocus.current = selected && Boolean(tabListRef.current?.contains(document.activeElement))
+                    onCloseTab(tabId)
+                  } : undefined}
                   onContextMenu={(event) => {
                     event.preventDefault()
                     onFocusPane()
-                    setContextTab(tabId)
+                    setContextTab({ id: tabId, openedAt: event.timeStamp })
                   }}
                 >
                   <button
@@ -527,31 +536,32 @@ export const RightDockTabBar = memo(function RightDockTabBar({
                       transition={instant ? { duration: 0 } : TAB_TRANSITION}
                     />
                   ) : null}
-                  {contextTab === tabId ? (
-                    <DropdownMenu
-                      presentation="popover"
-                      placement="below"
-                      alignment="start"
-                      menuWidth={196}
-                      isMenuOpen
-                      onOpenChange={(open) => {
-                        if (!open) setContextTab(null)
-                      }}
-                      renderTrigger={(trigger) => (
-                        <span
-                          ref={trigger.ref}
-                          aria-hidden="true"
-                          {...stylex.props(styles.tabContextAnchor)}
-                        />
-                      )}
-                      items={contextItems}
-                    />
-                  ) : null}
+                  <AnimatePresence initial={false}>
+                    {contextTab?.id === tabId ? (
+                      <TransientMenu key={contextTab.openedAt}
+                        presentation="popover"
+                        placement="below"
+                        alignment="start"
+                        menuWidth={196}
+                        onOpenChange={(open) => {
+                          if (!open) setContextTab(null)
+                        }}
+                        renderTrigger={(trigger) => (
+                          <span
+                            ref={trigger.ref}
+                            aria-hidden="true"
+                            {...stylex.props(styles.tabContextAnchor)}
+                          />
+                        )}
+                        items={contextItems}
+                      />
+                    ) : null}
+                  </AnimatePresence>
                 </DockTabSlot>
               )
             })}
           </AnimatePresence>
-        </div>
+        </motion.div>
 
         {availableTabs.length > 0 || availableSpecialistTabs.length > 0 ? (
           <Popover

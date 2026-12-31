@@ -5,14 +5,15 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { CURRENT_DESKTOP_STATE_FILENAME, previousDesktopProfile } from '../apps/desktop/electron/main/desktop-profile.ts'
 
 const repoRoot = resolve(import.meta.dirname, '..')
 const dayMs = 24 * 60 * 60 * 1000
 const sensitiveKeyPattern = /(?:api[_-]?key|token|secret|password|authorization|cookie|credential)/i
 
 export function resolveDefaultUserDataDir(platform = process.platform, home = homedir(), appData = process.env.APPDATA) {
-  if (platform === 'win32') return win32.join(appData || win32.join(home, 'AppData', 'Roaming'), 'gooeypi')
-  return posix.join(home, platform === 'darwin' ? 'Library/Application Support' : '.config', 'gooeypi')
+  if (platform === 'win32') return win32.join(appData || win32.join(home, 'AppData', 'Roaming'), 'apex')
+  return posix.join(home, platform === 'darwin' ? 'Library/Application Support' : '.config', 'apex')
 }
 
 function stripSensitiveKeys(value) {
@@ -65,13 +66,13 @@ export function clonePreviewProfile(source, destination) {
   if (lstatSync(preferencesFile, { throwIfNoEntry: false })?.isFile()) {
     copyFileSync(preferencesFile, join(destination, 'Preferences'), constants.COPYFILE_EXCL)
   }
-  const stateFile = join(source, 'prime-work-state-v4.json')
+  const stateFile = join(source, CURRENT_DESKTOP_STATE_FILENAME)
   if (lstatSync(stateFile, { throwIfNoEntry: false })?.isFile()) {
     try {
       const parsed = JSON.parse(readFileSync(stateFile, 'utf8'))
       const sanitized = sanitizePreviewState(parsed)
       if (sanitized) {
-        writeFileSync(join(destination, 'prime-work-state-v4.json'), JSON.stringify(sanitized, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+        writeFileSync(join(destination, CURRENT_DESKTOP_STATE_FILENAME), JSON.stringify(sanitized, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
       }
     } catch {
       // Skip malformed state files rather than failing preview launch.
@@ -105,7 +106,8 @@ function main() {
     console.log('Usage: npm run dev:preview -- [--source-user-data <dir>] [--dry-run]')
     return 0
   }
-  const source = resolve(values['source-user-data'] ?? resolveDefaultUserDataDir())
+  const current = resolveDefaultUserDataDir()
+  const source = resolve(values['source-user-data'] ?? previousDesktopProfile(dirname(current), current) ?? current)
   const tmp = resolve(repoRoot, 'tmp')
   const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
   const destination = join(tmp, `dev-preview-${stamp}`)

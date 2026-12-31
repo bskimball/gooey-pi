@@ -3,6 +3,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as contentMotion from 'apex-ui/ContentMotion'
+import { ComposerQueue } from '../../apps/desktop/src/components/ComposerQueue'
 import { Composer } from '../../apps/desktop/src/components/Composer'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -18,6 +20,7 @@ describe('composer queue tray', () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    vi.restoreAllMocks()
   })
 
   it('shows queued messages with immediate send, edit, and delete actions', () => {
@@ -72,6 +75,25 @@ describe('composer queue tray', () => {
 
     act(() => container.querySelector<HTMLButtonElement>('[aria-label^="Delete queued message"]')?.click())
     expect(onDelete).toHaveBeenCalledWith(queued)
+  })
+
+  it('makes departing queue controls inert and reuses a row when removal reverses', () => {
+    vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    const first = { id: 'one', text: 'first', intent: 'queue' as const }
+    const second = { id: 'two', text: 'second', intent: 'queue' as const }
+    const render = (includeFirst: boolean) => act(() => {
+      root.render(<ComposerQueue queuedMessages={includeFirst ? [first, second] : [second]} onSendNow={vi.fn()} onEdit={vi.fn()} />)
+    })
+    render(true)
+    act(() => container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click())
+    const selector = '[aria-label="Send queued message immediately: first"]'
+    const action = container.querySelector(selector)!
+    render(false)
+    expect(action.closest('[inert][aria-hidden="true"]')).not.toBeNull()
+    render(true)
+    expect(container.querySelectorAll(selector)).toHaveLength(1)
+    expect(container.querySelector(selector)).toBe(action)
+    expect(action.closest('[inert]')).toBeNull()
   })
 
   it('ignores immediate queued send while the session is loading', () => {

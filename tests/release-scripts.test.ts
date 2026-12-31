@@ -165,7 +165,7 @@ function npmArtifactManifest(size: number, overrides: Record<string, unknown> = 
 }
 
 function createPinnedNpmArtifactFixture(contents = Buffer.from('verified npm archive fixture')) {
-  const temporaryDirectory = mkdtempSync(join(tmpdir(), 'gooeypi npm artifact & '))
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), 'apex npm artifact & '))
   const repositoryRoot = join(temporaryDirectory, 'repository with spaces & metacharacters')
   const artifactPath = join(repositoryRoot, 'vendor', 'npm-12.0.2.tgz')
   mkdirSync(dirname(artifactPath), { recursive: true })
@@ -358,7 +358,7 @@ describe('release preflight', () => {
   })
 
   test('probes npm through its JavaScript CLI and both release entry points reject an old npm', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-npm-version-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-npm-version-'))
     const npmCli = join(directory, 'npm-cli.mjs')
     const oldNpm = '0.0.1'
     const { npm: minimumNpm } = readRepositoryToolchain()
@@ -404,7 +404,7 @@ describe('release preflight', () => {
   })
 
   test('exact npm CLI verification ignores a stale lifecycle npm_execpath', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi exact npm & version-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex exact npm & version-'))
     const staleCli = join(directory, 'stale-npm-cli.mjs')
     const installedCli = join(directory, 'installed-npm-cli.mjs')
     writeFileSync(staleCli, "process.stdout.write('11.12.1\\n')\n")
@@ -473,7 +473,7 @@ describe('release preflight', () => {
 
   test('executes the installed npm CLI and selects its shim for the next workflow step', () => {
     const fixture = createPinnedNpmArtifactFixture()
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi stale npm & bootstrap-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex stale npm & bootstrap-'))
     const prefix = join(directory, 'configured global')
     const root = process.platform === 'win32' ? join(prefix, 'node_modules') : join(prefix, 'lib', 'node_modules')
     const layout = resolveNpmGlobalLayout(prefix, root)
@@ -514,7 +514,7 @@ else if (JSON.stringify(args) === ${JSON.stringify(JSON.stringify(expectedInstal
   test(
     'installs the checked-in npm archive into a fresh prefix without network access',
     () => {
-      const directory = mkdtempSync(join(tmpdir(), 'gooeypi real npm bootstrap & '))
+      const directory = mkdtempSync(join(tmpdir(), 'apex real npm bootstrap & '))
       const prefix = join(directory, 'fresh global prefix')
       const githubPath = join(directory, 'github-path')
       const cache = join(directory, 'npm cache')
@@ -558,7 +558,7 @@ else if (JSON.stringify(args) === ${JSON.stringify(JSON.stringify(expectedInstal
   )
 
   test('persists only a validated npm shim directory for the next GitHub Actions step', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-github-path-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-github-path-'))
     const githubPath = join(directory, 'github-path')
     writeFileSync(githubPath, '/existing/tool\n')
     try {
@@ -577,7 +577,7 @@ else if (JSON.stringify(args) === ${JSON.stringify(JSON.stringify(expectedInstal
   })
 
   test('persists the bootstrapped npm CLI for direct Node release entry points', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-github-env-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-github-env-'))
     const githubEnv = join(directory, 'github-env')
     writeFileSync(githubEnv, '')
     try {
@@ -902,7 +902,7 @@ else if (JSON.stringify(args) === ${JSON.stringify(JSON.stringify(expectedInstal
     // The explicit target arch drives packaging, and each leg uploads only its
     // own arch directory under a per-arch artifact name and cache key.
     expect(releaseWorkflow).toContain('npm run package:mac -- --skip-verify --arch ${{ matrix.arch }}')
-    expect(releaseWorkflow).toContain('name: gooeypi-public-macos-${{ matrix.arch }}')
+    expect(releaseWorkflow).toContain('name: apex-public-macos-${{ matrix.arch }}')
     expect(releaseWorkflow).toContain('release/mac/${{ matrix.arch }}/*.dmg')
     expect(releaseWorkflow).toContain('release/mac/${{ matrix.arch }}/*.zip')
     expect(releaseWorkflow).toContain('electron-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles(')
@@ -917,7 +917,7 @@ else if (JSON.stringify(args) === ${JSON.stringify(JSON.stringify(expectedInstal
     expect(releaseWorkflow).toMatch(/- arch: x64\n {12}runner: ubuntu-22\.04/)
     expect(releaseWorkflow).toContain('runs-on: ${{ matrix.runner }}')
     expect(releaseWorkflow).toContain('npm run package:linux -- --skip-verify --arch ${{ matrix.arch }}')
-    expect(releaseWorkflow).toContain('name: gooeypi-public-linux-${{ matrix.arch }}')
+    expect(releaseWorkflow).toContain('name: apex-public-linux-${{ matrix.arch }}')
     expect(releaseWorkflow).toContain('release/linux/${{ matrix.arch }}/*.AppImage')
     expect(releaseWorkflow).toContain('release/linux/${{ matrix.arch }}/latest*.yml')
     expect(releaseWorkflow).toContain('electron-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles(')
@@ -981,7 +981,7 @@ describe('GitHub Release publication', () => {
   })
 
   test('reports the published name of a missing artifact through the rename map', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-github-release-missing-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-github-release-missing-'))
     try {
       const { projectDirectory, inputDirectory } = writeMacReleaseFixture(directory, { omit: 'Apex-0.2.0-arm64.dmg' })
       // The arm64 DMG publishes as m-chip.dmg: the report must name the missing
@@ -995,7 +995,7 @@ describe('GitHub Release publication', () => {
   })
 
   test('takes legacy updater fields from the primary architecture manifest, not the first sorted path', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-update-metadata-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-update-metadata-'))
     try {
       const arm64 = writeUpdateManifest(directory, 'a-arm64', 'Apex-0.2.0-arm64.zip', 'arm64-digest', '2026-01-01T00:00:00.000Z')
       const x64 = writeUpdateManifest(directory, 'z-x64', 'Apex-0.2.0-x64.zip', 'x64-digest', '2026-02-02T00:00:00.000Z')
@@ -1016,7 +1016,7 @@ describe('GitHub Release publication', () => {
   })
 
   test('rejects updater metadata without a usable size or digest', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-update-metadata-invalid-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-update-metadata-invalid-'))
     try {
       const write = (name: string, file: string) => {
         const path = join(directory, name)
@@ -1050,7 +1050,7 @@ describe('GitHub Release publication', () => {
   })
 
   test('prints the stale draft assets when run as a script', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-draft-prune-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-draft-prune-'))
     try {
       mkdirSync(join(directory, 'release-assets'))
       for (const name of ['Apex-0.2.0-m-chip.dmg', 'SHA256SUMS.txt']) writeFileSync(join(directory, 'release-assets', name), 'asset')
@@ -1077,7 +1077,7 @@ describe('GitHub Release publication', () => {
   })
 
   test('selects the exact cross-platform asset set and writes reproducible checksums', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-github-release-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-github-release-'))
     const projectDirectory = join(directory, 'project')
     const inputDirectory = join(directory, 'downloaded')
     const outputDirectory = join(directory, 'release-assets')
@@ -1135,7 +1135,7 @@ describe('GitHub Release publication', () => {
   })
 
   test('rejects incomplete and duplicate downloaded release assets', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-github-release-invalid-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-github-release-invalid-'))
     const projectDirectory = join(directory, 'project')
     const inputDirectory = join(directory, 'downloaded')
     mkdirSync(projectDirectory, { recursive: true })
@@ -1209,12 +1209,12 @@ describe('post-package verification helpers', () => {
 
   test('keeps every platform native unpack allowlist exact and architecture-specific', () => {
     const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-    expect(packageJson.author).toEqual({ name: 'GooeyPi contributors', email: '42459108+am-will@users.noreply.github.com' })
+    expect(packageJson.author).toEqual({ name: 'Apex contributors', email: '42459108+am-will@users.noreply.github.com' })
     expect(packageJson.description).toBe('A desktop workspace for Pi')
     expect(packageJson.homepage).toBe('https://github.com/am-will/gooey-pi')
     expect(packageJson.build.productName).toBe('Apex')
-    expect(packageJson.build.appId).toBe('app.gooeypi.desktop')
-    expect(packageJson.desktopName).toBe('gooeypi.desktop')
+    expect(packageJson.build.appId).toBe('app.apex.desktop')
+    expect(packageJson.desktopName).toBe('apex.desktop')
     expect(packageJson.build.linux.synopsis).toBe(packageJson.description)
     expect(packageJson.build.linux.syncDesktopName).toBe(true)
     expect(packageJson.build.linux.desktop.entry.Name).toBe('Apex')
@@ -1266,10 +1266,10 @@ describe('post-package verification helpers', () => {
   })
 
   test('fails closed when Windows Authenticode verification is not valid', () => {
-    const signerEnvironment = { GOOEYPI_WINDOWS_CERT_SUBJECT: 'CN=Example Ltd' }
+    const signerEnvironment = { APEX_WINDOWS_CERT_SUBJECT: 'CN=Example Ltd' }
     const calls: Array<{ file: string; args: string[]; path: string | undefined }> = []
     const validSpawn = (file: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
-      calls.push({ file, args, path: options.env?.GOOEYPI_SIGNED_FILE })
+      calls.push({ file, args, path: options.env?.APEX_SIGNED_FILE })
       return { status: 0, stdout: '', stderr: '' }
     }
     const spawn = validSpawn as unknown as Parameters<typeof assertValidAuthenticode>[1]
@@ -1286,14 +1286,14 @@ describe('post-package verification helpers', () => {
   })
 
   test('asserts the expected Authenticode signer instead of any trusted certificate', () => {
-    expect(expectedAuthenticodeSigner({ GOOEYPI_WINDOWS_CERT_SUBJECT: '  CN=Example Ltd, C=GB  ' })).toEqual({ subject: 'CN=Example Ltd, C=GB', thumbprint: '' })
-    expect(expectedAuthenticodeSigner({ GOOEYPI_WINDOWS_CERT_THUMBPRINT: 'a1:b2 c3d4e5f60718293a4b5c6d7e8f901a2b3c4d' })).toEqual({
+    expect(expectedAuthenticodeSigner({ APEX_WINDOWS_CERT_SUBJECT: '  CN=Example Ltd, C=GB  ' })).toEqual({ subject: 'CN=Example Ltd, C=GB', thumbprint: '' })
+    expect(expectedAuthenticodeSigner({ APEX_WINDOWS_CERT_THUMBPRINT: 'a1:b2 c3d4e5f60718293a4b5c6d7e8f901a2b3c4d' })).toEqual({
       subject: '',
       thumbprint: 'A1B2C3D4E5F60718293A4B5C6D7E8F901A2B3C4D',
     })
-    expect(() => expectedAuthenticodeSigner({ GOOEYPI_WINDOWS_CERT_THUMBPRINT: 'not-a-thumbprint' })).toThrow(/40-character SHA-1 certificate thumbprint/)
+    expect(() => expectedAuthenticodeSigner({ APEX_WINDOWS_CERT_THUMBPRINT: 'not-a-thumbprint' })).toThrow(/40-character SHA-1 certificate thumbprint/)
     // Unconfigured fails closed rather than accepting whoever the runner trusts.
-    expect(() => expectedAuthenticodeSigner({})).toThrow(/GOOEYPI_WINDOWS_CERT_SUBJECT and\/or GOOEYPI_WINDOWS_CERT_THUMBPRINT/)
+    expect(() => expectedAuthenticodeSigner({})).toThrow(/APEX_WINDOWS_CERT_SUBJECT and\/or APEX_WINDOWS_CERT_THUMBPRINT/)
 
     const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv | undefined }> = []
     const spawn = (_file: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
@@ -1301,15 +1301,15 @@ describe('post-package verification helpers', () => {
       return { status: 0, stdout: '', stderr: '' }
     }
     assertValidAuthenticode('C:\\release\\Apex.exe', spawn as unknown as Parameters<typeof assertValidAuthenticode>[1], {
-      GOOEYPI_WINDOWS_CERT_SUBJECT: 'CN=Example Ltd',
-      GOOEYPI_WINDOWS_CERT_THUMBPRINT: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      APEX_WINDOWS_CERT_SUBJECT: 'CN=Example Ltd',
+      APEX_WINDOWS_CERT_THUMBPRINT: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
     })
     // The file path and expected signer are passed as environment variables, never
     // interpolated into the script, and a terminating error exits non-zero.
     expect(calls[0].env).toMatchObject({
-      GOOEYPI_SIGNED_FILE: 'C:\\release\\Apex.exe',
-      GOOEYPI_WINDOWS_CERT_SUBJECT: 'CN=Example Ltd',
-      GOOEYPI_WINDOWS_CERT_THUMBPRINT: 'A1B2C3D4E5F60718293A4B5C6D7E8F901A2B3C4D',
+      APEX_SIGNED_FILE: 'C:\\release\\Apex.exe',
+      APEX_WINDOWS_CERT_SUBJECT: 'CN=Example Ltd',
+      APEX_WINDOWS_CERT_THUMBPRINT: 'A1B2C3D4E5F60718293A4B5C6D7E8F901A2B3C4D',
     })
     const script = calls[0].args.at(-1) as string
     expect(script).not.toContain('C:\\release\\Apex.exe')
@@ -1317,8 +1317,8 @@ describe('post-package verification helpers', () => {
     expect(script).toContain('try {')
     expect(script).toContain('} catch {')
     expect(script).toContain('exit 1')
-    expect(script).toContain('$certificate.Subject -ne $env:GOOEYPI_WINDOWS_CERT_SUBJECT')
-    expect(script).toContain('$certificate.Thumbprint.ToUpperInvariant() -ne $env:GOOEYPI_WINDOWS_CERT_THUMBPRINT')
+    expect(script).toContain('$certificate.Subject -ne $env:APEX_WINDOWS_CERT_SUBJECT')
+    expect(script).toContain('$certificate.Thumbprint.ToUpperInvariant() -ne $env:APEX_WINDOWS_CERT_THUMBPRINT')
   })
 
   test('excludes other platform native build trees and removed runtime dependencies', () => {
@@ -1887,7 +1887,7 @@ describe('production dependency audit', () => {
 
 describe('packaged extension resources', () => {
   function createFixture() {
-    const directory = mkdtempSync(join(tmpdir(), 'gooeypi-packaged-extensions-'))
+    const directory = mkdtempSync(join(tmpdir(), 'apex-packaged-extensions-'))
     const resources = join(directory, 'resources')
     const extensions = join(resources, 'extensions')
     mkdirSync(join(resources, 'browser-agent'), { recursive: true })

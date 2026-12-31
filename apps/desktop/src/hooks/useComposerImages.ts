@@ -15,6 +15,7 @@ export const MAX_COMPOSER_FILE_COUNT = 8
 export const MAX_COMPOSER_IMAGE_SOURCE_BYTES = 1_350_000
 
 interface UseComposerImagesOptions {
+  disabled?: boolean
   shortName: string
   /** Absolute path of an on-disk file, or empty when the file has none (clipboard data, browser demo). */
   resolveFilePath?(file: File): string
@@ -37,7 +38,7 @@ function isFileDrag(event: DragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer.types).includes('Files')
 }
 
-export function useComposerImages({ shortName, resolveFilePath, onFileReferences }: UseComposerImagesOptions) {
+export function useComposerImages({ disabled = false, shortName, resolveFilePath, onFileReferences }: UseComposerImagesOptions) {
   const actorRef = useActorRef(composerImagesMachine)
   const images = useSelector(actorRef, (snapshot) => snapshot.context.images)
   const unsupportedFiles = useSelector(actorRef, (snapshot) => snapshot.context.unsupportedFiles)
@@ -70,7 +71,7 @@ export function useComposerImages({ shortName, resolveFilePath, onFileReferences
   }, [send])
 
   const ingest = useCallback(async (incoming: readonly File[]) => {
-    if (incoming.length === 0) return
+    if (disabled || incoming.length === 0) return
     const startingErrorRevision = actorRef.getSnapshot().context.errorRevision
     const referenced: string[] = []
     const files = incoming.filter((file) => {
@@ -128,7 +129,7 @@ export function useComposerImages({ shortName, resolveFilePath, onFileReferences
         send({ type: 'BATCH_FAIL', message: `${shortName} could not read the image.`, count: imageFiles.length, bytes: sourceBytes })
       }
     }
-  }, [actorRef, onFileReferences, resolveFilePath, send, shortName, updateError])
+  }, [actorRef, disabled, onFileReferences, resolveFilePath, send, shortName, updateError])
 
   const clear = useCallback(() => {
     send({ type: 'CLEAR' })
@@ -165,22 +166,40 @@ export function useComposerImages({ shortName, resolveFilePath, onFileReferences
 
   const hasPending = useCallback(() => actorRef.getSnapshot().context.pendingBatches > 0, [actorRef])
 
+  useEffect(() => {
+    if (!dragging) return
+    const reset = () => send({ type: 'DROP' })
+    if (disabled) {
+      reset()
+      return
+    }
+    window.addEventListener('blur', reset)
+    window.addEventListener('dragend', reset, true)
+    window.addEventListener('drop', reset, true)
+    return () => {
+      window.removeEventListener('blur', reset)
+      window.removeEventListener('dragend', reset, true)
+      window.removeEventListener('drop', reset, true)
+    }
+  }, [disabled, dragging, send])
+
   const onDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!isFileDrag(event)) return
     event.preventDefault()
-    send({ type: 'DRAG_ENTER' })
-  }, [send])
+    if (!disabled) send({ type: 'DRAG_ENTER' })
+  }, [disabled, send])
 
   const onDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!isFileDrag(event)) return
     event.preventDefault()
-    event.dataTransfer.dropEffect = 'copy'
-  }, [])
+    event.dataTransfer.dropEffect = disabled ? 'none' : 'copy'
+  }, [disabled])
 
   const onDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!actorRef.getSnapshot().matches({ drag: 'over' })) return
     event.preventDefault()
-    send({ type: 'DRAG_LEAVE' })
+    const outside = event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)
+    send({ type: outside ? 'DROP' : 'DRAG_LEAVE' })
   }, [actorRef, send])
 
   const onDrop = useCallback((event: DragEvent<HTMLDivElement>) => {

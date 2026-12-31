@@ -1,7 +1,10 @@
 import * as stylex from '@stylexjs/stylex'
-import { DropdownMenu, type DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
-import { styles as filesPanelStyles } from 'apex-ui/styles/files-panel.stylex'
-import { memo, useContext, type DragEvent, type KeyboardEvent } from 'react'
+import type { DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
+import { TransientMenu } from '../TransientMenu'
+import { Reveal } from '../ContentMotion'
+import { AnimatePresence } from 'motion/react'
+import { rowMarker, styles as filesPanelStyles } from 'apex-ui/styles/files-panel.stylex'
+import { Fragment, memo, useContext, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { HarnessId } from '@/types/api'
 import { InspectorWindowContext } from '../InspectorWindow'
 import {
@@ -28,9 +31,6 @@ const localStyles = stylex.create({
   active: {
     backgroundColor: 'color-mix(in srgb, var(--interaction-accent, var(--apex)) 12%, transparent)',
     fontWeight: 550,
-  },
-  revealOpen: {
-    opacity: 1,
   },
   dragging: {
     opacity: 0.45,
@@ -126,6 +126,7 @@ export const FileTreeRow = memo(function FileTreeRow({
   onDragEnd(): void
 }) {
   const { popup } = useContext(InspectorWindowContext)
+  const [contextPress, setContextPress] = useState(0)
   const isDirectory = node.type === 'directory'
   const isRootContainer = isDirectory && !node.path
   const canDrag = !readOnly && Boolean(node.path)
@@ -176,6 +177,7 @@ export const FileTreeRow = memo(function FileTreeRow({
   }
 
   const rowStylex = stylex.props(
+    rowMarker,
     filesPanelStyles.fileTreeRow,
     isDragging && localStyles.dragging,
     isDropTarget && localStyles.dropTarget,
@@ -209,7 +211,7 @@ export const FileTreeRow = memo(function FileTreeRow({
         ]
           .filter(Boolean)
           .join(' ')}
-        style={{ paddingLeft: `${8 + node.depth * 14}px` }}
+        style={{ paddingLeft: node.depth > 4 ? `min(${8 + node.depth * 14}px, 35%)` : `${8 + node.depth * 14}px` }}
         title={isDirectory ? node.path || node.name : node.path}
         aria-expanded={isDirectory ? isExpanded : undefined}
         onClick={
@@ -231,6 +233,8 @@ export const FileTreeRow = memo(function FileTreeRow({
           !readOnly
             ? (event) => {
                 event.preventDefault()
+                // The native close event from the previous press can arrive after this contextmenu.
+                setContextPress(event.timeStamp)
                 onMenuOpenChange(node.id, true)
               }
             : undefined
@@ -300,74 +304,98 @@ export const FileTreeRow = memo(function FileTreeRow({
           </small>
         ) : null}
       </button>
-      {!isDirectory && onOpenInVsCode ? (
-        <IconButton
-          size="small"
-          className="file-tree__reveal"
-          xstyle={filesPanelStyles.fileTreeReveal}
-          label={`Open ${node.name} in VS Code`}
-          title="Open in VS Code"
-          onClick={() => onOpenInVsCode(node.fullPath)}
-        >
-          <Code size={13} />
-        </IconButton>
-      ) : null}
-      <IconButton
-        size="small"
-        className="file-tree__reveal"
-        xstyle={filesPanelStyles.fileTreeReveal}
-        label={`Reveal ${node.name} in ${managerName}`}
-        title={`Reveal in ${managerName}`}
-        onClick={(event) => {
-          event.stopPropagation()
-          onReveal(node.fullPath)
-        }}
-      >
-        <FolderOpen size={13} />
-      </IconButton>
-      {!readOnly ? (
-        menuOpen ? (
-          <DropdownMenu
-            key={popup ? 'detached' : 'docked'}
-            presentation="popover"
-            placement="below"
-            alignment="end"
-            menuWidth={180}
-            isMenuOpen
-            onOpenChange={(open) => onMenuOpenChange(node.id, open)}
-            renderTrigger={(trigger) => (
-              <IconButton
-                {...trigger}
-                size="small"
-                className="file-tree__reveal"
-                xstyle={[filesPanelStyles.fileTreeReveal, localStyles.revealOpen]}
-                onPointerDown={popup ? undefined : trigger.onPointerDown}
-                label={`Actions for ${node.name}`}
-                title="More actions"
-              >
-                <DotsThree size={14} />
-              </IconButton>
-            )}
-            items={menuItems}
-          />
-        ) : (
+      <div {...stylex.props(filesPanelStyles.actions, menuOpen && filesPanelStyles.actionsOpen, reduceMotion && filesPanelStyles.instant)}>
+        {!isDirectory && onOpenInVsCode ? (
           <IconButton
             size="small"
             className="file-tree__reveal"
             xstyle={filesPanelStyles.fileTreeReveal}
-            aria-haspopup="menu"
-            aria-expanded={false}
-            label={`Actions for ${node.name}`}
-            title="More actions"
-            onClick={(event) => {
-              event.stopPropagation()
-              onMenuOpenChange(node.id, true)
-            }}
+            label={`Open ${node.name} in VS Code`}
+            title="Open in VS Code"
+            onClick={() => onOpenInVsCode(node.fullPath)}
           >
-            <DotsThree size={14} />
+            <Code size={13} />
           </IconButton>
-        )
-      ) : null}
+        ) : null}
+        <IconButton
+          size="small"
+          className="file-tree__reveal"
+          xstyle={filesPanelStyles.fileTreeReveal}
+          label={`Reveal ${node.name} in ${managerName}`}
+          title={`Reveal in ${managerName}`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onReveal(node.fullPath)
+          }}
+        >
+          <FolderOpen size={13} />
+        </IconButton>
+        {!readOnly ? (
+          <AnimatePresence key={contextPress} initial={false} mode="wait">
+            {menuOpen ? (
+              <TransientMenu
+                key={popup ? 'detached' : 'docked'}
+                presentation="popover"
+                placement="below"
+                alignment="end"
+                menuWidth={180}
+                onOpenChange={(open) => onMenuOpenChange(node.id, open)}
+                renderTrigger={(trigger) => (
+                  <IconButton
+                    {...trigger}
+                    size="small"
+                    className="file-tree__reveal"
+                    xstyle={filesPanelStyles.fileTreeReveal}
+                    onPointerDown={popup ? undefined : trigger.onPointerDown}
+                    label={`Actions for ${node.name}`}
+                    title="More actions"
+                  >
+                    <DotsThree size={14} />
+                  </IconButton>
+                )}
+                items={menuItems}
+              />
+            ) : (
+              <IconButton
+                key="closed"
+                size="small"
+                className="file-tree__reveal"
+                xstyle={filesPanelStyles.fileTreeReveal}
+                aria-haspopup="menu"
+                aria-expanded={false}
+                label={`Actions for ${node.name}`}
+                title="More actions"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onMenuOpenChange(node.id, true)
+                }}
+              >
+                <DotsThree size={14} />
+              </IconButton>
+            )}
+          </AnimatePresence>
+        ) : null}
+      </div>
     </div>
   )
 })
+
+// Keep paging and keyboard navigation on the flat list, with one disclosure per visible branch.
+export function fileTreeRows(nodes: FileTreeNode[], instant: boolean, row: (node: FileTreeNode) => ReactNode) {
+  let index = 0
+  const branch = (depth: number): ReactNode[] => {
+    const result: ReactNode[] = []
+    while (index < nodes.length && nodes[index].depth >= depth) {
+      const node = nodes[index++]
+      const children = nodes[index]?.depth > node.depth ? branch(node.depth + 1) : null
+      result.push(
+        <Fragment key={node.id}>
+          {row(node)}
+          {node.children.length > 0 && <Reveal instant={instant}>{children}</Reveal>}
+        </Fragment>,
+      )
+    }
+    return result
+  }
+  return branch(0)
+}

@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { AnimatePresence, motion } from 'motion/react'
-import { arrivalMotionProps, collapseMotionProps, MorphInline, prefersInstantMotion, useInstantMotion } from '../ContentMotion'
+import { arrivalMotionProps, collapseMotionProps, MorphInline, useInstantMotion } from '../ContentMotion'
 import { createContext, memo, useContext, useId, useState } from 'react'
 import type { PiSpecialistSummary } from '../inspector/session-summary'
 import { cleanDelegatedRole, normalizeNativeToolName, parseNativeToolResultJson } from '@/lib/specialist-records'
@@ -14,8 +14,6 @@ import type { MessagePart, SpecialistRosterEntry } from '@/types/api'
 import { boundText } from '@/lib/render-bounds'
 import { MarkdownText } from '../MarkdownText'
 
-const DISCLOSURE_SPRING = { type: 'spring', stiffness: 380, damping: 27, mass: 0.8 } as const
-const DISCLOSURE_TRANSITION = { height: DISCLOSURE_SPRING, y: DISCLOSURE_SPRING, opacity: { duration: 0.14 } } as const
 const relayTransition = { duration: 3.6, repeat: Infinity, ease: 'linear' } as const
 const cardArrival = {
   initial: { height: 0, opacity: 0, y: 6, scale: 0.985 },
@@ -51,7 +49,7 @@ const laneStyles = stylex.create({
   relayLead: {
     width: 3.4, height: 3.4, backgroundColor: 'color-mix(in srgb, var(--apex) 35%, var(--text))',
   },
-  body: { animationName: 'none' },
+  disclosure: { display: 'flow-root' },
   instantCaret: { transitionProperty: 'none' },
   summary: { paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, columnGap: 0, alignItems: 'stretch' },
   primary: { flexGrow: 1, minWidth: 0, borderWidth: 0, margin: 0, fontFamily: 'inherit', textAlign: 'left', outlineOffset: -2 },
@@ -412,7 +410,7 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const modelLabel = models.length ? `${models.map((model) => shortModelName(model) ?? model).join(', ')}${thinking ? ` · ${thinking}` : ''}` : undefined
 
   const toggleDisclosure = (keyboard: boolean) => {
-    setInstantDisclosure(keyboard || prefersInstantMotion())
+    setInstantDisclosure(keyboard || instant)
     setOpen((value) => !value)
   }
   const showRelay = state === 'running' && !instant
@@ -458,7 +456,7 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
   const enter = !instant && animateArrival && animateNewCards !== false
   return <AnimatePresence initial={enter}><motion.div
     className={[`subagent-lane is-${state}`, stylex.props(transcriptStyles.subagentLane, state === 'running' && transcriptStyles.subagentLaneIsRunning, state === 'error' && transcriptStyles.subagentLaneIsError, state === 'waiting' && transcriptStyles.subagentLaneIsWaiting).className].filter(Boolean).join(' ')}
-    {...(animateNewCards === undefined ? arrivalMotionProps(instant, animateArrival) : cardArrival)}
+    {...(enter && animateNewCards ? cardArrival : arrivalMotionProps(instant, enter))}
   >
     <div className={`subagent-lane__summary ${stylex.props(transcriptStyles.subagentLaneSummary, laneStyles.summary).className ?? ''}`}>
       {isClickable ? <button
@@ -481,16 +479,14 @@ export const SubagentLane = memo(function SubagentLane({ part, result, followUps
         onClick={(event) => toggleDisclosure(event.detail === 0)}
       ><CaretRight className={`disclosure-caret ${stylex.props(transcriptStyles.subagentLaneCaret, transcriptStyles.disclosureCaret, instantDisclosure && laneStyles.instantCaret).className ?? ''}`} size={11} aria-hidden="true" /></button> : null}
     </div>
-    <AnimatePresence initial={false} custom={instantDisclosure}>
+    <AnimatePresence initial={false} custom={instant || instantDisclosure}>
       {open && hasBody ? <motion.div key="subagent-body"
-        initial={instantDisclosure ? false : { height: 0, opacity: 0, y: -4, overflow: 'hidden' }}
-        animate={{ height: 'auto', opacity: 1, y: 0, transitionEnd: { overflow: 'visible' } }}
-        variants={{ closed: (snap: boolean) => ({ height: 0, opacity: 0, y: snap ? 0 : -4, overflow: 'hidden', transition: snap ? { duration: 0 } : DISCLOSURE_TRANSITION }) }}
+        {...stylex.props(laneStyles.disclosure)}
+        {...collapseMotionProps(instant || instantDisclosure)}
+        variants={{ closed: (snap: boolean) => snap ? { opacity: 0, transition: { duration: 0 } } : collapseMotionProps(false).exit! }}
         exit="closed"
-        transition={instantDisclosure ? { duration: 0 } : DISCLOSURE_TRANSITION}
-        style={{ display: 'flow-root' }}
       >
-        <div className={`subagent-lane__body ${stylex.props(transcriptStyles.subagentLaneBody, laneStyles.body).className ?? ''}`} id={bodyId}>
+        <div className={`subagent-lane__body ${stylex.props(transcriptStyles.subagentLaneBody).className ?? ''}`} id={bodyId}>
           {onOpen && targets.length > 0 ? <div className={`subagent-lane__links ${stylex.props(transcriptStyles.subagentLaneLinks).className ?? ''}`}>{targets.map((target) => <button type="button" key={target.id} onClick={() => onOpen(target.id)}>{part.name === 'task_chain' ? `Open ${target.agent} transcript` : 'Open agent transcript'}</button>)}</div> : null}
           {report ? <MarkdownText variant="muted" text={boundText(report, 40_000, '\n… [Subagent report truncated in the desktop view.]')} /> : null}
         </div>

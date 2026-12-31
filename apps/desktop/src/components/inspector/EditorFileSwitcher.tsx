@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useState } from 'react'
 import { useSelector } from '@xstate/react'
 import { basename } from '@/lib/data'
 import { CaretDown, X } from '../icons'
@@ -22,7 +22,7 @@ export function VsCodeFiles({ live, compact = false }: { live: LiveFiles; compac
           key={target.fullPath}
           compact
           variant="quiet"
-          xstyle={[styles.item, compact && styles.pill]}
+          xstyle={[styles.item, compact ? styles.pill : styles.liveItem]}
           data-live-file=""
           title={target.fullPath}
           label={`Open ${target.path} from VS Code`}
@@ -44,12 +44,13 @@ interface SwitcherProps {
   id: string
   dirty: boolean
   open: boolean
+  fromHud: boolean
   onToggle(): void
   onClose(): void
   onBrowse(): void
 }
 
-export const EditorFileSwitcher = memo(function EditorFileSwitcher({ actor, live, file, id, dirty, open, onToggle, onClose, onBrowse }: SwitcherProps) {
+export const EditorFileSwitcher = memo(function EditorFileSwitcher({ actor, live, file, id, dirty, open, fromHud, onToggle, onClose, onBrowse }: SwitcherProps) {
   const count = useSelector(actor, ({ context }) => context.openFiles.length)
   const name = basename(file.path)
   const dir = file.path.slice(0, -name.length)
@@ -58,10 +59,10 @@ export const EditorFileSwitcher = memo(function EditorFileSwitcher({ actor, live
       <ApexButton
         compact
         variant="quiet"
-        xstyle={[styles.crumb, open && styles.selected]}
+        xstyle={[styles.crumb, open && !fromHud && styles.selected]}
         label={`Switch file: ${file.path}`}
         title={file.fullPath}
-        aria-expanded={open}
+        aria-expanded={open && !fromHud}
         aria-controls={id}
         aria-haspopup="dialog"
         onClick={onToggle}
@@ -74,8 +75,8 @@ export const EditorFileSwitcher = memo(function EditorFileSwitcher({ actor, live
           {count > 1 && <span {...stylex.props(styles.count)}>{count}</span>}
         </span>
       </ApexButton>
-      <EditorPopover id={id} label="File switcher" open={open} onClose={onClose} xstyle={styles.switcher}>
-        <SwitcherBody actor={actor} live={live} onBrowse={onBrowse} onClose={onClose} />
+      <EditorPopover id={id} label="File switcher" open={open} focusLive={fromHud} onClose={onClose} xstyle={[styles.switcher, fromHud && styles.liveSwitcher]}>
+        <SwitcherBody key={fromHud ? 'live' : 'header'} actor={actor} live={live} onBrowse={onBrowse} onClose={onClose} />
       </EditorPopover>
     </>
   )
@@ -86,11 +87,6 @@ function SwitcherBody({ actor, live, onBrowse, onClose }: Pick<SwitcherProps, 'a
   const activeId = useSelector(actor, ({ context }) => context.activeId)
   const openFiles = useSelector(actor, ({ context }) => context.openFiles)
   const [query, setQuery] = useState('')
-  const input = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    const field = input.current
-    queueMicrotask(() => field?.focus({ preventScroll: true }))
-  }, [])
   const needle = query.trim().toLowerCase()
   function matches({ path }: EditorTarget) {
     const haystack = path.toLowerCase()
@@ -104,9 +100,25 @@ function SwitcherBody({ actor, live, onBrowse, onClose }: Pick<SwitcherProps, 'a
   }
   const targets = live.targets.filter(matches)
   const tabs = openFiles.filter(matches)
+  function selectTab(id: string) {
+    onClose()
+    actor.send({ type: 'SELECT_TAB', id })
+  }
+  function openLive(target: EditorTarget) {
+    onClose()
+    live.open(target)
+  }
   return (
     <>
-      <TextInput ref={input} label="Filter files" isLabelHidden size="sm" placeholder="Filter files…" value={query} onChange={setQuery} />
+      <TextInput
+        label="Filter files" isLabelHidden size="sm" placeholder="Filter files…" value={query} onChange={setQuery}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || !needle) return
+          event.preventDefault()
+          if (tabs.length) selectTab(tabs[0].id)
+          else if (targets.length) openLive(targets[0])
+        }}
+      />
       {tabs.length > 0 && <div {...stylex.props(styles.heading)}>Open in Editor</div>}
       {!tabs.length && !targets.length && (
         <div role="status" {...stylex.props(styles.item)}>
@@ -127,10 +139,7 @@ function SwitcherBody({ actor, live, onBrowse, onClose }: Pick<SwitcherProps, 'a
               aria-pressed={activeId === id}
               icon={dirty ? <span {...stylex.props(styles.dot, styles.warning)} /> : undefined}
               endIcon={<span {...stylex.props(styles.meta)}>{dirty ? 'unsaved' : buffer.status === 'ready' ? 'saved' : buffer.status}</span>}
-              onClick={() => {
-                onClose()
-                actor.send({ type: 'SELECT_TAB', id })
-              }}
+              onClick={() => selectTab(id)}
             >
               {basename(path)}
             </ApexButton>
@@ -152,15 +161,7 @@ function SwitcherBody({ actor, live, onBrowse, onClose }: Pick<SwitcherProps, 'a
       {targets.length > 0 && (
         <>
           <div {...stylex.props(styles.heading)}>Live in VS Code</div>
-          <VsCodeFiles
-            live={{
-              targets,
-              open(target) {
-                onClose()
-                live.open(target)
-              },
-            }}
-          />
+          <VsCodeFiles live={{ targets, open: openLive }} />
         </>
       )}
       <ApexButton

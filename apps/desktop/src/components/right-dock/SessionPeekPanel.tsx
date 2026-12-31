@@ -9,6 +9,8 @@ import { formatRelative } from '@/lib/data'
 import type { GitStatus, SessionRecord, SessionStatus, TranscriptMessage } from '@/types/api'
 import { TaskWorkflowContext } from '@/lib/task-context'
 import { ArrowsLeftRight, At, CircleNotch, Eye, MagnifyingGlass, X } from '../icons'
+import { Reveal, useInstantMotion } from '../ContentMotion'
+import { SessionHistoryTransition } from '../SessionHistoryTransition'
 import { Transcript } from '../Transcript'
 import { ApexButton, EmptyState, IconButton } from '../ui'
 
@@ -88,6 +90,7 @@ const EMPTY_GIT_STATUS: GitStatus = {
 const NOOP = () => undefined
 
 export interface SessionPeekPanelProps {
+  instant?: boolean
   session: SessionRecord | null
   messages: TranscriptMessage[]
   loading: boolean
@@ -137,6 +140,7 @@ function formatStatusLabel(status: SessionStatus, liveStatus?: string): string {
 }
 
 export const SessionPeekPanel = memo(function SessionPeekPanel({
+  instant: instantProp = false,
   session,
   messages,
   loading,
@@ -149,6 +153,7 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
   onQuoteToMain,
   onClose,
 }: SessionPeekPanelProps) {
+  const instant = useInstantMotion() || instantProp
   const bodyRef = useRef<HTMLDivElement>(null)
   const [selectedQuote, setSelectedQuote] = useState('')
   const [query, setQuery] = useState('')
@@ -305,23 +310,25 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
         </div>
       </header>
 
-      {onQuoteToMain && selectedQuote ? (
-        <div {...stylex.props(styles.peekQuoteBar)} role="region" aria-label="Quote selection">
-          <span {...stylex.props(styles.peekQuotePreview)}>&ldquo;{selectedQuote}&rdquo;</span>
-          <ApexButton
-            compact
-            variant="primary"
-            label="Quote to main"
-            onClick={() => {
-              onQuoteToMain(selectedQuote, session)
-              setSelectedQuote('')
-              window.getSelection()?.removeAllRanges()
-            }}
-          >
-            Quote to Main
-          </ApexButton>
-        </div>
-      ) : null}
+      <Reveal instant={instant}>
+        {onQuoteToMain && selectedQuote ? (
+          <div {...stylex.props(styles.peekQuoteBar)} role="region" aria-label="Quote selection">
+            <span {...stylex.props(styles.peekQuotePreview)}>&ldquo;{selectedQuote}&rdquo;</span>
+            <ApexButton
+              compact
+              variant="primary"
+              label="Quote to main"
+              onClick={() => {
+                onQuoteToMain(selectedQuote, session)
+                setSelectedQuote('')
+                window.getSelection()?.removeAllRanges()
+              }}
+            >
+              Quote to Main
+            </ApexButton>
+          </div>
+        ) : null}
+      </Reveal>
 
       <div
         ref={bodyRef}
@@ -329,35 +336,37 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
         onMouseUp={captureSelection}
         onKeyUp={captureSelection}
       >
-        {loading && messages.length === 0 ? (
-          <div {...stylex.props(styles.peekPlaceholder)} role="status">
-            <CircleNotch
-              className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ''}`}
-              size={15}
-            />
-            <span>Loading session…</span>
-          </div>
-        ) : messages.length === 0 ? (
-          <div {...stylex.props(styles.peekPlaceholder)}>
-            <span>{session.preview ?? 'No transcript messages recorded yet.'}</span>
-          </div>
-        ) : (
-          <TaskWorkflowContext.Provider value={null}>
-            <Transcript
-              messages={messages}
-              git={EMPTY_GIT_STATUS}
-              cwd={session.projectPath}
-              projectPath={session.projectPath}
-              harness={session.harness}
-              loading={loading}
-              active={session.status === 'running'}
-              showPinnedChanges={false}
-              suggestionsDisabled
-              onOpenChanges={NOOP}
-              onSuggestion={NOOP}
-            />
-          </TaskWorkflowContext.Provider>
-        )}
+        <SessionHistoryTransition instant={instant} sessionKey={`${session.id}:${messages.length ? 'messages' : loading ? 'loading' : 'empty'}`}>
+          {loading && messages.length === 0 ? (
+            <div {...stylex.props(styles.peekPlaceholder)} role="status">
+              <CircleNotch
+                className={`spin ${stylex.props(activityStyles.spin, overlaysStyles.spin).className ?? ''}`}
+                size={15}
+              />
+              <span>Loading session…</span>
+            </div>
+          ) : messages.length === 0 ? (
+            <div {...stylex.props(styles.peekPlaceholder)}>
+              <span>{session.preview ?? 'No transcript messages recorded yet.'}</span>
+            </div>
+          ) : (
+            <TaskWorkflowContext.Provider value={null}>
+              <Transcript
+                messages={messages}
+                git={EMPTY_GIT_STATUS}
+                cwd={session.projectPath}
+                projectPath={session.projectPath}
+                harness={session.harness}
+                loading={loading}
+                active={session.status === 'running'}
+                showPinnedChanges={false}
+                suggestionsDisabled
+                onOpenChanges={NOOP}
+                onSuggestion={NOOP}
+              />
+            </TaskWorkflowContext.Provider>
+          )}
+        </SessionHistoryTransition>
       </div>
     </section>
   )

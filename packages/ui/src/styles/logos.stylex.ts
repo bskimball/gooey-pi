@@ -7,7 +7,7 @@ export const styles = stylex.create({
     color: 'var(--text)',
     pointerEvents: 'none',
   },
-  gooeyImage: {
+  apexImage: {
     width: '100%',
     height: '100%',
     display: 'block',

@@ -48,7 +48,11 @@
 .activity-line--question .activity-line__icon, .activity-line--question .activity-line__kind, .activity-line--question .activity-tool__state { color: var(--warning); }
 .activity-line--tool.is-running .activity-line__kind { color: var(--text); }
 /* Every call stays listed; a settled call's "done" only surfaces on hover so failures and live work stand out. */
-.activity-line--tool.is-done .activity-tool__state { color: var(--text-tertiary); opacity: 0; transition: opacity var(--duration-fast) ease-out; }
+.activity-line--tool.is-done .activity-tool__state { color: var(--text-tertiary); opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.reduce-motion) .activity-line--tool.is-done .activity-tool__state { transition: opacity 105ms cubic-bezier(.2, 0, 0, 1) 140ms; }
+  :root:not(.reduce-motion) .activity-line--tool.is-done:is(:hover,:focus-within) .activity-tool__state { transition-delay: 0ms; }
+}
 .activity-line--tool.is-done:is(:hover,:focus-within) .activity-tool__state { opacity: 1; }
 .activity-line--tool.is-done .activity-line__kind { font-weight: 550; }
 .activity-line.is-error .activity-tool__state { color: var(--danger); }
@@ -123,17 +127,7 @@
 /* Turn header: stands in for the prompt of the turn being read once that prompt scrolls away. */
 @keyframes turn-header-in { from { opacity: 0; transform: translateY(-4px); } }
 
-/* Motion: new prompts and the live placeholder ease in; disclosures unfold under a rotating caret;
-   streaming prose ends in a terminal block cursor. Reduced motion collapses these to one instant frame. */
-article.message--user:last-of-type { animation: row-in 240ms cubic-bezier(.23, 1, .32, 1) both; }
-/* A live reply settles in place; it lifts in once when the turn starts, never on loaded history. */
-.message--assistant.message--streaming { animation: row-in 220ms cubic-bezier(.23, 1, .32, 1) both; }
-[aria-expanded="true"]>.disclosure-caret { transform: rotate(90deg); }
-.work-disclosure:not(.is-running)>.work-timeline { animation: disclosure-in 200ms cubic-bezier(.2, .8, .2, 1) both; }
-/* Only the newest answer chunk carries the cursor: not reasoning rows, not earlier chunks, not text a later tool run follows. */
-@keyframes row-in { from { opacity: 0; transform: translateY(6px); } }
-@keyframes disclosure-in { from { opacity: 0; transform: translateY(-3px); } }
-@keyframes stream-cursor { 50% { opacity: 0; } }
+[aria-expanded="true"]>.disclosure-caret, .activity-tool__summary[aria-expanded="true"] .disclosure-caret { transform: rotate(90deg); }
 /* Back-to-back settled calls of one kind read as one ledger row. */
 .activity-run__summary .disclosure-caret { margin-left: auto; color: var(--text-tertiary); }
 .activity-run__summary[aria-expanded="true"] .disclosure-caret { transform: rotate(90deg); }
@@ -147,7 +141,5 @@ article.message--user:last-of-type { animation: row-in 240ms cubic-bezier(.23, 1
 @media (prefers-reduced-motion: reduce) {
   .work-group__summary .disclosure-caret { transition: none; }
 }
-[data-session-motion='full'] .transcript__inner { transition: opacity 140ms var(--ease-out); }
-[data-session-motion='full'] .transcript[aria-busy='true'] .transcript__inner { opacity: 0.7; }
 [data-session-motion='full'] .transcript-loading { animation: session-loading-appear 100ms ease-out 100ms backwards; }
 @keyframes session-loading-appear { from { opacity: 0; } to { opacity: 1; } }

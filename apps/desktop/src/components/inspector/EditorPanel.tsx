@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { Banner } from '@astryxdesign/core/Banner'
 import { shallowEqual, useMachine, useSelector } from '@xstate/react'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
+import { InlineReveal, Reveal, useContentArrival, useInstantMotion } from '../ContentMotion'
 import { AnimatePresence } from 'motion/react'
 import { lazy, Suspense, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStableCallback } from '@/hooks/useStableCallback'
@@ -24,6 +25,7 @@ const CodeEditor = lazy(() => import('./CodeEditor').then((module) => ({ default
 export type { EditorSelectionContext }
 
 interface EditorProps extends EditorActions {
+  instantTabs?: boolean
   actor: EditorActor
   editorBridge?: EditorBridgeState
   project?: ProjectRecord
@@ -124,6 +126,7 @@ export function EditorPanel(props: EditorProps) {
   const { actor, editorBridge, onOpenInEditor, onBrowse } = props
   const openFiles = useSelector(actor, ({ context }) => context.openFiles)
   const activeId = useSelector(actor, ({ context }) => context.activeId)
+  const instant = useInstantMotion()
   const notice = useSelector(actor, ({ context }) => context.notice)
   const pending = useSelector(actor, ({ context }) => (context.pendingCloseId ? context.buffers[context.pendingCloseId] : null))
   const cancelClose = () => actor.send({ type: 'CANCEL_CLOSE_TAB' })
@@ -180,7 +183,7 @@ export function EditorPanel(props: EditorProps) {
           Choose a project file to edit or attach to chat.
         </EmptyState>
       )}
-      {notice && <Banner status="warning" title={notice} />}
+      <Reveal instant={instant}>{notice && <Banner status="warning" title={notice} />}</Reveal>
       <AnimatePresence initial={false}>
         {pending && <CloseDialog key="unsaved" actor={actor} buffer={pending} readOnly={props.project?.readOnly} formatOnSave={props.editorFormatOnSave} onCancel={cancelClose} />}
       </AnimatePresence>
@@ -189,6 +192,7 @@ export function EditorPanel(props: EditorProps) {
 }
 
 function CloseDialog({ actor, buffer, readOnly, formatOnSave, onCancel }: { actor: EditorActor; buffer: BufferState; readOnly?: boolean; formatOnSave?: boolean; onCancel(): void }) {
+  const instant = useInstantMotion()
   const busy = buffer.status === 'saving' || buffer.status === 'formatting'
   return (
     <Modal
@@ -211,7 +215,7 @@ function CloseDialog({ actor, buffer, readOnly, formatOnSave, onCancel }: { acto
       <p>
         Save changes to <strong>{buffer.file.path}</strong> before closing?
       </p>
-      {(buffer.staleConflict || buffer.error) && <Banner status="error" role="alert" title={buffer.staleConflict ? 'File changed on disk.' : (buffer.error ?? '')} />}
+      <Reveal instant={instant}>{(buffer.staleConflict || buffer.error) && <Banner status="error" role="alert" title={buffer.staleConflict ? 'File changed on disk.' : (buffer.error ?? '')} />}</Reveal>
     </Modal>
   )
 }
@@ -226,6 +230,7 @@ function lineCount(text: string) {
 }
 
 function FileEditor({
+  instantTabs = false,
   live,
   onBrowse,
   actor,
@@ -249,9 +254,10 @@ function FileEditor({
   const gotoLine = useStableCallback(() => editor.current?.openGotoLine())
   const { popup } = useContext(InspectorWindowContext)
   const switcherId = useId()
-  const [switcherOpen, setSwitcherOpen] = useState(false)
-  const closeSwitcher = useStableCallback(() => setSwitcherOpen(false))
-  const toggleFiles = useStableCallback(() => setSwitcherOpen((open) => !open))
+  const [switcher, setSwitcher] = useState<'header' | 'live' | null>(null)
+  const closeSwitcher = useStableCallback(() => setSwitcher(null))
+  const toggleFiles = useStableCallback(() => setSwitcher(current => current === 'header' ? null : 'header'))
+  const toggleLiveFiles = useStableCallback(() => setSwitcher(current => current === 'live' ? null : 'live'))
   const [jump, setJump] = useState<{ file: EditorTarget; line: number; column: number }>()
   const jumpToProblem = useStableCallback(({ line, column }: { line: number; column: number }) => setJump({ file, line, column }))
   const workflow = useTaskWorkflowContext()
@@ -292,6 +298,7 @@ function FileEditor({
     },
     [reportSelectionChange, tabKey],
   )
+  const instant = useInstantMotion()
   const { status, draftText, error, staleConflict, truncated, revision, saveCount } = buffer
   const getDraftText = useStableCallback(() => draftText)
   const dirty = isDirty(buffer)
@@ -302,6 +309,7 @@ function FileEditor({
   const canFormat = !readOnly && !saving && !formatting
   const formatOnSave = editorFormatOnSave ?? true
   const diagnosticsReady = Boolean(revision) && status !== 'loading'
+  const viewport = useContentArrival(diagnosticsReady ? id : null, instant || instantTabs)
   const linkedUpdatedAt = editorBridge?.matchingWindow?.updatedAt
   useEffect(() => {
     sendDiagnostics({ type: 'CLEAR' })
@@ -320,7 +328,9 @@ function FileEditor({
   const autocompleteEnabled = !customAgent && (editorAutocompleteEnabled ?? true)
   const configuredModelKey = autocompleteModels[autocompleteProvider]?.trim() || DEFAULT_EDITOR_AUTOCOMPLETE_MODELS[autocompleteProvider]
   const modelShortName = autocompleteModelShortName(configuredModelKey)
-  const autocompleteTitle = autocompleteEnabled ? `Type-ahead on (${engineLabel} · ${modelShortName}). Click to pause.` : `Enable type-ahead (${engineLabel} · ${modelShortName})`
+  const autocompleteTitle = customAgent ? 'Type-ahead is unavailable for custom agents.'
+    : !onToggleEditorAutocomplete ? `Type-ahead is ${autocompleteEnabled ? 'on' : 'off'}. This view cannot change it.`
+    : autocompleteEnabled ? `Type-ahead on (${engineLabel} · ${modelShortName}). Click to pause.` : `Enable type-ahead (${engineLabel} · ${modelShortName})`
   const autocomplete = useMemo<CodeEditorAutocomplete>(
     () => ({
       enabled: autocompleteEnabled && !readOnly,
@@ -368,11 +378,13 @@ function FileEditor({
   const actions = useMemo(
     () => (
       <div {...stylex.props(styles.actions)}>
-        {dirty && (
-          <ApexButton variant="quiet" compact xstyle={styles.action} disabled={busy} onClick={discard}>
-            Discard
-          </ApexButton>
-        )}
+        <InlineReveal instant={instant}>
+          {dirty && (
+            <ApexButton variant="quiet" compact xstyle={[styles.action, styles.discard]} disabled={busy} onClick={discard}>
+              Discard
+            </ApexButton>
+          )}
+        </InlineReveal>
         <ApexButton compact variant={dirty ? 'primary' : 'quiet'} xstyle={styles.action} disabled={!canSave} title="Save (Ctrl/Cmd+S)" onClick={save}>
           Save
         </ApexButton>
@@ -406,27 +418,29 @@ function FileEditor({
         />
       </div>
     ),
-    [actor, id, popup, dirty, busy, saving, formatting, canSave, canFormat, revision, attachHint, canAttach, save, format, discard, attach, onBrowse, onOpenInVsCode, openInVsCode],
+    [actor, id, popup, instant, dirty, busy, saving, formatting, canSave, canFormat, revision, attachHint, canAttach, save, format, discard, attach, onBrowse, onOpenInVsCode, openInVsCode],
   )
   return (
     <>
       <div {...stylex.props(styles.header)}>
-        <EditorFileSwitcher actor={actor} dirty={dirty} live={live} file={file} id={switcherId} open={switcherOpen} onToggle={toggleFiles} onClose={closeSwitcher} onBrowse={onBrowse} />
+        <EditorFileSwitcher actor={actor} dirty={dirty} live={live} file={file} id={switcherId} open={switcher !== null} fromHud={switcher === 'live'} onToggle={toggleFiles} onClose={closeSwitcher} onBrowse={onBrowse} />
         <span role="status" {...stylex.props(styles.status, (label === 'Saved' || label === 'Unsaved') && styles.hidden)}>
           {label}
         </span>
         {actions}
       </div>
-      {(error || staleConflict) && status !== 'loading' && (
-        <div {...stylex.props(styles.error)}>
-          <Banner status="error" role="alert" title={staleConflict ? 'File changed on disk. Reload replaces your draft with the disk version.' : (error ?? '')} />
-          <ApexButton compact onClick={() => (canSave ? save() : actor.send({ type: 'RELOAD', id }))}>
-            {staleConflict ? 'Reload' : 'Retry'}
-          </ApexButton>
-        </div>
-      )}
-      {status === 'loading' && loading}
-      <div hidden={status === 'loading' || !revision} {...stylex.props(styles.viewport)}>
+      <Reveal instant={instant}>
+        {(error || staleConflict) && status !== 'loading' && (
+          <div {...stylex.props(styles.error)}>
+            <Banner status="error" role="alert" title={staleConflict ? 'File changed on disk. Reload replaces your draft with the disk version.' : (error ?? '')} />
+            <ApexButton compact onClick={() => (canSave ? save() : actor.send({ type: 'RELOAD', id }))}>
+              {staleConflict ? 'Reload' : 'Retry'}
+            </ApexButton>
+          </div>
+        )}
+      </Reveal>
+      <Reveal instant={instant || instantTabs}>{status === 'loading' && loading}</Reveal>
+      <div ref={viewport} hidden={status === 'loading' || !revision} {...stylex.props(styles.viewport)}>
         <Suspense fallback={loading}>
           <CodeEditor
             ref={editor}
@@ -456,8 +470,8 @@ function FileEditor({
           selection={selection}
           linked={Boolean(editorBridge?.matchingWindow)}
           switcherId={switcherId}
-          switcherOpen={switcherOpen}
-          onToggleFiles={toggleFiles}
+          switcherOpen={switcher === 'live'}
+          onToggleFiles={toggleLiveFiles}
           diagnostics={diagnostics}
           source={diagnosticsSource}
           path={path}
@@ -466,7 +480,7 @@ function FileEditor({
           autocompleteEnabled={autocompleteEnabled}
           autocompleteTitle={autocompleteTitle}
           modelShortName={modelShortName}
-          onToggleEditorAutocomplete={onToggleEditorAutocomplete}
+          onToggleEditorAutocomplete={customAgent ? undefined : onToggleEditorAutocomplete}
         />
       </div>
     </>

@@ -1,6 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
 import { styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
+import { AnimatePresence, motion } from 'motion/react'
+import { collapseMotionProps, Reveal, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { Fragment, useMemo, useState } from 'react'
 import { annotateWordDiffs, buildSplitDiffRows, type EnrichedDiffLine } from '@/lib/word-diff'
 import type { MessagePart } from '@/types/api'
@@ -10,6 +12,11 @@ type ToolCall = Extract<MessagePart, { type: 'toolCall' }>
 type ToolResult = Extract<MessagePart, { type: 'toolResult' }>
 
 export type DiffLine = Pick<EnrichedDiffLine, 'kind' | 'text'>
+
+const styles = stylex.create({
+  lines: { display: 'block', width: 'max-content', minWidth: '100%' },
+  extra: { display: 'block' },
+})
 
 const PREVIEW_LINES = 10
 /** Bounds the DOM for very large writes; the line counts still cover the whole change. */
@@ -149,18 +156,32 @@ export function EditDiff({ diff, id }: { diff: DiffLine[]; id?: string }) {
   const annotated = useMemo(() => annotateWordDiffs(diff.slice(0, MAX_RENDERED_LINES)), [diff])
   const canSplit = diff.some((line) => line.kind === 'add') && diff.some((line) => line.kind === 'remove')
   const split = canSplit && mode === 'split'
-  const shown = expanded ? annotated : annotated.slice(0, PREVIEW_LINES)
+  const instant = useInstantMotion()
   const rows = split ? buildSplitDiffRows(annotated) : []
+  // Keep the preview and the extra rows in one intrinsic-width track, including in split mode.
+  const renderLines = (from: number, to?: number) => split
+    ? rows.slice(from, to).map((row, index) => row.gap !== undefined
+      ? <EditLine key={index} line={{ kind: 'gap', text: row.gap }} />
+      : <Fragment key={index}><EditLine line={row.left} /><EditLine line={row.right} right /></Fragment>)
+    : annotated.slice(from, to).map((line, index) => <EditLine key={index} line={line} />)
+  const hasExtra = (split ? rows.length : annotated.length) > PREVIEW_LINES
   return <div className={`activity-edit-diff ${stylex.props(transcriptStyles.activityEditDiff).className ?? ''}`} id={id}>
     {canSplit && <DiffModeToggle mode={mode} onChange={setMode} />}
-    <pre className={`activity-edit-diff__lines ${stylex.props(transcriptStyles.activityEditDiffLines).className ?? ''}`}>
-      {split ? <span {...stylex.props(transcriptStyles.activityEditDiffGrid)}>
-        {(expanded ? rows : rows.slice(0, PREVIEW_LINES)).map((row, index) => row.gap !== undefined
-          ? <EditLine key={index} line={{ kind: 'gap', text: row.gap }} />
-          : <Fragment key={index}><EditLine line={row.left} /><EditLine line={row.right} right /></Fragment>)}
-      </span> : shown.map((line, index) => <EditLine key={index} line={line} />)}
-    </pre>
-    {(split ? rows.length > PREVIEW_LINES || diff.length > MAX_RENDERED_LINES : diff.length > PREVIEW_LINES) && <button type="button" aria-expanded={expanded} className={`activity-edit-diff__more ${stylex.props(transcriptStyles.activityEditDiffMore).className ?? ''}`} onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer lines' : `Show all ${diff.length} diff lines ▸`}</button>}
-    {expanded && diff.length > MAX_RENDERED_LINES ? <p className={`activity-edit-diff__note ${stylex.props(transcriptStyles.activityEditDiffNote).className ?? ""}`}>{diff.length - MAX_RENDERED_LINES} more lines not shown</p> : null}
+    <SurfaceSwap contentKey={mode} instant={instant}>
+      <pre className={`activity-edit-diff__lines ${stylex.props(transcriptStyles.activityEditDiffLines).className ?? ''}`}>
+        <span {...stylex.props(styles.lines)}>
+          <span {...stylex.props(styles.extra, split && transcriptStyles.activityEditDiffGrid)}>{renderLines(0, PREVIEW_LINES)}</span>
+          <AnimatePresence initial={false}>
+            {expanded && hasExtra && (
+              <motion.span {...stylex.props(styles.extra, split && transcriptStyles.activityEditDiffGrid)} {...collapseMotionProps(instant)}>
+                {renderLines(PREVIEW_LINES)}
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </span>
+      </pre>
+    </SurfaceSwap>
+    {(hasExtra || diff.length > MAX_RENDERED_LINES) && <button type="button" aria-expanded={expanded} className={`activity-edit-diff__more ${stylex.props(transcriptStyles.activityEditDiffMore).className ?? ''}`} onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer lines' : `Show all ${diff.length} diff lines ▸`}</button>}
+    <Reveal instant={instant}>{expanded && diff.length > MAX_RENDERED_LINES ? <p className={`activity-edit-diff__note ${stylex.props(transcriptStyles.activityEditDiffNote).className ?? ""}`}>{diff.length - MAX_RENDERED_LINES} more lines not shown</p> : null}</Reveal>
   </div>
 }

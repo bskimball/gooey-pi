@@ -2,6 +2,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import * as stylex from '@stylexjs/stylex'
 import type { useTaskWorkflows } from '@/hooks/useTaskWorkflows'
 import { ArrowUUpLeft, ChatCircleDots, CheckCircle } from './icons'
+import { InlineReveal, Reveal, useInstantMotion } from './ContentMotion'
 import { ApexButton } from './ui'
 
 type Workflow = ReturnType<typeof useTaskWorkflows>
@@ -30,21 +31,28 @@ const styles = stylex.create({
 
 export function TaskWorkflowFinished({ workflow }: { workflow: Workflow }) {
   const sessionFile = workflow.context.sessionFile
-  if (!sessionFile || !workflow.context.finished.has(sessionFile)) return null
-  return <span role="status" title="Task finished" {...stylex.props(styles.finished)}><CheckCircle size={11} /> Finished</span>
+  const instant = useInstantMotion()
+  return <InlineReveal instant={instant}>
+    {sessionFile && workflow.context.finished.has(sessionFile) && <span role="status" title="Task finished" {...stylex.props(styles.finished)}><CheckCircle size={11} /> Finished</span>}
+  </InlineReveal>
 }
 
 /** A slim strip that only exists while a side conversation is open or a task action needs feedback. */
 export function TaskWorkflowNotice({ workflow }: { workflow: Workflow }) {
-  if (!workflow.context.sessionFile || (!workflow.side && !workflow.pending && !workflow.error)) return null
-  return <div {...stylex.props(styles.notice)}>
-    {workflow.side ? <>
-      <span title={SIDE_DISCLAIMER} {...stylex.props(styles.sidePill)}><ChatCircleDots size={12} /> Side conversation · read/search-only tools<span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>. {SIDE_DISCLAIMER}</span></span>
-      <span {...stylex.props(styles.muted)}>Select a reply to bring it back.</span>
-    </> : null}
-    {workflow.pending ? <span role="status">Preparing task action…</span> : null}
-    {workflow.error ? <span role="alert" {...stylex.props(styles.error)}>{workflow.error}</span> : null}
-    <span {...stylex.props(styles.spacer)} />
-    {workflow.side ? <ApexButton compact variant="quiet" icon={<ArrowUUpLeft size={12} />} disabled={workflow.pending} onClick={() => workflow.navigate(workflow.side!.parentSession)}>Open parent</ApexButton> : null}
-  </div>
+  const instant = useInstantMotion()
+  const visible = workflow.context.sessionFile && (workflow.side || workflow.pending || workflow.error)
+  return <Reveal instant={instant}>
+    {visible && (
+      <div {...stylex.props(styles.notice)}>
+        {workflow.side ? <>
+          <span title={SIDE_DISCLAIMER} {...stylex.props(styles.sidePill)}><ChatCircleDots size={12} /> Side conversation · read/search-only tools<span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>. {SIDE_DISCLAIMER}</span></span>
+          <span {...stylex.props(styles.muted)}>Select a reply to bring it back.</span>
+        </> : null}
+        {workflow.pending ? <span role="status">Preparing task action…</span> : null}
+        {workflow.error ? <span role="alert" {...stylex.props(styles.error)}>{workflow.error}</span> : null}
+        <span {...stylex.props(styles.spacer)} />
+        {workflow.side ? <ApexButton compact variant="quiet" icon={<ArrowUUpLeft size={12} />} disabled={workflow.pending} onClick={() => workflow.navigate(workflow.side!.parentSession)}>Open parent</ApexButton> : null}
+      </div>
+    )}
+  </Reveal>
 }

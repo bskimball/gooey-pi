@@ -3,13 +3,15 @@ import * as stylex from '@stylexjs/stylex'
 import { latestOutputMarker, styles as transcriptStyles } from 'apex-ui/styles/transcript.stylex'
 import { useActorRef, useSelector } from '@xstate/react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useEffect } from 'react'
+import { useEffect, type Ref } from 'react'
 import { assign, setup } from 'xstate'
 import type { TranscriptMessage } from '@/types/api'
 import { ArrowDown } from '../icons'
 import { StatusMark } from '../activity/StatusMark'
-import { useInstantMotion } from '../ContentMotion'
+import { fadeMotionProps, popMotionProps, useInstantMotion } from '../ContentMotion'
 import { LiveActivityText, type LiveActivity, toolIcon, useLiveActivity } from './timeline'
+
+const JumpButton = motion.create(Button)
 
 const styles = stylex.create({
   row: {
@@ -20,12 +22,13 @@ const styles = stylex.create({
     paddingInline: { default: 28, '@media (max-width: 720px)': 15, '@container (max-width: 500px)': 15 },
     color: 'var(--text-secondary)', fontSize: 'var(--fs-meta)',
   },
-  status: { gridColumn: '1', display: 'flex', alignItems: 'center', minWidth: 0, gap: 6, overflow: 'hidden' },
+  activity: { display: 'flex', alignItems: 'center', gap: 'inherit', minWidth: 0 },
+  status: { position: 'relative', gridRow: '1', gridColumn: '1', display: 'flex', alignItems: 'center', minWidth: 0, gap: 6, overflow: 'hidden' },
   fullWidth: { gridColumn: '1 / -1' },
   label: { minWidth: 0, position: 'relative', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   liveLabel: { fontSize: 'var(--fs-ui)', fontWeight: 550, lineHeight: '20px' },
   jump: {
-    gridColumn: '2', height: 30, paddingInline: 10, borderRadius: 'var(--radius-md)',
+    gridRow: '1', gridColumn: '2', height: 30, paddingInline: 10, borderRadius: 'var(--radius-md)',
     fontWeight: 550, fontSize: 'var(--fs-meta)', color: 'var(--text)',
     backgroundColor: { default: 'var(--surface-selected)', ':hover': 'var(--surface-hover)' },
     backgroundImage: 'none', boxShadow: 'none',
@@ -70,12 +73,34 @@ function LiveStatus({ latest, showTools, instant }: Pick<LatestOutputProps, 'lat
   }, [actor, current])
 
   const activity: LiveActivity = current ?? held ?? { label: 'Thinking' }
-  return <>
+  // Keep the verb in place while arguments stream. Swap the icon and label
+  // together only when the activity itself changes.
+  const key = activity.step ? activity.step.tool ?? activity.step.key : activity.label
+  const label = <ActivityLabel key={instant ? undefined : key} activity={activity} instant={instant} />
+  return instant ? label : <AnimatePresence initial={false} mode="popLayout">{label}</AnimatePresence>
+}
+
+function ActivityLabel({ activity, instant, ref }: { activity: LiveActivity; instant: boolean; ref?: Ref<HTMLSpanElement> }) {
+  const present = useIsPresent()
+  return <motion.span ref={ref} {...stylex.props(styles.activity)} {...fadeMotionProps(instant)} aria-hidden={!present || undefined}>
     {activity.step && <span aria-hidden="true" {...stylex.props(transcriptStyles.activityLineIcon, transcriptStyles.activeTool)}>{toolIcon(activity.step.kind, true)}</span>}
     <span {...stylex.props(styles.label, styles.liveLabel)} title={activity.label}>
       <LiveActivityText activity={activity} instant={instant} />
     </span>
-  </>
+  </motion.span>
+}
+
+function Jump({ instant, active, onJump }: Pick<LatestOutputProps, 'active' | 'onJump'> & { instant: boolean }) {
+  const present = useIsPresent()
+  return (
+    <JumpButton
+      {...popMotionProps(instant)}
+      variant="ghost" size="sm" label="Jump to latest" icon={<ArrowDown size={14} />} xstyle={styles.jump}
+      isDisabled={!present}
+      aria-hidden={!present || undefined}
+      onClick={(event) => onJump(instant || active || event.detail === 0 ? 'instant' : 'smooth')}
+    />
+  )
 }
 
 function OutputRow({ active, showJump, turnId, latest, showTools, newOutput, onJump, instant }: LatestOutputProps & { instant: boolean }) {
@@ -90,19 +115,25 @@ function OutputRow({ active, showJump, turnId, latest, showTools, newOutput, onJ
       exit={instant ? undefined : { opacity: 0, y: 2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
       transition={{ duration: instant ? 0 : 0.16, ease: [0.23, 1, 0.32, 1] }}
     >
-      {active || newOutput ? (
-        <span role="status" className={`work-disclosure__status ${stylex.props(styles.status, !showJump && styles.fullWidth).className ?? ''}`}>
-          {active
-            ? <LiveStatus key={`${turnId}:${showTools}`} latest={latest} showTools={showTools} instant={instant} />
-            : <><StatusMark state="pending" size={13} /><span {...stylex.props(styles.label)}>New output</span></>}
-        </span>
-      ) : null}
-      {showJump ? (
-        <Button
-          variant="ghost" size="sm" label="Jump to latest" icon={<ArrowDown size={14} />} xstyle={styles.jump}
-          onClick={(event) => onJump(instant || active || event.detail === 0 ? 'instant' : 'smooth')}
-        />
-      ) : null}
+      <AnimatePresence initial={false}>
+        {active || newOutput ? (
+          <motion.span
+            role="status"
+            className={`work-disclosure__status ${stylex.props(styles.status, !showJump && styles.fullWidth).className ?? ''}`}
+            initial={instant ? false : { opacity: 0, y: 3 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={instant ? undefined : { opacity: 0, y: -2, transition: { duration: 0.1, ease: [0.2, 0, 0, 1] } }}
+            transition={{ duration: instant ? 0 : 0.16, ease: [0.23, 1, 0.32, 1] }}
+          >
+            {active
+              ? <LiveStatus key={`${turnId}:${showTools}`} latest={latest} showTools={showTools} instant={instant} />
+              : <><StatusMark state="pending" size={13} /><span {...stylex.props(styles.label)}>New output</span></>}
+          </motion.span>
+        ) : null}
+      </AnimatePresence>
+      {instant
+        ? showJump && <Jump instant active={active} onJump={onJump} />
+        : <AnimatePresence initial={false}>{showJump && <Jump instant={false} active={active} onJump={onJump} />}</AnimatePresence>}
     </motion.div>
   )
 }

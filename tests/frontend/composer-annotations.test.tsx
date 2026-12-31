@@ -327,6 +327,10 @@ describe('Composer task context', () => {
 		const onRemoveTaskExcerpts = vi.fn();
 		const taskExcerpts = [{ id: 'file', source: 'Run saved · After run', path: 'src/file.ts', range: 'lines 2–3', text: 'exact selected span' }];
 		renderComposer({ onSend, composerProps: { taskExcerpts, onRemoveTaskExcerpts } });
+		const preview = container.querySelector<HTMLButtonElement>('.task-context-tray [aria-expanded]')!;
+		expect(preview.getAttribute('aria-expanded')).toBe('false');
+		act(() => preview.click());
+		expect(preview.getAttribute('aria-expanded')).toBe('true');
 		await setDraft('Change this');
 		await clickSend();
 		expect(composerTextarea().value).toBe('Change this');
@@ -1534,7 +1538,7 @@ describe("Composer session mentions", () => {
 			"pi session UUID 019f0000-0000-7000-8000-000000000002",
 		);
 		expect(prompt).toContain(
-			"Use gooeypi_session_read to inspect a session.",
+			"Use apex_session_read to inspect a session.",
 		);
 	});
 });
@@ -1690,6 +1694,25 @@ describe("Composer terminal context attachment", () => {
 				'button[aria-label="Send message"]',
 			)?.disabled,
 		).toBe(true);
+	});
+
+	it("lets Escape close the scrollable preview without clearing the terminal attachment", () => {
+		const { onClearTerminalSelection } = renderComposer({ terminalSelection: selection });
+		const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Inspect selected text from zsh 2"]')!;
+		act(() => trigger.click());
+		const panel = container.querySelector<HTMLElement>('.composer-terminal-selection')!;
+		expect(trigger.getAttribute('aria-controls')).toBe(panel.id);
+		expect(panel.tabIndex).toBe(0);
+		act(() => {
+			panel.focus();
+			panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+		});
+		expect(trigger.getAttribute('aria-expanded')).toBe('false');
+		expect(document.activeElement).toBe(trigger);
+		expect(onClearTerminalSelection).not.toHaveBeenCalled();
+		act(() => trigger.click());
+		act(() => composerTextarea().focus());
+		expect(container.querySelector('.composer-terminal-selection')).toBeNull();
 	});
 
 	it("expands and clears highlighted terminal text through its live attachment", async () => {

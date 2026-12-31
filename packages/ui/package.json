@@ -9,6 +9,7 @@
     "./tokens": "./src/tokens.mjs",
     "./icons": "./src/icons.tsx",
     "./ui": "./src/ui.tsx",
+    "./ContentMotion": "./src/ContentMotion.tsx",
     "./ErrorBoundary": "./src/ErrorBoundary.tsx",
     "./ExtensionUiModal": "./src/ExtensionUiModal.tsx",
     "./RichWidgets": "./src/RichWidgets.tsx",

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from 'react'
+import * as contentMotion from 'apex-ui/ContentMotion'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserPanel } from '../../apps/desktop/src/components/inspector/BrowserPanel'
@@ -53,9 +54,9 @@ const webviewMethods = {
 }
 
 let latestApi: BrowserAnnotationsApi
-function Harness({ pollIntervalMs = 50, scope = 'first' }: { pollIntervalMs?: number; scope?: string }) {
+function Harness({ pollIntervalMs = 50, scope = 'first', visible = true }: { pollIntervalMs?: number; scope?: string; visible?: boolean }) {
   latestApi = useBrowserAnnotations(scope)
-  return <BrowserPanel key={scope} cwd="/repo" platform="linux" home="https://example.com/" onOpenExternal={() => undefined} annotations={latestApi} pollIntervalMs={pollIntervalMs} />
+  return <BrowserPanel visible={visible} key={scope} cwd="/repo" platform="linux" home="https://example.com/" onOpenExternal={() => undefined} annotations={latestApi} pollIntervalMs={pollIntervalMs} />
 }
 
 beforeEach(() => {
@@ -106,6 +107,43 @@ const setComment = async (value: string) => {
 }
 
 describe('BrowserPanel annotation mode', () => {
+  it('dismisses History on Escape, outside interaction, and hiding Preview', async () => {
+    await act(async () => root.render(<Harness />))
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Browser history"]')!
+    const open = async () => {
+      await act(async () => trigger.click())
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    }
+    await open()
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+    await open()
+    await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    await open()
+    await act(async () => root.render(<Harness visible={false} />))
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('switches picker tools in one click and stops polling when Preview is hidden', async () => {
+    await act(async () => root.render(<Harness />))
+    await makeDomReady()
+    await toggleAnnotate()
+    const select = container.querySelector<HTMLButtonElement>('[aria-label="Select element"]')!
+    await act(async () => select.click())
+    expect(select.getAttribute('aria-pressed')).toBe('true')
+    expect(container.querySelector('[aria-label="Annotate page"]')?.getAttribute('aria-pressed')).toBe('false')
+    await toggleAnnotate()
+    expect(select.getAttribute('aria-pressed')).toBe('false')
+    expect(container.querySelector('[aria-label="Stop annotating"]')).toBeTruthy()
+    await act(async () => root.render(<Harness visible={false} />))
+    const calls = executed.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    expect(executed).toHaveLength(calls)
+    expect(container.querySelector('[aria-label="Stop annotating"]')).toBeNull()
+  })
+
   it('mounts safely before dom-ready and defers page scripts until it fires', async () => {
     // Regression: executeJavaScript throws synchronously pre-dom-ready; a
     // mount-time call escaped the effect and blanked the app behind the
@@ -159,6 +197,29 @@ describe('BrowserPanel annotation mode', () => {
     const markerCall = [...executed].reverse().find((code) => code.includes('setMarkers'))
     expect(markerCall).toContain('"selector":"#cta"')
     expect(markerCall).toContain('"index":1')
+  })
+
+  it('reclaims comment focus when a new selection interrupts the previous exit', async () => {
+    vi.spyOn(contentMotion, 'useInstantMotion').mockReturnValue(false)
+    await act(async () => root.render(<Harness pollIntervalMs={20} />))
+    await makeDomReady()
+    const pick = async () => {
+      await toggleAnnotate()
+      const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Stop annotating"]')!
+      trigger.focus()
+      takeResult = capturedPayload
+      await act(async () => { await vi.advanceTimersByTimeAsync(40) })
+      takeResult = null
+    }
+    await pick()
+    const comment = container.querySelector<HTMLTextAreaElement>('.annotation-popover textarea')!
+    expect(document.activeElement).toBe(comment)
+    act(() => { comment.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(comment.closest('[inert]')).not.toBeNull()
+    await pick()
+    expect(container.querySelector('.annotation-popover textarea')).toBe(comment)
+    expect(comment.closest('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(comment)
   })
 
   it('restores the previously focused control on Escape from the comment dialog', async () => {

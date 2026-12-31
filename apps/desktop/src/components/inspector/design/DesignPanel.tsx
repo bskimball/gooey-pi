@@ -4,7 +4,7 @@ import { assign, setup } from 'xstate'
 import type { DesignInspectorSidebarProps } from './DesignInspectorSidebar'
 import * as stylex from '@stylexjs/stylex'
 import { useMachine } from '@xstate/react'
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { deleteNode, duplicateNode, patchNodeAttrs, patchNodeStyles, patchNodeText, patchToken, reorderNode, type DesignPin, type DesignSelection } from 'apex-core/design'
 import { ApexButton, EmptyState, Modal } from '@/components/ui'
 import type { DesignWorkspaceApi } from '@/hooks/useDesignWorkspace'
@@ -95,7 +95,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable)
 }
 
-export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
+export function DesignPanel({ design, onRevealPath, visible = true }: DesignPanelProps & { visible?: boolean }) {
   const { popup } = useContext(InspectorWindowContext)
   const ownerWindow = popup && !popup.closed ? popup : window
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -110,6 +110,28 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
   const closeModal = () => dispatch({ type: 'CLOSE' })
   const { activeFile, bundles, applyHtmlEdit, setActiveFile, setSelection } = design
   const activeFrame = design.activeWorkspace?.frames.find((frame) => frame.file === activeFile)
+  const whiteboard = activeFrame?.kind === 'whiteboard'
+  const compactPane = useRef(false)
+  // Give the canvas the first view in compact panes. The inspector can always be reopened.
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!visible || !root || !design.activeWorkspace) return
+    if (whiteboard) {
+      send({ type: 'CLOSE' })
+      return
+    }
+    const measure = () => {
+      if (!root.clientWidth) return
+      const narrow = root.clientWidth < 480
+      if (narrow && !compactPane.current) send({ type: 'CLOSE' })
+      compactPane.current = narrow
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [visible, design.activeWorkspace?.path, whiteboard, send])
   const selection = design.selection?.file === activeFile ? design.selection : null
   const activeBundle = design.activeFile ? design.bundles[design.activeFile] : undefined
   const activeDiagnostics = design.activeFile ? design.frameDiagnostics?.[design.activeFile] : undefined
@@ -241,17 +263,19 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
     [selectFrame, send],
   )
 
-  // Keyboard shortcuts scoped while Design panel is mounted
   useEffect(() => {
+    if (!visible) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || isEditableTarget(e.target) || !modal.matches('closed')) return
       const target = e.target as Element | null
       if (target?.closest?.('[role="menu"], [role="separator"], [role="radiogroup"], dialog')) return
-      const inDesign = !target?.nodeType || target === ownerWindow.document.body || rootRef.current?.contains(target)
+      const root = rootRef.current
+      if (!root || root.closest('[inert]')) return
+      if (target?.nodeType && target !== ownerWindow.document.body && !root.contains(target)) return
       const mod = e.metaKey || e.ctrlKey
       const key = e.key
       const lower = key.toLowerCase()
-      if (activeFrame && inDesign && !e.altKey && !e.shiftKey && ((mod && lower === 'd') || (!mod && (key === 'Delete' || key === 'Backspace')))) {
+      if (activeFrame && !e.altKey && !e.shiftKey && ((mod && lower === 'd') || (!mod && (key === 'Delete' || key === 'Backspace')))) {
         e.preventDefault()
         if (e.repeat) return
         if (selection) {
@@ -281,10 +305,10 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
         canvasRef.current?.resetZoom()
       } else if (!mod && !e.altKey) {
         const focusedInside = Boolean(rootRef.current && ownerWindow.document.activeElement && rootRef.current.contains(ownerWindow.document.activeElement))
-        if (inDesign && design.activeWorkspace && !e.shiftKey && (lower === 'v' || lower === 'c' || lower === 'r')) {
+        if (design.activeWorkspace && !e.shiftKey && (lower === 'v' || lower === 'c' || lower === 'r')) {
           e.preventDefault()
           setMode(lower === 'v' ? 'select' : lower === 'c' ? 'annotate' : 'preview')
-        } else if (inDesign && activeFrame && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) {
+        } else if (activeFrame && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) {
           e.preventDefault()
           const step = e.shiftKey ? 10 : 1
           const delta = key === 'ArrowLeft' || key === 'ArrowUp' ? -step : step
@@ -305,7 +329,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
     }
     ownerWindow.addEventListener('keydown', onKeyDown)
     return () => ownerWindow.removeEventListener('keydown', onKeyDown)
-  }, [design, ownerWindow, activeFrame, selection, onDuplicateNode, onDeleteNode, modal])
+  }, [visible, design, ownerWindow, activeFrame, selection, onDuplicateNode, onDeleteNode, modal])
 
   return (
     <div ref={rootRef} {...stylex.props(focus.panel, designStyles.root)} data-testid="design-panel">
@@ -391,7 +415,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
           />
           <div {...stylex.props(designStyles.overlays)}>
             <DesignFloatingHud
-              whiteboard={activeFrame?.kind === 'whiteboard'}
+              whiteboard={whiteboard}
               hasActiveFrame={Boolean(activeFrame)}
               mode={mode}
               onMode={setMode}
@@ -400,6 +424,7 @@ export function DesignPanel({ design, onRevealPath }: DesignPanelProps) {
               pinCount={design.pins.length}
             />
             <DesignFloatingPalette
+              hideRail={whiteboard}
               state={palette}
               send={send}
               activeFile={design.activeFile}

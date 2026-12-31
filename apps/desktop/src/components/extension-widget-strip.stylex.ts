@@ -22,7 +22,9 @@ export const styles = stylex.create({
     gap: 8,
     minWidth: 0,
   },
+  badgeSlot: { display: 'flex', minWidth: 0, maxWidth: '100%' },
   statusRow: {
+    position: 'relative',
     display: 'flex',
     alignItems: 'center',
     flexWrap: 'wrap',
