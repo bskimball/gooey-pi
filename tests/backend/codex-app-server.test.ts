@@ -426,7 +426,42 @@ describe('Codex app-server', () => {
     expect(client.respondToDialog(String(events.at(-1)?.event.id), true)).toBe(false)
   })
 
-  it('passes never to Codex and fails closed for unexpected approvals', async () => {
+  it('auto-approves commands only for the active Full access turn with Apex MCP enabled', async () => {
+    const { client, events, servers } = fixture()
+    const mcpServers = { apex: { url: 'http://127.0.0.1:4321/mcp' } }
+    const { runtimeId } = await client.startThread({ cwd, permissionMode: 'full', mcpServers })
+    await client.sendCommand(runtimeId, prompt)
+    const server = servers[0]
+    const method = 'item/commandExecution/requestApproval'
+    const params = { ...ref, cwd, command: 'Remove-Item -LiteralPath $target -Recurse -Force' }
+    server.send({ id: 'cleanup', method, params })
+    expect(server.last()).toEqual({ id: 'cleanup', result: { decision: 'accept' } })
+    for (const [id, overrides] of Object.entries({
+      stale: { turnId: 'previous' },
+      unknown: { threadId: 'unknown' },
+      empty: { command: null },
+      network: { networkApprovalContext: { host: 'example.org', protocol: 'https' } },
+    })) {
+      server.send({ id, method, params: { ...params, ...overrides } })
+      expect(server.last()).toEqual({ id, result: { decision: 'decline' } })
+    }
+    server.notify('turn/completed', { threadId: ref.threadId, turn: { ...turn, status: 'completed' } })
+    server.send({ id: 'late', method, params })
+    expect(server.last()).toEqual({ id: 'late', result: { decision: 'decline' } })
+    expect(events.some(({ event }) => event.type === 'extension_ui_request')).toBe(false)
+  })
+
+  it.each(['read-only', 'workspace-write'] as const)('does not grant command approval under never with a %s sandbox', async (sandbox) => {
+    const server = new Server()
+    const client = new CodexAppServerClient({ spawn: () => server, onEvent: vi.fn(), approvalPolicy: 'never', sandbox })
+    clients.push(client)
+    const { runtimeId } = await client.startThread({ cwd })
+    await client.sendCommand(runtimeId, prompt)
+    server.send({ id: 1, method: 'item/commandExecution/requestApproval', params: { ...ref, command: 'npm test' } })
+    expect(server.last()).toEqual({ id: 1, result: { decision: 'decline' } })
+  })
+
+  it('passes never to Codex and declines unexpected file change approvals', async () => {
     const { client, servers } = fixture('never')
     const { runtimeId } = await client.startThread({ cwd })
     expect(servers[0].last()?.params?.approvalPolicy).toBe('never')

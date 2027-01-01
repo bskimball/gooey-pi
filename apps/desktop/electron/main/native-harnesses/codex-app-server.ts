@@ -540,8 +540,17 @@ export class CodexAppServerClient {
       detail = JSON.stringify(grant, null, 2)
       reply = (approved) => this.write({ id, result: { permissions: approved ? grant : {}, scope: 'turn' } })
     }
-    const message = [detail, params.cwd ?? thread?.runtime.cwd, params.reason].filter(Boolean).join('\n')
-    if (!thread || thread.turnId !== params.turnId || !supervised || !message || message.length > 4000) {
+    if (!thread || thread.turnId !== params.turnId) {
+      reply(false)
+      return
+    }
+    if (!supervised) {
+      // Codex can still request command approval in granular mode. Autocomplete also uses 'never' but is read-only.
+      reply(command && !network && !!params.command?.trim() && this.sandbox(thread.approvalPolicyOverride) === 'danger-full-access')
+      return
+    }
+    const message = [detail, params.cwd ?? thread.runtime.cwd, params.reason].filter(Boolean).join('\n')
+    if (!message || message.length > 4000) {
       reply(false)
       return
     }

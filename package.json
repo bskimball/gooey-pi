@@ -1,6 +1,6 @@
 {
 	"name": "apex",
-	"version": "1.2.70",
+	"version": "1.2.71",
 	"private": true,
 	"workspaces": [
 		"apps/*",
