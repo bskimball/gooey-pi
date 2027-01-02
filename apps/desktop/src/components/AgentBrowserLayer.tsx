@@ -106,12 +106,11 @@ function GuestLayer({
 	onAttach,
 }: AgentBrowserLayerProps) {
 	const instant = useInstantMotion() || Boolean(instantProp);
-	// Hold the last slot through the guest fade without reparenting its webview.
-	const previous = useRef(rect);
-	useLayoutEffect(() => { if (rect) previous.current = rect }, [rect]);
-	const bounds = rect ?? previous.current;
-	const style = bounds
-		? { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height, clipPath: agentSlotClipPath(bounds), pointerEvents: rect && interactive ? undefined : 'none' as const }
+	// When hidden (rect === null), leave style undefined so CSS parks the layer
+	// off-screen at 1024x700 with visibility:visible — Chromium still paints the
+	// webview in the background so hidden screenshots and DOM reads succeed.
+	const style = rect
+		? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, clipPath: agentSlotClipPath(rect), pointerEvents: interactive ? undefined : 'none' as const }
 		: undefined;
 	return (
 		<div
@@ -278,8 +277,14 @@ const AgentTabView = memo(function AgentTabView({
 
 	// src stays about:blank permanently: the main process drives all navigation,
 	// and rewriting src on re-render would reload the guest.
+	// Keep opacity at 1 when off-screen so Chromium continues painting hidden tabs.
 	return (
-		<motion.div inert={!visible} aria-hidden={!visible || undefined} {...paneMotionProps(visible, instant)} className={[`agent-browser-tab ${visible ? "is-visible" : ""}`, stylex.props(inspectorStyles.agentBrowserTab, visible && inspectorStyles.agentBrowserTabIsVisible).className].filter(Boolean).join(' ')}>
+		<motion.div
+			inert={!visible}
+			aria-hidden={!visible || undefined}
+			{...(visible ? paneMotionProps(true, instant) : { initial: false, animate: { opacity: 1 } })}
+			className={[`agent-browser-tab ${visible ? "is-visible" : ""}`, stylex.props(inspectorStyles.agentBrowserTab, visible && inspectorStyles.agentBrowserTabIsVisible).className].filter(Boolean).join(' ')}
+		>
 			{createElement("webview" as never, {
 				ref: (node: AgentWebviewElement | null) => {
 					viewRef.current = node;

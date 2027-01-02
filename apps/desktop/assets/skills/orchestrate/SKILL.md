@@ -51,7 +51,7 @@ Delegated sub-agents start cold without the parent conversation history. Every d
 2. **Concrete starting points:** Exact file paths, symbols, diffs, or reproduction commands already known.
 3. **Edit permissions:** Explicitly state whether the sub-agent is read-only or owns edits to a bounded set of files.
 4. **Verification and output:** What evidence to return and any required output format.
-5. **Tool boundaries:** Delegated sub-agents can use `apex_git_*`, `apex_editor_*`, read-only MCP Hub tools, and write HTML artboards into `.apex/designs/<slug>/`, but they do **not** have `apex_browser_*`, `apex_design_open`, or nested `apex_delegate_task`. Keep browser verification, opening Design tabs, and further fan-out in the parent session.
+5. **Tool boundaries:** Delegated sub-agents can use `apex_browser_*` (including while the Browser pane is hidden; opening a tab also reveals the Browser pane automatically), `apex_git_*`, `apex_editor_*`, read-only MCP Hub tools, and write HTML artboards into `.apex/designs/<slug>/`, but they do **not** have `apex_design_open` or nested `apex_delegate_task`. Keep opening Design tabs and further fan-out in the parent session.
 
 ## Independent adversarial review wave (Oracle)
 

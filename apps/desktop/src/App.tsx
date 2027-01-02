@@ -661,31 +661,6 @@ export default function App() {
   }, [bridge, activeSessionFilePath])
   const transcriptScrollRef = useMemo(() => createRef<HTMLDivElement>(), [historyKey])
   const agentBrowser = useAgentBrowserTabs({ bridge: startupReady ? bridge : null, sessionKey: activeRuntimeSessionFile ?? activeSessionFilePath ?? null, reportError })
-  const activeAgentTabs = useMemo(() => {
-    const keys = new Set<string>()
-    if (activeRuntimeSessionFile) keys.add(activeRuntimeSessionFile)
-    if (activeSessionFilePath) keys.add(activeSessionFilePath)
-    return agentBrowser.tabs.filter((tab) => keys.has(tab.sessionFile))
-  }, [agentBrowser.tabs, activeRuntimeSessionFile, activeSessionFilePath])
-  const extensionTabs = useMemo(() => activeAgentTabs.filter((tab) => tab.backend === 'extension'), [activeAgentTabs])
-  const activeAgentTabId = activeAgentTabs.find((tab) => tab.active)?.tabId ?? activeAgentTabs[0]?.tabId ?? null
-  const browserSession = activeRuntimeSessionFile ?? activeSessionFilePath
-  const [agentViews, setAgentViews] = useState<ReadonlySet<string>>(() => new Set())
-  const agentPreviewSelected = !browserSession || !agentViews.has(browserSession)
-  const setAgentPreviewSelected = useStableCallback((preview: boolean) => {
-    if (!browserSession) return
-    setAgentViews(current => {
-      if (current.has(browserSession) === !preview) return current
-      const next = new Set(current)
-      if (preview) next.delete(browserSession)
-      else next.add(browserSession)
-      return next
-    })
-  })
-  useEffect(() => {
-    if (!activeAgentTabs.length) setAgentPreviewSelected(true)
-  }, [browserSession, activeAgentTabs.length, setAgentPreviewSelected])
-  const agentTabVisible = view === 'session' && (browserDetached || (visibleTabs.includes('browser') && (inspectorVisible || inspectorPresent))) && agentSlotRect !== null && !agentPreviewSelected && activeAgentTabId !== null
   const pluginScope = activeProject?.primaryFolder && !activeProject.inferred ? activeProject.primaryFolder : undefined
   const pluginSkills = usePluginSkills({ bridge, ready: catalogReady, harness: activeHarness, scope: pluginScope, generation: workspace.workspaceGeneration, initialSkills: bridge ? [] : SAMPLE_SKILLS, reportError })
   const liveHarness = useLiveHarness({
@@ -847,6 +822,47 @@ export default function App() {
     () => reconcileSpecialists(specialists, activeTrackedSpecialists),
     [specialists, activeTrackedSpecialists],
   )
+  const activeAgentTabs = useMemo(() => {
+    const keys = new Set<string>()
+    if (activeRuntimeSessionFile) keys.add(activeRuntimeSessionFile)
+    if (activeSessionFilePath) keys.add(activeSessionFilePath)
+    for (const spec of activeSpecialists) {
+      if (spec.sessionFile) keys.add(spec.sessionFile)
+    }
+    return agentBrowser.tabs.filter((tab) => keys.has(tab.sessionFile))
+  }, [agentBrowser.tabs, activeRuntimeSessionFile, activeSessionFilePath, activeSpecialists])
+  const extensionTabs = useMemo(() => activeAgentTabs.filter((tab) => tab.backend === 'extension'), [activeAgentTabs])
+  const activeAgentTabId = activeAgentTabs.find((tab) => tab.active)?.tabId ?? activeAgentTabs[0]?.tabId ?? null
+  const browserSession = activeRuntimeSessionFile ?? activeSessionFilePath
+  const [agentViews, setAgentViews] = useState<ReadonlySet<string>>(() => new Set())
+  const agentPreviewSelected = !browserSession || !agentViews.has(browserSession)
+  const setAgentPreviewSelected = useStableCallback((preview: boolean) => {
+    if (!browserSession) return
+    setAgentViews(current => {
+      if (current.has(browserSession) === !preview) return current
+      const next = new Set(current)
+      if (preview) next.delete(browserSession)
+      else next.add(browserSession)
+      return next
+    })
+  })
+  useEffect(() => {
+    if (!activeAgentTabs.length) setAgentPreviewSelected(true)
+  }, [browserSession, activeAgentTabs.length, setAgentPreviewSelected])
+  const seenAgentTabsRef = useRef<{ session: string | undefined; ids: Set<string> }>({ session: browserSession, ids: new Set() })
+  useEffect(() => {
+    const inAppIds = activeAgentTabs.filter((tab) => tab.backend !== 'extension').map((tab) => tab.tabId)
+    if (seenAgentTabsRef.current.session !== browserSession) {
+      seenAgentTabsRef.current = { session: browserSession, ids: new Set(inAppIds) }
+      return
+    }
+    const added = inAppIds.filter((id) => !seenAgentTabsRef.current.ids.has(id))
+    for (const id of inAppIds) seenAgentTabsRef.current.ids.add(id)
+    if (!added.length || view !== 'session') return
+    setAgentPreviewSelected(false)
+    if (!visibleTabs.includes('browser') && !browserDetached) openBrowser()
+  }, [activeAgentTabs, browserDetached, browserSession, openBrowser, setAgentPreviewSelected, view, visibleTabs])
+  const agentTabVisible = view === 'session' && (browserDetached || (visibleTabs.includes('browser') && (inspectorVisible || inspectorPresent))) && agentSlotRect !== null && !agentPreviewSelected && activeAgentTabId !== null
   const specialistLabels = new Map<RightDockTabId, string>()
   for (const spec of activeSpecialists) specialistLabels.set(makeSpecialistDockTabId(spec.id), spec.agent)
   specialistLabelByTabRef.current = specialistLabels
