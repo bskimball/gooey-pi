@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { parseApexAgentMessage } from 'apex-core/collaboration/message-envelope'
 import type { TranscriptMessage } from 'apex-core/types/api'
 import { isRecord } from 'apex-core/validation'
 import { replayApexEvents } from '../../src/lib/events/reduce'
@@ -32,7 +33,23 @@ export class DesktopSessionProjection {
         if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') parts.push({ type: 'text', text: part.text })
         else if (isRecord(part) && part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') parts.push({ type: 'image', data: part.data, mimeType: part.mimeType })
       }
-      const message: TranscriptMessage = { id: `desktop-user-${randomUUID()}`, role: 'user', timestamp: typeof raw.timestamp === 'number' ? raw.timestamp : Date.now(), parts }
+      const textContent = parts
+        .filter((part): part is Extract<TranscriptMessage['parts'][number], { type: 'text' }> => part.type === 'text')
+        .map((part) => part.text)
+        .join('\n')
+      const agentEnvelope = parts.every((part) => part.type === 'text') ? parseApexAgentMessage(textContent) : undefined
+      const message: TranscriptMessage = agentEnvelope
+        ? {
+            id: `desktop-agent-${randomUUID()}`,
+            role: 'agent',
+            timestamp: typeof raw.timestamp === 'number' ? raw.timestamp : Date.now(),
+            ...(agentEnvelope.fromTitle ? { agentName: agentEnvelope.fromTitle } : {}),
+            fromSessionId: agentEnvelope.fromSessionId,
+            ...(agentEnvelope.handoffId ? { handoffId: agentEnvelope.handoffId } : {}),
+            ...(agentEnvelope.isHandoffReply !== undefined ? { isHandoffReply: agentEnvelope.isHandoffReply } : {}),
+            parts: [{ type: 'text', text: agentEnvelope.text }],
+          }
+        : { id: `desktop-user-${randomUUID()}`, role: 'user', timestamp: typeof raw.timestamp === 'number' ? raw.timestamp : Date.now(), parts }
       const tail = this.messages.at(-1)
       const previous = tail?.role === 'assistant' && tail.streaming && !tail.parts.length ? this.messages.slice(0, -1) : this.messages
       this.messages = [...previous.map((row) => row.streaming ? { ...row, streaming: false } : row), message]

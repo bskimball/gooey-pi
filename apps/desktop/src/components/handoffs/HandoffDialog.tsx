@@ -2,13 +2,13 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useId, useMemo } from 'react'
+import { useEffect, useId, useMemo, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useMachine } from '@xstate/react'
 import { handoffDialogMachine } from './handoffDialogMachine'
 import { ArrowLeft, ArrowRight, CalendarDots, CaretDown, CaretRight, Check, Folder, MagnifyingGlass, ShieldCheck, Sparkle } from '@/components/icons'
 import { ApexButton, Modal, Segmented } from '@/components/ui'
 import { errorMessage } from '@/lib/errors'
-import type { HandoffApi, HandoffDestination, HandoffRecord, PromptDeliveryIntent } from '@/types/api'
+import type { HandoffApi, HandoffDestination, HandoffEndpoint, HandoffRecord, PromptDeliveryIntent } from '@/types/api'
 import {
   HANDOFF_FIELD_LIMITS,
   buildHandoffDraft,
@@ -33,11 +33,15 @@ export interface HandoffDialogProps {
   initialText: string
   onClose(): void
   onSent(record: HandoffRecord): void
+  onOpenDestination?(endpoint: HandoffEndpoint): void
   proposal?: HandoffRecord
   initialTargetSessionId?: string
   initialSearch?: string
   initialContext?: string
+  initialDeliverable?: string
+  initialDue?: string
   initialSourceLabel?: string
+  initialIntent?: PromptDeliveryIntent
   parentId?: string
 }
 
@@ -58,25 +62,30 @@ export function HandoffDialog({
   initialText,
   onClose,
   onSent,
+  onOpenDestination,
   proposal,
   initialTargetSessionId,
   initialSearch,
   initialContext,
+  initialDeliverable,
+  initialDue,
   initialSourceLabel,
+  initialIntent,
   parentId,
 }: HandoffDialogProps) {
   const searchId = useId()
   const optionalPanelId = useId()
 
   const input = useMemo(
-    () => ({ api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, initialContext, initialSourceLabel, parentId }),
-    [api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, initialContext, initialSourceLabel, parentId],
+    () => ({ api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, initialContext, initialDeliverable, initialDue, initialSourceLabel, initialIntent, parentId }),
+    [api, sourceSessionId, initialText, proposal, initialTargetSessionId, initialSearch, initialContext, initialDeliverable, initialDue, initialSourceLabel, initialIntent, parentId],
   )
   const [snapshot, send, actor] = useMachine(handoffDialogMachine, { input })
   const { assignment, context, deliverable, due, sourceLabel, intent, showOptional, destinations, destinationsError, destinationQuery, selectedTargetId, sendError } = snapshot.context
   const loadingDestinations = snapshot.matches({ destinations: 'loading' })
   const sending = snapshot.matches({ flow: 'sending' })
-  const step = snapshot.matches({ flow: 'compose' }) ? 'compose' : 'review'
+  const step = snapshot.matches({ flow: 'review' }) || (snapshot.matches({ flow: 'sending' }) && Boolean(proposal)) ? 'review' : 'compose'
+  const isProposal = Boolean(proposal)
   const retryLoadDestinations = () => send({ type: 'RETRY' })
 
   useEffect(() => {
@@ -123,8 +132,37 @@ export function HandoffDialog({
     if (canReview) send({ type: 'REVIEW' })
   }
 
+  const flatDestinations = useMemo(() => groupedDestinations.flatMap((group) => group.items), [groupedDestinations])
+  const activeTabTargetId = useMemo(() => {
+    if (flatDestinations.some((item) => item.sessionId === selectedTargetId)) return selectedTargetId
+    return flatDestinations[0]?.sessionId ?? ''
+  }, [flatDestinations, selectedTargetId])
+
+  const handleRadioKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!flatDestinations.length) return
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+    event.preventDefault()
+    const currentIndex = Math.max(0, flatDestinations.findIndex((item) => item.sessionId === activeTabTargetId))
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? flatDestinations.length - 1
+          : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + flatDestinations.length) % flatDestinations.length
+    const next = flatDestinations[nextIndex]
+    if (!next) return
+    send({ type: 'CHANGE', fields: { selectedTargetId: next.sessionId } })
+    const container = event.currentTarget
+    requestAnimationFrame(() => {
+      container.querySelector<HTMLButtonElement>(`button[data-destination-id="${CSS.escape(next.sessionId)}"]`)?.focus()
+    })
+  }
+
   const handleConfirmSend = async () => {
-    if (sendError || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors || !actor.getSnapshot().matches({ flow: 'review' })) return
+    const canSendFromCurrentStep = isProposal
+      ? actor.getSnapshot().matches({ flow: 'review' })
+      : actor.getSnapshot().matches({ flow: 'compose' }) || actor.getSnapshot().matches({ flow: 'review' })
+    if (sendError || !selectedDestination || selectedIsWaiting || !draft.assignment || hasLimitErrors || !canSendFromCurrentStep) return
     send({ type: 'SEND' })
     try {
       // A returned record with status 'failed' is already persisted by the host;
@@ -138,6 +176,14 @@ export function HandoffDialog({
     }
   }
 
+  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !sending) {
+      event.preventDefault()
+      if (step === 'compose' && isProposal) handleOpenReview()
+      else void handleConfirmSend()
+    }
+  }
+
   const modalTitle = step === 'review' ? (proposal ? 'Review proposed handoff' : 'Review handoff') : proposal ? 'Approve handoff proposal' : 'Send handoff brief'
 
   const destinationName = selectedDestination ? endpointLabel(selectedDestination) : ''
@@ -147,12 +193,22 @@ export function HandoffDialog({
   const footer =
     step === 'compose' ? (
       <>
-        <ApexButton variant="quiet" onClick={onClose}>
+        <ApexButton variant="quiet" disabled={sending} onClick={onClose}>
           Cancel
         </ApexButton>
-        <ApexButton variant="primary" disabled={!canReview} endIcon={<ArrowRight size={14} />} onClick={handleOpenReview}>
-          Review handoff
-        </ApexButton>
+        {isProposal ? (
+          <ApexButton variant="primary" disabled={!canReview} endIcon={<ArrowRight size={14} />} onClick={handleOpenReview}>
+            Review handoff
+          </ApexButton>
+        ) : (
+          <ApexButton
+            variant="primary"
+            disabled={!canReview || sending || Boolean(sendError)}
+            onClick={() => void handleConfirmSend()}
+          >
+            {sending ? 'Sending…' : destinationName ? `Send to ${destinationName}` : 'Send handoff'}
+          </ApexButton>
+        )}
       </>
     ) : (
       <div {...stylex.props(styles.footerSplit)}>
@@ -191,7 +247,7 @@ export function HandoffDialog({
       }}
       footer={footer}
     >
-      <div {...stylex.props(styles.dialogStack)}>
+      <div {...stylex.props(styles.dialogStack)} onKeyDown={handleDialogKeyDown}>
         {proposal ? (
           <div {...stylex.props(styles.proposalHeader)} role="note">
             <Sparkle size={15} {...stylex.props(styles.boundaryIcon)} />
@@ -209,6 +265,14 @@ export function HandoffDialog({
 
         {step === 'compose' ? (
           <>
+            {sendError ? (
+              <>
+                <Banner status="error" role="alert" title={sendError} />
+                <ApexButton compact variant="quiet" onClick={() => { retryLoadDestinations(); send({ type: 'CHANGE', fields: {} }) }}>
+                  Refresh destinations
+                </ApexButton>
+              </>
+            ) : null}
             <section {...stylex.props(styles.section)} aria-label="Destination">
               <div {...stylex.props(styles.sectionHead)}>
                 <label htmlFor={searchId} {...stylex.props(styles.sectionLabel)}>
@@ -254,7 +318,7 @@ export function HandoffDialog({
                     />
                   ) : null}
 
-                  <div role="radiogroup" aria-label="Authorized destinations" {...stylex.props(styles.destinationViewport)}>
+                  <div role="radiogroup" aria-label="Authorized destinations" onKeyDown={handleRadioKeyDown} {...stylex.props(styles.destinationViewport)}>
                     {loadingDestinations ? (
                       <div role="status" {...stylex.props(styles.destinationEmpty)}>
                         Loading authorized destinations…
@@ -309,6 +373,8 @@ export function HandoffDialog({
                                 key={item.sessionId}
                                 type="button"
                                 role="radio"
+                                data-destination-id={item.sessionId}
+                                tabIndex={item.sessionId === activeTabTargetId ? 0 : -1}
                                 aria-checked={selected}
                                 onClick={() => send({ type: 'CHANGE', fields: { selectedTargetId: item.sessionId } })}
                                 {...stylex.props(
@@ -431,11 +497,25 @@ export function HandoffDialog({
 
             <section {...stylex.props(styles.section)} aria-label="Delivery timing">
               {selectedIsWaiting && selectedDestination ? (
-                <Banner
-                  status="warning"
-                  role="alert"
-                  title={`${destinationName} is waiting for a human decision and cannot accept handoffs right now. Resolve its pending question first or choose another destination.`}
-                />
+                <>
+                  <Banner
+                    status="warning"
+                    role="alert"
+                    title={`${destinationName} is waiting for a human decision and cannot accept handoffs right now. Resolve its pending question first or choose another destination.`}
+                  />
+                  {onOpenDestination ? (
+                    <ApexButton
+                      compact
+                      variant="quiet"
+                      onClick={() => {
+                        onOpenDestination(selectedDestination)
+                        onClose()
+                      }}
+                    >
+                      Open {destinationName}
+                    </ApexButton>
+                  ) : null}
+                </>
               ) : (
                 <>
                   <div {...stylex.props(styles.intentRow)}>

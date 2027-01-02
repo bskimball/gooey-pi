@@ -409,6 +409,9 @@ export interface TranscriptMessage {
   kind?: 'steer-read-marker'
   timestamp?: string | number
   agentName?: string
+  fromSessionId?: string
+  handoffId?: string
+  isHandoffReply?: boolean
   startedAt?: string | number
   completedAt?: string | number
   /** Latest assistant attempt failure, separate from response content. */

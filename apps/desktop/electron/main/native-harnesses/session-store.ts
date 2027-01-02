@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { parseApexAgentMessage } from 'apex-core/collaboration/message-envelope'
 import { nativeEngineDescriptor, nativeEngineForProvider } from 'apex-core/native-engines'
 import { BuiltinEngineSchema, CustomAcpEngineSchema, NativeEngineIdSchema as engineSchema } from './custom-acp-store'
 import type { MessagePart, NativeExternalEngineId, TranscriptMessage } from 'apex-core/types/api'
@@ -105,9 +106,29 @@ const part = Schema.Union([
 ])
 const decodeTranscript = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Struct({
   id: Schema.String, role: Schema.Literals(['user', 'assistant', 'agent', 'goal', 'tool', 'system']),
-  timestamp: time, agentName: text, startedAt: time, completedAt: time, errorMessage: text, streaming: flag,
+  timestamp: time, agentName: text, fromSessionId: text, handoffId: text, isHandoffReply: flag,
+  startedAt: time, completedAt: time, errorMessage: text, streaming: flag,
   parts: Schema.mutable(Schema.Array(part)),
 }))))
+
+/** Normalize legacy persisted native user messages that carry signed Apex agent/handoff envelopes. */
+function normalizeNativeTranscriptMessages(messages: readonly TranscriptMessage[]): TranscriptMessage[] {
+  return messages.map((message) => {
+    if (message.role !== 'user' || !message.parts.length || !message.parts.every((p) => p.type === 'text')) return message
+    const joined = message.parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n')
+    const parsed = parseApexAgentMessage(joined)
+    if (!parsed) return message
+    return {
+      ...message,
+      role: 'agent',
+      ...(parsed.fromTitle ? { agentName: parsed.fromTitle } : {}),
+      fromSessionId: parsed.fromSessionId,
+      ...(parsed.handoffId ? { handoffId: parsed.handoffId } : {}),
+      ...(parsed.isHandoffReply !== undefined ? { isHandoffReply: parsed.isHandoffReply } : {}),
+      parts: [{ type: 'text', text: parsed.text }],
+    }
+  })
+}
 
 const headChars = 24_576
 const tailChars = 8_192
@@ -440,7 +461,7 @@ export class NativeSessionStore {
     const file = this.transcriptPath(engine, nativeSessionId)
     if (!file) return []
     const queued = this.pending.get(file)
-    if (queued) return queued.filter((row): row is TranscriptMessage => 'parts' in row)
+    if (queued) return normalizeNativeTranscriptMessages(queued.filter((row): row is TranscriptMessage => 'parts' in row))
     let json: string
     try {
       json = readFileSync(file, 'utf8')
@@ -449,7 +470,7 @@ export class NativeSessionStore {
       throw error
     }
     const decoded = decodeTranscript(json)
-    if (decoded._tag === 'Some') return decoded.value.slice(-500)
+    if (decoded._tag === 'Some') return normalizeNativeTranscriptMessages(decoded.value.slice(-500))
     quarantine(file)
     throw new Error('Corrupt native transcript quarantined')
   }
@@ -458,7 +479,7 @@ export class NativeSessionStore {
     const file = this.transcriptPath(engine, nativeSessionId)
     if (!file) return []
     const queued = this.pending.get(file)
-    if (queued) return queued.filter((row): row is TranscriptMessage => 'parts' in row)
+    if (queued) return normalizeNativeTranscriptMessages(queued.filter((row): row is TranscriptMessage => 'parts' in row))
     let json: string
     try {
       json = await readFile(file, 'utf8')
@@ -467,7 +488,7 @@ export class NativeSessionStore {
       throw error
     }
     const decoded = decodeTranscript(json)
-    if (decoded._tag === 'Some') return decoded.value.slice(-500)
+    if (decoded._tag === 'Some') return normalizeNativeTranscriptMessages(decoded.value.slice(-500))
     const backup = `${file}.corrupt.${Date.now()}`
     try {
       await rename(file, backup)

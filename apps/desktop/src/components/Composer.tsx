@@ -20,7 +20,6 @@ import { handleTypeaheadKey, useComposerTypeahead, type ComposerTypeaheadConfig 
 import { ComposerTypeaheadOverlay } from "./ComposerTypeaheadOverlay";
 import { useComposerSecrets, appendSecrets } from "@/lib/composer-secrets";
 import { ComposerSecrets } from "./SecretInputModal";
-import { isAdoptedDraft, useComposerDraft } from "@/hooks/useComposerDraft";
 import { useComposerMenu } from "@/hooks/useComposerMenu";
 import {
 	appendCapabilityRouting,
@@ -39,12 +38,6 @@ import { parsePiModeCommand } from "@/lib/harness";
 import { buildModelMentionNote, findModelMentions, MODEL_ROUTING_BEGIN, MODEL_ROUTING_END } from "@/lib/model-mentions";
 import { engineForModelKey, isNativeModelKey } from "@/lib/native-engine";
 import { formatFileMention, mentionPathForFile } from "@/lib/file-mentions";
-import {
-	clearComposerDraft,
-	readComposerDraft,
-	restoreComposerDraft,
-	takeComposerDraft,
-} from "@/lib/composer-draft";
 import { messageActionForKey } from "@/lib/message-shortcuts";
 import { handoffAddress } from '@/lib/handoff-address'
 import { useHandoffs } from './handoffs/HandoffHub'
@@ -215,10 +208,10 @@ interface ComposerProps {
 	/** Called after a send that included the annotations, and by the attachment's remove control. */
 	onClearAnnotations?(): void;
 	onClearTerminalSelection?(): void;
-	/** Stable per-workspace key; without it the composer keeps no draft of its own. */
+	/** Session identity for recall, typeahead and attached secrets. */
 	draftKey?: string;
-	/** Keep this draft independent of the legacy shared crash snapshot. */
-	isolatedDraft?: boolean;
+	/** In-memory text that outlives this mount, such as while another page is open. */
+	unsentText?: { current: string };
 	floating?: boolean;
 	/** Hide workspace-only mode and checkout controls for non-workspace conversations. */
 	conversationOnly?: boolean;
@@ -244,6 +237,11 @@ const MAX_RPC_IMAGES = 8;
 
 const EMPTY_ANNOTATIONS: BrowserAnnotation[] = [];
 const noop = () => undefined;
+
+/** A new session gains its permanent id without remounting the composer. */
+function isSameSession(previous: string | undefined, current: string | undefined): boolean {
+	return previous === current || Boolean(previous?.endsWith(":new") && current?.startsWith(previous.slice(0, -3)));
+}
 
 function resolveDroppedFilePath(file: File): string {
 	return typeof window === "undefined"
@@ -345,7 +343,7 @@ export const Composer = memo(function Composer({
 	onClearAnnotations = noop,
 	onClearTerminalSelection = noop,
 	draftKey,
-	isolatedDraft = false,
+	unsentText,
 	floating = false,
 	conversationOnly = false,
 	fileRoot,
@@ -461,11 +459,10 @@ export const Composer = memo(function Composer({
 			</ChatSettingsField>
 		</>
 	);
-	const [value, setValue] = useState(
-		() =>
-			draftKey ? (readComposerDraft(draftKey, true)?.text ?? "") :
-				(isolatedDraft ? "" : takeComposerDraft()),
-	);
+	const [value, setValue] = useState(() => unsentText?.current ?? "");
+	useEffect(() => {
+		if (unsentText) unsentText.current = value;
+	}, [unsentText, value]);
 	const [caret, setStart] = useState(() => value.length);
 	const [selectionEnd, setEnd] = useState(() => value.length);
 	const setCaret = (start: number, end = start) => { setStart(start); setEnd(end); };
@@ -508,6 +505,7 @@ export const Composer = memo(function Composer({
 	const menuPrefix = useId();
 	const menuRef = useRef<HTMLDivElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	useEffect(() => { textareaRef.current?.setSelectionRange(value.length, value.length); }, []);
 	useLayoutEffect(() => {
 		setFocused(document.activeElement === textareaRef.current);
 	}, [focusSignal]);
@@ -541,10 +539,8 @@ export const Composer = memo(function Composer({
 	designPinsRef.current = designPins;
 	const mountedRef = useRef(true);
 	const secrets = useComposerSecrets(draftKey);
-	const draftKeyRef = useComposerDraft({
-		draftKey, textareaRef, value, model, effort, fast, onModelChange, onEffortChange, onFastChange,
-		replace: text => { setValue(text); setCaret(text.length); },
-	});
+	const draftKeyRef = useRef(draftKey);
+	useEffect(() => { draftKeyRef.current = draftKey; }, [draftKey]);
 	const lastSentRef = useRef<{ text: string; sentAt: number; draftKey: string } | null>(null);
 	const recallRevision = useRef(0);
 	const [showRecallHint, setShowRecallHint] = useState(false);
@@ -1030,7 +1026,7 @@ export const Composer = memo(function Composer({
 			if (attachDesign) {
 				const imageBudget = Math.floor(MAX_COMPOSER_IMAGE_SOURCE_BYTES / 3) * 4 - submittedImages.reduce((n, image) => n + image.data.length, 0);
 				const previews = await designImages(sentDesignPins, MAX_RPC_IMAGES - submittedImages.length, Math.min(remainingBytes, imageBudget));
-				if (!mountedRef.current || (draftKeyRef.current !== draftKey && !isAdoptedDraft(draftKey, draftKeyRef.current))) throw new Error("Session changed during image preparation.");
+				if (!mountedRef.current || !isSameSession(draftKey, draftKeyRef.current)) throw new Error("Session changed during image preparation.");
 				submittedImages.push(...previews);
 			}
 			await onSend(outgoing, submittedImages, intent);
@@ -1038,8 +1034,6 @@ export const Composer = memo(function Composer({
 				lastSentRef.current = { text: submittedValue, sentAt: Date.now(), draftKey: draftKeyRef.current ?? "" };
 			}
 			for (const { tabId, captureKey } of sentSharedCaptures) consume(tabId, captureKey);
-			if (draftKeyRef.current && mountedRef.current && !textareaRef.current?.value)
-				clearComposerDraft(draftKeyRef.current, true);
 			if (sentLocalAnnotationIds.length) {
 				if (localAnnotationsRef.current.every((a) => sentLocalAnnotationIds.includes(a.id))) {
 					onClearAnnotations();
@@ -1053,12 +1047,9 @@ export const Composer = memo(function Composer({
 			}
 			if (currentExcerpts.length) removeExcerpts?.(currentExcerpts.map((excerpt) => excerpt.id));
 		} catch (error) {
-			const sameDraft = draftKey === draftKeyRef.current || isAdoptedDraft(draftKey, draftKeyRef.current);
-			if (mountedRef.current && sameDraft) secrets.restore();
-			if ((!mountedRef.current || !sameDraft) && draftKey) {
-				restoreComposerDraft(draftKey, { text: submittedValue, model, effort, fast }, true);
-			}
-			if (mountedRef.current && sameDraft) {
+			if (!mountedRef.current && unsentText) unsentText.current ||= submittedValue;
+			if (mountedRef.current && isSameSession(draftKey, draftKeyRef.current)) {
+				secrets.restore();
 				const current = submittedRevision === recallRevision.current ? "" : textareaRef.current?.value ?? "";
 				const restored = submittedValue && current
 					? `${submittedValue}\n\n${current}`
@@ -1234,8 +1225,6 @@ export const Composer = memo(function Composer({
 					<ComposerTypeaheadOverlay value={value} ghostText={ghostText} mirrorRef={mirrorRef} textareaRef={textareaRef} />
 					<textarea
 						{...stylex.props(styles.inputLayer, styles.textarea, floating && styles.compactInput)}
-						data-isolated-draft={isolatedDraft || undefined}
-						data-composer-draft-key={draftKey}
 						ref={textareaRef}
 						value={value}
 						disabled={disabled}
@@ -1275,8 +1264,8 @@ export const Composer = memo(function Composer({
 										: admitting
 											? `Starting ${shortName}…`
 											: isNative
-												? `Ask ${shortName} anything  ·  @ files & models  / commands  $ skills`
-												: `Ask ${shortName} anything  ·  @ files  / commands  $ skills`
+												? `Ask ${shortName} anything  ·  @ files, models & sessions  / commands  $ skills`
+												: `Ask ${shortName} anything  ·  @ files & sessions  / commands  $ skills`
 						}
 						aria-label={`Message ${shortName}`}
 						aria-description={prediction || ghostText ? `Suggestion: ${prediction || ghostText}. Press Tab to insert or Escape to dismiss.` : busy ? busyShortcutCopy(messageEnterAction).description : undefined}

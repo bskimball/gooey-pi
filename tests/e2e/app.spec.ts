@@ -571,13 +571,13 @@ test.describe('Prime Work desktop smoke', () => {
     currentFixture = undefined
   })
 
-  test('keeps session history focused and drafts scoped when switching chats', async () => {
+  test('keeps session history focused and clears the composer when switching chats', async () => {
     const first = page.locator('.session-row[title="Hermetic desktop fixture"]')
     const second = page.locator('.session-row[title="Ownership peer fixture"]')
     const history = page.getByRole('button', { name: 'Session history', exact: true })
     const composer = page.locator('.composer textarea')
     await first.click()
-    await composer.fill('Draft for the desktop fixture')
+    await composer.fill('Unsent text')
     await history.click()
     // Reopen while the same top-layer popover is exiting.
     await history.dblclick()
@@ -589,7 +589,7 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(page.locator('.transcript')).toContainText('Ownership peer fixture')
     await first.click()
     await expect(first).toHaveAttribute('aria-current', 'page')
-    await expect(composer).toHaveValue('Draft for the desktop fixture')
+    await expect(composer).toHaveValue('')
   })
 
   test('searches across a project and session, then switches to a running session from history', async () => {
@@ -607,7 +607,6 @@ test.describe('Prime Work desktop smoke', () => {
     await page.keyboard.press('Enter')
     await expect(search).toHaveValue('')
     await expect(second).toHaveAttribute('aria-current', 'page')
-    await composer.fill('Keep this other draft')
 
     const trigger = page.getByRole('button', { name: 'Session history', exact: true })
     await trigger.click()
@@ -626,7 +625,7 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(first).toHaveAttribute('aria-current', 'page')
     await expect(page.getByRole('button', { name: 'Stop Pi' })).toBeVisible()
     await page.keyboard.press('Control+Tab')
-    await expect(composer).toHaveValue('Keep this other draft')
+    await expect(second).toHaveAttribute('aria-current', 'page')
   })
 
   test('runs interactive chat previews without desktop or network access', async () => {
@@ -1089,7 +1088,7 @@ test.describe('Prime Work desktop smoke', () => {
     await page.getByRole('button', { name: 'Close expanded image' }).click()
   })
 
-  test('stages a /deepen result in the originating composer without sending or overwriting a draft', async () => {
+  test('stages a /deepen result in the originating composer without sending it', async () => {
     const session = (title: string) => page.locator('.session-row-wrap').filter({ hasText: title }).locator('.session-row')
     const textarea = page.locator('.composer textarea')
     await session('Hermetic desktop fixture').click()
@@ -1097,7 +1096,6 @@ test.describe('Prime Work desktop smoke', () => {
     await page.locator('.composer').getByRole('button', { name: 'Send message', exact: true }).click()
     await expect.poll(() => existsSync(join(fixtureRoot, 'prompt-admission-barrier-started'))).toBe(true)
     await expect(textarea).toBeEnabled()
-    await textarea.fill('Keep this draft')
 
     await session('Primary workspace fixture').click()
     await expect(textarea).toHaveValue('')
@@ -1113,11 +1111,11 @@ test.describe('Prime Work desktop smoke', () => {
     await expect(textarea).toHaveValue('')
 
     await session('Hermetic desktop fixture').click()
-    await expect(textarea).toHaveValue('Grounded fixture draft\nSecond line\n\nKeep this draft')
+    await expect(textarea).toHaveValue('Grounded fixture draft\nSecond line')
     await session('Primary workspace fixture').click()
     await expect(textarea).toHaveValue('')
     await session('Hermetic desktop fixture').click()
-    await expect(textarea).toHaveValue('Grounded fixture draft\nSecond line\n\nKeep this draft')
+    await expect(textarea).toHaveValue('')
     expect(existsSync(join(fixtureRoot, 'prompt-args.json'))).toBe(false)
   })
 

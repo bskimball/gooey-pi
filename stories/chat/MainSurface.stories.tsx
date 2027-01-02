@@ -191,7 +191,6 @@ function MainSurface({ streaming = false, initialTab }: SurfaceProps) {
                       skills={[{ id: 'review', name: 'review', description: 'Review UI consistency', kind: 'skill', location: 'project', enabled: true }]}
                       sessions={storySessions}
                       fileRoot={project.path}
-                      isolatedDraft
                       queuedMessages={queued}
                       onSendQueuedMessage={noop}
                       onDeleteQueuedMessage={noop}

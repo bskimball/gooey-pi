@@ -116,7 +116,6 @@ describe('archived activity cleanup', () => {
     }
   })
   it('recovers chief questionnaires into the shared owner and answers every request from the dock', async () => {
-    window.sessionStorage.setItem('prime-work.composer-draft', 'normal draft')
     const runtime = { runtimeId: 'chief-runtime', harness: 'pi', cwd: '/chief', isStreaming: false }
     const dialogs = [0, 1].map((index) => ({
       type: 'extension_ui_request',
@@ -159,11 +158,8 @@ describe('archived activity cleanup', () => {
     )
     expect(command).toHaveBeenCalledWith('chief-runtime', { type: 'extension_ui_response', id: 'q0', value: JSON.stringify({ answer: 'Choice 0', answerSource: 'option' }) })
     expect(command).toHaveBeenCalledWith('chief-runtime', { type: 'extension_ui_response', id: 'q1', value: JSON.stringify({ answer: 'Choice 1', answerSource: 'option' }) })
-    expect(window.sessionStorage.getItem('prime-work.composer-draft')).toBe('normal draft')
-    window.sessionStorage.clear()
   })
   it('preserves Chief model controls and restores failed composer sends', async () => {
-    window.sessionStorage.setItem('prime-work.composer-draft', 'normal draft')
     let runtime = { runtimeId: 'chief-runtime', harness: 'pi', cwd: '/chief', isStreaming: false, imageInputSupported: true, model: { provider: 'test', id: 'model' }, thinkingLevel: 'medium' }
     let promptAttempts = 0
     const onEvent = vi.fn((_receive: (event: ApexEventEnvelope) => void) => () => {})
@@ -249,8 +245,6 @@ describe('archived activity cleanup', () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Stop Pi"]')!.click())
     expect(command).toHaveBeenCalledWith('chief-runtime', { type: 'abort' })
     expect(container.textContent).toContain('stop rejected')
-    expect(window.sessionStorage.getItem('prime-work.composer-draft')).toBe('normal draft')
-    window.sessionStorage.clear()
   })
   it('clears the chief chat after confirmation and reopens on a fresh session', async () => {
     const runtime = { runtimeId: 'chief-runtime', harness: 'pi', cwd: '/chief', isStreaming: false }

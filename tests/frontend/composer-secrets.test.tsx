@@ -3,12 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Composer } from '../../apps/desktop/src/components/Composer'
-import { Sidebar } from '../../apps/desktop/src/components/Sidebar'
-import { composerDraftStorageKey, hasComposerDraft, listComposerDraftScopes, readComposerDraft, saveComposerDraft } from '../../apps/desktop/src/lib/composer-draft'
-import type { ProjectRecord, SessionRecord } from '../../apps/desktop/src/types/api'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const scope = 'project:session'
 let container: HTMLDivElement
 let root: Root
 const noop = () => undefined
@@ -37,42 +33,10 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-it('migrates previous scoped drafts and restores them after losing session storage', () => {
-  const key = composerDraftStorageKey(scope)
-  sessionStorage.setItem(key, JSON.stringify({ text: 'from yesterday', fast: true }))
-  expect(hasComposerDraft(scope)).toBe(true)
-  expect(sessionStorage.getItem(key)).toBeNull()
-  expect(localStorage.getItem(key)).toContain('from yesterday')
-  sessionStorage.clear()
-  expect(readComposerDraft(scope)).toEqual({ text: 'from yesterday', fast: true })
-  for (let i = 0; i < 51; i++) saveComposerDraft(String(i), { text: 'draft' }, true)
-  expect(listComposerDraftScopes().size).toBe(50)
-  expect(hasComposerDraft(scope)).toBe(false)
-  saveComposerDraft('huge', { text: 'a'.repeat(65537) }, true)
-  expect(hasComposerDraft('huge')).toBe(false)
-})
-
-it('omits inline secret arguments and chips from edited queue drafts', () => {
-  saveComposerDraft(scope, { text: '/secret private-123' })
-  expect(hasComposerDraft(scope)).toBe(false)
-  saveComposerDraft(scope, { text: 'Go\nToken: [[apex-secret:opaque]]' })
-  expect(readComposerDraft(scope)?.text).toBe('Go')
-  expect(JSON.stringify([sessionStorage, localStorage])).not.toMatch(/private-123|opaque/)
-})
-
-it('uses session storage when persistent storage is unavailable', () => {
-  vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
-    throw new Error('storage disabled')
-  })
-  saveComposerDraft(scope, { text: 'fallback' }, true)
-  expect(readComposerDraft(scope, true)?.text).toBe('fallback')
-  expect(listComposerDraftScopes()).toContain(scope)
-})
-
 function composer(onSend = vi.fn()) {
   return (
     <Composer
-      draftKey={scope}
+      draftKey="project:session"
       busy={false}
       model="codex/test"
       effort="medium"
@@ -92,63 +56,6 @@ function composer(onSend = vi.fn()) {
     />
   )
 }
-
-it('updates the Draft badge, filters sessions and discards an active draft', async () => {
-  const project: ProjectRecord = {
-    id: 'project',
-    harness: 'pi',
-    name: 'Project',
-    path: '/project',
-    folders: ['/project'],
-    primaryFolder: '/project',
-    pinned: false,
-    createdAt: '2026-01-01',
-    lastOpenedAt: '2026-01-01',
-    sessionCount: 2,
-  }
-  const session: SessionRecord = {
-    id: 'session',
-    harness: 'pi',
-    filePath: '/sessions/session.jsonl',
-    projectPath: '/project',
-    title: 'Session',
-    createdAt: '2026-01-01',
-    updatedAt: '2026-01-01',
-    status: 'idle',
-    depth: 0,
-  }
-  await act(async () =>
-    root.render(
-      <>
-        <Sidebar
-          projects={[project]}
-          sessions={[session, { ...session, id: 'other', title: 'Other', filePath: '/other' }]}
-          activeView="session"
-          onSelectProject={noop}
-          onSelectSession={noop}
-          onNewSession={noop}
-          onAddProject={noop}
-          onRemoveProject={noop}
-          onClose={noop}
-          onRenameSession={async () => undefined}
-          onArchiveSession={async () => undefined}
-        />
-        {composer()}
-      </>,
-    ),
-  )
-  act(() => container.querySelector<HTMLButtonElement>('[aria-label="Expand Project"]')!.click())
-  const input = container.querySelector('textarea')!
-  type(input, 'keep this')
-  expect(container.querySelector('[title="Session"]')?.textContent).toContain('Draft')
-  expect(container.querySelector('[title="Other"]')).toBeTruthy()
-  await act(async () => button('Drafts').click())
-  expect(container.querySelector('[title="Other"]')).toBeNull()
-  act(() => container.querySelector<HTMLButtonElement>('[aria-label="Session options for Session"]')!.click())
-  await act(async () => button('Discard draft').click())
-  expect(hasComposerDraft(scope)).toBe(false)
-  expect(input.value).toBe('')
-})
 
 it('verifies an op reference from Add context and releases the removed chip', async () => {
   const resolveOpReference = vi.fn(async () => ({ ok: true, id: 'ref-id', label: 'Token' }))
@@ -183,10 +90,8 @@ it('attaches a masked /secret and sends only its placeholder without persisting 
   expect(storeEphemeral).toHaveBeenCalledWith('Deploy', 'private-123')
   expect(container.querySelector('[aria-label="Remove secret Deploy"]')).toBeTruthy()
   type(input, 'Go')
-  expect(localStorage.getItem(composerDraftStorageKey(scope))).toContain('Go')
   expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/private-123|opaque-id|Deploy/)
   await enter(input)
   expect(send.mock.calls[0][0]).toContain('Deploy: [[apex-secret:opaque-id]]')
   expect(JSON.stringify(send.mock.calls)).not.toContain('private-123')
-  expect(hasComposerDraft(scope)).toBe(false)
 })

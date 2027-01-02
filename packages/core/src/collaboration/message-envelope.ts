@@ -20,6 +20,8 @@ export interface ApexAgentMessage {
   /** Legacy display metadata is parsed for saved v1 messages, never emitted in new model-facing envelopes. */
   fromTitle?: string
   fromHarness?: StoredHarnessId
+  handoffId?: string
+  isHandoffReply?: boolean
   text: string
 }
 
@@ -147,6 +149,8 @@ export function parseApexAgentMessage(value: string, options?: { directReplyOnly
   if (!signingKey) return undefined
   let fromTitle: string | undefined
   let fromHarness: StoredHarnessId | undefined
+  let handoffId: string | undefined
+  let isHandoffReply: boolean | undefined
   let unsigned: SignedMetadata
   if (metadata.version === 1) {
     if (typeof metadata.from_title !== 'string' || metadata.from_title.length < 1 || metadata.from_title.length > 200) return undefined
@@ -165,6 +169,8 @@ export function parseApexAgentMessage(value: string, options?: { directReplyOnly
   } else if (metadata.version === 4) {
     if (replyWith !== (legacy ? LEGACY_HANDOFF : 'apex_handoff_update') && replyWith !== 'none') return undefined
     if (typeof metadata.handoff_id !== 'string' || !metadata.handoff_id || metadata.handoff_id.length > 128) return undefined
+    handoffId = metadata.handoff_id
+    isHandoffReply = replyWith === 'none'
     unsigned = { version: 4, from_session_id: fromSessionId, handoff_id: metadata.handoff_id, reply_with: replyWith, nonce, sent_at: sentAt }
   } else if (metadata.version === 2) {
     unsigned = { version: 2, from_session_id: fromSessionId, reply_with: 'session_send', nonce, sent_at: sentAt }
@@ -176,5 +182,12 @@ export function parseApexAgentMessage(value: string, options?: { directReplyOnly
   const actual = Buffer.from(encodedSignature, 'base64url')
   const expected = signature(unsigned, text)
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return undefined
-  return { fromSessionId, ...(fromTitle ? { fromTitle } : {}), ...(fromHarness ? { fromHarness } : {}), text }
+  return {
+    fromSessionId,
+    ...(fromTitle ? { fromTitle } : {}),
+    ...(fromHarness ? { fromHarness } : {}),
+    ...(handoffId ? { handoffId } : {}),
+    ...(isHandoffReply !== undefined ? { isHandoffReply } : {}),
+    text,
+  }
 }

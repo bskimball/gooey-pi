@@ -301,7 +301,11 @@ async function hasDirectMessage({ service, session }: CollaborationTarget, sende
     return scan
   }
   const messages = await service.read(session.filePath)
-  return messages.some((message) => message.role === 'user' && matches(messageText(message)))
+  return messages.some(
+    (message) =>
+      (message.role === 'user' && matches(messageText(message))) ||
+      (message.role === 'agent' && message.fromSessionId === sender && !message.handoffId && message.isHandoffReply === undefined),
+  )
 }
 
 function cursorFor(session: SessionRecord, messages: CollaborationMessage[], live: boolean, metadata: unknown): string {

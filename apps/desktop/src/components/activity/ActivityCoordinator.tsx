@@ -366,7 +366,6 @@ export function ActivityCoordinator({
             promptShortcuts={promptShortcuts}
             handoffSessionId={!spaceId && ready ? state.attachment.session.id : undefined}
             draftKey={`activity:${spaceId ?? 'global-chief'}`}
-            isolatedDraft
             conversationOnly
             messageEnterAction={messageEnterAction}
             busy={busy}

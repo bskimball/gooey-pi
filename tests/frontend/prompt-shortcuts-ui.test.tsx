@@ -145,7 +145,7 @@ it('rolls back a rejected shortcut patch and makes the retry available in the co
       <Transcript messages={[{ id: 'user', role: 'user', parts: [{ type: 'text', text: local.prompt }] }]}
         git={{ isRepo: false, files: [] }} onOpenChanges={vi.fn()} onSuggestion={vi.fn()}
         projectPath="/pi-desktop" promptShortcuts={settings.promptShortcuts} onUpdatePromptShortcuts={updatePromptShortcuts} />
-      <Composer isolatedDraft busy={false} model="auto" effort="medium"
+      <Composer busy={false} model="auto" effort="medium"
         modelsByProvider={new Map()} providers={[]} reasoningLevels={['medium']} skills={[]}
         fast={false} fastSupported={false} fastAvailable={false} imageInputSupported
         onStop={vi.fn()} onModelChange={vi.fn()} onEffortChange={vi.fn()} onFastChange={vi.fn()}
@@ -178,7 +178,7 @@ it('rolls back a rejected shortcut patch and makes the retry available in the co
 describe('Composer shortcut suggestions', () => {
   function render(projectPath: string) {
     const onSend = vi.fn()
-    act(() => root.render(<Composer isolatedDraft busy={false} model="auto" effort="medium"
+    act(() => root.render(<Composer busy={false} model="auto" effort="medium"
       modelsByProvider={new Map()} providers={[]} reasoningLevels={['medium']} skills={[]}
       fast={false} fastSupported={false} fastAvailable={false} imageInputSupported
       onStop={vi.fn()} onModelChange={vi.fn()} onEffortChange={vi.fn()} onFastChange={vi.fn()}

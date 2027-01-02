@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { IconContext } from "./components/icons";
-import { saveComposerDraftFromDom } from "./lib/composer-draft";
 import { restoreInkBloom } from "./lib/ink-bloom";
 import "./styles.css";
 import "./styles/ink-bloom.css";
@@ -19,7 +18,6 @@ createRoot(root).render(
   <StrictMode>
     <IconContext.Provider value={ICON_CONTEXT}>
       <ErrorBoundary
-        onCatch={saveComposerDraftFromDom}
         fallback={
           <EmptyState
             className="app-error-fallback"
@@ -31,7 +29,7 @@ createRoot(root).render(
               </ApexButton>
             }
           >
-            Reload to continue. Any message you were typing is preserved.
+            Reload to continue.
           </EmptyState>
         }
       >

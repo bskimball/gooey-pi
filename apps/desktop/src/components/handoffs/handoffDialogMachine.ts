@@ -25,17 +25,19 @@ interface Context extends Fields {
 
 type Event = { type: 'LOAD'; input: Input } | { type: 'CHANGE'; fields: Partial<Fields> } | { type: 'RETRY' | 'EDIT' | 'REVIEW' | 'SEND' | 'SENT' } | { type: 'SEND_FAILED'; error: string }
 
-function fields({ proposal, initialText, initialTargetSessionId, initialSearch, initialContext, initialSourceLabel }: Input): Fields {
+function fields({ proposal, initialText, initialTargetSessionId, initialSearch, initialContext, initialDeliverable, initialDue, initialSourceLabel, initialIntent }: Input): Fields {
   const context = (proposal ? proposal.context : initialContext) ?? ''
+  const deliverable = (proposal ? proposal.deliverable : initialDeliverable) ?? ''
+  const due = (proposal ? proposal.due : initialDue) ?? ''
   const sourceLabel = (proposal ? proposal.sourceLabel : initialSourceLabel) ?? ''
   return {
     assignment: proposal?.assignment ?? initialText,
     context,
-    deliverable: proposal?.deliverable ?? '',
-    due: proposal?.due ?? '',
+    deliverable,
+    due,
     sourceLabel,
-    intent: proposal?.intent ?? 'queue',
-    showOptional: Boolean(context || proposal?.deliverable || proposal?.due || sourceLabel),
+    intent: proposal?.intent ?? initialIntent ?? 'queue',
+    showOptional: Boolean(context || deliverable || due || sourceLabel),
     selectedTargetId: proposal?.target.sessionId ?? initialTargetSessionId ?? '',
     destinationQuery: proposal ? '' : (initialSearch ?? ''),
   }
@@ -103,7 +105,10 @@ export const handoffDialogMachine = setup({
             input.sourceSessionId !== event.input.sourceSessionId ||
             input.initialTargetSessionId !== event.input.initialTargetSessionId ||
             input.initialContext !== event.input.initialContext ||
+            input.initialDeliverable !== event.input.initialDeliverable ||
+            input.initialDue !== event.input.initialDue ||
             input.initialSourceLabel !== event.input.initialSourceLabel ||
+            input.initialIntent !== event.input.initialIntent ||
             input.parentId !== event.input.parentId ||
             input.initialSearch !== event.input.initialSearch,
           target: '.compose',
@@ -113,8 +118,9 @@ export const handoffDialogMachine = setup({
       states: {
         compose: {
           on: {
-            CHANGE: { actions: assign(({ event }) => event.fields) },
+            CHANGE: { actions: assign(({ event }) => ({ ...event.fields, sendError: '' })) },
             REVIEW: { target: 'review', actions: assign({ sendError: '' }) },
+            SEND: { target: 'sending', actions: assign({ sendError: '' }) },
           },
         },
         review: {
@@ -125,8 +131,14 @@ export const handoffDialogMachine = setup({
         },
         sending: {
           on: {
-            SENT: 'review',
-            SEND_FAILED: { target: 'review', actions: assign(({ event }) => ({ sendError: event.error })) },
+            SENT: [
+              { guard: ({ context }) => Boolean(context.input.proposal), target: 'review' },
+              { target: 'compose' },
+            ],
+            SEND_FAILED: [
+              { guard: ({ context }) => Boolean(context.input.proposal), target: 'review', actions: assign(({ event }) => ({ sendError: event.error })) },
+              { target: 'compose', actions: assign(({ event }) => ({ sendError: event.error })) },
+            ],
           },
         },
       },

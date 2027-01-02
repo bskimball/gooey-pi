@@ -148,6 +148,9 @@ export function useComposerMenu(options: ComposerMenuOptions) {
           if (command.name === 'secret') {
             options.replaceBeforeCaret(start, '')
             options.openSecret()
+          } else if (command.name === 'handoff' && options.openHandoff) {
+            options.replaceBeforeCaret(start, '')
+            options.openHandoff()
           } else options.replaceBeforeCaret(start, `/${command.name} `)
         },
       })

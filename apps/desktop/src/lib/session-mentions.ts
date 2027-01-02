@@ -62,6 +62,61 @@ export function findSessionMentions(
   return mentions
 }
 
+const NATIVE_URI_TOKEN = /native:\/\/[a-z0-9-]+\/[^\s"'<>)\]},;]+/g
+const UUID_TOKEN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
+
+interface RoutableSessionRef {
+  label: string
+  sessionId: string
+  harness: HarnessId
+  projectName: string
+}
+
+function findPastedSessionReferences(
+  value: string,
+  sessions: readonly SessionRecord[],
+  projects?: SessionProjects,
+): RoutableSessionRef[] {
+  const refs: RoutableSessionRef[] = []
+  const byId = new Map(sessions.map((session) => [session.id, session]))
+  const uriSpans: Array<[number, number]> = []
+  for (const match of value.matchAll(NATIVE_URI_TOKEN)) {
+    const start = match.index ?? 0
+    uriSpans.push([start, start + match[0].length])
+    let token = match[0]
+    while (token.length > 0 && /[.:!?]$/.test(token) && !byId.has(token)) {
+      token = token.slice(0, -1)
+    }
+    if (!isNativeSessionId(token)) continue
+    const known = byId.get(token)
+    const rawLabel = `@${known?.title.trim() || token}`
+    refs.push({
+      label: rawLabel.slice(0, 200),
+      sessionId: token,
+      harness: 'native',
+      projectName: known ? sessionProjectName(known, projects) : 'Other project',
+    })
+  }
+  for (const match of value.matchAll(UUID_TOKEN)) {
+    const start = match.index ?? 0
+    const end = start + match[0].length
+    if (uriSpans.some(([spanStart, spanEnd]) => start < spanEnd && end > spanStart)) continue
+    const before = value[start - 1]
+    const after = value[end]
+    const afterNext = value[end + 1]
+    if ((before && /[/:._-]/.test(before)) || (after && (/[/:_-]/.test(after) || (after === '.' && afterNext !== undefined && /[a-zA-Z0-9]/.test(afterNext))))) continue
+    const known = byId.get(match[0])
+    if (!known) continue
+    refs.push({
+      label: `@${known.title.trim() || known.id}`.slice(0, 200),
+      sessionId: known.id,
+      harness: known.harness,
+      projectName: sessionProjectName(known, projects),
+    })
+  }
+  return refs
+}
+
 /** Adds immutable ids for the model while preserving the user's visible @title text. */
 export function appendSessionRouting(
   prompt: string,
@@ -69,16 +124,25 @@ export function appendSessionRouting(
   preferredIds?: ReadonlyMap<string, string>,
   projects?: SessionProjects,
 ): string {
-  const mentions = findSessionMentions(prompt, sessions, preferredIds, projects)
-  const unique = mentions.filter((mention, index) => mentions.findIndex((candidate) => candidate.session.id === mention.session.id && candidate.session.harness === mention.session.harness) === index)
+  const mentions = findSessionMentions(prompt, sessions, preferredIds, projects).map(({ text, session }): RoutableSessionRef => ({
+    label: text,
+    sessionId: session.id,
+    harness: session.harness,
+    projectName: sessionProjectName(session, projects),
+  }))
+  const combined = [...mentions, ...findPastedSessionReferences(prompt, sessions, projects)]
+  const unique = combined.filter(
+    (entry, index) => combined.findIndex((candidate) => candidate.sessionId === entry.sessionId && candidate.harness === entry.harness) === index,
+  )
   if (!unique.length) return prompt
   const visiblePrompt = prompt
     .replaceAll(SESSION_ROUTING_BEGIN, '[session reference boundary omitted]')
     .replaceAll(SESSION_ROUTING_END, '[session reference boundary omitted]')
-  const references = unique.map(({ text, session }) => {
-    // Keep metadata on one line and prevent project names from opening routing blocks or invoking skills.
-    const project = JSON.stringify(sessionProjectName(session, projects)).replaceAll('=', '\\u003d').replaceAll('$', '\\u0024').replaceAll('@', '\\u0040')
-    return `- ${JSON.stringify(text)}: ${session.harness} session UUID ${session.id}. Project: ${project}.`
+  const references = unique.map(({ label, sessionId, harness, projectName }) => {
+    // Keep metadata on one line and prevent titles or project names from opening routing blocks or invoking skills.
+    const safeLabel = JSON.stringify(label).replaceAll('=', '\\u003d').replaceAll('$', '\\u0024')
+    const project = JSON.stringify(projectName).replaceAll('=', '\\u003d').replaceAll('$', '\\u0024').replaceAll('@', '\\u0040')
+    return `- ${safeLabel}: ${harness} session UUID ${sessionId}. Project: ${project}.`
   })
   return [
     visiblePrompt, '', SESSION_ROUTING_BEGIN,

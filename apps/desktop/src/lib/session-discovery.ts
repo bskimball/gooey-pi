@@ -24,8 +24,7 @@ export function matchesSession(session: SessionRecord, terms: readonly string[],
   return terms.every((term) => text.includes(term) || projectText.includes(term))
 }
 
-export function sidebarLibrary({ projects, sessionsByProject, query, sort, activeProjectId, expanded, draftScopes }: {
-  draftScopes?: ReadonlySet<string>
+export function sidebarLibrary({ projects, sessionsByProject, query, sort, activeProjectId, expanded }: {
   projects: readonly ProjectRecord[]
   sessionsByProject: ReadonlyMap<string, SessionRecord[]>
   query: string
@@ -34,7 +33,7 @@ export function sidebarLibrary({ projects, sessionsByProject, query, sort, activ
   expanded: boolean
 }) {
   const matchingSessions = new Map<string, SessionRecord[]>()
-  if (query || draftScopes) {
+  if (query) {
     const terms = query.split(/\s+/)
     const projectHits: ProjectRecord[] = []
     const sessionHits: ProjectRecord[] = []
@@ -42,9 +41,8 @@ export function sidebarLibrary({ projects, sessionsByProject, query, sort, activ
     for (const project of projects) {
       const projectText = projectSearchText(project)
       const projectMatch = terms.every((term) => projectText.includes(term))
-      if (projectMatch && !draftScopes) projectHits.push(project)
-      const matches = sessionsByProject.get(project.id)?.filter((session) =>
-        (!draftScopes || draftScopes.has(`${project.id}:${session.id}`)) && matchesSession(session, terms, draftScopes || !projectMatch ? projectText : ''))
+      if (projectMatch) projectHits.push(project)
+      const matches = sessionsByProject.get(project.id)?.filter((session) => matchesSession(session, terms, projectMatch ? '' : projectText))
       if (matches?.length) {
         matchingSessions.set(project.id, matches)
         sessionHits.push(project)

@@ -3,7 +3,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createAgentTurnHandle } from '../../apps/desktop/src/app/agentTurnMachine'
 import { createWorkspaceActions, type WorkspaceActionsDeps } from '../../apps/desktop/src/hooks/useWorkspaceActions'
-import { readComposerDraft, saveComposerDraft } from '../../apps/desktop/src/lib/composer-draft'
 import type { ProjectRecord, SessionRecord } from '../../apps/desktop/src/types/api'
 
 const project: ProjectRecord = {
@@ -79,8 +78,7 @@ describe('selectProject workspace resume', () => {
     expect(setProjects).toHaveBeenCalledOnce()
   })
 
-  it('clears an unsent project draft when explicitly starting a new session', () => {
-    saveComposerDraft('project:new', { text: '/plan ' })
+  it('activates and touches the project when explicitly starting a new session', () => {
     const activateWorkspace = vi.fn()
     let catalog = [project]
     const actions = createWorkspaceActions(() => ({
@@ -102,7 +100,6 @@ describe('selectProject workspace resume', () => {
 
     actions.newSession(project)
 
-    expect(readComposerDraft('project:new')).toBeNull()
     expect(activateWorkspace).toHaveBeenCalledWith(project)
     expect(Date.parse(catalog[0].lastOpenedAt)).toBeGreaterThan(Date.parse(project.lastOpenedAt))
   })

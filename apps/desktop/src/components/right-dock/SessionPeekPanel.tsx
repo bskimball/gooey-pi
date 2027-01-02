@@ -10,6 +10,8 @@ import type { GitStatus, SessionRecord, SessionStatus, TranscriptMessage } from 
 import { TaskWorkflowContext } from '@/lib/task-context'
 import { ArrowsLeftRight, At, CircleNotch, Eye, MagnifyingGlass, X } from '../icons'
 import { Reveal, useInstantMotion } from '../ContentMotion'
+import { SelectionCopyButton } from '../ContextExcerpt'
+import { ActivityReplyBox } from '../activity/ActivityReplyBox'
 import { SessionHistoryTransition } from '../SessionHistoryTransition'
 import { Transcript } from '../Transcript'
 import { ApexButton, EmptyState, IconButton } from '../ui'
@@ -89,12 +91,28 @@ const EMPTY_GIT_STATUS: GitStatus = {
 
 const NOOP = () => undefined
 
+const peekFooterStyles = stylex.create({
+  footer: {
+    flexShrink: 0,
+    borderTopWidth: 1,
+    borderTopStyle: 'solid',
+    borderTopColor: 'var(--border-subtle)',
+    paddingTop: 8,
+    paddingBottom: 8,
+    paddingLeft: 12,
+    paddingRight: 12,
+    backgroundColor: 'var(--surface)',
+  },
+})
+
 export interface SessionPeekPanelProps {
   instant?: boolean
   session: SessionRecord | null
   messages: TranscriptMessage[]
   loading: boolean
   liveStatus?: string
+  canFollowUp?: boolean
+  onSendReply?(session: SessionRecord, text: string, mode: 'steer' | 'follow-up', runtimeId?: string): Promise<void>
   sessions?: readonly SessionRecord[]
   activeSessionId?: string
   onSelectSession?(session: SessionRecord): void
@@ -145,6 +163,8 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
   messages,
   loading,
   liveStatus,
+  canFollowUp = false,
+  onSendReply,
   sessions,
   activeSessionId,
   onSelectSession,
@@ -172,7 +192,7 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
   }, [session?.id])
 
   const captureSelection = useCallback(() => {
-    if (!onQuoteToMain || !bodyRef.current || typeof window === 'undefined') {
+    if (!bodyRef.current || typeof window === 'undefined') {
       setSelectedQuote('')
       return
     }
@@ -192,9 +212,13 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
       setSelectedQuote('')
       return
     }
-    const text = selection.toString().trim()
-    setSelectedQuote(text)
-  }, [onQuoteToMain])
+    const raw = selection.toString()
+    if (!raw.trim()) {
+      setSelectedQuote('')
+      return
+    }
+    setSelectedQuote(raw)
+  }, [])
 
   if (!session) {
     const hasPicker = Boolean(onSelectSession && sessions && sessions.some((candidate) => !candidate.archived && candidate.depth === 0))
@@ -311,21 +335,24 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
       </header>
 
       <Reveal instant={instant}>
-        {onQuoteToMain && selectedQuote ? (
-          <div {...stylex.props(styles.peekQuoteBar)} role="region" aria-label="Quote selection">
-            <span {...stylex.props(styles.peekQuotePreview)}>&ldquo;{selectedQuote}&rdquo;</span>
-            <ApexButton
-              compact
-              variant="primary"
-              label="Quote to main"
-              onClick={() => {
-                onQuoteToMain(selectedQuote, session)
-                setSelectedQuote('')
-                window.getSelection()?.removeAllRanges()
-              }}
-            >
-              Quote to Main
-            </ApexButton>
+        {selectedQuote ? (
+          <div {...stylex.props(styles.peekQuoteBar)} role="region" aria-label="Selection actions">
+            <span {...stylex.props(styles.peekQuotePreview)}>&ldquo;{selectedQuote.trim()}&rdquo;</span>
+            <SelectionCopyButton key={selectedQuote} text={selectedQuote} />
+            {onQuoteToMain ? (
+              <ApexButton
+                compact
+                variant="primary"
+                label="Quote to main"
+                onClick={() => {
+                  onQuoteToMain(selectedQuote.trim(), session)
+                  setSelectedQuote('')
+                  window.getSelection()?.removeAllRanges()
+                }}
+              >
+                Quote to Main
+              </ApexButton>
+            ) : null}
           </div>
         ) : null}
       </Reveal>
@@ -368,6 +395,18 @@ export const SessionPeekPanel = memo(function SessionPeekPanel({
           )}
         </SessionHistoryTransition>
       </div>
+
+      {onSendReply ? (
+        <div {...stylex.props(peekFooterStyles.footer)}>
+          <ActivityReplyBox
+            session={session}
+            isRunning={session.status === 'running' || Boolean(liveStatus && /run|work|stream/i.test(liveStatus))}
+            canFollowUp={canFollowUp}
+            disabledHint={session.harness === 'native' ? 'Swap to main to wake this Native session' : 'Open session to continue'}
+            onSend={onSendReply}
+          />
+        </div>
+      ) : null}
     </section>
   )
 })

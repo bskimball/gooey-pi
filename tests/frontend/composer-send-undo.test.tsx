@@ -23,7 +23,7 @@ describe('Composer send recovery', () => {
   })
 
   function render(overrides: Partial<ComponentProps<typeof Composer>> = {}) {
-    act(() => root.render(<Composer isolatedDraft busy={false} model="test/model" effort="medium"
+    act(() => root.render(<Composer busy={false} model="test/model" effort="medium"
       modelsByProvider={new Map()} providers={[]} reasoningLevels={['medium']} skills={[]}
       fast={false} fastSupported={false} fastAvailable={false} imageInputSupported
       onStop={vi.fn()} onModelChange={vi.fn()} onEffortChange={vi.fn()} onFastChange={vi.fn()}

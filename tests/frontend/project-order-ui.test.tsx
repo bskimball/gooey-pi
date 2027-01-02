@@ -5,7 +5,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../apps/desktop/src/App'
 import { DEFAULT_SETTINGS } from '../../apps/desktop/src/lib/data'
-import { composerDraftStorageKey } from '../../apps/desktop/src/lib/composer-draft'
 import { appendSessionRouting } from '../../apps/desktop/src/lib/session-mentions'
 import type { AppMeta, ApexApi, ProjectRecord, SessionRecord } from '../../apps/desktop/src/types/api'
 
@@ -374,8 +373,6 @@ describe('session creation in App', () => {
     await waitFor(() => container.querySelector<HTMLTextAreaElement>('.composer textarea')?.value === 'Keep my image and prompt' || null)
     expect(container.querySelector<HTMLTextAreaElement>('.composer textarea')?.value).toBe('Keep my image and prompt')
     expect(container.querySelector('.composer-attachment')?.textContent).toContain('draft.png')
-    expect(JSON.parse(window.localStorage.getItem(composerDraftStorageKey('zeta:created')) ?? '{}').text).toBe('Keep my image and prompt')
-    expect(window.localStorage.getItem(composerDraftStorageKey('zeta:new'))).toBeNull()
   })
 })
 

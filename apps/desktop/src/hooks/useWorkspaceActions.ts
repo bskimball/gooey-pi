@@ -3,7 +3,6 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { requestFailureMessage } from '@/app/workspace'
 import { applySessionStatusEvent, isSessionRunning } from '@/app/session-attention'
 import type { SessionLiveMap } from '@/app/session-live'
-import { clearComposerDraft } from '@/lib/composer-draft'
 import { errorMessage } from '@/lib/errors'
 import { startWorkspaceRuntime } from '@/lib/runtime-start'
 import { engineForModelKey } from '@/lib/native-engine'
@@ -179,7 +178,6 @@ export function createWorkspaceActions(getDeps: () => WorkspaceActionsDeps) {
     if (!project) return
     if (layout.sidebarOverlay) layout.setSidebarDrawerOpen(false)
     getDeps().rightDock?.handleNewSession()
-    clearComposerDraft(`${project.id}:new`)
     const generation = workspace.activateWorkspace(project)
     if (!bridge) workspace.setMessages([])
     setView('session'); setPaletteOpen(false)

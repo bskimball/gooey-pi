@@ -711,6 +711,9 @@ async function readTranscriptWithDialect(dialect: TranscriptDialect, filePath: s
         role: 'agent',
         timestamp: typeof rawTimestamp === 'string' ? boundedString(rawTimestamp, 128) : rawTimestamp,
         agentName: collaborationMessage.fromTitle ? boundedString(collaborationMessage.fromTitle, 200) : undefined,
+        fromSessionId: boundedString(collaborationMessage.fromSessionId, 256),
+        ...(collaborationMessage.handoffId ? { handoffId: boundedString(collaborationMessage.handoffId, 128) } : {}),
+        ...(collaborationMessage.isHandoffReply !== undefined ? { isHandoffReply: collaborationMessage.isHandoffReply } : {}),
         parts: [{ type: 'text', text: boundedString(collaborationMessage.text, MAX_PART_TEXT_CHARS) }],
       })
       activeAssistant = undefined

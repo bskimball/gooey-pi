@@ -5,7 +5,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ErrorBoundary } from '../../apps/desktop/src/components/ErrorBoundary'
 import { Transcript } from '../../apps/desktop/src/components/Transcript'
-import { clearComposerDraft, readComposerDraft, saveComposerDraftFromDom, takeComposerDraft } from '../../apps/desktop/src/lib/composer-draft'
 import type { TranscriptMessage } from '../../apps/desktop/src/types/api'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -84,61 +83,5 @@ describe('transcript per-message boundary', () => {
     })
     expect(container.textContent).toContain('still here')
     expect(container.textContent).toContain('This message could not be displayed.')
-  })
-})
-
-describe('composer draft preservation', () => {
-  it('keeps a captured session draft out of other composers', () => {
-    const composer = document.createElement('div')
-    composer.className = 'composer'
-    const textarea = document.createElement('textarea')
-    textarea.dataset.composerDraftKey = 'project:session'
-    textarea.value = 'session-specific crash draft'
-    composer.append(textarea)
-    document.body.append(composer)
-    try {
-      saveComposerDraftFromDom()
-      expect(readComposerDraft('project:session', true)?.text).toBe('session-specific crash draft')
-      expect(takeComposerDraft()).toBe('')
-    } finally {
-      clearComposerDraft('project:session', true)
-      composer.remove()
-    }
-  })
-
-  it('seeds a remounted Composer with the preserved draft', async () => {
-    const composer = document.createElement('div')
-    composer.className = 'composer'
-    const source = document.createElement('textarea')
-    source.value = 'draft before crash'
-    composer.append(source)
-    document.body.append(composer)
-    saveComposerDraftFromDom()
-    composer.remove()
-
-    const { Composer } = await import('../../apps/desktop/src/components/Composer')
-    await act(async () => {
-      root.render(<Composer
-        busy={false}
-        model="auto"
-        effort="medium"
-        modelsByProvider={new Map()}
-        providers={[]}
-        reasoningLevels={['medium']}
-        fast={false}
-        fastSupported={false}
-        fastAvailable={false}
-        imageInputSupported={false}
-        messageEnterAction="queue"
-        skills={[]}
-        onModelChange={vi.fn()}
-        onEffortChange={vi.fn()}
-        onFastChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-      />)
-    })
-    expect(container.querySelector('textarea')?.value).toBe('draft before crash')
-    expect(takeComposerDraft()).toBe('')
   })
 })

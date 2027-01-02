@@ -1,4 +1,3 @@
-import { Badge } from '@astryxdesign/core/Badge'
 import * as stylex from '@stylexjs/stylex'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import type { ProjectRecord, SessionRecord, SpecialistRosterEntry, WorkspaceView } from '@/types/api'
@@ -9,7 +8,7 @@ import type { SessionLive } from '@/app/sessionLiveMachine'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useId, useState } from 'react'
 import { activityLabel } from '@/lib/session-discovery'
-import { arrivalMotionProps, MorphInline, PickerCaret, popMotionProps, Reveal, useInstantMotion } from './ContentMotion'
+import { MorphInline, PickerCaret, popMotionProps, Reveal, useInstantMotion } from './ContentMotion'
 import { CaretDown, Clock } from './icons'
 import { SidebarPresenceRow, sidebarRowMotion, SidebarSelectionMark } from './SidebarMotion'
 import { StatusMark } from './activity/StatusMark'
@@ -84,16 +83,7 @@ export function SessionStatusGlyph({ session, attention, live, specialists }: { 
   )
 }
 
-export function SessionDraftBadge({ visible, instant }: { visible: boolean; instant: boolean }) {
-  return <AnimatePresence initial={false}>
-    {visible && <motion.span key="draft" {...arrivalMotionProps(instant, true)} exit={instant ? undefined : { opacity: 0, transition: { duration: 0.1 } }}>
-      <Badge label="Draft" />{' '}
-    </motion.span>}
-  </AnimatePresence>
-}
-
 interface SidebarAttentionGroupsProps {
-  draftScopes?: ReadonlySet<string>
   attention: SessionRecord[]
   running: SessionRecord[]
   liveBySession?: SessionLiveMap
@@ -117,13 +107,12 @@ export function SidebarAttentionGroups({ attention, running, ...shared }: Sideba
 }
 
 /** Keep exiting rows inert until their fade and height collapse complete. */
-function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasDraft, projectId, projectName, selected, attention, live, specialists, onOpenSession, onPeekSession }: {
+function AttentionPresenceRow({ skipMotion, index, scope, instant, session, projectId, projectName, selected, attention, live, specialists, onOpenSession, onPeekSession }: {
   skipMotion: boolean
   index: number
   scope: string
   instant: boolean
   session: SessionRecord
-  hasDraft: boolean
   projectId?: string
   projectName?: string
   selected: boolean
@@ -156,7 +145,7 @@ function AttentionPresenceRow({ skipMotion, index, scope, instant, session, hasD
       >
         {selected ? <SidebarSelectionMark scope={scope} instant={instant} /> : null}
         <span {...stylex.props(dotStyles.text)}>
-          <span className={`sidebar-attention__title ${stylex.props(sidebarStyles.sidebarAttentionTitle).className ?? ""}`}><SessionDraftBadge visible={hasDraft} instant={skipMotion} />{session.title}</span>
+          <span className={`sidebar-attention__title ${stylex.props(sidebarStyles.sidebarAttentionTitle).className ?? ""}`}>{session.title}</span>
           <span {...stylex.props(dotStyles.detail)}>
             <span className={`sidebar-attention__project ${stylex.props(sidebarStyles.sidebarAttentionProject).className ?? ""}`} title={projectName}>{projectName}</span>
             <span aria-hidden="true">·</span>
@@ -176,7 +165,7 @@ type AttentionGroupProps = Omit<SidebarAttentionGroupsProps, 'attention' | 'runn
   skipMotion: boolean
 }
 
-function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession, onPeekSession }: AttentionGroupProps) {
+function AttentionGroup({ label, sessions, attention, skipMotion, liveBySession, specialistRosters, projects, activeSessionId, activeView, onOpenSession, onPeekSession }: AttentionGroupProps) {
   const scope = useId()
   const [collapsed, setCollapsed] = useState(false)
   const isPresent = useIsPresent()
@@ -208,7 +197,6 @@ function AttentionGroup({ label, draftScopes, sessions, attention, skipMotion, l
                     instant={skipMotion}
                     skipMotion={skipMotion}
                     session={session}
-                    hasDraft={!!project && !!draftScopes?.has(`${project.id}:${session.id}`)}
                     projectId={project?.id}
                     projectName={project?.name ?? session.projectPath.split(/[\\/]/).pop()}
                     selected={selected}

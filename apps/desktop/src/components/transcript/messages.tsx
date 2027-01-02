@@ -33,6 +33,8 @@ import { DeliveryReceiptCard, splitDeliveryFooter, type DeliveryFooter } from '.
 import { WorkGroup } from './work-group'
 import { ContextExcerpt } from '../ContextExcerpt'
 import { splitTaskContext, useTaskWorkflowContext } from '@/lib/task-context'
+import { useHandoffs } from '../handoffs/HandoffHub'
+import { parseHandoffAgentBody, resolveAgentSender } from './agent-message-card'
 
 const LEGACY_IMPORTED_TOOLS_SUMMARY_RE = /(?:^|\n{1,2})\[Tools used:[^\]\r\n]+\](?=\n{1,2}|$)/g
 
@@ -597,26 +599,127 @@ export const ActivityMessage = memo(function ActivityMessage({ message, harness 
   )
 })
 
-export const AgentMessage = memo(function AgentMessage({ message }: { message: TranscriptMessage }) {
-  const [open, setOpen] = useState(false)
+const agentCardStyles = stylex.create({
+  headerRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    width: '100%',
+    minWidth: 0,
+  },
+  headerButton: {
+    flex: '1 1 auto',
+    minWidth: 0,
+  },
+  projectPrefix: {
+    color: 'var(--text-subtle)',
+    fontWeight: 400,
+  },
+  handoffBody: {
+    display: 'grid',
+    gap: 10,
+  },
+  handoffSection: {
+    display: 'grid',
+    gap: 4,
+  },
+  handoffSectionLabel: {
+    fontSize: 'var(--fs-xs)',
+    fontWeight: 600,
+    letterSpacing: '0.03em',
+    textTransform: 'uppercase',
+    color: 'var(--text-subtle)',
+  },
+  handoffMeta: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 10,
+    fontSize: 'var(--fs-xs)',
+    color: 'var(--text-subtle)',
+  },
+})
+
+export const AgentMessage = memo(function AgentMessage({ message, onOpenSessionReference }: { message: TranscriptMessage; onOpenSessionReference?(sessionId: string, harness: HarnessId): void }) {
+  const handoffs = useHandoffs()
+  const [open, setOpen] = useState(true)
   const [keyboardToggle, setKeyboardToggle] = useState(false)
   const instant = useInstantMotion() || keyboardToggle
   const contentId = useId()
   const text = messageText(message)
-  const label = message.agentName ? `Message from agent: ${message.agentName}` : 'Message from agent'
+  const handoff = parseHandoffAgentBody(text, message.handoffId, message.isHandoffReply)
+  const sender = resolveAgentSender(
+    {
+      fromSessionId: message.fromSessionId,
+      agentName: message.agentName,
+      handoffId: message.handoffId,
+      isHandoffReply: message.isHandoffReply,
+    },
+    handoffs?.records,
+  )
+  const kindLabel = handoff?.kind === 'handoff_reply' ? 'Handoff reply from' : handoff?.kind === 'handoff' ? 'Handoff from' : 'Message from'
+  const senderDisplay = sender.projectName ? `${sender.projectName} / ${sender.label}` : sender.label
+  const label = `${kindLabel} ${senderDisplay}`
+  const canJump = Boolean(onOpenSessionReference && sender.sessionId && sender.harness)
   return (
     <article className={[`message message--agent ${open ? 'is-open' : ''}`, stylex.props(transcriptStyles.message, transcriptStyles.messageAgent).className].filter(Boolean).join(' ')}>
-      <button type="button" className={`agent-message__summary ${stylex.props(transcriptStyles.agentMessageSummary, [responsiveStyles.agentMessageSummary, responsiveLayoutStyles.agentMessageSummary]).className ?? ""}`} aria-expanded={open} aria-controls={contentId} aria-label={label} onClick={(event) => { setKeyboardToggle(event.detail === 0); setOpen((value) => !value) }}>
-        <PiMark size={18} />
-        <span className={`agent-message__label ${stylex.props(transcriptStyles.agentMessageLabel).className ?? ""}`}>Message from agent</span>
-        {message.agentName ? <span className={`agent-message__name ${stylex.props(transcriptStyles.agentMessageName).className ?? ""}`}>{message.agentName}</span> : null}
-        <CaretRight className={`agent-message__chevron disclosure-caret ${stylex.props(transcriptStyles.agentMessageChevron, transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
-      </button>
+      <div {...stylex.props(agentCardStyles.headerRow)}>
+        <button type="button" className={`agent-message__summary ${stylex.props(transcriptStyles.agentMessageSummary, agentCardStyles.headerButton, [responsiveStyles.agentMessageSummary, responsiveLayoutStyles.agentMessageSummary]).className ?? ""}`} aria-expanded={open} aria-controls={contentId} aria-label={label} onClick={(event) => { setKeyboardToggle(event.detail === 0); setOpen((value) => !value) }}>
+          <PiMark size={18} />
+          <span className={`agent-message__label ${stylex.props(transcriptStyles.agentMessageLabel).className ?? ""}`}>{kindLabel}</span>
+          <span className={`agent-message__name ${stylex.props(transcriptStyles.agentMessageName).className ?? ""}`}>
+            {sender.projectName ? <><span {...stylex.props(agentCardStyles.projectPrefix)}>{sender.projectName} / </span>{sender.label}</> : sender.label}
+          </span>
+          <CaretRight className={`agent-message__chevron disclosure-caret ${stylex.props(transcriptStyles.agentMessageChevron, transcriptStyles.disclosureCaret).className ?? ""}`} size={13} />
+        </button>
+        {canJump ? (
+          <ApexButton
+            compact
+            variant="quiet"
+            onClick={() => onOpenSessionReference?.(sender.sessionId!, sender.harness!)}
+          >
+            Open session
+          </ApexButton>
+        ) : null}
+      </div>
       <AnimatePresence initial={false}>
         {open ? (
           <motion.div {...collapseMotionProps(instant)}>
             <div className={`agent-message__content ${stylex.props(transcriptStyles.agentMessageContent).className ?? ""}`} id={contentId}>
-              <MarkdownText variant="muted" text={boundText(text, 40_000, '\n… [Agent message truncated in the desktop view.]')} />
+              {handoff ? (
+                <div {...stylex.props(agentCardStyles.handoffBody)}>
+                  <div {...stylex.props(agentCardStyles.handoffSection)}>
+                    <span {...stylex.props(agentCardStyles.handoffSectionLabel)}>{handoff.kind === 'handoff_reply' ? 'Reply' : 'Assignment'}</span>
+                    <MarkdownText variant="muted" text={boundText(handoff.kind === 'handoff_reply' ? handoff.reply! : handoff.assignment, 40_000, '\n… [Handoff truncated in the desktop view.]')} />
+                  </div>
+                  {handoff.kind === 'handoff_reply' ? (
+                    <div {...stylex.props(agentCardStyles.handoffSection)}>
+                      <span {...stylex.props(agentCardStyles.handoffSectionLabel)}>Original assignment</span>
+                      <MarkdownText variant="muted" text={boundText(handoff.assignment, 8_000, '…')} />
+                    </div>
+                  ) : null}
+                  {handoff.deliverable ? (
+                    <div {...stylex.props(agentCardStyles.handoffSection)}>
+                      <span {...stylex.props(agentCardStyles.handoffSectionLabel)}>Deliverable</span>
+                      <MarkdownText variant="muted" text={boundText(handoff.deliverable, 8_000, '…')} />
+                    </div>
+                  ) : null}
+                  {handoff.context ? (
+                    <div {...stylex.props(agentCardStyles.handoffSection)}>
+                      <span {...stylex.props(agentCardStyles.handoffSectionLabel)}>Context</span>
+                      <MarkdownText variant="muted" text={boundText(handoff.context, 16_000, '\n… [Context truncated in the desktop view.]')} />
+                    </div>
+                  ) : null}
+                  {(handoff.due || handoff.sourceLabel) ? (
+                    <div {...stylex.props(agentCardStyles.handoffMeta)}>
+                      {handoff.sourceLabel ? <span>Source: {handoff.sourceLabel}</span> : null}
+                      {handoff.due ? <span>Due: {handoff.due}</span> : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <MarkdownText variant="muted" text={boundText(text, 40_000, '\n… [Agent message truncated in the desktop view.]')} />
+              )}
               <MessageActions message={message} />
             </div>
           </motion.div>

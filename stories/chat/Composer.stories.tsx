@@ -29,7 +29,6 @@ const base = {
   onFastChange: noop,
   onSend: noop,
   onStop: noop,
-  isolatedDraft: true,
   checkoutCatalog: branches,
   onExecuteCheckout: noop,
 } satisfies ComponentProps<typeof Composer>

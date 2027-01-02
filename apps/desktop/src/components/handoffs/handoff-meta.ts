@@ -123,6 +123,10 @@ export function isVirtualChiefEndpoint(endpoint: Pick<HandoffEndpoint, 'kind' | 
   return endpoint.kind === 'chief' && endpoint.sessionId === 'chief'
 }
 
+export function isNewSessionEndpoint(endpoint: Pick<HandoffEndpoint, 'kind' | 'sessionId'>): boolean {
+  return endpoint.kind === 'session' && endpoint.sessionId.startsWith('new:')
+}
+
 export function isLiveDestination(status: HandoffDestination['status']): boolean {
   return status !== 'saved'
 }
@@ -151,6 +155,9 @@ export function resolveDestinationSessionId(destinations: HandoffDestination[], 
 }
 
 export function destinationStatusLabel(destination: HandoffDestination): string {
+  if (isNewSessionEndpoint(destination)) {
+    return 'Starts new session'
+  }
   if (isVirtualChiefEndpoint(destination) && destination.status === 'saved') {
     return 'Ready to start'
   }
@@ -169,6 +176,9 @@ export function destinationStatusLabel(destination: HandoffDestination): string 
 export function destinationWakeExplanation(destination: HandoffDestination, intent: PromptDeliveryIntent): string {
   if (destination.status === 'waiting') {
     return 'Waiting for a human decision — handoffs cannot be delivered to this session until its pending prompt is resolved.'
+  }
+  if (isNewSessionEndpoint(destination)) {
+    return `Starts a new session in ${destination.projectName || 'this project'} and delivers the brief right away.`
   }
   if (isVirtualChiefEndpoint(destination) && destination.status === 'saved') {
     return 'Global Chief of Staff is not running yet. Sending wakes a new multi-project coordinator session.'
@@ -241,6 +251,9 @@ export function groupDestinations(destinations: HandoffDestination[], query: str
 
   const sortItems = (items: HandoffDestination[]) =>
     [...items].sort((a, b) => {
+      const aNew = isNewSessionEndpoint(a)
+      const bNew = isNewSessionEndpoint(b)
+      if (aNew !== bNew) return aNew ? -1 : 1
       const rankDiff = DESTINATION_STATUS_RANK[a.status] - DESTINATION_STATUS_RANK[b.status]
       if (rankDiff !== 0) return rankDiff
       return a.title.localeCompare(b.title)
@@ -372,6 +385,20 @@ export function followUpDraft(record: HandoffRecord, records: readonly HandoffRe
     initialContext: context.length <= limit ? context : `${context.slice(0, limit - 1).trimEnd()}…`,
     initialSourceLabel: record.sourceLabel ? `Follow-up: ${record.sourceLabel}`.slice(0, HANDOFF_FIELD_LIMITS.sourceLabel) : 'Follow-up',
     ...(linked ? { parentId: parent.id } : {}),
+  }
+}
+
+export function retryFailedDraft(record: HandoffRecord) {
+  return {
+    sourceSessionId: record.source.sessionId,
+    initialTargetSessionId: record.target.sessionId,
+    initialText: record.assignment,
+    initialContext: record.context,
+    initialDeliverable: record.deliverable,
+    initialDue: record.due,
+    initialSourceLabel: record.sourceLabel,
+    initialIntent: record.intent,
+    ...(record.parentId ? { parentId: record.parentId } : {}),
   }
 }
 

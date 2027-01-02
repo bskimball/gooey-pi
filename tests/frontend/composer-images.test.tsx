@@ -246,7 +246,8 @@ describe('Composer image ingestion', () => {
     let acknowledge!: () => void
     const onSend = vi.fn(() => new Promise<void>((resolve) => { acknowledge = resolve }))
     const draftKey = 'project:extension-session'
-    renderComposer(onSend, true, false, 'queue', { draftKey })
+    const unsentText = { current: '' }
+    renderComposer(onSend, true, false, 'queue', { draftKey, unsentText })
     act(() => {
       const textarea = container.querySelector('textarea')!
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
@@ -259,7 +260,7 @@ describe('Composer image ingestion', () => {
     const otherInput = document.createElement('input')
     container.append(otherInput)
     otherInput.focus()
-    renderComposer(onSend, true, false, 'queue', { draftKey, insertDraft: { id: 'extension-draft', text: 'Review before sending.', prepend: true } })
+    renderComposer(onSend, true, false, 'queue', { draftKey, unsentText, insertDraft: { id: 'extension-draft', text: 'Review before sending.', prepend: true } })
     await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())) })
     expect(document.activeElement).toBe(otherInput)
     expect(container.querySelector('textarea')?.value).toBe('Review before sending.')
@@ -267,7 +268,7 @@ describe('Composer image ingestion', () => {
 
     act(() => root.unmount())
     root = createRoot(container)
-    renderComposer(onSend, true, false, 'queue', { draftKey })
+    renderComposer(onSend, true, false, 'queue', { draftKey, unsentText })
     expect(container.querySelector('textarea')?.value).toBe('Review before sending.')
     expect(onSend).toHaveBeenCalledOnce()
   })

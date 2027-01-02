@@ -126,4 +126,31 @@ describe('session mentions', () => {
     expect(routedSessionReferences('- "@Worker": pi session UUID native://codex/thread.')).toEqual([])
     expect(routedSessionReferences(`- ${JSON.stringify(`@${'x'.repeat(201)}`)}: pi session UUID safe-id.`)).toEqual([])
   })
+
+  it('routes pasted native session URIs (even from other projects) and known Pi UUIDs', () => {
+    const pastedNative = 'native://antigravity/be778498-c1c5-458d-9fe0-fa248d546bfb'
+    const prompt = `Transfer this to session ${pastedNative}. Also check ${sessions[0].id}.`
+    const routed = appendSessionRouting(prompt, sessions)
+    const { text, block } = splitSessionRouting(routed)
+    expect(text).toBe(prompt)
+    expect(routedSessionReferences(block)).toEqual([
+      { label: `@${pastedNative}`, harness: 'native', sessionId: pastedNative },
+      { label: '@API owner', harness: 'pi', sessionId: sessions[0].id },
+    ])
+  })
+
+  it('ignores UUIDs inside URIs/paths and escapes $skill in generated routing labels', () => {
+    const piId = sessions[0].id
+    expect(appendSessionRouting(`Ignore native://other/${piId} and /logs/${piId}.json`, sessions)).toBe(
+      `Ignore native://other/${piId} and /logs/${piId}.json`,
+    )
+    const skillTitled = session('019f0000-0000-7000-8000-000000000099', 'Run $deploy now')
+    const routed = appendSessionRouting(`Check ${skillTitled.id}`, [skillTitled])
+    const { block } = splitSessionRouting(routed)
+    expect(block).not.toContain('$deploy')
+    expect(block).toContain('\\u0024deploy')
+    expect(routedSessionReferences(block)).toEqual([
+      { label: '@Run $deploy now', harness: 'pi', sessionId: skillTitled.id },
+    ])
+  })
 })

@@ -2,16 +2,87 @@ import * as stylex from '@stylexjs/stylex'
 import { Banner } from '@astryxdesign/core/Banner'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
+import { useMachine } from '@xstate/react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { fromPromise, setup } from 'xstate'
+import { writeClipboardText } from '@/lib/clipboard'
 import { EXCERPT_LIMIT, useTaskWorkflowContext } from '@/lib/task-context'
 import { useInstantMotion } from './ContentMotion'
-import { ChatCircleDots, NotePencil } from './icons'
+import { ChatCircleDots, Check, Copy, NotePencil, X } from './icons'
 import { ApexButton } from './ui'
 
 interface FloatingCoords {
   top: number
   left: number
+}
+
+// Approximate toolbar widths, including dividers, used to keep it inside the excerpt.
+const TOOLBAR_BASE_WIDTH = 180
+const NEW_SESSION_WIDTH = 120
+const BRING_BACK_WIDTH = 95
+
+/** The clipboard fallback selects a temporary textarea, so put the reader's focus and selection back. */
+async function copySelectedText(text: string): Promise<void> {
+  const active = document.activeElement
+  const selection = window.getSelection()
+  const { anchorNode, anchorOffset = 0, focusNode, focusOffset = 0 } = selection ?? {}
+  try {
+    await writeClipboardText(text)
+  } finally {
+    if (active instanceof HTMLElement && active.isConnected && document.activeElement !== active) active.focus({ preventScroll: true })
+    const ownsSelection = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement
+    if (!ownsSelection && selection && anchorNode?.isConnected && focusNode?.isConnected && (selection.anchorNode !== anchorNode || selection.focusNode !== focusNode)) {
+      selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+    }
+  }
+}
+
+const selectionCopyTypes: { input?: { text: string }; context?: { text: string }; events?: { type: 'COPY' } } = {}
+
+const selectionCopyMachine = setup({
+  types: selectionCopyTypes,
+  actors: {
+    copyText: fromPromise<void, { text: string }>(({ input }) => copySelectedText(input.text)),
+  },
+}).createMachine({
+  id: 'selectionCopy',
+  context: ({ input }) => ({ text: input.text }),
+  initial: 'idle',
+  states: {
+    idle: { on: { COPY: 'copying' } },
+    copying: {
+      invoke: {
+        src: 'copyText',
+        input: ({ context }) => ({ text: context.text }),
+        onDone: 'copied',
+        onError: 'failed',
+      },
+    },
+    copied: { after: { 1500: 'idle' }, on: { COPY: 'copying' } },
+    failed: { after: { 1500: 'idle' }, on: { COPY: 'copying' } },
+  },
+})
+
+/** Key by `text` so a new selection starts with fresh feedback. */
+export function SelectionCopyButton({ text }: { text: string }) {
+  const [state, send] = useMachine(selectionCopyMachine, { input: { text } })
+  const copied = state.matches('copied')
+  const failed = state.matches('failed')
+  const Icon = copied ? Check : failed ? X : Copy
+  return (
+    <ApexButton
+      compact
+      variant="quiet"
+      label={copied ? 'Copied selected text' : failed ? 'Copy failed' : 'Copy selected text'}
+      icon={<Icon size={13} aria-hidden="true" />}
+      disabled={!text.trim()}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => send({ type: 'COPY' })}
+    >
+      {copied ? 'Copied' : failed ? 'Failed' : 'Copy'}
+    </ApexButton>
+  )
 }
 
 /** Only the marked evidence region participates, never adjacent tool/thought UI. */
@@ -26,6 +97,8 @@ export function ContextExcerpt({ children, source, path, range, text, plainText 
   const [manual, setManual] = useState(false)
   const [error, setError] = useState('')
   const [attached, setAttached] = useState(false)
+  const canStartNewSession = Boolean(workflow?.startNewSession)
+  const canBringBack = Boolean(workflow?.isSide && source.startsWith('Assistant'))
 
   useEffect(() => {
     if (!selected || manual) return
@@ -115,7 +188,8 @@ export function ContextExcerpt({ children, source, path, range, text, plainText 
       const aboveTop = rangeRect.top - hostRect.top - 38
       const top = aboveTop >= 0 ? aboveTop : rangeRect.bottom - hostRect.top + 6
       const center = rangeRect.left - hostRect.left + rangeRect.width / 2
-      const left = Math.max(0, Math.min(Math.max(0, hostRect.width - 210), center - 95))
+      const toolbarWidth = TOOLBAR_BASE_WIDTH + (canStartNewSession ? NEW_SESSION_WIDTH : 0) + (canBringBack ? BRING_BACK_WIDTH : 0)
+      const left = Math.max(0, Math.min(hostRect.width - toolbarWidth, center - toolbarWidth / 2))
       setCoords({ top, left })
     } else {
       setCoords(null)
@@ -144,7 +218,7 @@ export function ContextExcerpt({ children, source, path, range, text, plainText 
 
   const actionButtons = selected ? (
     <>
-      {workflow.startNewSession ? (
+      {canStartNewSession ? (
         <ApexButton
           compact
           variant="quiet"
@@ -155,7 +229,7 @@ export function ContextExcerpt({ children, source, path, range, text, plainText 
           New session
         </ApexButton>
       ) : null}
-      {workflow.startNewSession ? <span aria-hidden="true" {...stylex.props(taskWorkflowsStyles.contextExcerptDivider)} /> : null}
+      {canStartNewSession ? <span aria-hidden="true" {...stylex.props(taskWorkflowsStyles.contextExcerptDivider)} /> : null}
       <ApexButton
         compact
         variant="quiet"
@@ -165,7 +239,9 @@ export function ContextExcerpt({ children, source, path, range, text, plainText 
       >
         Quote
       </ApexButton>
-      {source.startsWith('Assistant') && workflow.isSide ? (
+      <span aria-hidden="true" {...stylex.props(taskWorkflowsStyles.contextExcerptDivider)} />
+      <SelectionCopyButton key={selected} text={selected} />
+      {canBringBack ? (
         <>
           <span aria-hidden="true" {...stylex.props(taskWorkflowsStyles.contextExcerptDivider)} />
           <ApexButton

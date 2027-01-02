@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, type ReactNode } from 'react'
 import { useMachine } from '@xstate/react'
 import { attentionKind, handoffHubMachine, type Draft, type Confirmation } from './handoffHubMachine'
-import { countActionableHandoffs, followUpDraft } from './handoff-meta'
+import { countActionableHandoffs, followUpDraft, retryFailedDraft } from './handoff-meta'
 import { styles as handoffStyles } from './handoffs.stylex'
 import type { ToastInput } from '@/hooks/useToast'
 import { AnimatePresence } from 'motion/react'
@@ -92,7 +92,7 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
     }
     switch (kind) {
       case 'proposed':
-        notify({ message: `Review handoff to ${title}`, action: { label: 'Review', onAction } })
+        notify({ message: `Review handoff to ${title}`, action: { label: 'Review & send', onAction } })
         break
       case 'ready':
         notify({ message: `Handoff reply ready from ${title}`, action: { label: 'Return reply', onAction } })
@@ -124,6 +124,7 @@ export function HandoffHub({ api, children, open, notify, grantKey }: Props) {
               api={api}
               {...draft}
               onClose={dismiss}
+              onOpenDestination={open}
               onSent={(record) => {
                 if (record.status === 'queued' || record.status === 'delivered') draft.onAccepted?.()
                 send({ type: 'FINISHED' })
@@ -186,6 +187,7 @@ export function HandoffCards({ sessionId }: { sessionId?: string }) {
         prefiltered
         onReview={(record) => hub.compose(reviewDraft(record))}
         onFollowUp={(record) => hub.compose(followUpDraft(record, hub.records))}
+        onRetryFailed={(record) => hub.compose(retryFailedDraft(record))}
         onReturn={(record) => hub.confirm({ type: 'return', record })}
         onClose={(record) => hub.confirm({ type: 'close', record })}
         onOpen={hub.open}

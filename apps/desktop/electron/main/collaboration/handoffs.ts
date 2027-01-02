@@ -28,7 +28,7 @@ interface Services {
   globalPath(): string | undefined
   nativeGlobalPath?(): string | undefined
   activeHarness?(): HarnessId
-  grants(): Array<{ id: string; name: string; readOnly?: boolean }>
+  grants(): Array<{ id: string; name: string; primaryFolder?: string; readOnly?: boolean }>
 }
 interface Participant {
   endpoint: HandoffEndpoint
@@ -79,7 +79,10 @@ function envelope(record: HandoffRecord, returning: boolean, options?: { autoRet
   return encodeApexAgentMessage({ fromSessionId: (returning ? record.target : record.source).sessionId, text: message }, { id, returning })
 }
 
-type ReviewedTarget = { kind: 'session'; identity: string } | { kind: 'new-chief'; harness: HarnessId }
+type ReviewedTarget =
+  | { kind: 'session'; identity: string }
+  | { kind: 'new-chief'; harness: HarnessId }
+  | { kind: 'new-session'; projectId: string; cwd: string; harness: HarnessId }
 
 export class HandoffService {
   private readonly ledger: HandoffLedger
@@ -197,6 +200,22 @@ export class HandoffService {
       result.unshift({ ...chief, reviewToken, status: 'saved' })
       targets.set('chief', { kind: 'new-chief', harness })
     }
+    if (harness === 'native' && this.deps.native) {
+      for (const grant of this.deps.grants()) {
+        if (grant.readOnly || !grant.primaryFolder) continue
+        const virtualId = `new:${grant.id}`
+        targets.set(virtualId, { kind: 'new-session', projectId: grant.id, cwd: grant.primaryFolder, harness: 'native' })
+        result.push({
+          sessionId: virtualId,
+          projectId: grant.id,
+          projectName: grant.name,
+          kind: 'session',
+          title: 'New session',
+          reviewToken,
+          status: 'saved',
+        })
+      }
+    }
     for (const [token, review] of this.reviews) {
       if (this.reviews.size >= 12 || review.expires <= Date.now()) this.reviews.delete(token)
     }
@@ -231,10 +250,12 @@ export class HandoffService {
     const review = this.reviews.get(token)
     const reviewedTarget = review?.targets.get(targetSessionId)
     if (!review || !reviewedTarget || review.expires <= Date.now()) throw new Error('This review expired. Reopen the handoff to check its destination.')
+    // Atomically claim the token before any await so concurrent sends cannot reuse it.
     this.reviews.delete(token)
     const proposalId = proposalValue === undefined ? undefined : requireId(proposalValue)
     if (proposalId && this.approving.has(proposalId)) throw new Error('This handoff is already being sent.')
     if (proposalId) this.approving.add(proposalId)
+    let createdNativeRuntimeId: string | undefined
     try {
       const proposal = proposalId ? await this.ledger.get(proposalId) : undefined
       if (proposal && (proposal.status !== 'proposed' || proposal.source.sessionId !== sourceId)) throw new Error('This proposal is no longer pending.')
@@ -253,14 +274,31 @@ export class HandoffService {
         const attachment = await this.deps.coordinator.open(-1, undefined, undefined, { harness: reviewedTarget.harness })
         this.deps.coordinator.close(-1, attachment.attachmentId)
         targetId = attachment.session.id
+      } else if (reviewedTarget.kind === 'new-session') {
+        const native = this.deps.native
+        if (!native) throw new Error(unavailable)
+        const source = (await this.directory(new Set([sourceId]))).get(sourceId)
+        if (!source || identity(source) !== review.source || (proposal && !same(source.endpoint, proposal.source))) throw new Error(unavailable)
+        verify()
+        const runtime = await native.start({ cwd: reviewedTarget.cwd })
+        createdNativeRuntimeId = runtime.runtimeId
+        if (!runtime.sessionFile) throw new Error('Could not create a new session in the selected project.')
+        targetId = runtime.sessionFile
       }
       const { source, target } = await this.pair(sourceId, targetId)
       verifyChiefHarness()
       const matchingTarget = reviewedTarget.kind === 'new-chief'
         ? target.endpoint.kind === 'chief' && target.session.harness === reviewedTarget.harness
-        : identity(target) === reviewedTarget.identity
+        : reviewedTarget.kind === 'new-session'
+          ? target.endpoint.kind === 'session' && target.endpoint.projectId === reviewedTarget.projectId && target.session.harness === reviewedTarget.harness
+          : identity(target) === reviewedTarget.identity
       if (!matchingTarget || identity(source) !== review.source || (proposal && !same(source.endpoint, proposal.source))) throw new Error(unavailable)
-      if (this.status(this.deps.agents.getForSession(target.session.filePath)) === 'waiting') throw new Error('Resolve the pending decision before sending.')
+      if (this.status(this.deps.agents.getForSession(target.session.filePath)) === 'waiting') {
+        // Restore the token only for this safe pre-flight rejection before any side effects ran.
+        if (reviewedTarget.kind === 'session' && review.expires > Date.now()) this.reviews.set(token, review)
+        throw new Error('Resolve the pending decision before sending.')
+      }
+      createdNativeRuntimeId = undefined
       verify()
       const link = source.endpoint.kind === 'chief' && parentId ? { ifActive: parentId } : undefined
       const record = proposal
@@ -268,6 +306,7 @@ export class HandoffService {
         : await this.ledger.propose(source.endpoint, target.endpoint, brief, intent, link)
       return await this.ledger.send(record.id, (row) => this.deliver(row, false, verify))
     } finally {
+      if (createdNativeRuntimeId) void this.deps.native?.stop(createdNativeRuntimeId).catch(() => false)
       if (proposalId) this.approving.delete(proposalId)
     }
   }
@@ -313,7 +352,15 @@ export class HandoffService {
   }
 
   async returnReply(value: unknown, verify: () => void) {
-    return this.ledger.returnReply(requireId(value), async (record) => {
+    const id = requireId(value)
+    const existing = await this.ledger.get(id)
+    if (existing.status === 'ready' && !existing.returnedAt) {
+      const pair = await this.pair(existing.source.sessionId, existing.target.sessionId)
+      if (this.status(this.deps.agents.getForSession(pair.source.session.filePath)) === 'waiting') {
+        throw new Error('Resolve the pending decision in the source session before returning.')
+      }
+    }
+    return this.ledger.returnReply(id, async (record) => {
       await this.deliver(record, true, verify)
     })
   }

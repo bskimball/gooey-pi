@@ -16,6 +16,7 @@ export interface ComposerCommand {
 /** Pi's built-in TUI commands that Apex maps to its own controls. TUI-only commands are omitted. */
 export const BUILTIN_COMPOSER_COMMANDS: readonly ComposerCommand[] = [
   { name: 'secret', description: 'Attach a masked value or 1Password field', source: 'builtin' },
+  { name: 'handoff', description: 'Hand off a brief to another session or Chief of Staff', argumentHint: '[brief]', source: 'builtin' },
   { name: 'model', description: 'Select model', argumentHint: '<provider/model>', source: 'builtin' },
   { name: 'thinking', description: 'Set reasoning effort', argumentHint: '<level>', source: 'builtin' },
   { name: 'new', description: 'Start a new session', source: 'builtin' },

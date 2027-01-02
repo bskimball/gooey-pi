@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { AnimatePresence } from 'motion/react'
 import { Collapse, PickerCaret, Reveal, SurfaceSwap, useInstantMotion } from '../ContentMotion'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowRight, ArrowUUpLeft, CalendarDots, CaretDown, CheckCircle, Clock, MagnifyingGlass, ShieldCheck, Sparkle, WarningCircle } from '@/components/icons'
 import { ApexButton, EmptyState, Segmented } from '@/components/ui'
 import type { HandoffEndpoint, HandoffRecord } from '@/types/api'
@@ -28,6 +28,7 @@ export interface HandoffListProps {
   onClose(record: HandoffRecord): void
   onReturn(record: HandoffRecord): void
   onFollowUp?(record: HandoffRecord): void
+  onRetryFailed?(record: HandoffRecord): void
   prefiltered?: boolean
   sessionId?: string
   compact?: boolean
@@ -77,7 +78,7 @@ function EndpointButton({ endpoint, onOpen, showProject = true }: { endpoint: Ha
   )
 }
 
-function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFollowUp, sessionId, prefiltered }: Omit<HandoffListProps, 'compact'>) {
+function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFollowUp, onRetryFailed, sessionId, prefiltered }: Omit<HandoffListProps, 'compact'>) {
   const dockBodyId = useId()
 
   const instant = useInstantMotion()
@@ -90,18 +91,26 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFo
     return sortHandoffRecords(filtered)
   }, [records, sessionId, prefiltered])
 
-  const [collapsed, setCollapsed] = useState(() => relevant.length > 2)
+  const needsActionCount = countActionableHandoffs(relevant)
+  const [collapsed, setCollapsed] = useState(() => relevant.length > 2 && needsActionCount === 0)
   const [userToggled, setUserToggled] = useState(false)
+  const actionableIds = useMemo(
+    () => relevant.filter((record) => matchesHandoffFilter(record, 'action')).map((record) => record.id).join(','),
+    [relevant],
+  )
+  const prevActionableIds = useRef(actionableIds)
 
   useEffect(() => {
-    if (!userToggled) {
-      setCollapsed(relevant.length > 2)
+    if (actionableIds && actionableIds !== prevActionableIds.current) {
+      setCollapsed(false)
+    } else if (!userToggled) {
+      setCollapsed(relevant.length > 2 && needsActionCount === 0)
     }
-  }, [relevant.length, userToggled])
+    prevActionableIds.current = actionableIds
+  }, [actionableIds, needsActionCount, relevant.length, userToggled])
 
   if (relevant.length === 0) return null
 
-  const needsActionCount = countActionableHandoffs(relevant)
   const incomingCount = sessionId ? relevant.filter((record) => record.target.sessionId === sessionId).length : 0
   const outgoingCount = sessionId ? relevant.filter((record) => record.source.sessionId === sessionId).length : 0
 
@@ -160,7 +169,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFo
                           {record.status === 'proposed' ? (
                             <>
                               <ApexButton compact variant="primary" onClick={() => onReview(record)}>
-                                Review
+                                Review & send
                               </ApexButton>
                               <ApexButton compact variant="quiet" onClick={() => onClose(record)}>
                                 Dismiss
@@ -179,6 +188,11 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFo
                           ) : null}
                           {record.status === 'failed' ? (
                             <>
+                              {!record.reply && onRetryFailed ? (
+                                <ApexButton compact variant="primary" onClick={() => onRetryFailed(record)}>
+                                  Edit & retry
+                                </ApexButton>
+                              ) : null}
                               <ApexButton compact onClick={() => onOpen(record.reply ? record.source : record.target)}>
                                 Check session
                               </ApexButton>
@@ -216,7 +230,7 @@ function CompactHandoffDock({ records, onReview, onOpen, onClose, onReturn, onFo
   )
 }
 
-export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFollowUp, sessionId, prefiltered, compact = false }: HandoffListProps) {
+export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFollowUp, onRetryFailed, sessionId, prefiltered, compact = false }: HandoffListProps) {
   const instant = useInstantMotion()
   const [filter, setFilter] = useState<HandoffListFilter>('all')
   const [query, setQuery] = useState('')
@@ -282,7 +296,7 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFo
   }
 
   if (compact) {
-    return <CompactHandoffDock records={records} onReview={onReview} onOpen={onOpen} onClose={onClose} onReturn={onReturn} onFollowUp={onFollowUp} sessionId={sessionId} prefiltered={prefiltered} />
+    return <CompactHandoffDock records={records} onReview={onReview} onOpen={onOpen} onClose={onClose} onReturn={onReturn} onFollowUp={onFollowUp} onRetryFailed={onRetryFailed} sessionId={sessionId} prefiltered={prefiltered} />
   }
 
   if (records.length === 0) {
@@ -467,6 +481,11 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFo
                                 <ApexButton compact onClick={() => onOpen(record.reply ? record.source : record.target)}>
                                   Check session
                                 </ApexButton>
+                                {!record.reply && onRetryFailed ? (
+                                  <ApexButton compact variant="primary" onClick={() => onRetryFailed(record)}>
+                                    Edit & retry
+                                  </ApexButton>
+                                ) : null}
                               </>
                             ) : null}
 
@@ -515,7 +534,9 @@ export function HandoffList({ records, onReview, onOpen, onClose, onReturn, onFo
                                 {record.parentId ? (
                                   <>
                                     <dt {...stylex.props(styles.detailsTerm)}>Parent</dt>
-                                    <dd {...stylex.props(styles.detailsValue)}>{record.parentId}</dd>
+                                    <dd {...stylex.props(styles.detailsValue)}>
+                                      {records.find((item) => item.id === record.parentId)?.assignment ?? record.parentId}
+                                    </dd>
                                   </>
                                 ) : null}
 

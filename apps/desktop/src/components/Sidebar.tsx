@@ -1,5 +1,4 @@
 import * as stylex from '@stylexjs/stylex'
-import { discardComposerDraft, listComposerDraftScopes, subscribeComposerDrafts } from '@/lib/composer-draft'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { styles as sidebarStyles } from 'apex-ui/styles/sidebar.stylex'
 import { styles as responsiveStyles } from 'apex-ui/styles/responsive.stylex'
@@ -7,7 +6,7 @@ import { styles as baseStyles } from 'apex-ui/styles/base.stylex'
 import { styles as taskWorkflowsStyles } from 'apex-ui/styles/task-workflows.stylex'
 import {
   Archive, At, CaretDown, CaretRight, Check, ChatCircleDots, Copy, DotsThree, Eye, FolderPlus,
-  FunnelSimple, Lightning, MagnifyingGlass, NotePencil, Robot, SidebarLeft, Trash, X,
+  FunnelSimple, Lightning, MagnifyingGlass, NotePencil, Robot, SidebarLeft, X,
 } from './icons'
 import { type ReactNode, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useIsPresent, type Variants } from 'motion/react'
@@ -25,7 +24,7 @@ import { ApexButton, EmptyState, IconButton, Modal, useFocusTrap } from './ui'
 import { InlineReveal, MorphInline, PickerCaret, popMotionProps, prefersInstantMotion, useInstantMotion } from './ContentMotion'
 import { ProjectSessionList, SidebarPresenceRow, SidebarRowMenu, SidebarSelectionMark } from './SidebarMotion'
 import { SidebarProjectRow } from './SidebarProjectRow'
-import { SessionDraftBadge, SessionStatusGlyph, SidebarAttentionGroups } from './SidebarAttention'
+import { SessionStatusGlyph, SidebarAttentionGroups } from './SidebarAttention'
 import type { SpecialistRosters } from '@/hooks/useSpecialistRosters'
 import { SidebarSubagents, sidebarSubagentRows } from './SidebarSubagents'
 
@@ -56,8 +55,6 @@ const sidebarLayoutStyles = stylex.create({
     backgroundColor: { default: 'transparent', ':hover': 'var(--surface-hover)' },
     cursor: 'pointer',
   },
-  drafts: { flexShrink: 0, paddingInline: 6, fontSize: 'var(--fs-meta)' },
-  draftSearch: { flexBasis: 0 },
   count: { fontVariantNumeric: 'tabular-nums', letterSpacing: 0 },
   dockedFrame: { height: '100%', flexGrow: 0, flexShrink: 0, minWidth: 0, minHeight: 0 },
   overlayFrame: { display: 'contents' },
@@ -256,9 +253,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
       }
     },
   }), [skipMotion])
-  const [draftScopes, setDraftScopes] = useState(listComposerDraftScopes)
-  const [draftsOnly, setDraftsOnly] = useState(false)
-  useLayoutEffect(() => subscribeComposerDrafts(() => setDraftScopes(listComposerDraftScopes())), [])
   const [query, setQuery] = useState('')
   const [expandedProjects, setExpandedProjects] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -345,14 +339,14 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
     return () => { document.removeEventListener('pointerdown', dismiss, true); document.removeEventListener('keydown', dismissOnEscape, true) }
   }, [archiveTarget])
   const search = query.trim().toLowerCase()
-  const filtering = draftsOnly || !!search
+  const filtering = !!search
   useLayoutEffect(() => {
     // Enter opens the first match. Don't leave it offscreen after browsing a long project list.
     if (filtering && scrollRef.current) scrollRef.current.scrollTop = 0
   }, [filtering, search])
   const { projectSections, matchingSessions, resultCount, extraProjects } = useMemo(() => sidebarLibrary({
-    projects, sessionsByProject, query: search, draftScopes: draftsOnly ? draftScopes : undefined, sort: projectSortMode, activeProjectId, expanded: expandedProjects,
-  }), [projects, sessionsByProject, search, draftsOnly, draftScopes, projectSortMode, activeProjectId, expandedProjects])
+    projects, sessionsByProject, query: search, sort: projectSortMode, activeProjectId, expanded: expandedProjects,
+  }), [projects, sessionsByProject, search, projectSortMode, activeProjectId, expandedProjects])
   const sections = projectSections.filter((section) => section.projects.length > 0)
 
   return (
@@ -401,11 +395,10 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
           <MagnifyingGlass size={13} />
           <TextInput id="session-search" ref={searchRef} value={query}
             size="sm" label="Search projects and sessions" isLabelHidden
-            containerXstyle={[sidebarLayoutStyles.searchField, sidebarLayoutStyles.draftSearch]} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
+            containerXstyle={sidebarLayoutStyles.searchField} controlXstyle={sidebarLayoutStyles.searchControl} controlClassName="text-input--embedded"
             onChange={(value) => { setQuery(value); setSearchLimits({}) }}
             placeholder="Search projects or chats" aria-label="Search projects and sessions"
             aria-description="Use the arrow keys to browse results and Enter to open. Escape clears the search." />
-          <ApexButton compact xstyle={sidebarLayoutStyles.drafts} variant={draftsOnly ? 'secondary' : 'quiet'} aria-pressed={draftsOnly} onClick={() => setDraftsOnly(value => !value)}>Drafts</ApexButton>
           <InlineReveal instant={skipMotion}>
             {query && <IconButton size="small" label="Clear search" onClick={clearSearch}><X size={12} /></IconButton>}
           </InlineReveal>
@@ -414,7 +407,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
 
       <motion.div ref={scrollRef} layoutScroll className={`sidebar__scroll scroll-area ${stylex.props(baseStyles.scrollArea, sidebarStyles.sidebarScroll).className ?? ""}`}>
         <SidebarAttentionGroups
-          draftScopes={draftScopes}
           attention={filtering ? [] : attentionSessions}
           running={filtering ? [] : runningSessions}
           liveBySession={liveBySession}
@@ -513,8 +505,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                               const effectiveStatus = sessionRunning ? 'running' : liveBySession[session.filePath]?.pendingQuestion ? 'waiting' : session.status
                               const hasSubagents = Boolean(sessionSpecialists?.length && onOpenSpecialist && sidebarSubagentRows(sessionSpecialists, isSelected).shown.length > 0)
                               const subagentsCollapsed = Boolean(collapsedSubagents[session.id])
-                              const draftScope = `${project.id}:${session.id}`
-                              const hasDraft = draftScopes.has(draftScope)
                               const sessionKey = `session:${session.id}` as const
                               const menuOpen = menu.active === sessionKey
                               return (
@@ -592,7 +582,7 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                         <button type="button" data-sidebar-item="session" title={session.title} aria-current={isSelected ? 'page' : undefined} className={`session-row ${stylex.props(sidebarStyles.sessionRow, hasSubagents && sidebarStyles.sessionRowHasSubagents).className ?? ""}`} onClick={(event) => event.altKey && onPeekSession ? onPeekSession(session) : openSession(session, project.id)}
                                           onAuxClick={(event) => { if (event.button === 1 && onPeekSession) { event.preventDefault(); onPeekSession(session) } }} onContextMenu={(event) => { event.preventDefault(); menu.open(sessionKey) }}>
                                           <span className={`sr-only ${stylex.props(baseStyles.srOnly).className ?? ""}`}>{statusLabel[effectiveStatus]}: </span>
-                                          <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}><SessionDraftBadge visible={hasDraft} instant={skipMotion} />{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
+                                          <span className={`session-row__text ${stylex.props(sidebarStyles.sessionRowText).className ?? ""}`}><span className={`session-row__title ${stylex.props(sidebarStyles.sessionRowTitle).className ?? ""}`}>{session.title}{finishedSessions?.has(session.filePath) ? <span className={`task-finished-badge ${stylex.props(taskWorkflowsStyles.taskFinishedBadge).className ?? ""}`}>Finished</span> : null}</span><span className={`session-row__meta ${stylex.props(sidebarStyles.sessionRowMeta).className ?? ""}`} title={formatRelative(session.updatedAt)}>{sessionRowMeta(session, runtimeOwners?.get(session.filePath), liveBySession[session.filePath], sessionSpecialists)}</span></span>
                                           <SessionStatusGlyph session={session} attention={hasAttn} live={liveBySession[session.filePath]} specialists={sessionSpecialists} />
                                         </button>
                                         {onPeekSession ? (
@@ -634,8 +624,6 @@ function SidebarView({ projects, sessions, loading = false, activeProjectId, act
                                           </IconButton>
                                         </span>
                                         <AnimatePresence initial={false}>{menuOpen ? <SidebarRowMenu id={menu.panelId} key="session-menu" kind="session" label="Session options" instant={skipMotion}>
-                                          {hasDraft && <ApexButton variant="quiet" compact icon={<Trash size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
-                                            onClick={() => { menu.close(); discardComposerDraft(draftScope) }}>Discard draft</ApexButton>}
                                           {onPeekSession && <ApexButton variant="quiet" compact icon={<Eye size={12} />} xstyle={sidebarLayoutStyles.menuActionButton}
                                             onClick={() => { menu.close(); onPeekSession(session) }}>Peek in Right Dock</ApexButton>}
                                           <button type="button" onClick={() => { void copySessionUuid(session.id); menu.close() }}><Copy size={12}/> Copy session UUID</button>

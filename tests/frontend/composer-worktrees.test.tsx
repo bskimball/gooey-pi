@@ -200,8 +200,9 @@ describe('composer worktree picker', () => {
     expect(openSettings().querySelector<HTMLButtonElement>('[aria-label="Checkout: main"]')?.disabled).toBe(true)
   })
 
-  it('restores an unsent draft and model after the composer remounts', async () => {
-    act(() => root.render(<Composer {...props({ draftKey: 'project:new', model: 'openai:chosen' })} />))
+  it('keeps unsent text across a remount, but starts empty for another session', async () => {
+    const unsentText = { current: '' }
+    act(() => root.render(<Composer {...props({ draftKey: 'project:one', unsentText })} />))
     const textarea = container.querySelector('textarea')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
@@ -210,9 +211,12 @@ describe('composer worktree picker', () => {
     })
     act(() => root.unmount())
     root = createRoot(container)
-    const onModelChange = vi.fn()
-    act(() => root.render(<Composer {...props({ draftKey: 'project:new', model: '', onModelChange })} />))
+    act(() => root.render(<Composer key="one" {...props({ draftKey: 'project:one', unsentText })} />))
     expect(container.querySelector('textarea')?.value).toBe('Keep this prompt')
-    expect(onModelChange).toHaveBeenCalledWith('openai:chosen')
+    act(() => root.render(<Composer key="two" {...props({ draftKey: 'project:two', unsentText: { current: '' } })} />))
+    expect(container.querySelector('textarea')?.value).toBe('')
+    act(() => root.render(<Composer key="one-again" {...props({ draftKey: 'project:one', unsentText: { current: '' } })} />))
+    expect(container.querySelector('textarea')?.value).toBe('')
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('Keep this prompt')
   })
 })

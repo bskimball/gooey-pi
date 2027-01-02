@@ -169,7 +169,7 @@ async function renderHub(records: HandoffRecord[], children: React.ReactNode = n
 
 describe('Handoff attention', () => {
   const cases = [
-    ['proposed', 'Review', 'Review handoff to API Gateway', 'Approve handoff proposal'],
+    ['proposed', 'Review & send', 'Review handoff to API Gateway', 'Approve handoff proposal'],
     ['needs_user', 'Open', 'Handoff needs your input: API Gateway', null],
     ['ready', 'Return reply', 'Handoff reply ready from API Gateway', 'Return result to source?'],
   ] as const
@@ -247,10 +247,6 @@ it.each([
   expect(context.value).toContain(child.reply)
   setInputValue(context, 'Reviewed context')
   setInputValue(assignment, 'Clarify')
-  await click(findButtonByText(dialog, 'Review handoff'))
-  expect(dialog.textContent).toContain('Reviewed context')
-  expect(dialog.textContent).toContain('Follow-up: API')
-  expect(dialog.textContent?.includes('Linked Chief of Staff assignment')).toBe(linked)
   expect(api.send).not.toHaveBeenCalled()
   await click(findButtonByText(dialog, 'Send to API Gateway'))
   expect(api.send).toHaveBeenCalledWith(
@@ -296,9 +292,9 @@ describe('HandoffDialog', () => {
     expect(dialog!.textContent).toContain('2 live')
     expect(dialog!.textContent).toContain('1 saved')
 
-    // Review button stays disabled until a destination is explicitly chosen
-    const reviewBtn = findButtonByText(dialog!, /Review handoff/)
-    expect(reviewBtn.disabled).toBe(true)
+    // Send button stays disabled until a destination is explicitly chosen
+    const sendBtn = findButtonByText(dialog!, /Send handoff/)
+    expect(sendBtn.disabled).toBe(true)
 
     // Filter destinations by search query and select idle session to verify explicit wake label
     const searchInput = dialog!.querySelector<HTMLInputElement>('input[type="search"]')!
@@ -323,20 +319,9 @@ describe('HandoffDialog', () => {
     await click(findButtonByText(dialog!, 'Steer now'))
     expect(dialog!.textContent).toContain('wakes this session immediately')
 
-    // Move to separate Review step — STILL has not called api.send
-    await click(findButtonByText(dialog!, /Review handoff/))
-    expect(api.send).not.toHaveBeenCalled()
-    expect(dialog!.textContent).toContain('What will be sent')
-    expect(dialog!.textContent).toContain('Billing Migrations')
-    expect(dialog!.textContent).toContain('Latency budget table')
-    expect(dialog!.textContent).toContain('Thu 4pm')
-    expect(dialog!.textContent).toContain('Steer now')
-
-    // Go back to edit brief, tweak assignment, return to Review, then deliberately Send
-    await click(findButtonByText(dialog!, /Edit brief/))
+    // Tweak assignment inline and send directly in a single step for user-authored briefs
     const editedTextarea = dialog!.querySelector<HTMLTextAreaElement>('textarea')!
     setInputValue(editedTextarea, 'Draft Q3 p99 latency budget for API Gateway')
-    await click(findButtonByText(dialog!, /Review handoff/))
     expect(api.send).not.toHaveBeenCalled()
 
     await click(findButtonByText(dialog!, 'Send to Billing Migrations'))
@@ -448,15 +433,13 @@ describe('HandoffDialog', () => {
     const onSent = vi.fn()
     await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Confirm scope" initialTargetSessionId="chief" onClose={vi.fn()} onSent={onSent} />))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    await click(findButtonByText(dialog, 'Review handoff'))
     await click(findButtonByText(dialog, 'Send to Chief of Staff'))
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(error)
     expect(onSent).not.toHaveBeenCalled()
     expect(findButtonByText(dialog, 'Send to Chief of Staff').disabled).toBe(true)
-    await click(findButtonByText(dialog, 'Reopen handoff'))
+    await click(findButtonByText(dialog, 'Refresh destinations'))
     expect(api.destinations).toHaveBeenCalledTimes(2)
     expect(dialog.querySelector('textarea')?.value).toBe('Confirm scope')
-    await click(findButtonByText(dialog, 'Review handoff'))
     expect(api.send).toHaveBeenCalledTimes(1)
     await click(findButtonByText(dialog, 'Send to Chief of Staff'))
     expect(api.send).toHaveBeenLastCalledWith('sess-work', expect.objectContaining({ reviewToken: 'fresh', targetSessionId: 'native://codex/new' }), undefined)
@@ -483,7 +466,7 @@ describe('HandoffDialog', () => {
     expect(dialog.textContent).toContain('unavailable until decision is resolved')
 
     await click(findButtonByText(dialog, /Deploy Approval/))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
+    expect(findButtonByText(dialog, /Send to Deploy Approval/).disabled).toBe(true)
     expect(dialog.textContent).toContain('waiting for a human decision and cannot accept handoffs right now')
     expect(dialog.textContent).not.toContain('Steer now')
     expect(dialog.textContent).not.toContain('Queue (default)')
@@ -495,13 +478,13 @@ describe('HandoffDialog', () => {
     await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText={'a'.repeat(4001)} initialTargetSessionId="sess-infra" onClose={vi.fn()} onSent={vi.fn()} />))
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(true)
     expect(dialog.textContent).toContain('4,000')
 
     // Fix assignment to valid length, then exceed due (>100) and sourceLabel (>200)
     const assignmentField = dialog.querySelector<HTMLTextAreaElement>('textarea')!
     setInputValue(assignmentField, 'Valid concise assignment')
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(false)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(false)
 
     await click(findButtonByText(dialog, /Optional brief fields/))
     const textareas = [...dialog.querySelectorAll<HTMLTextAreaElement>('textarea')]
@@ -512,25 +495,25 @@ describe('HandoffDialog', () => {
     const sourceLabelInput = inputs.find((el) => el.placeholder.includes('Teams/email excluded'))!
 
     setInputValue(dueInput, 'd'.repeat(101))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(true)
     expect(dialog.textContent).toContain('Due exceeds 100 characters')
     setInputValue(dueInput, 'd'.repeat(100))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(false)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(false)
 
     setInputValue(sourceLabelInput, 's'.repeat(201))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(true)
     setInputValue(sourceLabelInput, 's'.repeat(200))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(false)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(false)
 
     setInputValue(deliverableInput, 'v'.repeat(2001))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(true)
     setInputValue(deliverableInput, 'v'.repeat(2000))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(false)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(false)
 
     setInputValue(contextField, 'c'.repeat(8001))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(true)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(true)
     setInputValue(contextField, 'c'.repeat(8000))
-    expect(findButtonByText(dialog, /Review handoff/).disabled).toBe(false)
+    expect(findButtonByText(dialog, /Send to API Gateway/).disabled).toBe(false)
   })
 
   it('preselects live Chief row when proposal or initialTargetSessionId references virtual id "chief" and seeds initialSearch when unresolved', async () => {
@@ -571,7 +554,7 @@ describe('HandoffDialog', () => {
     await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Coordinate Q4 launch" initialTargetSessionId="chief" onClose={vi.fn()} onSent={vi.fn()} />))
     const dialog2 = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(findButtonByText(dialog2, /Chief of Staff/).getAttribute('aria-checked')).toBe('true')
-    expect(dialog2.textContent).toContain('Review handoff')
+    expect(dialog2.textContent).toContain('Send to Chief of Staff')
 
     // initialSearch seeds the filter when no definite session match was supplied
     await act(async () => root.render(<HandoffDialog api={api} sourceSessionId="sess-work" initialText="Check release checklist" initialSearch="Mobile" onClose={vi.fn()} onSent={vi.fn()} />))
@@ -596,7 +579,6 @@ describe('HandoffDialog', () => {
     )
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    await click(findButtonByText(dialog, /Review handoff/))
     await click(findButtonByText(dialog, 'Send to API Gateway'))
 
     expect(api.send).toHaveBeenCalledTimes(1)
@@ -714,21 +696,36 @@ describe('HandoffList', () => {
     expect(container.textContent).toContain('1 incoming · 1 outgoing')
     expect(container.textContent).toContain('Incoming status brief')
     expect(container.textContent).toContain('Outgoing escalation brief')
-    await click(findButtonByText(container, 'Review'))
+    await click(findButtonByText(container, 'Review & send'))
     expect(onReview).toHaveBeenCalledWith(twoRecords[1])
     await click(findButtonByText(container, 'Return reply'))
     expect(onReturn).toHaveBeenCalledWith(twoRecords[0])
 
-    // 3+ items collapse by default so the dock stays compact above the composer
-    const threeRecords: HandoffRecord[] = [...twoRecords, makeRecord({ id: 'h-third', status: 'working', source: workEndpoint, target: mobileEndpoint, assignment: 'Third active handoff' })]
-
-    await act(async () => root.render(<HandoffList compact sessionId="sess-work" records={threeRecords} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />))
-
+    // 3+ items with an actionable proposal stay expanded so users do not miss approvals
+    const threeWithAction: HandoffRecord[] = [...twoRecords, makeRecord({ id: 'h-third', status: 'working', source: workEndpoint, target: mobileEndpoint, assignment: 'Third active handoff' })]
+    await act(async () => root.render(<HandoffList compact sessionId="sess-work" records={threeWithAction} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />))
     expect(container.textContent).toContain('3 active handoffs')
-    expect(container.textContent).not.toContain('Third active handoff')
+    expect(container.textContent).toContain('Third active handoff')
+
+    // 3+ non-actionable items collapse by default so the dock stays compact above the composer
+    const threeInFlight: HandoffRecord[] = [
+      makeRecord({ id: 'h-1', status: 'working', source: workEndpoint, target: infraEndpoint, assignment: 'First active handoff' }),
+      makeRecord({ id: 'h-2', status: 'delivered', source: workEndpoint, target: chiefEndpoint, assignment: 'Second active handoff' }),
+      makeRecord({ id: 'h-3', status: 'queued', source: workEndpoint, target: mobileEndpoint, assignment: 'Third in-flight handoff' }),
+    ]
+    await act(async () => root.render(<HandoffList compact sessionId="sess-work" records={threeInFlight} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} />))
+    expect(container.textContent).toContain('3 active handoffs')
+    expect(container.textContent).not.toContain('Third in-flight handoff')
 
     // User can explicitly expand
     await click(findButtonByText(container, /3 active handoffs/))
-    expect(container.textContent).toContain('Third active handoff')
+    expect(container.textContent).toContain('Third in-flight handoff')
+
+    // Failed outbound handoff offers Edit & retry
+    const onRetryFailed = vi.fn()
+    const failedRecord = makeRecord({ id: 'h-fail', status: 'failed', source: workEndpoint, target: infraEndpoint, assignment: 'Retryable brief', error: 'Delivery could not be confirmed.' })
+    await act(async () => root.render(<HandoffList compact sessionId="sess-work" records={[failedRecord]} onReview={onReview} onOpen={onOpen} onClose={vi.fn()} onReturn={onReturn} onRetryFailed={onRetryFailed} />))
+    await click(findButtonByText(container, 'Edit & retry'))
+    expect(onRetryFailed).toHaveBeenCalledWith(failedRecord)
   })
 })

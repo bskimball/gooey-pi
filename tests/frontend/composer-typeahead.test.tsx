@@ -3,7 +3,6 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Composer } from '../../apps/desktop/src/components/Composer'
-import { saveComposerDraft } from '../../apps/desktop/src/lib/composer-draft'
 import { extractRecentComposerTurns } from '../../apps/desktop/src/hooks/useComposerTypeahead'
 import type { ComposerAutocompleteRequest, ComposerAutocompleteResult, TranscriptMessage } from '../../packages/core/src/types/api'
 
@@ -57,7 +56,7 @@ describe('Composer typeahead', () => {
   })
 
   function render(props: Partial<ComponentProps<typeof Composer>> = {}, focus = true) {
-    act(() => root.render(<Composer isolatedDraft busy={false} model="codex/test" effort="medium"
+    act(() => root.render(<Composer busy={false} model="codex/test" effort="medium"
       modelsByProvider={new Map()} providers={[]} reasoningLevels={['medium']} skills={[]}
       fast={false} fastSupported={false} fastAvailable={false} imageInputSupported
       onStop={vi.fn()} onModelChange={vi.fn()} onEffortChange={vi.fn()} onFastChange={vi.fn()}
@@ -144,9 +143,8 @@ describe('Composer typeahead', () => {
   })
 
   it.each(['restored', 'inserted'])('waits for focus on a %s draft', async source => {
-    if (source === 'restored') saveComposerDraft('session', { text: 'Run' }, true)
     const props = source === 'restored'
-      ? { draftKey: 'session' }
+      ? { unsentText: { current: 'Run' } }
       : { insertDraft: { id: 'editor', text: 'Run', prepend: true as const } }
     render(props, false)
     expect(input.value).toBe('Run')

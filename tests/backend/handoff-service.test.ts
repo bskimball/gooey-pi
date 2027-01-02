@@ -270,3 +270,37 @@ it.each(['ready', 'closed', 'missing'])('sends an independent Chief follow-up wh
   expect(await f.update(f.target, followUp.id, 'Result')).toMatchObject({ returned: false })
   expect(f.command).toHaveBeenCalledTimes(2)
 })
+
+it('preserves reviewToken and ready state when target or source is waiting for a decision', async () => {
+  const f = await fixture()
+  const verify = vi.fn()
+  const draft = await f.review(f.work, f.target.id)
+  f.attach(f.target, false)
+  f.waiting.add(f.target.id)
+  await expect(f.service.send(f.work.id, draft, undefined, verify)).rejects.toThrow(/pending decision/)
+  // Token was not burned by the waiting pre-flight error, so sending succeeds once resolved.
+  f.waiting.clear()
+  const sent = await f.service.send(f.work.id, draft, undefined, verify)
+  expect(sent.status).toBe('delivered')
+  await f.update(f.target, sent.id, 'Done')
+  f.attach(f.work, false)
+  f.waiting.add(f.work.id)
+  await expect(f.service.returnReply(sent.id, verify)).rejects.toThrow(/pending decision/)
+  // Ready handoff is NOT bricked into failed when source was waiting.
+  expect((await f.service.list())[0]).toMatchObject({ id: sent.id, status: 'ready' })
+  f.waiting.clear()
+  expect((await f.service.returnReply(sent.id, verify)).returnedAt).toBeTruthy()
+})
+
+it('atomically consumes reviewToken so concurrent sends cannot dispatch duplicates', async () => {
+  const f = await fixture()
+  const verify = vi.fn()
+  const draft = await f.review(f.work, f.target.id)
+  const results = await Promise.allSettled([
+    f.service.send(f.work.id, draft, undefined, verify),
+    f.service.send(f.work.id, draft, undefined, verify),
+  ])
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+  expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1)
+  expect(f.command).toHaveBeenCalledTimes(1)
+})
